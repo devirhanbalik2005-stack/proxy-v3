@@ -72,9 +72,11 @@ int wmain(int argc, wchar_t **argv)
     if (wcscmp(argv[1], L"schleife") == 0) {
         volatile unsigned long long x = 0;
         Text("schleife\n");
-        for (;;) {
-            ++x;
+        /* praktisch endlos; x wird gelesen, damit GCC 15 nicht "set but not used" meldet */
+        while (x != ~0ULL) {
+            x = x + 1;
         }
+        return (int)(x & 1u);
     }
     if (wcscmp(argv[1], L"ausgabe") == 0 && argc == 3) {
         unsigned long n = wcstoul(argv[2], NULL, 10);
