@@ -30,9 +30,9 @@ Freigegeben am 07.12.2026 mit den Festlegungen E-1 bis E-8 (ADR-010).
 |---|---|---|---|
 | 1 (M0, M1) | Herkunftsnachweis, AK2a-Kern in `broker/` herausgelöst, Kontext statt globaler Zustand, Heap statt statischem Puffer | umgesetzt, CI grün | `broker/PROVENANCE.md`, `broker/tests/` |
 | 2 (M2, M3) | Konfiguration, Quoting nach CommandLineToArgvW, Warten über Job-Completion-Port | umgesetzt, CI grün | `broker/src/sb_konfig.c`, `broker/tests/` |
-| 3 (M4) | Named-Pipe-Server, Protokoll v1, Slot-Sperre (`BUSY`) | offen | – |
+| 3 (M4) | Named-Pipe-Server, Protokoll psb/1, Slot-Sperre (`BUSY`), Journal, Allowlist; Rust-Client, Launcher und Harness-Anbindung (PE-1 bis PE-6) | umgesetzt, CI grün, E2E nur in der CI | `broker/protocol/`, `broker/src/psb_*.c`, `crates/proxy-sandbox` |
 | 4 (M5) | SB-1 bis SB-7 | offen | – |
-| 5 (M6) | Rust-Client `proxy-sandbox` | offen | – |
+| 5 (M6) | Rust-Client `proxy-sandbox` | Grundfunktion in Paket 3 enthalten (PE-1); Rest offen | – |
 | 6 (M7) | Abnahme T0–T11 und SB-Tests auf dem Zielrechner, nur nach Freigabe | NICHT AUSGEFÜHRT | – |
 
 CI-Lauf 47930997874 zu Commit deb264d, alle Jobs grün:
@@ -80,6 +80,46 @@ Bekannte Einschränkungen nach Paket 2:
 
 Die Abnahmetests T0–T11 sind bisher **nicht ausgeführt**. Für keinen dieser
 Tests liegt ein belegtes Ergebnis vor.
+
+### Paket 3
+
+Freigegeben am 07.12.2026 mit PE-1 bis PE-6 (ADR-011, ADR-006). CI-Lauf 47948303006 zu
+Commit 0f39c66: alle Jobs grün.
+
+| Job / Test | Ergebnis |
+|---|---|
+| broker (windows-2025, MSVC 19.52) | 5/5 CTest: `sb_kern_unit` 88, `sb_konfig_unit` 154, `sb_kern_appcontainer` 37, `psb_protokoll` 20.897, `psb_windows_unit` 72 Prüfungen, 0 Fehler |
+| broker (windows-2025, MSYS2 UCRT64 gcc 16.2.0) | 5/5 CTest, dieselben Zahlen; `psb_windows_unit` 71 Prüfungen, Teilfall W-04 „8.3-Name“ **NICHT AUSGEFÜHRT** (keine Kurznamen auf dem Laufwerk) |
+| broker e2e (windows-2025, MSVC + Rust) | E2E-01 bis E2E-11 bestanden (echter Broker, Wegwerf-AppContainer, Journal mit 29 Zeilen im Log) |
+| test (windows-2025 / ubuntu-24.04 / macos-15), Rust 1.95.0 | je 63 bestanden; übersprungen: 2 (Windows, davon `broker_e2e`) bzw. 1 |
+| cargo-deny | bestanden |
+
+E2E-Fälle: 01 `hello` und Allowlist; 02 Echo und Quoting (leere Argumente, Leerzeichen, `"`,
+Backslashes, `& | ^ % !`, Umlaute); 03 Exit-Code; 04 `BUSY`, Abbruch, `E_DUPLICATE`, `E_PATH`,
+`E_LIMIT`; 05 Wandzeit; 06 Ausgabe über 64 KiB gekürzt, SHA-256 geprüft; 07 Verbindungsverlust
+bricht ab (PE-2); 08 geordnetes Ende über stdin; 09 Broker während eines Auftrags hart beendet:
+Neustart im Modus `recovery`, kein Start möglich (`E_RECOVERY`), nach `recover` bleibt die
+`job_id` gesperrt; 10 Lauf über den Task-Manager bis `VALIDATING`; 11 falsches Token: `E_AUTH`,
+Broker endet.
+
+Der Bau mit gcc 15.2 (Zielrechner) ist **nicht ausgeführt**; die CI hat gcc 16.2. Jansson
+erzeugt mit MSVC die Warnung C4267 und mit gcc `-Wstringop-overflow` in `load.c`; Jansson wird
+unverändert und ohne `-Werror` gebaut.
+
+Sicherheitsprüfung der Schnittstellen (Paket 3):
+
+| Nr. | Befund | Bewertung |
+|---|---|---|
+| S-1 | Ein erlaubtes Programm kann abhängig von seinen Argumenten weitere Programme starten (z. B. `gcc -wrapper`, Plugins). Der Broker startet selbst nie eine Shell und nur Allowlist-Pfade; Kinder laufen im selben AppContainer und Job (Prozessgrenze). Argumente je Programm sind nicht eingeschränkt. | offen, Entscheidung nötig |
+| S-2 | Die Verbotsliste (Shells, Skript-Hosts, Interpreter) arbeitet über den Dateinamen und ist nicht vollständig. Maßgeblich ist die Allowlist. | bekannt |
+| S-3 | Das Journal ist nur gesperrt, solange der Broker läuft. Die Hash-Kette erkennt Änderungen in der Mitte, nicht aber das Abschneiden ganzer Zeilen am Ende oder ein Neuschreiben (wie O-6). Abhilfe denkbar: letzten Journal-Hash im Event Store festhalten. Das Harness wiederholt einen Lauf trotzdem nie selbst (`RECOVERY_REQUIRED` braucht eine neue Freigabe). | offen |
+| S-4 | Prozesse desselben Benutzers (Debuggen, Umbenennen von Elternordnern, Ändern des Journals bei gestopptem Broker) liegen außerhalb des Schutzziels. | bekannt |
+| S-5 | Der Broker wird vor der Zuordnung zum Job Object gestartet. Stirbt das Harness genau dazwischen, endet der Broker trotzdem: er wartet auf das Token, und stdin schließt sich. | geprüft, kein Handlungsbedarf |
+| S-6 | Ein Abbruch durch das Harness wirkt mit bis zu 5 s Verzögerung (Wartezyklus); `wait` blockiert höchstens 30 s. | bekannt |
+| S-7 | `.gitattributes` wurde beim Einspielen von Jansson zunächst überschrieben; vor dem Push wiederhergestellt und nur ergänzt (Commit f5f8cad). | behoben |
+
+Bekannte Einschränkungen nach Paket 3: SB-6 ist **nicht gelöst**; SB-1 bis SB-7 bleiben offen.
+T0–T11 sind weiterhin **nicht ausgeführt**.
 
 ## Offene Punkte
 

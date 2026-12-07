@@ -1,5 +1,34 @@
 # Changelog
 
+## [Unveröffentlicht] – AP 3, Paket 3
+
+### Hinzugefügt
+- `broker/protocol/`: Protokoll psb/1 (`PROTOCOL.md`, JSON-Schema, Goldbeispiele für gültige
+  und ungültige Anfragen sowie Antworten).
+- `broker/third_party/jansson`: Jansson 2.15.1 unverändert (PE-3), Herkunft und Signaturprüfung
+  in `broker/PROVENANCE.md`.
+- `broker/src/psb_nachricht.c`, `psb_broker.c`: strenge Prüfung der Nachrichten, Sitzung,
+  ein Slot (`BUSY`), Journal-Logik mit Hash-Kette, Modus `recovery`.
+- `broker/src/psb_win.c`, `broker_main.c`: Programm `proxy-sandbox-broker.exe` mit Named Pipe
+  (eine Instanz, nur lokal, DACL nur für den eigenen Benutzer und SYSTEM), Prüfung von
+  Elternprozess und Client-PID, Start-Token über stdin, Journal `jobs.log` nur zum Anhängen,
+  Prüfung der Allowlist-Programme vor jedem Start (PE-6).
+- `sb_konfig`: Schlüssel `zustand_basis` (PE-5) und `programm.<name>` (PE-6, 1..16 Einträge,
+  Verbotsliste für Shells, Skript-Hosts und Interpreter).
+- Crate `proxy-sandbox`: psb/1-Typen mit strenger Prüfung, Client, Launcher (Kindprozess im
+  Job Object, PID-Prüfung der Pipe, Wächter für Fristen) und Harness-Anbindung
+  (`im_sandbox_ausfuehren`, Ereignisse `sandbox.*`).
+- `proxy-tasks`: `record` für `sandbox.*`-Ereignisse, `ready_approval`.
+- Tests: `test_psb` (Goldbeispiele, Sitzung, Slot, Journal, 200.000 Mutationen), `test_psb_win`,
+  Architekturtest (`unsafe` und Prozessstart), E2E-Tests E2E-01 bis E2E-11 im neuen CI-Job
+  `broker e2e (windows-2025, MSVC + Rust)`.
+- ADR-011; ADR-006 um die zweite `unsafe`-Stelle `proxy-sandbox/src/win.rs` erweitert.
+
+### Geändert
+- `proxy-policy/src/fs.rs`: fehlender `SAFETY`-Kommentar ergänzt (nur Kommentar).
+- `THIRD_PARTY_NOTICES.md`: veraltete Einträge für `toml`, `toml_datetime` und `winnow`
+  an `Cargo.lock` angepasst.
+
 ## [Unveröffentlicht] – AP 3, Paket 2
 
 ### Hinzugefügt
