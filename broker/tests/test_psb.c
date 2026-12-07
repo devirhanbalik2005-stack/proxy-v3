@@ -71,6 +71,20 @@ static unsigned char *DateiLesen(const char *pfad, size_t *n)
 
 typedef void (*DateiFn)(const char *ordner, const char *name);
 
+/* ziel = a + b + c; 0 wenn es nicht passt. Statt snprintf, damit GCC keine format-truncation meldet. */
+static int Pfad(char *ziel, size_t n, const char *a, const char *b, const char *c)
+{
+    size_t la = strlen(a), lb = strlen(b), lc = strlen(c);
+    if (la + lb + lc + 1 > n) {
+        ziel[0] = '\0';
+        return 0;
+    }
+    memcpy(ziel, a, la);
+    memcpy(ziel + la, b, lb);
+    memcpy(ziel + la + lb, c, lc + 1);
+    return 1;
+}
+
 static int OrdnerDurchlaufen(const char *ordner, DateiFn fn)
 {
     int anzahl = 0;
@@ -78,7 +92,9 @@ static int OrdnerDurchlaufen(const char *ordner, DateiFn fn)
     char muster[1024];
     WIN32_FIND_DATAA fd;
     HANDLE h;
-    snprintf(muster, sizeof muster, "%s\\*.json", ordner);
+    if (!Pfad(muster, sizeof muster, ordner, "\\*.json", "")) {
+        return 0;
+    }
     h = FindFirstFileA(muster, &fd);
     if (h == INVALID_HANDLE_VALUE) {
         return 0;
@@ -109,7 +125,10 @@ static int OrdnerDurchlaufen(const char *ordner, DateiFn fn)
 static unsigned char *Lesen(const char *ordner, const char *name, size_t *n)
 {
     char pfad[1024];
-    snprintf(pfad, sizeof pfad, "%s/%s", ordner, name);
+    if (!Pfad(pfad, sizeof pfad, ordner, "/", name)) {
+        *n = 0;
+        return NULL;
+    }
     return DateiLesen(pfad, n);
 }
 
@@ -913,17 +932,17 @@ int main(int argc, char **argv)
         fprintf(stderr, "Aufruf: test_psb <broker/protocol/beispiele>\n");
         return 2;
     }
-    snprintf(ordner, sizeof ordner, "%s/anfragen/gueltig", argv[1]);
+    PRUEFE(Pfad(ordner, sizeof ordner, argv[1], "/anfragen/gueltig", ""));
     n = OrdnerDurchlaufen(ordner, AnfrageGueltig);
     printf("P-01: %d gueltige Anfragen\n", n);
     PRUEFE(n >= 10);
     n = OrdnerDurchlaufen(ordner, VektorMerken);
     PRUEFE(n >= 10);
-    snprintf(ordner, sizeof ordner, "%s/anfragen/ungueltig", argv[1]);
+    PRUEFE(Pfad(ordner, sizeof ordner, argv[1], "/anfragen/ungueltig", ""));
     n = OrdnerDurchlaufen(ordner, AnfrageUngueltig);
     printf("P-01: %d ungueltige Anfragen\n", n);
     PRUEFE(n >= 70);
-    snprintf(ordner, sizeof ordner, "%s/antworten/gueltig", argv[1]);
+    PRUEFE(Pfad(ordner, sizeof ordner, argv[1], "/antworten/gueltig", ""));
     n = OrdnerDurchlaufen(ordner, AntwortGueltig);
     printf("P-01: %d Antworten byte-gleich\n", n);
     PRUEFE(n >= 15);
