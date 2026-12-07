@@ -52,3 +52,67 @@ Zur Prüfung auf dem Entwicklungsrechner:
 
 Jede spätere Änderung am Kern nennt im Commit die betroffene PoC-Funktion
 oder die Lücke (B-n, SB-n), die sie behebt.
+
+# Herkunft von Jansson (AP 3, Paket 3, PE-3)
+
+Der Broker liest psb/1-Nachrichten mit Jansson statt mit einem eigenen JSON-Parser (Freigabe PE-3).
+Begründung der Auswahl: `docs/DECISIONS.md`, ADR-011.
+
+| Angabe | Wert |
+|---|---|
+| Version | 2.15.1 (Juli 2026) |
+| Quelle | https://github.com/akheron/jansson/releases/tag/v2.15.1 |
+| Archiv | `jansson-2.15.1.tar.gz`, SHA-256 `0c7114dc0b2d22a670724a1f95922029d7077c19dbf79a584cb8084d2f267f2f` |
+| Signatur | `jansson-2.15.1.tar.gz.asc`: gültige Signatur von „Petri Lehtinen <petri@digip.org>“, Schlüssel `B5D6 953E 6D50 59ED 7ADA 0F2F D365 7D24 D058 434C` (RSA 4096, seit 2014). Schlüssel von keyserver.ubuntu.com; das Vertrauen in den Schlüssel selbst ist nicht über ein Web of Trust bestätigt. |
+| Lizenz | MIT (`third_party/jansson/LICENSE`); `lookup3.h` gemeinfrei (Bob Jenkins) |
+
+## Übernommen und weggelassen
+
+Unverändert übernommen sind nur die Dateien zum Bauen der Bibliothek (Tabelle unten). Weggelassen:
+
+| Teil | Grund |
+|---|---|
+| `src/dtoa.c` | eigene Lizenz (David M. Gay); wird mit `USE_DTOA=OFF` ohnehin nicht gebaut. psb/1 kennt keine Gleitkommazahlen. |
+| `cmake/CodeCoverage.cmake`, `cmake/FindSphinx.cmake` | eigene Lizenzen; nur für Abdeckung und Dokumentation, beide abgeschaltet |
+| `test/`, `doc/`, `examples/`, `android/`, `scripts/`, Autotools-Dateien | nicht für den Bau nötig |
+
+Eingestellt in `broker/CMakeLists.txt`: `USE_DTOA=OFF`, `JANSSON_WITHOUT_TESTS=ON`,
+`JANSSON_EXAMPLES=OFF`, `JANSSON_BUILD_DOCS=OFF`, `JANSSON_INSTALL=OFF`, statische Bibliothek.
+Verwendet: `json_loadb` mit `JSON_REJECT_DUPLICATES` (ohne `JSON_ALLOW_NUL`, ohne
+`JSON_DECODE_ANY`), `json_dumpb`/`json_dumps` mit `JSON_COMPACT | JSON_ENSURE_ASCII`.
+
+## Dateien
+
+| Datei unter `broker/third_party/jansson` | SHA-256 (gleich dem Archiv) |
+|---|---|
+| `CHANGES` | `d407d7001872a267bd8d850edd8c8334252314405db48ef23b5e06e70ea17dc2` |
+| `CMakeLists.txt` | `3ebeb927c86407a7c176f0cc8ada0e3fce4118c62025506a5967e69fe7ba3585` |
+| `LICENSE` | `150d90904cd8de73609bb177b42edd3867b07b4b7b786dbba319f30de39fcda2` |
+| `README.rst` | `86c63b4b0fc68c972ff063575aa554ed4575005246d3eeb6cda37a98c282e0c7` |
+| `cmake/CheckFunctionKeywords.cmake` | `4685280e78c3d46a555442d0fd2c202c91d5c252cb1f433da3a11218268e3940` |
+| `cmake/janssonConfig.cmake.in` | `6444ee7ac4ec12dd1cd1f6f7c696e0ebf951aa8d5b0c2d0fbac1ecc4f5071a3b` |
+| `cmake/jansson_config.h.cmake` | `09b067267bd216b875bb1236e5ea8f6c873dafa1d955cc60cba35fa6582c5f37` |
+| `cmake/jansson_private_config.h.cmake` | `3ecdfa368e6595065d2719abd55207a29a7db69a9546c6bdc55da7f80b5e9f4d` |
+| `jansson.pc.in` | `cf42a530d8318162f266b987230d72315f7c1bc05a7aba1462f21e2017cbe711` |
+| `src/dump.c` | `17b8a5e99279ed4ec5549e2f592005d25835c060b6da617458f4edeeb5c89858` |
+| `src/error.c` | `bdb1ee94b946d5197ef3fead575cdca407ccbfb19e741ca7f463efede3a612ae` |
+| `src/hashtable.c` | `8774983707ab6a41dc91868f75ec3330e85cc4fd49f11d0168a647a1608e3935` |
+| `src/hashtable.h` | `a9c0af2f2fb7c71b8d07e447c92f92163eb5b4a8a78615b563d6d8fe800d37d1` |
+| `src/hashtable_seed.c` | `b05b0bf166cc853f167916df64e37238b50c0fd1d3dd6fc31343e43f79e7f2ea` |
+| `src/jansson.def` | `107233fb520ea7311f0d0d4c81114dad19b1fe07ffd1bc1162fbcaea21577a1b` |
+| `src/jansson.h` | `899dc9038f70430e7c5fc6d76cfc85bd0bd7dab04e600ef8be882e097838c627` |
+| `src/jansson_private.h` | `4b96ac6f90fb8fadd2acafbba6a87ac78639e53887fd6a57d4ae50a0233abe0a` |
+| `src/load.c` | `1b07a3467e5ddea6e798a5eb481cbd8efa49a033201922aae2ef125bc67b3c7b` |
+| `src/lookup3.h` | `e5d5de94a79f7e3173410b6146bc6e5615c8b9b955091c2bdd367b8d11c910ac` |
+| `src/memory.c` | `8491373da9294fc5bd86f1bb3d2e8393d2a6ea3282ce3d6832726f643d035a09` |
+| `src/pack_unpack.c` | `a08df72d435af2815e928c7a2c7f21f90a28d3d7c70a1a6a6f20d7693a616537` |
+| `src/strbuffer.c` | `c7b37475f5af2b908cb6236a3384bad5ab96a809e8926bd237d8d4c17ff5dff8` |
+| `src/strbuffer.h` | `18d0141ab1af1560e1aaa2f94fdfc45f8d76d6bb15a917fe7e6a43b6cf280f26` |
+| `src/strconv.c` | `822ed3175330524546f1604c52873f738ce24806403b2c1a0b43b827514d9bf2` |
+| `src/utf.c` | `a281664866713de4c8199e03fd34b69a9ff4388a65c4e17af42d0d0463fb4851` |
+| `src/utf.h` | `44a1a900615093d3ac7d6e14db42ee03e89bc7a2521369dae9b68a16614ee0ec` |
+| `src/value.c` | `f123895e32181f805df0ca182910d05e4552dc51533194e681ed1879f40b11c5` |
+| `src/version.c` | `d7b8a2d504bc00fe354e4d4ac83cbcbe0b08f8c32583f837b6f39f9f25eb40b7` |
+
+Prüfung: `sha256sum` jeder Datei gegen diese Tabelle; ein Update ersetzt den Ordner vollständig
+und trägt Version, Archiv-Hash, Signatur und die neue Tabelle hier ein.

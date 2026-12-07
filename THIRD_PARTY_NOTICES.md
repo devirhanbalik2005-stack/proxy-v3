@@ -12,6 +12,14 @@ erlaubter Lizenzen in `deny.toml`.
 `libsqlite3-sys` (Feature `bundled`) kompiliert den Quellcode von SQLite mit.
 SQLite ist gemeinfrei (Public Domain), siehe https://sqlite.org/copyright.html.
 
+## Jansson (Sandbox-Broker)
+
+Der Sandbox-Broker (`broker/`) enthält Jansson 2.15.1 unverändert unter
+`broker/third_party/jansson` (MIT, Copyright (c) 2009-2024 Petri Lehtinen; Lizenztext in
+`broker/third_party/jansson/LICENSE`). `src/lookup3.h` darin ist gemeinfrei (Bob Jenkins).
+Nicht enthalten ist `src/dtoa.c` (eigene Lizenz); es wird mit `USE_DTOA=OFF` auch nicht gebaut.
+Herkunft und Prüfsummen: `broker/PROVENANCE.md`.
+
 ## Rust-Pakete
 
 | Paket | Version | Lizenz |

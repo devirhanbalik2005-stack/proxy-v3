@@ -3,3 +3,7 @@
 *.toml text eol=lf
 *.md text eol=lf
 *.yml text eol=lf
+
+# Testvektoren und unveraenderte Drittquellen: Bytes exakt erhalten (kein CRLF-Umbau)
+broker/protocol/beispiele/** -text
+broker/third_party/** -text
