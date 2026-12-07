@@ -209,30 +209,44 @@ int main(void)
     a.argumente[7] = L"@rem";
     a.cpu_ms = 1500;
     a.wandzeit_ms = 30000;
-    sb_ausfuehren(&k, &a, &e);
+    {
+        ULONGLONG t0 = GetTickCount64();
+        sb_ausfuehren(&k, &a, &e);
+        printf("K5 Dauer bis zum Ende: %llu ms (CPU-Grenze 1500 ms)\n", GetTickCount64() - t0);
+    }
     ausgabe_zeigen("K5", &e);
     PRUEFE(e.gestartet == 1);
     PRUEFE(e.ende == SB_ENDE_CPUZEIT && e.cpu_grenze_erreicht == 1);
     PRUEFE(e.wandzeit_ueberschritten == 0 && e.alle_beendet == 1);
     sb_ergebnis_frei(&e);
 
-    /* K6: Prozessgrenze 1, cmd darf kein Kind starten */
-    sb_auftrag_grundwerte(&a, k.actemp);
-    a.programm = cmd;
-    a.argumente[0] = L"/c";
-    a.argumente[1] = cmd;
-    a.argumente[2] = L"/c";
-    a.argumente[3] = L"echo";
-    a.argumente[4] = L"SB_KIND_LIEF";
-    a.prozesse = 1;
-    a.wandzeit_ms = 30000;
-    sb_ausfuehren(&k, &a, &e);
-    ausgabe_zeigen("K6", &e);
-    PRUEFE(e.gestartet == 1);
-    PRUEFE(e.prozess_grenze_erreicht == 1);
-    PRUEFE(e.ausgabe != NULL && strstr(e.ausgabe, "SB_KIND_LIEF") == NULL);
-    PRUEFE(e.ende == SB_ENDE_NORMAL && e.alle_beendet == 1);
-    sb_ergebnis_frei(&e);
+    /* K6: Kindprozess mit Prozessgrenze 8 (Gegenprobe) und 1. Sicherheitsrelevant ist, dass das Kind
+     * bei Grenze 1 nicht laeuft; der Merker prozess_grenze_erreicht haengt an einer Windows-Meldung,
+     * die nicht garantiert ist, und wird nur ausgegeben. */
+    {
+        int runde;
+        for (runde = 0; runde < 2; ++runde) {
+            sb_auftrag_grundwerte(&a, k.actemp);
+            a.programm = cmd;
+            a.argumente[0] = L"/c";
+            a.argumente[1] = cmd;
+            a.argumente[2] = L"/c";
+            a.argumente[3] = L"echo";
+            a.argumente[4] = L"SB_KIND_LIEF";
+            a.prozesse = (runde == 0) ? 8 : 1;
+            a.wandzeit_ms = 30000;
+            sb_ausfuehren(&k, &a, &e);
+            ausgabe_zeigen(runde == 0 ? "K6a" : "K6b", &e);
+            PRUEFE(e.gestartet == 1 && e.ende == SB_ENDE_NORMAL && e.alle_beendet == 1);
+            if (runde == 0) {
+                PRUEFE(e.ausgabe != NULL && strstr(e.ausgabe, "SB_KIND_LIEF") != NULL);   /* Gegenprobe */
+            } else {
+                PRUEFE(e.ausgabe != NULL && strstr(e.ausgabe, "SB_KIND_LIEF") == NULL);
+                PRUEFE(e.exitcode != 0);
+            }
+            sb_ergebnis_frei(&e);
+        }
+    }
 
     /* K7/K8: Hintergrund-Kind (start /b) in beiden Wartemodi */
     {

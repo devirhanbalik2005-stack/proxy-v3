@@ -26,7 +26,7 @@ Zur Prüfung auf dem Entwicklungsrechner:
 | `Log` (135) | `Log` (static) | schreibt über einen Rückruf im Kontext statt auf stdout und in eine Datei |
 | `A` (153) | `A` (static) | keine |
 | `Pfad` (184) | `Pfad` (static) | keine |
-| `ArgAn` (204) | `sb_arg_an` | zusätzliche Prüfung `len >= n` vor dem Anhängen; Regeln sonst unverändert (Härtung folgt in M3) |
+| `ArgAn` (204) | `sb_arg_an`, `sb_programm_an` | Paket 1: Prüfung `len >= n`. Paket 2 (B-3): neue Kodierung nach den Regeln von CommandLineToArgvW; `"` und Backslash-Folgen werden kodiert statt abgelehnt; Programmpfad mit eigenen Regeln |
 | `IstErhoeht` (219) | `sb_ist_erhoeht` | keine |
 | `SidAbleiten` (262) | `sb_sid_ableiten` | erwartete SID ist ein Parameter statt einer Konstante; SID liegt im Kontext |
 | `ProfilRegistriert` (293) | `sb_profil_registriert` | fragt mit der abgeleiteten SID statt mit der festen erwarteten SID; Ordner liegt im Kontext |
@@ -36,7 +36,7 @@ Zur Prüfung auf dem Entwicklungsrechner:
 | `LeserThread` (489) | `LeserThread` (static) | keine |
 | `ImContainerStarten` (602) | `ImContainerStarten` (static) | Befehlszeile und Umgebungsblock je Aufruf auf dem Heap statt `static` bzw. Stack (B-2); ein Aufräumpfad für alle Fehler |
 | `EingabeNul` (699) | `EingabeNul` (static) | keine |
-| `Ausfuehren` (710) | `sb_ausfuehren` | meldet zusätzlich `TotalKernelTime` (`kernel_100ns`); keine Durchsetzung |
+| `Ausfuehren` (710) | `sb_lauf_starten`, `sb_lauf_warten`, `sb_lauf_abbrechen`, `sb_ausfuehren` | Paket 1: meldet zusätzlich `TotalKernelTime`. Paket 2 (B-5): Warten über den Job-Completion-Port mit Gegenprüfung alle 250 ms; Abbruch von außen; Wartemodus `SB_WARTEN_HAUPTPROZESS` entspricht dem PoC |
 | `AuftragGrundwerte` (843) | `sb_auftrag_grundwerte` | Arbeitsordner als Parameter |
 
 ## Nicht übernommen
@@ -46,7 +46,7 @@ Zur Prüfung auf dem Entwicklungsrechner:
 | `ProfilAnlegen`, `ProfilEntfernen`, `JaEingabe` | Setup-Schritte mit Rückfrage; der Broker legt keine Profile an und ändert keine ACLs (B-9) |
 | `Bericht`, `Urteil`, Ergebnisordner unter `%TEMP%` | Ergebnisse gehen künftig als Ereignisse in den Event Store (B-10) |
 | T0–T11, `DiagnoseStart`, `D3Sonde`, `wmain` | Prüfprogramm; T0–T11 laufen künftig über den Broker (M7) |
-| feste Werte für Pfade, Containername und SID | kommen aus der lokalen Konfiguration (M2) |
+| feste Werte für Pfade, Containername und SID | kommen aus der lokalen Konfiguration, `sb_konfig` (Paket 2) |
 
 ## Prüfregel
 

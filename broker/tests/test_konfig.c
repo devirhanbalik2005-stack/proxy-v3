@@ -73,7 +73,8 @@ static int laden(int ersetze, const char *ersatz, const char *zusatz, sb_konfig 
 
 static int ist_leer(const sb_konfig *k)
 {
-    static const sb_konfig leer;
+    sb_konfig leer;
+    memset(&leer, 0, sizeof leer);
     return memcmp(k, &leer, sizeof leer) == 0;
 }
 
