@@ -1,0 +1,251 @@
+/*
+ * psb.h - Protokoll psb/1 zwischen Rust-Harness und Sandbox-Broker (AP 3, Paket 3).
+ *
+ * Verbindliche Beschreibung: broker/protocol/PROTOCOL.md. Dieser Teil ist bewusst ohne Windows-
+ * Abhaengigkeit (laesst sich auch unter Linux mit Sanitizern pruefen):
+ *
+ *   psb_nachricht.c  Anfragen lesen (Jansson + strenge Schemapruefung), Antworten bauen, Base64
+ *   psb_broker.c     Sitzung (hello, id-Folge, Token), Slot-Zustand, Journal (Kette, Wiederherstellung)
+ *
+ * Alles, was das Betriebssystem beruehrt (Prozesse, Dateien, Hash), kommt ueber psb_backend.
+ */
+#ifndef PSB_H
+#define PSB_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PSB_VERSION            1
+#define PSB_BROKER_VERSION     "0.3.0"
+#define PSB_MIN_NACHRICHT      2u
+#define PSB_MAX_NACHRICHT      65536u
+#define PSB_MAX_ARGV           24
+#define PSB_MAX_ARG_BYTES      4096u
+#define PSB_MAX_STUECK         32768u
+#define PSB_MAX_AUSGABE        65536u
+#define PSB_MAX_WARTEN_MS      30000u
+#define PSB_MAX_PROGRAMME      16
+#define PSB_MAX_ID             9007199254740991ULL   /* 2^53 - 1 */
+#define PSB_JOB_ID_ZEICHEN     36
+#define PSB_APPROVAL_ZEICHEN   64
+#define PSB_PROGRAMM_ZEICHEN   32
+#define PSB_CLIENT_ZEICHEN     64
+#define PSB_GRUND_BYTES        256
+#define PSB_DETAIL_ZEICHEN     200
+#define PSB_JOURNAL_MAX_BYTES  ((size_t)16 * 1024 * 1024)
+#define PSB_JOURNAL_MAX_ZEILE  4096u
+
+typedef enum {
+    PSB_OP_HELLO = 1,
+    PSB_OP_START,
+    PSB_OP_STATUS,
+    PSB_OP_WAIT,
+    PSB_OP_CANCEL,
+    PSB_OP_OUTPUT,
+    PSB_OP_RELEASE,
+    PSB_OP_RECOVER
+} psb_op;
+
+typedef enum {
+    PSB_OK = 0,
+    PSB_E_FRAME,
+    PSB_E_SCHEMA,
+    PSB_E_SEQUENCE,
+    PSB_E_VERSION,
+    PSB_E_AUTH,
+    PSB_BUSY,
+    PSB_E_DUPLICATE,
+    PSB_E_UNKNOWN_JOB,
+    PSB_E_STATE,
+    PSB_E_LIMIT,
+    PSB_E_PATH,
+    PSB_E_START,
+    PSB_E_RECOVERY,
+    PSB_E_SETUP,
+    PSB_E_INTERNAL
+} psb_code;
+
+/* Name wie im Protokoll ("E_SCHEMA" ...); 1 = Verbindung wird nach der Antwort getrennt. */
+const char *psb_code_name(psb_code c);
+int psb_code_trennt(psb_code c);
+
+/* Optionale Grenze in einer Startanfrage. */
+typedef struct {
+    int gesetzt;
+    uint32_t wert;
+} psb_opt;
+
+typedef struct {
+    psb_opt wandzeit_ms, cpu_ms, prozesse, speicher_prozess_mb, speicher_job_mb;
+} psb_grenzen;
+
+typedef struct {
+    uint64_t id;
+    psb_op op;
+    /* hello */
+    uint32_t proto_min, proto_max;
+    char client[PSB_CLIENT_ZEICHEN + 1];
+    char token[64 + 1];
+    /* gemeinsam */
+    char job_id[PSB_JOB_ID_ZEICHEN + 1];
+    /* start */
+    char approval_id[PSB_APPROVAL_ZEICHEN + 1];
+    char programm[PSB_PROGRAMM_ZEICHEN + 1];
+    int argc;
+    char *argv[PSB_MAX_ARGV];         /* UTF-8, nullterminiert, gehoert der Anfrage */
+    psb_grenzen grenzen;
+    int warten_job;                   /* 0 = hauptprozess, 1 = job */
+    /* wait */
+    uint32_t timeout_ms;
+    /* output */
+    uint32_t offset, laenge;
+    /* recover */
+    char grund[PSB_GRUND_BYTES + 1];
+} psb_anfrage;
+
+/* Liest eine Anfrage (Inhalt eines Rahmens). PSB_OK oder PSB_E_SCHEMA / PSB_E_VERSION; dann steht in
+ * detail eine kurze ASCII-Meldung und *a ist leer. Bei PSB_OK muss psb_anfrage_frei folgen. */
+psb_code psb_anfrage_lesen(const unsigned char *daten, size_t n, psb_anfrage *a, char *detail, size_t detail_n);
+void psb_anfrage_frei(psb_anfrage *a);
+
+/* Rahmenkopf (4 Bytes, little endian) pruefen. PSB_OK oder PSB_E_FRAME. */
+psb_code psb_rahmen_laenge(const unsigned char kopf[4], uint32_t *laenge);
+void psb_rahmen_kopf(uint32_t laenge, unsigned char kopf[4]);
+
+/* ------------------------------------------------------------------------------------------ */
+/* Ergebnis eines Auftrags                                                                    */
+/* ------------------------------------------------------------------------------------------ */
+typedef enum { PSB_ENDE_NORMAL = 0, PSB_ENDE_WANDZEIT, PSB_ENDE_CPUZEIT, PSB_ENDE_ABBRUCH, PSB_ENDE_FEHLER } psb_ende;
+typedef enum { PSB_ABBRUCH_KEINER = 0, PSB_ABBRUCH_AUFTRAG, PSB_ABBRUCH_VERBINDUNG, PSB_ABBRUCH_BEENDEN } psb_abbruch;
+
+typedef struct {
+    psb_ende ende;
+    psb_abbruch abbruch;
+    uint32_t exit_code;
+    uint64_t wall_ms, user_ms, kernel_ms;
+    uint32_t prozesse_gesamt;
+    int cpu_grenze, prozess_grenze, speicher_grenze;
+    uint32_t abnormale_enden;
+    int restprozesse_beendet, alle_beendet;
+    uint32_t wartefehler;
+    uint64_t ausgabe_erzeugt;
+    uint32_t ausgabe_gespeichert;
+    int ausgabe_gekuerzt;
+    char ausgabe_sha256[65];
+} psb_ergebnis;
+
+const char *psb_ende_name(psb_ende e);
+const char *psb_abbruch_name(psb_abbruch a);
+
+/* ------------------------------------------------------------------------------------------ */
+/* Antworten. Alle liefern 1 und einen mit malloc angelegten Puffer (*aus, *aus_n) oder 0.     */
+/* Kompaktes JSON, nur ASCII; hoechstens PSB_MAX_NACHRICHT Bytes.                              */
+/* ------------------------------------------------------------------------------------------ */
+typedef struct {
+    const char *konfig_sha256;
+    int recovery;                     /* 0 = bereit */
+    const char *offener_job;          /* nur bei recovery */
+    int offener_beendet;              /* nur bei recovery: 0 = gestartet, 1 = beendet */
+    int programme_n;
+    const char *const *programme;
+} psb_hello_info;
+
+int psb_antwort_hello(uint64_t id, const psb_hello_info *h, unsigned char **aus, size_t *aus_n);
+/* zustand: "laeuft", "bricht_ab", "beendet" (dann ergebnis != NULL) oder "freigegeben" */
+int psb_antwort_zustand(uint64_t id, const char *job_id, const char *zustand, const psb_ergebnis *ergebnis,
+                        unsigned char **aus, size_t *aus_n);
+int psb_antwort_output(uint64_t id, const char *job_id, uint32_t offset, const unsigned char *daten, size_t n,
+                       uint32_t gespeichert, int gekuerzt, const char *sha256, unsigned char **aus, size_t *aus_n);
+int psb_antwort_recover(uint64_t id, const char *job_id, unsigned char **aus, size_t *aus_n);
+int psb_antwort_fehler(uint64_t id, psb_code code, const char *detail, uint32_t win32, unsigned char **aus,
+                       size_t *aus_n);
+
+/* Base64 (RFC 4648, mit '='). Liefert die Laenge ohne Nullzeichen; ziel braucht 4*((n+2)/3)+1. */
+size_t psb_base64(const unsigned char *d, size_t n, char *ziel);
+void psb_hex(const unsigned char *d, size_t n, char *ziel);   /* ziel: 2n+1 */
+
+/* Formatpruefungen (auch fuer das Journal) */
+int psb_job_id_gueltig(const char *s, size_t n);
+int psb_approval_id_gueltig(const char *s, size_t n);
+int psb_programmname_gueltig(const char *s, size_t n);
+int psb_hex64_gueltig(const char *s, size_t n);
+
+/* ------------------------------------------------------------------------------------------ */
+/* Broker: Sitzung, Slot, Journal                                                             */
+/* ------------------------------------------------------------------------------------------ */
+typedef struct {
+    const char *job_id;
+    const char *programm;             /* Name aus der Allowlist */
+    int argc;
+    char *const *argv;                /* UTF-8 */
+    uint32_t wandzeit_ms, cpu_ms, prozesse, speicher_prozess_mb, speicher_job_mb;   /* wirksam */
+    int warten_job;
+} psb_start_auftrag;
+
+typedef struct psb_broker psb_broker;
+
+typedef struct {
+    void *ctx;
+    /* Haengt eine Zeile (ohne '\n') an das Journal und bringt sie auf die Platte. 1 = geschrieben. */
+    int (*journal_anhaengen)(void *ctx, const char *zeile, size_t n);
+    void (*sha256)(void *ctx, const void *d, size_t n, unsigned char aus[32]);
+    void (*zeit)(void *ctx, char aus[32]);   /* "2026-12-08T00:00:00.000Z" */
+    /* Startet den Auftrag. PSB_OK, PSB_E_PATH, PSB_E_LIMIT, PSB_E_SETUP oder PSB_E_START. */
+    psb_code (*starten)(void *ctx, const psb_start_auftrag *s, uint32_t *win32, char *detail, size_t detail_n);
+    /* Meldet den Abbruch an den laufenden Auftrag (kehrt sofort zurueck). */
+    void (*abbrechen)(void *ctx);
+    /* Wartet hoechstens ms auf das Ende des Auftrags. Endet er, ruft das Backend vor der Rueckkehr
+     * psb_broker_job_fertig auf. */
+    void (*warten)(void *ctx, uint32_t ms);
+} psb_backend;
+
+typedef struct {
+    unsigned char token[32];
+    char konfig_sha256[65];
+    uint32_t max_wandzeit_ms, max_cpu_ms, max_prozesse, max_speicher_prozess_mb, max_speicher_job_mb;
+    int programme_n;
+    char programme[PSB_MAX_PROGRAMME][PSB_PROGRAMM_ZEICHEN + 1];
+} psb_broker_konfig;
+
+typedef enum {
+    PSB_SLOT_FREI = 0,
+    PSB_SLOT_LAEUFT,
+    PSB_SLOT_BRICHT_AB,
+    PSB_SLOT_BEENDET,
+    PSB_SLOT_RECOVERY
+} psb_slot;
+
+/* Legt den Broker an und prueft das Journal (Text der ganzen Datei). Danach steht die Zeile
+ * "oeffnen" im Journal. NULL bei Fehler (Meldung in fehler). */
+psb_broker *psb_broker_neu(const psb_broker_konfig *k, const psb_backend *b, const char *journal, size_t n,
+                           char *fehler, size_t fehler_n);
+void psb_broker_frei(psb_broker *br);
+
+/* Neue Verbindung: erwartet hello mit id 1. */
+void psb_sitzung_neu(psb_broker *br);
+
+#define PSB_F_TRENNEN 1   /* Verbindung nach der Antwort trennen */
+#define PSB_F_BEENDEN 2   /* Broker nach der Antwort beenden (E_AUTH, E_INTERNAL, Journal kaputt) */
+
+/* Verarbeitet einen Rahmeninhalt und liefert die Antwort (malloc). Rueckgabe: PSB_F_*-Flags. */
+int psb_verarbeiten(psb_broker *br, const unsigned char *daten, size_t n, unsigned char **antwort, size_t *antwort_n);
+/* Antwort auf einen Rahmenfehler (E_FRAME, id 0). Rueckgabe: PSB_F_TRENNEN. */
+int psb_rahmenfehler(psb_broker *br, const char *detail, unsigned char **antwort, size_t *antwort_n);
+
+/* Vom Backend: der Auftrag ist beendet. ausgabe wird uebernommen (free). 1 = Journal geschrieben;
+ * 0 = Journal nicht schreibbar, der Broker muss sich beenden (psb_broker_kaputt liefert dann 1). */
+int psb_broker_job_fertig(psb_broker *br, const psb_ergebnis *e, unsigned char *ausgabe, size_t ausgabe_n);
+/* Verbindung verloren oder Broker endet: laufenden Auftrag abbrechen (PE-2). */
+void psb_broker_abbrechen(psb_broker *br, psb_abbruch grund);
+psb_slot psb_broker_slot(const psb_broker *br);
+int psb_broker_kaputt(const psb_broker *br);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PSB_H */
