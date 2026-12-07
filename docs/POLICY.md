@@ -1,0 +1,90 @@
+# Policy Engine
+
+`crates/proxy-policy` entscheidet für jede vorgeschlagene Aktion `allow`,
+`require_approval` oder `deny`. Sie führt nichts selbst aus.
+
+## Auswertung
+
+1. **Aktion prüfen und normalisieren.** Ungültige oder mehrdeutige Angaben
+   (Pfad, Werkzeugname, Netzwerkziel, Task-Zustand, unpassende Felder für die
+   Kategorie) ergeben sofort `deny` mit Begründung.
+2. **Feste Invarianten** (keine Regel kann sie aufheben):
+   - Ein Agent (`Principal::Agent`) erhält nie eine `admin`-Aktion.
+   - Ein Pfad, in dem irgendeine Komponente ein Symlink, eine Junction oder ein
+     anderer Reparse Point ist, wird abgelehnt.
+   - Eine Datei mit mehr als einem Hardlink wird abgelehnt.
+   - Schlägt die Dateisystemprüfung fehl, wird abgelehnt.
+3. **Regeln abgleichen.** Alle passenden Regeln werden gesammelt; es gilt
+   `deny` > `require_approval` > `allow`. Passt keine Regel: `deny`.
+
+Mit `Engine::evaluate_and_record` wird jede Entscheidung als Ereignis
+`policy.decision` (Aktion und Entscheidung) in den Event Store geschrieben.
+
+## Regelformat (TOML, Version 1)
+
+```toml
+version = 1
+
+[[rule]]
+id = "proj-write"                 # eindeutig, [A-Za-z0-9-_.]
+effect = "allow"                  # allow | require_approval | deny
+categories = ["write"]            # read write execute network mcp process admin
+description = "optional"
+paths = ['E:\work\proj']          # nur read/write; Präfix je Komponente
+task_states = ["RUNNING"]         # Zustände aus TASK_STATES.md
+principals = ["agent", "user"]    # user, system, agent, user:<name>, agent:<name>
+projects = ["proj"]               # exakter Vergleich
+tools = ["cargo"]                 # execute/mcp/process; bei MCP "server/werkzeug"
+hosts = ["localhost:11434"]       # nur network; host:port bzw. [v6]:port
+```
+
+- Unbekannte Felder, eine andere `version`, leere Listen, doppelte IDs und
+  ungültige Werte führen dazu, dass die ganze Datei abgelehnt wird.
+- Alle angegebenen Bedingungen müssen zutreffen (UND); innerhalb einer Liste
+  genügt ein Treffer (ODER). Eine fehlende Bedingung schränkt nicht ein. Fordert
+  eine Regel eine Bedingung (z. B. `task_states`), passt sie nicht auf eine
+  Aktion ohne diese Angabe.
+
+## Pfade
+
+Die Pfadsyntax (Windows oder Posix) wird beim Laden festgelegt; Standard ist
+die des Betriebssystems. Abgelehnt werden unter Windows: leere und relative
+Pfade, `\\?\`, `\\.\`, `\??\`, UNC, laufwerksrelative Pfade (`E:datei`),
+Wurzel ohne Laufwerk (`\datei`), jedes `..`, `:` in Komponenten (Alternate Data
+Streams), reservierte Gerätenamen (auch mit Endung, z. B. `nul.txt`), Punkt
+oder Leerzeichen am Komponentenende, 8.3-Kurznamen (`PROGRA~1`), Steuerzeichen
+und `<>"|?*`. Unter Posix: relative Pfade, jedes `..`, Steuerzeichen.
+
+Vergleiche erfolgen je Komponente, nie als Zeichenkettenpräfix; unter Windows
+ohne Beachtung der Groß-/Kleinschreibung, unter Posix mit.
+
+## Werkzeugnamen
+
+Werkzeuge sind Namen, keine Pfade (`cargo`, `filesystem/read_file`). Unter
+Windows wird ohne Groß-/Kleinschreibung verglichen und eine Endung `.exe`,
+`.com`, `.bat` oder `.cmd` ignoriert, damit `PowerShell.EXE` eine Sperre für
+`powershell` nicht umgeht. Welche Datei ein Werkzeugname tatsächlich startet,
+legt die ausführende Schicht fest.
+
+## Netzwerk
+
+Ziele haben die Form `host:port`. Hostnamen werden klein geschrieben, ein Punkt
+am Ende entfernt, nur ASCII-Labels (IDN nur als Punycode) sind zulässig.
+Abgelehnt werden numerische Sonderformen (`127.1`, `0177.0.0.1`, `0x7f.0.0.1`,
+`2130706433`), Userinfo (`a@b`), Port 0, Ports mit führender Null.
+`::ffff:a.b.c.d` wird als IPv4 behandelt.
+
+## Grenzen (bekannt und gewollt offen)
+
+- **Zeitpunkt der Prüfung:** Die Linkprüfung ist eine Momentaufnahme. Zwischen
+  Prüfung und Zugriff kann sich das Dateisystem ändern (TOCTOU). Die
+  durchsetzende Schicht muss ohne Folgen von Links öffnen und erneut prüfen.
+- **Groß-/Kleinschreibung unter NTFS:** Verglichen wird mit Unicode-Kleinschreibung,
+  nicht mit der Upcase-Tabelle von NTFS. Abweichungen sind nur bei exotischen
+  Zeichen möglich. Ordner mit aktivierter Groß-/Kleinschreibung (WSL-Option) sind
+  nicht berücksichtigt.
+- **DNS:** Namen werden nicht aufgelöst. Schutz gegen DNS-Rebinding gehört in die
+  durchsetzende Schicht (siehe ADR-009).
+- **Hardlinks auf Verzeichnisse** gibt es unter Windows nicht; unter Posix
+  haben Verzeichnisse immer mehrere Links und werden daher nicht nach
+  Hardlinks geprüft.

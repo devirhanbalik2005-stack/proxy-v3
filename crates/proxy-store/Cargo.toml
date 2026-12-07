@@ -1,0 +1,20 @@
+[package]
+name = "proxy-store"
+description = "Append-only event store (SQLite, WAL, SHA-256 hash chain) for the Proxy agent harness"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+thiserror.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

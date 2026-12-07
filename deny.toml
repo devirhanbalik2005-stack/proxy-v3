@@ -1,0 +1,31 @@
+# cargo-deny configuration (https://embarkstudios.github.io/cargo-deny/).
+
+[graph]
+all-features = true
+
+[advisories]
+# Known vulnerabilities and unmaintained crates fail the check.
+ignore = []
+
+[licenses]
+# Permissive licenses only. The workspace crates themselves carry no license
+# yet (decision A4 is open), so they are ignored as private (publish = false).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unlicense",
+    "Zlib",
+    "Unicode-3.0",
+]
+confidence-threshold = 0.9
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

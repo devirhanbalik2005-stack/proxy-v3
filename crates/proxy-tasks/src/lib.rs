@@ -1,0 +1,771 @@
+//! Task manager of the Proxy agent harness.
+//!
+//! * 15 task states (master plan section 2.3) with an explicit transition table.
+//! * Every change is an event in [`proxy_store`]; the `tasks`, `task_deps`
+//!   and `approvals` tables are projections that can be rebuilt from events.
+//! * `COMPLETED` and `COMPLETED_WITH_WARNINGS` require evidence; failed or
+//!   unexecuted checks can never end in a completed state.
+//! * Approvals can only be decided by a human user, never by an agent.
+
+mod state;
+
+use std::collections::BTreeMap;
+
+use proxy_store::{NewEvent, Store, StoreError, StoreTx};
+use rusqlite::{params, OptionalExtension};
+use serde::{Deserialize, Serialize};
+use serde_json::json;
+
+pub use state::{TaskState, ALL_STATES};
+
+/// Projection schema of this component (see [`Store::migrate_component`]).
+pub const MIGRATIONS: &[&str] = &["
+    CREATE TABLE tasks (
+        id         TEXT PRIMARY KEY,
+        parent_id  TEXT,
+        title      TEXT NOT NULL,
+        state      TEXT NOT NULL,
+        last_seq   INTEGER NOT NULL
+    );
+    CREATE TABLE task_deps (
+        task_id    TEXT NOT NULL,
+        depends_on TEXT NOT NULL,
+        PRIMARY KEY (task_id, depends_on)
+    );
+    CREATE TABLE approvals (
+        id         INTEGER PRIMARY KEY,
+        task_id    TEXT NOT NULL,
+        subject    TEXT NOT NULL,
+        status     TEXT NOT NULL,
+        decided_by TEXT
+    );
+"];
+
+const COMPONENT: &str = "proxy-tasks";
+
+/// Errors of the task manager.
+#[derive(Debug, thiserror::Error)]
+pub enum TaskError {
+    #[error(transparent)]
+    Store(#[from] StoreError),
+    #[error("sqlite: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("task {0} not found")]
+    NotFound(String),
+    #[error("task {0} already exists")]
+    Exists(String),
+    #[error("invalid task id {0:?}")]
+    InvalidId(String),
+    #[error("transition {from} -> {to} is not allowed")]
+    TransitionNotAllowed { from: TaskState, to: TaskState },
+    #[error("transition to {to} rejected: {reason}")]
+    GuardFailed { to: TaskState, reason: String },
+    #[error("approval {0} not found")]
+    ApprovalNotFound(i64),
+    #[error("approval {id} is {status}, expected {expected}")]
+    ApprovalState {
+        id: i64,
+        status: String,
+        expected: String,
+    },
+    #[error("only a human user may decide approvals, not {0}")]
+    NotAuthorized(String),
+}
+
+pub type Result<T> = std::result::Result<T, TaskError>;
+
+/// Who performs an operation. Only [`Principal::User`] may decide approvals.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "name", rename_all = "snake_case")]
+pub enum Principal {
+    /// A human user (name as configured).
+    User(String),
+    /// The harness itself (deterministic code).
+    System,
+    /// An agent / LLM role, for example `coder`.
+    Agent(String),
+}
+
+impl Principal {
+    fn label(&self) -> String {
+        match self {
+            Principal::User(n) => format!("user:{n}"),
+            Principal::System => "system".into(),
+            Principal::Agent(n) => format!("agent:{n}"),
+        }
+    }
+}
+
+/// Result status of one check.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CheckStatus {
+    Passed,
+    Failed,
+    NotExecuted,
+    NotSupported,
+}
+
+/// One piece of evidence (build, test, analysis, ...).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Evidence {
+    /// For example `build`, `unit-tests`, `sanitizer`.
+    pub check: String,
+    pub status: CheckStatus,
+    /// Reference to the proof (log path, report hash, ...).
+    pub reference: String,
+}
+
+/// Additional data for a transition.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TransitionInput {
+    pub reason: String,
+    pub evidence: Vec<Evidence>,
+    pub warnings: Vec<String>,
+    /// Required for every transition into `READY`: a granted approval of this task.
+    pub approval_id: Option<i64>,
+}
+
+/// A task as stored in the projection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Task {
+    pub id: String,
+    pub parent_id: Option<String>,
+    pub title: String,
+    pub state: TaskState,
+    pub depends_on: Vec<String>,
+}
+
+/// Status of an approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ApprovalStatus {
+    Pending,
+    Granted,
+    Denied,
+    Consumed,
+    Cancelled,
+}
+
+impl ApprovalStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ApprovalStatus::Pending => "PENDING",
+            ApprovalStatus::Granted => "GRANTED",
+            ApprovalStatus::Denied => "DENIED",
+            ApprovalStatus::Consumed => "CONSUMED",
+            ApprovalStatus::Cancelled => "CANCELLED",
+        }
+    }
+    fn parse(s: &str) -> Option<Self> {
+        Some(match s {
+            "PENDING" => ApprovalStatus::Pending,
+            "GRANTED" => ApprovalStatus::Granted,
+            "DENIED" => ApprovalStatus::Denied,
+            "CONSUMED" => ApprovalStatus::Consumed,
+            "CANCELLED" => ApprovalStatus::Cancelled,
+            _ => return None,
+        })
+    }
+}
+
+/// An approval request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Approval {
+    pub id: i64,
+    pub task_id: String,
+    pub subject: String,
+    pub status: ApprovalStatus,
+    pub decided_by: Option<String>,
+}
+
+/// The task manager. All writes go through the event store.
+pub struct TaskManager {
+    store: Store,
+}
+
+fn valid_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_' || b == b'.')
+}
+
+impl TaskManager {
+    /// Wraps a store and creates the projection tables if needed.
+    pub fn new(mut store: Store) -> Result<Self> {
+        store.migrate_component(COMPONENT, MIGRATIONS)?;
+        Ok(Self { store })
+    }
+
+    pub fn store(&self) -> &Store {
+        &self.store
+    }
+
+    pub fn into_store(self) -> Store {
+        self.store
+    }
+
+    /// Creates a task in state `CREATED`.
+    pub fn create(
+        &mut self,
+        id: &str,
+        title: &str,
+        parent_id: Option<&str>,
+        depends_on: &[&str],
+        by: &Principal,
+    ) -> Result<Task> {
+        for i in std::iter::once(id)
+            .chain(parent_id)
+            .chain(depends_on.iter().copied())
+        {
+            if !valid_id(i) {
+                return Err(TaskError::InvalidId(i.to_owned()));
+            }
+        }
+        if depends_on.contains(&id) || parent_id == Some(id) {
+            return Err(TaskError::InvalidId(format!(
+                "{id} cannot depend on itself"
+            )));
+        }
+        let mut deps: Vec<String> = depends_on.iter().map(|s| (*s).to_owned()).collect();
+        deps.sort();
+        deps.dedup();
+        self.store
+            .transaction(|tx| {
+                if load_task(tx.sql(), id)?.is_some() {
+                    return Err(StoreError::InvalidEvent(format!(
+                        "task {id} already exists"
+                    )));
+                }
+                for p in parent_id
+                    .iter()
+                    .map(|s| (*s).to_owned())
+                    .chain(deps.iter().cloned())
+                {
+                    if load_task(tx.sql(), &p)?.is_none() {
+                        return Err(StoreError::InvalidEvent(format!("task {p} not found")));
+                    }
+                }
+                let ev = tx.append(NewEvent::new(
+                    Some(id),
+                    "task.created",
+                    json!({ "title": title, "parent_id": parent_id, "depends_on": deps, "by": by }),
+                ))?;
+                apply_created(tx, id, title, parent_id, &deps, ev.seq)?;
+                Ok(())
+            })
+            .map_err(map_create_err)?;
+        self.get(id)
+    }
+
+    /// Reads a task.
+    pub fn get(&self, id: &str) -> Result<Task> {
+        load_task(self.store.conn(), id)?.ok_or_else(|| TaskError::NotFound(id.to_owned()))
+    }
+
+    /// All tasks, ordered by id.
+    pub fn list(&self) -> Result<Vec<Task>> {
+        let mut stmt = self
+            .store
+            .conn()
+            .prepare("SELECT id FROM tasks ORDER BY id")?;
+        let ids: Vec<String> = stmt
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<_>>()?;
+        ids.iter().map(|i| self.get(i)).collect()
+    }
+
+    /// Changes the state of a task after checking the transition table and guards.
+    pub fn transition(
+        &mut self,
+        id: &str,
+        to: TaskState,
+        input: TransitionInput,
+        by: &Principal,
+    ) -> Result<Task> {
+        let task = self.get(id)?;
+        let from = task.state;
+        if !from.can_transition_to(to) {
+            return Err(TaskError::TransitionNotAllowed { from, to });
+        }
+        check_evidence(to, &input)?;
+        if to == TaskState::Running {
+            for dep in &task.depends_on {
+                let d = self.get(dep)?;
+                if !d.state.is_successful() {
+                    return Err(TaskError::GuardFailed {
+                        to,
+                        reason: format!("dependency {dep} is {}", d.state),
+                    });
+                }
+            }
+        }
+        // Every way into READY (also from BLOCKED, NEEDS_REVIEW and
+        // RECOVERY_REQUIRED) needs a fresh granted approval, so a detour cannot
+        // bypass the approval step.
+        let approval = if to == TaskState::Ready {
+            let aid = input.approval_id.ok_or_else(|| TaskError::GuardFailed {
+                to,
+                reason: "a granted approval is required".into(),
+            })?;
+            let a = self.approval(aid)?;
+            if a.task_id != id {
+                return Err(TaskError::GuardFailed {
+                    to,
+                    reason: format!("approval {aid} belongs to task {}", a.task_id),
+                });
+            }
+            if a.status != ApprovalStatus::Granted {
+                return Err(TaskError::ApprovalState {
+                    id: aid,
+                    status: a.status.as_str().into(),
+                    expected: "GRANTED".into(),
+                });
+            }
+            Some(aid)
+        } else {
+            None
+        };
+        self.store.transaction(|tx| {
+            if let Some(aid) = approval {
+                tx.append(NewEvent::new(
+                    Some(id),
+                    "approval.consumed",
+                    json!({ "approval_id": aid, "by": by }),
+                ))?;
+                set_approval(tx, aid, ApprovalStatus::Consumed, None)?;
+            }
+            let ev = tx.append(NewEvent::new(
+                Some(id),
+                "task.transition",
+                json!({ "from": from.as_str(), "to": to.as_str(), "input": input, "by": by }),
+            ))?;
+            set_state(tx, id, to, ev.seq)?;
+            Ok(())
+        })?;
+        self.get(id)
+    }
+
+    /// Requests an approval for a task in a non-final state.
+    pub fn request_approval(
+        &mut self,
+        task_id: &str,
+        subject: &str,
+        by: &Principal,
+    ) -> Result<Approval> {
+        let task = self.get(task_id)?;
+        if task.state.is_final() {
+            return Err(TaskError::GuardFailed {
+                to: task.state,
+                reason: "task is in a final state".into(),
+            });
+        }
+        let id = self.store.transaction(|tx| {
+            let next: i64 =
+                tx.sql()
+                    .query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM approvals", [], |r| {
+                        r.get(0)
+                    })?;
+            tx.append(NewEvent::new(
+                Some(task_id),
+                "approval.requested",
+                json!({ "approval_id": next, "subject": subject, "by": by }),
+            ))?;
+            insert_approval(tx, next, task_id, subject)?;
+            Ok(next)
+        })?;
+        self.approval(id)
+    }
+
+    /// Grants or denies a pending approval. Only human users may decide.
+    pub fn decide(&mut self, approval_id: i64, granted: bool, by: &Principal) -> Result<Approval> {
+        if !matches!(by, Principal::User(_)) {
+            return Err(TaskError::NotAuthorized(by.label()));
+        }
+        let a = self.approval(approval_id)?;
+        if a.status != ApprovalStatus::Pending {
+            return Err(TaskError::ApprovalState {
+                id: approval_id,
+                status: a.status.as_str().into(),
+                expected: "PENDING".into(),
+            });
+        }
+        let status = if granted {
+            ApprovalStatus::Granted
+        } else {
+            ApprovalStatus::Denied
+        };
+        self.store.transaction(|tx| {
+            tx.append(NewEvent::new(
+                Some(&a.task_id),
+                "approval.decided",
+                json!({ "approval_id": approval_id, "granted": granted, "by": by }),
+            ))?;
+            set_approval(tx, approval_id, status, Some(&by.label()))?;
+            Ok(())
+        })?;
+        self.approval(approval_id)
+    }
+
+    /// Cancels a pending or granted approval.
+    pub fn cancel_approval(&mut self, approval_id: i64, by: &Principal) -> Result<Approval> {
+        let a = self.approval(approval_id)?;
+        if !matches!(a.status, ApprovalStatus::Pending | ApprovalStatus::Granted) {
+            return Err(TaskError::ApprovalState {
+                id: approval_id,
+                status: a.status.as_str().into(),
+                expected: "PENDING or GRANTED".into(),
+            });
+        }
+        self.store.transaction(|tx| {
+            tx.append(NewEvent::new(
+                Some(&a.task_id),
+                "approval.cancelled",
+                json!({ "approval_id": approval_id, "by": by }),
+            ))?;
+            set_approval(tx, approval_id, ApprovalStatus::Cancelled, None)?;
+            Ok(())
+        })?;
+        self.approval(approval_id)
+    }
+
+    /// Reads an approval.
+    pub fn approval(&self, id: i64) -> Result<Approval> {
+        self.store
+            .conn()
+            .query_row(
+                "SELECT id, task_id, subject, status, decided_by FROM approvals WHERE id = ?1",
+                [id],
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                        r.get::<_, String>(3)?,
+                        r.get::<_, Option<String>>(4)?,
+                    ))
+                },
+            )
+            .optional()?
+            .map(|(id, task_id, subject, status, decided_by)| Approval {
+                id,
+                task_id,
+                subject,
+                status: ApprovalStatus::parse(&status).unwrap_or(ApprovalStatus::Cancelled),
+                decided_by,
+            })
+            .ok_or(TaskError::ApprovalNotFound(id))
+    }
+
+    /// Rebuilds the projection from events in memory and compares it with the
+    /// stored projection. Returns `true` if both are identical.
+    pub fn projection_matches_events(&self) -> Result<bool> {
+        let rebuilt = rebuild(&self.store)?;
+        let current = snapshot(self.store.conn())?;
+        Ok(rebuilt == current)
+    }
+}
+
+fn map_create_err(e: StoreError) -> TaskError {
+    match e {
+        StoreError::InvalidEvent(m) if m.ends_with("already exists") => {
+            TaskError::Exists(m.split_whitespace().nth(1).unwrap_or_default().to_owned())
+        }
+        StoreError::InvalidEvent(m) if m.ends_with("not found") => {
+            TaskError::NotFound(m.split_whitespace().nth(1).unwrap_or_default().to_owned())
+        }
+        other => TaskError::Store(other),
+    }
+}
+
+/// Evidence rules for final states (master plan section 2.2).
+fn check_evidence(to: TaskState, input: &TransitionInput) -> Result<()> {
+    if !matches!(to, TaskState::Completed | TaskState::CompletedWithWarnings) {
+        return Ok(());
+    }
+    let fail = |reason: &str| {
+        Err(TaskError::GuardFailed {
+            to,
+            reason: reason.into(),
+        })
+    };
+    if input.evidence.is_empty() {
+        return fail("evidence is required");
+    }
+    if input
+        .evidence
+        .iter()
+        .any(|e| e.check.trim().is_empty() || e.reference.trim().is_empty())
+    {
+        return fail("every evidence item needs a check name and a reference");
+    }
+    if input
+        .evidence
+        .iter()
+        .any(|e| e.status == CheckStatus::Failed)
+    {
+        return fail("a failed check cannot be completed (use FAILED or NEEDS_REVIEW)");
+    }
+    if input.evidence.iter().any(|e| {
+        matches!(
+            e.status,
+            CheckStatus::NotExecuted | CheckStatus::NotSupported
+        )
+    }) {
+        return fail("unexecuted or unsupported checks require NOT_VERIFIED");
+    }
+    if to == TaskState::CompletedWithWarnings && input.warnings.iter().all(|w| w.trim().is_empty())
+    {
+        return fail("COMPLETED_WITH_WARNINGS requires at least one warning");
+    }
+    if to == TaskState::Completed && !input.warnings.is_empty() {
+        return fail("warnings present: use COMPLETED_WITH_WARNINGS");
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Projection writes (shared by live operations and rebuild)
+
+fn apply_created(
+    tx: &StoreTx<'_>,
+    id: &str,
+    title: &str,
+    parent: Option<&str>,
+    deps: &[String],
+    seq: i64,
+) -> std::result::Result<(), StoreError> {
+    tx.sql().execute(
+        "INSERT INTO tasks(id, parent_id, title, state, last_seq) VALUES (?1, ?2, ?3, ?4, ?5)",
+        params![id, parent, title, TaskState::Created.as_str(), seq],
+    )?;
+    for d in deps {
+        tx.sql().execute(
+            "INSERT INTO task_deps(task_id, depends_on) VALUES (?1, ?2)",
+            params![id, d],
+        )?;
+    }
+    Ok(())
+}
+
+fn set_state(
+    tx: &StoreTx<'_>,
+    id: &str,
+    to: TaskState,
+    seq: i64,
+) -> std::result::Result<(), StoreError> {
+    tx.sql().execute(
+        "UPDATE tasks SET state = ?2, last_seq = ?3 WHERE id = ?1",
+        params![id, to.as_str(), seq],
+    )?;
+    Ok(())
+}
+
+fn insert_approval(
+    tx: &StoreTx<'_>,
+    id: i64,
+    task: &str,
+    subject: &str,
+) -> std::result::Result<(), StoreError> {
+    tx.sql().execute(
+        "INSERT INTO approvals(id, task_id, subject, status) VALUES (?1, ?2, ?3, 'PENDING')",
+        params![id, task, subject],
+    )?;
+    Ok(())
+}
+
+fn set_approval(
+    tx: &StoreTx<'_>,
+    id: i64,
+    status: ApprovalStatus,
+    decided_by: Option<&str>,
+) -> std::result::Result<(), StoreError> {
+    match decided_by {
+        Some(d) => tx.sql().execute(
+            "UPDATE approvals SET status = ?2, decided_by = ?3 WHERE id = ?1",
+            params![id, status.as_str(), d],
+        )?,
+        None => tx.sql().execute(
+            "UPDATE approvals SET status = ?2 WHERE id = ?1",
+            params![id, status.as_str()],
+        )?,
+    };
+    Ok(())
+}
+
+fn load_task(conn: &rusqlite::Connection, id: &str) -> rusqlite::Result<Option<Task>> {
+    let row = conn
+        .query_row(
+            "SELECT id, parent_id, title, state FROM tasks WHERE id = ?1",
+            [id],
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, Option<String>>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                ))
+            },
+        )
+        .optional()?;
+    let Some((id, parent_id, title, state)) = row else {
+        return Ok(None);
+    };
+    let mut stmt =
+        conn.prepare("SELECT depends_on FROM task_deps WHERE task_id = ?1 ORDER BY depends_on")?;
+    let depends_on = stmt
+        .query_map([&id], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    Ok(Some(Task {
+        id,
+        parent_id,
+        title,
+        state: TaskState::parse(&state).unwrap_or(TaskState::RecoveryRequired),
+        depends_on,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Rebuild from events
+
+/// (tasks: id -> (parent, title, state, last_seq, deps), approvals: id -> (task, subject, status, decided_by))
+/// Projection row of a task: parent, title, state, last event, dependencies.
+type TaskRow = (Option<String>, String, String, i64, Vec<String>);
+/// Projection row of an approval: task, subject, status, decided by.
+type ApprovalRow = (String, String, String, Option<String>);
+type Snapshot = (BTreeMap<String, TaskRow>, BTreeMap<i64, ApprovalRow>);
+
+fn snapshot(conn: &rusqlite::Connection) -> Result<Snapshot> {
+    let mut tasks = BTreeMap::new();
+    let mut stmt = conn.prepare("SELECT id, parent_id, title, state, last_seq FROM tasks")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, Option<String>>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, p, t, s, seq) = row?;
+        tasks.insert(id, (p, t, s, seq, Vec::new()));
+    }
+    let mut stmt =
+        conn.prepare("SELECT task_id, depends_on FROM task_deps ORDER BY task_id, depends_on")?;
+    let rows = stmt.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))?;
+    for row in rows {
+        let (t, d) = row?;
+        if let Some(e) = tasks.get_mut(&t) {
+            e.4.push(d);
+        }
+    }
+    let mut approvals = BTreeMap::new();
+    let mut stmt =
+        conn.prepare("SELECT id, task_id, subject, status, decided_by FROM approvals")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, i64>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    for row in rows {
+        let (id, t, s, st, d) = row?;
+        approvals.insert(id, (t, s, st, d));
+    }
+    Ok((tasks, approvals))
+}
+
+fn principal_label(v: &serde_json::Value) -> Option<String> {
+    serde_json::from_value::<Principal>(v.clone())
+        .ok()
+        .map(|p| p.label())
+}
+
+fn rebuild(store: &Store) -> Result<Snapshot> {
+    let mut tasks: BTreeMap<String, TaskRow> = BTreeMap::new();
+    let mut approvals: BTreeMap<i64, ApprovalRow> = BTreeMap::new();
+    for e in store.events()? {
+        let Some(task_id) = e.task_id.clone() else {
+            continue;
+        };
+        let p = e.payload_value()?;
+        match e.kind.as_str() {
+            "task.created" => {
+                let deps = p["depends_on"]
+                    .as_array()
+                    .map(|a| {
+                        a.iter()
+                            .filter_map(|v| v.as_str().map(str::to_owned))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                tasks.insert(
+                    task_id,
+                    (
+                        p["parent_id"].as_str().map(str::to_owned),
+                        p["title"].as_str().unwrap_or_default().to_owned(),
+                        TaskState::Created.as_str().to_owned(),
+                        e.seq,
+                        deps,
+                    ),
+                );
+            }
+            "task.transition" => {
+                if let Some(t) = tasks.get_mut(&task_id) {
+                    t.2 = p["to"].as_str().unwrap_or_default().to_owned();
+                    t.3 = e.seq;
+                }
+            }
+            "approval.requested" => {
+                if let Some(id) = p["approval_id"].as_i64() {
+                    approvals.insert(
+                        id,
+                        (
+                            task_id,
+                            p["subject"].as_str().unwrap_or_default().to_owned(),
+                            "PENDING".into(),
+                            None,
+                        ),
+                    );
+                }
+            }
+            "approval.decided" => {
+                if let Some(a) = p["approval_id"]
+                    .as_i64()
+                    .and_then(|id| approvals.get_mut(&id))
+                {
+                    a.2 = if p["granted"].as_bool() == Some(true) {
+                        "GRANTED"
+                    } else {
+                        "DENIED"
+                    }
+                    .into();
+                    a.3 = principal_label(&p["by"]);
+                }
+            }
+            "approval.consumed" => {
+                if let Some(a) = p["approval_id"]
+                    .as_i64()
+                    .and_then(|id| approvals.get_mut(&id))
+                {
+                    a.2 = "CONSUMED".into();
+                }
+            }
+            "approval.cancelled" => {
+                if let Some(a) = p["approval_id"]
+                    .as_i64()
+                    .and_then(|id| approvals.get_mut(&id))
+                {
+                    a.2 = "CANCELLED".into();
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok((tasks, approvals))
+}

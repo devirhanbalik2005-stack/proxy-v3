@@ -1,0 +1,581 @@
+//! Tests of the task manager: full 15x15 transition matrix, evidence guards,
+//! approvals, dependencies and projection rebuild.
+
+use std::collections::{BTreeMap, VecDeque};
+
+use proxy_store::Store;
+use proxy_tasks::{
+    ApprovalStatus, CheckStatus, Evidence, Principal, TaskError, TaskManager, TaskState,
+    TransitionInput, ALL_STATES,
+};
+
+fn manager() -> (tempfile::TempDir, TaskManager) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let store = Store::open(&dir.path().join("tasks.db")).expect("open store");
+    (dir, TaskManager::new(store).expect("task manager"))
+}
+
+fn user() -> Principal {
+    Principal::User("tester".into())
+}
+
+fn passed(check: &str) -> Evidence {
+    Evidence {
+        check: check.into(),
+        status: CheckStatus::Passed,
+        reference: format!("logs/{check}.txt"),
+    }
+}
+
+/// Input that satisfies every evidence guard for `to`.
+fn valid_input(to: TaskState) -> TransitionInput {
+    match to {
+        TaskState::Completed => TransitionInput {
+            evidence: vec![passed("unit-tests")],
+            ..Default::default()
+        },
+        TaskState::CompletedWithWarnings => TransitionInput {
+            evidence: vec![passed("unit-tests")],
+            warnings: vec!["slow test".into()],
+            ..Default::default()
+        },
+        _ => TransitionInput {
+            reason: "test".into(),
+            ..Default::default()
+        },
+    }
+}
+
+/// Shortest path from CREATED to `target` through the transition table.
+fn path_to(target: TaskState) -> Vec<TaskState> {
+    let mut prev: BTreeMap<TaskState, TaskState> = BTreeMap::new();
+    let mut queue = VecDeque::from([TaskState::Created]);
+    while let Some(s) = queue.pop_front() {
+        if s == target {
+            break;
+        }
+        for &n in s.allowed_targets() {
+            if n != TaskState::Created && !prev.contains_key(&n) {
+                prev.insert(n, s);
+                queue.push_back(n);
+            }
+        }
+    }
+    let mut path = vec![target];
+    let mut cur = target;
+    while cur != TaskState::Created {
+        cur = *prev
+            .get(&cur)
+            .unwrap_or_else(|| panic!("{target} unreachable"));
+        path.push(cur);
+    }
+    path.reverse();
+    path
+}
+
+/// Performs one transition with valid input, granting an approval if needed.
+fn step(m: &mut TaskManager, id: &str, to: TaskState) -> Result<proxy_tasks::Task, TaskError> {
+    let mut input = valid_input(to);
+    let from = m.get(id)?.state;
+    if to == TaskState::Ready && from.can_transition_to(to) {
+        let a = m.request_approval(id, "run", &Principal::System)?;
+        m.decide(a.id, true, &user())?;
+        input.approval_id = Some(a.id);
+    }
+    m.transition(id, to, input, &Principal::System)
+}
+
+fn drive(m: &mut TaskManager, id: &str, target: TaskState) {
+    for s in path_to(target).into_iter().skip(1) {
+        step(m, id, s).unwrap_or_else(|e| panic!("driving {id} to {s}: {e}"));
+    }
+    assert_eq!(m.get(id).expect("get").state, target);
+}
+
+#[test]
+fn every_state_is_reachable_and_final_states_are_terminal() {
+    for s in ALL_STATES {
+        let _ = path_to(s);
+        assert_eq!(s.is_final(), s.allowed_targets().is_empty(), "{s}");
+        assert_eq!(TaskState::parse(s.as_str()), Some(s));
+        assert!(
+            !s.allowed_targets().contains(&TaskState::Created),
+            "nothing returns to CREATED"
+        );
+    }
+}
+
+#[test]
+fn full_transition_matrix_15x15() {
+    let (_d, mut m) = manager();
+    let mut checked = 0;
+    for (i, from) in ALL_STATES.into_iter().enumerate() {
+        for (j, to) in ALL_STATES.into_iter().enumerate() {
+            let id = format!("t-{i}-{j}");
+            m.create(&id, "matrix", None, &[], &user()).expect("create");
+            drive(&mut m, &id, from);
+            let result = step(&mut m, &id, to);
+            if from.can_transition_to(to) {
+                let t = result.unwrap_or_else(|e| panic!("{from} -> {to} should be allowed: {e}"));
+                assert_eq!(t.state, to);
+            } else {
+                match result {
+                    Err(TaskError::TransitionNotAllowed { from: f, to: t }) => {
+                        assert_eq!((f, t), (from, to));
+                    }
+                    other => panic!("{from} -> {to} should be rejected, got {other:?}"),
+                }
+                assert_eq!(m.get(&id).expect("get").state, from, "state unchanged");
+            }
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 225);
+    assert!(m.store().verify_chain().is_ok());
+    assert!(m.projection_matches_events().expect("rebuild"));
+}
+
+#[test]
+fn not_verified_failed_and_blocked_never_reach_completed() {
+    for from in [
+        TaskState::NotVerified,
+        TaskState::Failed,
+        TaskState::Blocked,
+        TaskState::NeedsReview,
+    ] {
+        for to in [TaskState::Completed, TaskState::CompletedWithWarnings] {
+            assert!(!from.can_transition_to(to), "{from} -> {to}");
+        }
+    }
+    // Only VALIDATING leads to a completed state.
+    for from in ALL_STATES {
+        if from != TaskState::Validating {
+            assert!(!from.can_transition_to(TaskState::Completed), "{from}");
+            assert!(
+                !from.can_transition_to(TaskState::CompletedWithWarnings),
+                "{from}"
+            );
+        }
+    }
+}
+
+fn validating(m: &mut TaskManager, id: &str) {
+    m.create(id, "evidence", None, &[], &user())
+        .expect("create");
+    drive(m, id, TaskState::Validating);
+}
+
+fn expect_guard(r: Result<proxy_tasks::Task, TaskError>) {
+    assert!(matches!(r, Err(TaskError::GuardFailed { .. })), "{r:?}");
+}
+
+#[test]
+fn completion_requires_passing_evidence() {
+    let (_d, mut m) = manager();
+    validating(&mut m, "e");
+    let sys = Principal::System;
+    let done = TaskState::Completed;
+    expect_guard(m.transition("e", done, TransitionInput::default(), &sys));
+    let blank = Evidence {
+        check: " ".into(),
+        status: CheckStatus::Passed,
+        reference: "x".into(),
+    };
+    expect_guard(m.transition(
+        "e",
+        done,
+        TransitionInput {
+            evidence: vec![blank],
+            ..Default::default()
+        },
+        &sys,
+    ));
+    let noref = Evidence {
+        check: "build".into(),
+        status: CheckStatus::Passed,
+        reference: String::new(),
+    };
+    expect_guard(m.transition(
+        "e",
+        done,
+        TransitionInput {
+            evidence: vec![noref],
+            ..Default::default()
+        },
+        &sys,
+    ));
+    for status in [
+        CheckStatus::Failed,
+        CheckStatus::NotExecuted,
+        CheckStatus::NotSupported,
+    ] {
+        let ev = vec![
+            passed("build"),
+            Evidence {
+                check: "tests".into(),
+                status,
+                reference: "r".into(),
+            },
+        ];
+        expect_guard(m.transition(
+            "e",
+            done,
+            TransitionInput {
+                evidence: ev.clone(),
+                ..Default::default()
+            },
+            &sys,
+        ));
+        expect_guard(m.transition(
+            "e",
+            TaskState::CompletedWithWarnings,
+            TransitionInput {
+                evidence: ev,
+                warnings: vec!["w".into()],
+                ..Default::default()
+            },
+            &sys,
+        ));
+    }
+    // Warnings require COMPLETED_WITH_WARNINGS, and that state requires a warning.
+    expect_guard(m.transition(
+        "e",
+        done,
+        TransitionInput {
+            evidence: vec![passed("b")],
+            warnings: vec!["w".into()],
+            ..Default::default()
+        },
+        &sys,
+    ));
+    expect_guard(m.transition(
+        "e",
+        TaskState::CompletedWithWarnings,
+        TransitionInput {
+            evidence: vec![passed("b")],
+            warnings: vec![" ".into()],
+            ..Default::default()
+        },
+        &sys,
+    ));
+    assert_eq!(m.get("e").expect("get").state, TaskState::Validating);
+    // Unexecuted checks are fine for NOT_VERIFIED.
+    let ev = vec![Evidence {
+        check: "gui".into(),
+        status: CheckStatus::NotExecuted,
+        reference: "n/a".into(),
+    }];
+    let t = m
+        .transition(
+            "e",
+            TaskState::NotVerified,
+            TransitionInput {
+                evidence: ev,
+                ..Default::default()
+            },
+            &sys,
+        )
+        .expect("not verified");
+    assert_eq!(t.state, TaskState::NotVerified);
+    drive_from(&mut m, "e", &[TaskState::Validating, TaskState::Completed]);
+    assert!(m.projection_matches_events().expect("rebuild"));
+}
+
+fn drive_from(m: &mut TaskManager, id: &str, steps: &[TaskState]) {
+    for &s in steps {
+        step(m, id, s).unwrap_or_else(|e| panic!("{id} -> {s}: {e}"));
+    }
+}
+
+fn awaiting(m: &mut TaskManager, id: &str) {
+    m.create(id, "approval", None, &[], &user())
+        .expect("create");
+    drive(m, id, TaskState::AwaitingApproval);
+}
+
+#[test]
+fn agents_and_system_cannot_decide_approvals() {
+    let (_d, mut m) = manager();
+    awaiting(&mut m, "a");
+    let a = m
+        .request_approval("a", "write file", &Principal::Agent("coder".into()))
+        .expect("request");
+    for p in [
+        Principal::Agent("coder".into()),
+        Principal::Agent("user".into()),
+        Principal::System,
+    ] {
+        assert!(matches!(
+            m.decide(a.id, true, &p),
+            Err(TaskError::NotAuthorized(_))
+        ));
+    }
+    assert_eq!(
+        m.approval(a.id).expect("approval").status,
+        ApprovalStatus::Pending
+    );
+    let d = m.decide(a.id, true, &user()).expect("decide");
+    assert_eq!(d.status, ApprovalStatus::Granted);
+    assert_eq!(d.decided_by.as_deref(), Some("user:tester"));
+    // A decided approval cannot be decided again.
+    assert!(matches!(
+        m.decide(a.id, false, &user()),
+        Err(TaskError::ApprovalState { .. })
+    ));
+}
+
+#[test]
+fn ready_requires_a_granted_approval_of_the_same_task_and_consumes_it() {
+    let (_d, mut m) = manager();
+    awaiting(&mut m, "a");
+    awaiting(&mut m, "b");
+    let sys = Principal::System;
+    let to_ready = |aid: Option<i64>| TransitionInput {
+        approval_id: aid,
+        ..Default::default()
+    };
+    expect_guard(m.transition("a", TaskState::Ready, to_ready(None), &sys));
+    assert!(matches!(
+        m.transition("a", TaskState::Ready, to_ready(Some(999)), &sys),
+        Err(TaskError::ApprovalNotFound(999))
+    ));
+
+    let pending = m.request_approval("a", "run", &sys).expect("request");
+    assert!(matches!(
+        m.transition("a", TaskState::Ready, to_ready(Some(pending.id)), &sys),
+        Err(TaskError::ApprovalState { .. })
+    ));
+    let denied = m.request_approval("a", "run", &sys).expect("request");
+    m.decide(denied.id, false, &user()).expect("deny");
+    assert!(matches!(
+        m.transition("a", TaskState::Ready, to_ready(Some(denied.id)), &sys),
+        Err(TaskError::ApprovalState { .. })
+    ));
+    let other = m.request_approval("b", "run", &sys).expect("request");
+    m.decide(other.id, true, &user()).expect("grant");
+    expect_guard(m.transition("a", TaskState::Ready, to_ready(Some(other.id)), &sys));
+    let cancelled = m.request_approval("a", "run", &sys).expect("request");
+    m.decide(cancelled.id, true, &user()).expect("grant");
+    m.cancel_approval(cancelled.id, &sys).expect("cancel");
+    assert!(matches!(
+        m.transition("a", TaskState::Ready, to_ready(Some(cancelled.id)), &sys),
+        Err(TaskError::ApprovalState { .. })
+    ));
+    assert_eq!(m.get("a").expect("get").state, TaskState::AwaitingApproval);
+
+    let good = m.request_approval("a", "run", &sys).expect("request");
+    m.decide(good.id, true, &user()).expect("grant");
+    let t = m
+        .transition("a", TaskState::Ready, to_ready(Some(good.id)), &sys)
+        .expect("ready");
+    assert_eq!(t.state, TaskState::Ready);
+    assert_eq!(
+        m.approval(good.id).expect("approval").status,
+        ApprovalStatus::Consumed
+    );
+
+    // A consumed approval cannot be reused after going back to AWAITING_APPROVAL.
+    drive_from(
+        &mut m,
+        "a",
+        &[
+            TaskState::Blocked,
+            TaskState::Planning,
+            TaskState::AwaitingApproval,
+        ],
+    );
+    assert!(matches!(
+        m.transition("a", TaskState::Ready, to_ready(Some(good.id)), &sys),
+        Err(TaskError::ApprovalState { .. })
+    ));
+    assert!(m.projection_matches_events().expect("rebuild"));
+}
+
+#[test]
+fn every_way_into_ready_needs_an_approval() {
+    let (_d, mut m) = manager();
+    let sys = Principal::System;
+    for (id, from) in [
+        ("b", TaskState::Blocked),
+        ("n", TaskState::NeedsReview),
+        ("r", TaskState::RecoveryRequired),
+        ("w", TaskState::AwaitingApproval),
+    ] {
+        m.create(id, "detour", None, &[], &user()).expect("create");
+        drive(&mut m, id, from);
+        expect_guard(m.transition(id, TaskState::Ready, TransitionInput::default(), &sys));
+        assert_eq!(m.get(id).expect("get").state, from);
+        let a = m.request_approval(id, "run", &sys).expect("request");
+        m.decide(a.id, true, &user()).expect("grant");
+        let input = TransitionInput {
+            approval_id: Some(a.id),
+            ..Default::default()
+        };
+        assert_eq!(
+            m.transition(id, TaskState::Ready, input, &sys)
+                .expect("ready")
+                .state,
+            TaskState::Ready
+        );
+    }
+}
+
+#[test]
+fn approvals_cannot_be_requested_for_final_tasks() {
+    let (_d, mut m) = manager();
+    m.create("x", "final", None, &[], &user()).expect("create");
+    drive(&mut m, "x", TaskState::Cancelled);
+    expect_guard(
+        m.request_approval("x", "run", &Principal::System)
+            .map(|_| m.get("x").expect("get")),
+    );
+}
+
+#[test]
+fn running_requires_successful_dependencies() {
+    let (_d, mut m) = manager();
+    m.create("dep", "dependency", None, &[], &user())
+        .expect("create");
+    m.create("main", "main", None, &["dep"], &user())
+        .expect("create");
+    drive(&mut m, "main", TaskState::Ready);
+    expect_guard(step(&mut m, "main", TaskState::Running));
+    drive(&mut m, "dep", TaskState::NotVerified);
+    expect_guard(step(&mut m, "main", TaskState::Running));
+    drive_from(
+        &mut m,
+        "dep",
+        &[TaskState::Validating, TaskState::Completed],
+    );
+    assert_eq!(
+        step(&mut m, "main", TaskState::Running)
+            .expect("running")
+            .state,
+        TaskState::Running
+    );
+}
+
+#[test]
+fn failed_dependency_blocks_running() {
+    let (_d, mut m) = manager();
+    m.create("dep", "dependency", None, &[], &user())
+        .expect("create");
+    m.create("main", "main", None, &["dep"], &user())
+        .expect("create");
+    drive(&mut m, "dep", TaskState::Failed);
+    drive(&mut m, "main", TaskState::Ready);
+    expect_guard(step(&mut m, "main", TaskState::Running));
+}
+
+#[test]
+fn create_validates_ids_parents_and_dependencies() {
+    let (_d, mut m) = manager();
+    let u = user();
+    assert!(matches!(
+        m.create("", "x", None, &[], &u),
+        Err(TaskError::InvalidId(_))
+    ));
+    assert!(matches!(
+        m.create("a/b", "x", None, &[], &u),
+        Err(TaskError::InvalidId(_))
+    ));
+    assert!(matches!(
+        m.create("a b", "x", None, &[], &u),
+        Err(TaskError::InvalidId(_))
+    ));
+    assert!(matches!(
+        m.create(&"x".repeat(129), "x", None, &[], &u),
+        Err(TaskError::InvalidId(_))
+    ));
+    assert!(matches!(
+        m.create("self", "x", None, &["self"], &u),
+        Err(TaskError::InvalidId(_))
+    ));
+    assert!(matches!(
+        m.create("self", "x", Some("self"), &[], &u),
+        Err(TaskError::InvalidId(_))
+    ));
+    assert!(matches!(
+        m.create("a", "x", Some("missing"), &[], &u),
+        Err(TaskError::NotFound(_))
+    ));
+    assert!(matches!(
+        m.create("a", "x", None, &["missing"], &u),
+        Err(TaskError::NotFound(_))
+    ));
+    m.create("p", "parent", None, &[], &u).expect("create");
+    let c = m
+        .create("c", "child", Some("p"), &["p", "p"], &u)
+        .expect("create");
+    assert_eq!(c.parent_id.as_deref(), Some("p"));
+    assert_eq!(c.depends_on, vec!["p".to_owned()]);
+    assert!(matches!(
+        m.create("c", "again", None, &[], &u),
+        Err(TaskError::Exists(_))
+    ));
+    assert!(matches!(m.get("nope"), Err(TaskError::NotFound(_))));
+    assert_eq!(m.list().expect("list").len(), 2);
+    // Failed creations left no events behind.
+    assert_eq!(m.store().len().expect("len"), 2);
+}
+
+#[test]
+fn projection_is_rebuilt_after_reopen_and_detects_drift() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("tasks.db");
+    {
+        let mut m = TaskManager::new(Store::open(&path).expect("open")).expect("tm");
+        m.create("a", "A", None, &[], &user()).expect("create");
+        drive(&mut m, "a", TaskState::Completed);
+        m.create("b", "B", None, &["a"], &user()).expect("create");
+        drive(&mut m, "b", TaskState::AwaitingApproval);
+        let ap = m
+            .request_approval("b", "run", &Principal::System)
+            .expect("request");
+        m.decide(ap.id, false, &user()).expect("deny");
+        assert!(m.projection_matches_events().expect("rebuild"));
+    }
+    let m = TaskManager::new(Store::open(&path).expect("reopen")).expect("tm");
+    assert_eq!(m.get("a").expect("get").state, TaskState::Completed);
+    assert_eq!(m.get("b").expect("get").state, TaskState::AwaitingApproval);
+    assert!(m.projection_matches_events().expect("rebuild"));
+    assert!(m.store().verify_chain().is_ok());
+    // Manual drift of the projection is detected.
+    m.store()
+        .conn()
+        .execute("UPDATE tasks SET state = 'COMPLETED' WHERE id = 'b'", [])
+        .expect("tamper projection");
+    assert!(!m.projection_matches_events().expect("rebuild"));
+}
+
+/// The transition table in docs/TASK_STATES.md is generated from
+/// `allowed_targets`. Regenerate with `PROXY_REGEN_DOCS=1`.
+#[test]
+fn doc_table_matches_transition_table() {
+    let mut table = String::from("| Von | Erlaubte Ziele | Endzustand |\n|---|---|---|\n");
+    for s in ALL_STATES {
+        let targets: Vec<&str> = s.allowed_targets().iter().map(|t| t.as_str()).collect();
+        let targets = if targets.is_empty() {
+            "–".to_owned()
+        } else {
+            targets.join(", ")
+        };
+        let fin = if s.is_final() { "ja" } else { "nein" };
+        table.push_str(&format!("| {} | {} | {} |\n", s.as_str(), targets, fin));
+    }
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/TASK_STATES.md");
+    let doc = std::fs::read_to_string(&path).expect("read docs/TASK_STATES.md");
+    let (begin, end) = ("<!-- transitions:begin -->\n", "<!-- transitions:end -->");
+    let start = doc.find(begin).expect("begin marker") + begin.len();
+    let stop = doc.find(end).expect("end marker");
+    if std::env::var_os("PROXY_REGEN_DOCS").is_some() {
+        std::fs::write(&path, format!("{}{}{}", &doc[..start], table, &doc[stop..]))
+            .expect("write doc");
+        return;
+    }
+    assert_eq!(
+        doc[start..stop].replace("\r\n", "\n"),
+        table,
+        "doc table is stale: run with PROXY_REGEN_DOCS=1"
+    );
+}

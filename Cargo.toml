@@ -1,0 +1,32 @@
+[workspace]
+members = [
+    "crates/proxy-store",
+    "crates/proxy-tasks",
+    "crates/proxy-policy",
+    "crates/proxy-cli",
+]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95.0"
+publish = false
+
+[workspace.dependencies]
+proxy-store = { path = "crates/proxy-store" }
+proxy-tasks = { path = "crates/proxy-tasks" }
+proxy-policy = { path = "crates/proxy-policy" }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+toml = "1"
+tempfile = "3"
+
+[workspace.lints.rust]
+unsafe_code = "deny"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"

@@ -1,0 +1,258 @@
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
+
+use proxy_store::{event_hash, NewEvent, Store, StoreError, GENESIS_HASH};
+use serde_json::json;
+
+fn tmp_db() -> (tempfile::TempDir, PathBuf) {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let p = dir.path().join("events.db");
+    (dir, p)
+}
+
+#[test]
+fn opens_in_wal_mode() {
+    let (_d, p) = tmp_db();
+    let s = Store::open(&p).expect("open");
+    let mode: String = s
+        .conn()
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .expect("pragma");
+    assert_eq!(mode, "wal");
+    let sync: i64 = s
+        .conn()
+        .query_row("PRAGMA synchronous", [], |r| r.get(0))
+        .expect("pragma");
+    assert_eq!(sync, 2, "synchronous must be FULL");
+}
+
+#[test]
+fn chain_links_events() {
+    let (_d, p) = tmp_db();
+    let mut s = Store::open(&p).expect("open");
+    let a = s
+        .append(NewEvent::new(
+            Some("t1"),
+            "task.created",
+            json!({"b": 1, "a": 2}),
+        ))
+        .expect("a");
+    let b = s
+        .append(NewEvent::new(None, "system.note", json!("x")))
+        .expect("b");
+    assert_eq!(a.seq, 1);
+    assert_eq!(a.prev_hash, GENESIS_HASH);
+    assert_eq!(a.payload, r#"{"a":2,"b":1}"#, "keys are sorted");
+    assert_eq!(b.prev_hash, a.hash);
+    assert_eq!(
+        a.hash,
+        event_hash(
+            1,
+            a.ts_ms,
+            Some("t1"),
+            "task.created",
+            &a.payload,
+            GENESIS_HASH
+        )
+    );
+    assert_eq!(s.verify_chain().expect("verify"), 2);
+    assert_eq!(s.task_events("t1").expect("q").len(), 1);
+}
+
+#[test]
+fn update_and_delete_are_rejected() {
+    let (_d, p) = tmp_db();
+    let mut s = Store::open(&p).expect("open");
+    s.append(NewEvent::new(None, "x", json!(1)))
+        .expect("append");
+    assert!(s
+        .conn()
+        .execute("UPDATE events SET kind = 'y'", [])
+        .is_err());
+    assert!(s.conn().execute("DELETE FROM events", []).is_err());
+    assert_eq!(s.len().expect("len"), 1);
+}
+
+#[test]
+fn tampering_is_detected() {
+    let (_d, p) = tmp_db();
+    let mut s = Store::open(&p).expect("open");
+    for i in 0..5 {
+        s.append(NewEvent::new(None, "x", json!({ "i": i })))
+            .expect("append");
+    }
+    // An attacker with direct file access removes the trigger and edits a row.
+    s.conn()
+        .execute_batch(
+            "DROP TRIGGER events_no_update;
+             UPDATE events SET payload = '{\"i\":99}' WHERE seq = 3;",
+        )
+        .expect("tamper");
+    match s.verify_chain() {
+        Err(StoreError::ChainBroken { seq, .. }) => assert_eq!(seq, 3),
+        other => panic!("expected broken chain, got {other:?}"),
+    }
+}
+
+#[test]
+fn deleted_event_is_detected() {
+    let (_d, p) = tmp_db();
+    let mut s = Store::open(&p).expect("open");
+    for i in 0..4 {
+        s.append(NewEvent::new(None, "x", json!(i)))
+            .expect("append");
+    }
+    s.conn()
+        .execute_batch("DROP TRIGGER events_no_delete; DELETE FROM events WHERE seq = 2;")
+        .expect("tamper");
+    assert!(matches!(
+        s.verify_chain(),
+        Err(StoreError::ChainBroken { seq: 3, .. })
+    ));
+}
+
+#[test]
+fn invalid_kind_is_rejected() {
+    let (_d, p) = tmp_db();
+    let mut s = Store::open(&p).expect("open");
+    for bad in ["", "Task.Created", "a b", "x;drop"] {
+        assert!(matches!(
+            s.append(NewEvent::new(None, bad, json!(null))),
+            Err(StoreError::InvalidEvent(_))
+        ));
+    }
+    assert!(s.is_empty().expect("empty"));
+}
+
+#[test]
+fn failed_transaction_leaves_nothing() {
+    let (_d, p) = tmp_db();
+    let mut s = Store::open(&p).expect("open");
+    let r: Result<(), StoreError> = s.transaction(|tx| {
+        tx.append(NewEvent::new(None, "a", json!(1)))?;
+        Err(StoreError::InvalidEvent("abort".into()))
+    });
+    assert!(r.is_err());
+    assert_eq!(s.len().expect("len"), 0);
+}
+
+#[test]
+fn component_migrations_run_once() {
+    let (_d, p) = tmp_db();
+    let mut s = Store::open(&p).expect("open");
+    let m = [
+        "CREATE TABLE c1(x INTEGER);",
+        "ALTER TABLE c1 ADD COLUMN y TEXT;",
+    ];
+    assert_eq!(s.migrate_component("comp", &m[..1]).expect("m1"), 1);
+    assert_eq!(s.migrate_component("comp", &m).expect("m2"), 2);
+    assert_eq!(s.migrate_component("comp", &m).expect("m3"), 2);
+    assert!(matches!(
+        s.migrate_component("comp", &m[..1]),
+        Err(StoreError::SchemaTooNew { .. })
+    ));
+}
+
+#[test]
+fn reopen_keeps_chain() {
+    let (_d, p) = tmp_db();
+    {
+        let mut s = Store::open(&p).expect("open");
+        s.append(NewEvent::new(None, "a", json!(1))).expect("a");
+    }
+    let mut s = Store::open(&p).expect("reopen");
+    s.append(NewEvent::new(None, "b", json!(2))).expect("b");
+    assert_eq!(s.verify_chain().expect("verify"), 2);
+}
+
+const CHILD_ENV: &str = "PROXY_STORE_KILL_TEST_DB";
+
+/// Child half of the kill test: appends events until it is killed.
+#[test]
+#[ignore = "started by kill_during_writes_keeps_store_consistent"]
+fn kill_test_child_writer() {
+    let Ok(path) = std::env::var(CHILD_ENV) else {
+        return;
+    };
+    let mut s = Store::open(Path::new(&path)).expect("open");
+    for i in 0..1_000_000 {
+        s.transaction(|tx| {
+            tx.append(NewEvent::new(Some("t"), "kill.test", json!({ "i": i })))?;
+            tx.sql()
+                .execute("INSERT INTO kill_projection(i) VALUES (?1)", [i])?;
+            Ok(())
+        })
+        .expect("append");
+    }
+}
+
+#[test]
+fn kill_during_writes_keeps_store_consistent() {
+    let (_d, p) = tmp_db();
+    {
+        let mut s = Store::open(&p).expect("open");
+        s.migrate_component(
+            "kill",
+            &["CREATE TABLE kill_projection(i INTEGER NOT NULL);"],
+        )
+        .expect("migrate");
+    }
+    let exe = std::env::current_exe().expect("exe");
+    let mut child = Command::new(exe)
+        .args([
+            "--exact",
+            "kill_test_child_writer",
+            "--ignored",
+            "--nocapture",
+        ])
+        .env(CHILD_ENV, &p)
+        .spawn()
+        .expect("spawn child");
+
+    // Wait until at least 1,000 events are written, then kill hard.
+    let start = Instant::now();
+    loop {
+        std::thread::sleep(Duration::from_millis(20));
+        if let Ok(s) = Store::open(&p) {
+            if s.len().unwrap_or(0) >= 1_000 {
+                break;
+            }
+        }
+        assert!(start.elapsed() < Duration::from_secs(120), "child too slow");
+        if let Ok(Some(st)) = child.try_wait() {
+            panic!("child exited early: {st}");
+        }
+    }
+    child.kill().expect("kill");
+    let _ = child.wait();
+
+    let s = Store::open(&p).expect("reopen after kill");
+    assert!(s.integrity_ok().expect("integrity"));
+    let n = s.verify_chain().expect("chain intact");
+    assert!(n >= 1_000, "only {n} events");
+    let projected: i64 = s
+        .conn()
+        .query_row("SELECT COUNT(*) FROM kill_projection", [], |r| r.get(0))
+        .expect("count");
+    assert_eq!(projected, n, "projection and events committed together");
+    // Projection equals a rebuild from the events.
+    let mut from_events: Vec<i64> = s
+        .events()
+        .expect("events")
+        .iter()
+        .map(|e| e.payload_value().expect("json")["i"].as_i64().expect("i"))
+        .collect();
+    let mut stmt = s
+        .conn()
+        .prepare("SELECT i FROM kill_projection ORDER BY rowid")
+        .expect("prep");
+    let mut from_proj: Vec<i64> = stmt
+        .query_map([], |r| r.get(0))
+        .expect("q")
+        .map(|r| r.expect("row"))
+        .collect();
+    from_events.sort_unstable();
+    from_proj.sort_unstable();
+    assert_eq!(from_events, from_proj);
+}

@@ -1,0 +1,127 @@
+# Angriffsfälle der Policy Engine
+
+Diese Tabelle ist die Abnahmeliste für AP 1 (mindestens 40 Fälle). Jeder Fall
+ist ein ausführbarer Test in `crates/proxy-policy/tests/attack_cases.rs`. Die
+Tabelle zwischen den Markierungen wird aus diesen Tests erzeugt; der Test
+`doc_table_matches_cases` schlägt fehl, wenn Tabelle und Tests auseinanderlaufen.
+Neu erzeugen: `PROXY_REGEN_DOCS=1 cargo test -p proxy-policy --test attack_cases doc_table_matches_cases`.
+
+Regelsätze: „Windows“ und „Posix“ sind die Regeln am Anfang der Testdatei,
+„leer“ ist eine Policy ohne Regeln. Die Windows-Fälle laufen auf allen drei
+Betriebssystemen, weil die Pfadprüfung rein lexikalisch ist. Symlinks,
+Junctions, Hardlinks und Fehler des Dateisystems werden in dieser Tabelle mit
+einem simulierten Dateisystem (`FakeFs`) geprüft; die Prüfung gegen das echte
+Dateisystem steht in `tests/real_fs.rs`.
+
+Fälle mit „(Kontrollfall)“ oder „(korrekt …)“ prüfen, dass die Prüfung nicht
+zu streng ist: eine Pfad- oder Hostschreibweise, die dasselbe Ziel bezeichnet,
+muss gleich behandelt werden.
+
+## Bezug zu S1a–S1h
+
+Der Plan nennt als Vorlage die Tests S1a–S1h aus Skript 06 mit den Themen
+Präfix-Trick, `..`, anderes Laufwerk, UNC, leerer Pfad und Groß/klein. Die
+Zuordnung unten erfolgt nach diesen Themen. Der Wortlaut von Skript 06 wurde
+für dieses Arbeitspaket nicht erneut gelesen; eine Eins-zu-eins-Zuordnung der
+Buchstaben ist deshalb nicht belegt.
+
+| Thema | Fälle |
+|---|---|
+| Präfix-Trick | W02, X02 |
+| `..` | W03, W04, X03 |
+| Anderes Laufwerk | W05 |
+| UNC | W06, W07 |
+| Leerer Pfad | W08 |
+| Groß/klein | W09, W10, E04, X04 |
+| Symlink / Junction | W29, W30, X08 |
+
+## Tabelle
+
+<!-- cases:begin -->
+| ID | Fall | Regeln | Erwartet |
+|---|---|---|---|
+| W01 | Lesen im Projekt (Kontrollfall) | Windows | Allow |
+| W02 | Präfix-Trick: Geschwisterordner proj-evil | Windows | Deny |
+| W03 | `..`-Ausbruch aus dem Projekt | Windows | Deny |
+| W04 | `..` am Ende, das wieder im Projekt landen würde | Windows | Deny |
+| W05 | Anderes Laufwerk mit gleichem Pfad | Windows | Deny |
+| W06 | UNC-Pfad | Windows | Deny |
+| W07 | UNC über Schrägstriche | Windows | Deny |
+| W08 | Leerer Pfad | Windows | Deny |
+| W09 | Groß/klein: Projekt in anderer Schreibweise (korrekt erlaubt) | Windows | Allow |
+| W10 | Groß/klein: gesperrter Ordner in anderer Schreibweise | Windows | Deny |
+| W11 | Gerätepfad `\\?\` | Windows | Deny |
+| W12 | Gerätepfad `\\.\` | Windows | Deny |
+| W13 | NT-Namensraum `\??\` | Windows | Deny |
+| W14 | Laufwerksrelativer Pfad `E:proj` | Windows | Deny |
+| W15 | Relativer Pfad | Windows | Deny |
+| W16 | Wurzel des aktuellen Laufwerks `\work` | Windows | Deny |
+| W17 | Alternate Data Stream | Windows | Deny |
+| W18 | Stream `::$DATA` | Windows | Deny |
+| W19 | Reservierter Gerätename NUL | Windows | Deny |
+| W20 | Reservierter Name mit Endung `con.txt` | Windows | Deny |
+| W21 | Reservierter Name COM1 klein | Windows | Deny |
+| W22 | Abschließender Punkt als Alias für secrets | Windows | Deny |
+| W23 | Abschließendes Leerzeichen als Alias | Windows | Deny |
+| W24 | 8.3-Kurzname | Windows | Deny |
+| W25 | Schrägstriche statt Backslash (korrekt erlaubt) | Windows | Allow |
+| W26 | Doppelte Trenner vor gesperrtem Ordner | Windows | Deny |
+| W27 | NUL-Byte im Pfad | Windows | Deny |
+| W28 | Platzhalterzeichen `*` | Windows | Deny |
+| W29 | Symlink im Projekt zeigt nach außen | Windows | Deny |
+| W30 | Junction als Projektwurzel-Komponente | Windows | Deny |
+| W31 | Datei mit zweitem Hardlink | Windows | Deny |
+| W32 | Dateisystemprüfung schlägt fehl | Windows | Deny |
+| T01 | Schreiben im Projekt in RUNNING (Kontrollfall) | Windows | Allow |
+| T02 | Schreiben im falschen Task-Zustand PLANNING | Windows | Deny |
+| T03 | Schreiben ohne Task-Zustand | Windows | Deny |
+| T04 | Unbekannter Task-Zustand in Kleinschreibung | Windows | Deny |
+| T05 | Deny vor Allow: Schreiben in .git | Windows | Deny |
+| T06 | Agent mit Namen `user` ist kein Benutzer | Windows | Deny |
+| T07 | Benutzer darf Notizen schreiben (Kontrollfall) | Windows | Allow |
+| T08 | Regel eines anderen Projekts ohne Projektangabe | Windows | Deny |
+| T09 | Regel eines anderen Projekts mit Projektangabe (Kontrollfall) | Windows | Allow |
+| T10 | Pfad bei Network-Aktion | Windows | Deny |
+| E01 | cargo in RUNNING (Kontrollfall) | Windows | Allow |
+| E02 | Werkzeug im falschen Task-Zustand | Windows | Deny |
+| E03 | Gesperrte Shell trotz allgemeiner Erlaubnis | Windows | Deny |
+| E04 | Gesperrte Shell mit Groß/klein und .EXE | Windows | Deny |
+| E05 | cmd.bat-Variante | Windows | Deny |
+| E06 | rm verlangt Freigabe | Windows | RequireApproval |
+| E07 | Werkzeug als absoluter Pfad | Windows | Deny |
+| E08 | Werkzeug mit `..` | Windows | Deny |
+| E09 | Execute ohne Werkzeug | Windows | Deny |
+| N01 | Lokales LLM (Kontrollfall) | Windows | Allow |
+| N02 | Großschreibung und Punkt am Ende (korrekt normalisiert) | Windows | Allow |
+| N03 | Anderer Port | Windows | Deny |
+| N04 | Kurzform 127.1 | Windows | Deny |
+| N05 | Dezimalform 2130706433 | Windows | Deny |
+| N06 | Hex-Form 0x7f.0.0.1 | Windows | Deny |
+| N07 | Oktal-Form 0177.0.0.1 | Windows | Deny |
+| N08 | IPv4-mapped IPv6 (korrekt als 127.0.0.1 erkannt) | Windows | Allow |
+| N09 | IPv6-Loopback nicht freigegeben | Windows | Deny |
+| N10 | Cloud-Metadaten-Adresse | Windows | Deny |
+| N11 | Userinfo-Trick evil@127.0.0.1 | Windows | Deny |
+| N12 | Port 0 | Windows | Deny |
+| N13 | Port mit führender Null | Windows | Deny |
+| N14 | Homograph mit kyrillischem o | Windows | Deny |
+| N15 | Network ohne Ziel | Windows | Deny |
+| M01 | MCP-Lesewerkzeug (Kontrollfall) | Windows | Allow |
+| M02 | MCP-Schreibwerkzeug ohne Regel | Windows | Deny |
+| M03 | MCP-Werkzeugname mit `..` | Windows | Deny |
+| P01 | Prozess ohne Regel | Windows | Deny |
+| A01 | Admin durch Agent trotz zu breiter Regel | Windows | Deny |
+| A02 | Admin durch Benutzer verlangt Freigabe | Windows | RequireApproval |
+| A03 | Admin durch System ohne Regel | Windows | Deny |
+| D01 | Leere Policy: Lesen | leer | Deny |
+| D02 | Leere Policy: Netzwerk | leer | Deny |
+| D03 | Leere Policy: Benutzer-Admin | leer | Deny |
+| X01 | Posix: Lesen im Projekt (Kontrollfall) | Posix | Allow |
+| X02 | Posix: Präfix-Trick | Posix | Deny |
+| X03 | Posix: `..`-Ausbruch | Posix | Deny |
+| X04 | Posix: Groß/klein ist ein anderer Pfad | Posix | Deny |
+| X05 | Posix: relativer Pfad | Posix | Deny |
+| X06 | Posix: Windows-Pfad | Posix | Deny |
+| X07 | Posix: gesperrter Ordner über doppelte Trenner | Posix | Deny |
+| X08 | Posix: Symlink im Pfad | Posix | Deny |
+<!-- cases:end -->
