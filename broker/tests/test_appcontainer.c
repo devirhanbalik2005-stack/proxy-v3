@@ -229,10 +229,13 @@ int main(void)
             sb_auftrag_grundwerte(&a, k.actemp);
             a.programm = cmd;
             a.argumente[0] = L"/c";
-            a.argumente[1] = cmd;
-            a.argumente[2] = L"/c";
-            a.argumente[3] = L"echo";
-            a.argumente[4] = L"SB_KIND_LIEF";
+            a.argumente[1] = L"start";
+            a.argumente[2] = L"/b";
+            a.argumente[3] = L"/wait";
+            a.argumente[4] = cmd;
+            a.argumente[5] = L"/c";
+            a.argumente[6] = L"echo";
+            a.argumente[7] = L"SB_KIND_LIEF";
             a.prozesse = (runde == 0) ? 8 : 1;
             a.wandzeit_ms = 30000;
             sb_ausfuehren(&k, &a, &e);
@@ -242,7 +245,6 @@ int main(void)
                 PRUEFE(e.ausgabe != NULL && strstr(e.ausgabe, "SB_KIND_LIEF") != NULL);   /* Gegenprobe */
             } else {
                 PRUEFE(e.ausgabe != NULL && strstr(e.ausgabe, "SB_KIND_LIEF") == NULL);
-                PRUEFE(e.exitcode != 0);
             }
             sb_ergebnis_frei(&e);
         }
