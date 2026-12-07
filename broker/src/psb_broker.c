@@ -182,7 +182,7 @@ static const char *JText(json_t *o, const char *k, size_t *n)
 
 static int JEnum(json_t *o, const char *k, const char *const *werte)
 {
-    size_t n;
+    size_t n = 0;
     const char *s = JText(o, k, &n);
     int i;
     if (s == NULL) {
@@ -198,7 +198,7 @@ static int JEnum(json_t *o, const char *k, const char *const *werte)
 
 static int JZeitGueltig(json_t *o)
 {
-    size_t n, i;
+    size_t n = 0, i;
     const char *s = JText(o, "zeit", &n);
     static const char muster[] = "0000-00-00T00:00:00.000Z";
     if (s == NULL || n != sizeof muster - 1) {
@@ -228,7 +228,7 @@ static int JZeile(psb_broker *br, const char *zeile, size_t n, char *offen, int 
     json_error_t je;
     json_t *z, *v;
     const char *s, *art, *job = NULL;
-    size_t sn, an, jn = 0;
+    size_t sn = 0, an = 0, jn = 0;
     unsigned char hash[32];
     int ok = 0;
     unsigned long long nr = br->journal_n + 1;
@@ -266,7 +266,7 @@ static int JZeile(psb_broker *br, const char *zeile, size_t n, char *offen, int 
     }
     if (strcmp(art, "oeffnen") == 0) {
         const char *b;
-        size_t bn;
+        size_t bn = 0;
         s = JText(z, "konfig_sha256", &sn);
         b = JText(z, "broker", &bn);
         if (!JFelder(z, f_oeffnen, 6) || s == NULL || !psb_hex64_gueltig(s, sn) || b == NULL || bn == 0 || bn > 31) {
@@ -275,7 +275,7 @@ static int JZeile(psb_broker *br, const char *zeile, size_t n, char *offen, int 
         }
     } else if (strcmp(art, "start") == 0) {
         const char *ap, *pr;
-        size_t apn, prn;
+        size_t apn = 0, prn = 0;
         ap = JText(z, "approval_id", &apn);
         pr = JText(z, "programm", &prn);
         if (!JFelder(z, f_start, 8) || ap == NULL || !psb_approval_id_gueltig(ap, apn) || pr == NULL ||

@@ -6,7 +6,8 @@
  *
  * Ablauf
  *   1. Argumente streng pruefen; erhoeht laufen nur, wenn PSB_ERHOEHT_ERLAUBT=ci (CI-Runner).
- *   2. Token (64 Hex + '\n') von stdin lesen, danach muss stdin enden. Hoechstens 10 s.
+ *   2. Token (64 Hex + '\n') von stdin lesen, hoechstens 10 s. stdin bleibt danach offen: sein Ende
+ *      (EOF, auch beim Tod des Harness) ist die Aufforderung, sich geordnet zu beenden.
  *   3. Elternprozess pruefen (wirklich Eltern, aelter, gleicher Benutzer, kein AppContainer).
  *   4. Konfiguration laden (SHA-256 der Datei), Kontext, Profil, Arbeits- und Zustandsordner,
  *      jedes Programm der Allowlist pruefen, Journal oeffnen und pruefen.
@@ -14,10 +15,10 @@
  *   6. Verbindungen nacheinander annehmen: Client-PID muss die des Elternprozesses sein.
  *      Rahmen lesen (angefangene Rahmen hoechstens 5 s), verarbeiten, antworten.
  *      Trennung waehrend eines Auftrags: Abbruch (PE-2), Ergebnis bleibt bis zur Freigabe.
- *   7. Ende des Elternprozesses, E_AUTH, E_INTERNAL: laufenden Auftrag abbrechen, Ende abwarten
+ *   7. Ende von stdin oder des Elternprozesses, E_AUTH, E_INTERNAL: laufenden Auftrag abbrechen, Ende abwarten
  *      (Journal "ende"), beenden.
  *
- * Exit-Codes: 0 normal (Elternprozess beendet), 2 Aufruf, 3 erhoeht, 4 Token, 5 Eltern,
+ * Exit-Codes: 0 normal (stdin oder Elternprozess beendet), 2 Aufruf, 3 erhoeht, 4 Token, 5 Eltern,
  *             6 Konfiguration/Einrichtung, 7 Journal, 8 Pipe, 9 Abbruch nach E_AUTH/E_INTERNAL.
  */
 #include "psb_win.h"
@@ -54,33 +55,44 @@ static void KernLog(void *ziel, const char *zeile)
 /* ------------------------------------------------------------------------------------------ */
 typedef struct {
     HANDLE ein;
-    char puffer[80];
+    char puffer[65];
     DWORD n;
-    int eof;
 } TokenLeser;
 
+/* Liest genau 65 Bytes (nicht mehr: was danach kommt, gehoert zum Ende-Signal). */
 static DWORD WINAPI TokenThread(LPVOID p)
 {
     TokenLeser *t = (TokenLeser *)p;
-    for (;;) {
+    while (t->n < sizeof t->puffer) {
         DWORD r = 0;
-        if (t->n >= sizeof t->puffer) {
-            return 0;
-        }
         if (!ReadFile(t->ein, t->puffer + t->n, (DWORD)sizeof t->puffer - t->n, &r, NULL) || r == 0) {
-            t->eof = 1;
             return 0;
         }
         t->n += r;
     }
+    return 0;
 }
 
-static int TokenLesen(unsigned char token[32])
+/* Nach dem Token: jedes Ereignis auf stdin (EOF, Fehler oder weitere Bytes) heisst "beenden". */
+static DWORD WINAPI EndeThread(LPVOID p)
+{
+    HANDLE *h = (HANDLE *)p;
+    char b;
+    DWORD r = 0;
+    ReadFile(h[0], &b, 1, &r, NULL);
+    SetEvent(h[1]);
+    return 0;
+}
+
+static HANDLE g_ende_daten[2];
+
+static int TokenLesen(unsigned char token[32], HANDLE *ende_ereignis)
 {
     TokenLeser t;
     HANDLE th;
     int i;
     memset(&t, 0, sizeof t);
+    *ende_ereignis = NULL;
     t.ein = GetStdHandle(STD_INPUT_HANDLE);
     if (t.ein == NULL || t.ein == INVALID_HANDLE_VALUE) {
         return 0;
@@ -90,9 +102,7 @@ static int TokenLesen(unsigned char token[32])
         return 0;   /* Thread bleibt blockiert; der Prozess endet ohnehin */
     }
     CloseHandle(th);
-    CloseHandle(t.ein);
-    SetStdHandle(STD_INPUT_HANDLE, NULL);
-    if (!t.eof || t.n != 65 || t.puffer[64] != '\n' || !psb_hex64_gueltig(t.puffer, 64)) {
+    if (t.n != 65 || t.puffer[64] != '\n' || !psb_hex64_gueltig(t.puffer, 64)) {
         SecureZeroMemory(t.puffer, sizeof t.puffer);
         return 0;
     }
@@ -102,6 +112,17 @@ static int TokenLesen(unsigned char token[32])
         token[i] = (unsigned char)((hv << 4) | lv);
     }
     SecureZeroMemory(t.puffer, sizeof t.puffer);
+    g_ende_daten[0] = t.ein;
+    g_ende_daten[1] = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (g_ende_daten[1] == NULL) {
+        return 0;
+    }
+    th = CreateThread(NULL, 0, EndeThread, g_ende_daten, 0, NULL);
+    if (th == NULL) {
+        return 0;
+    }
+    CloseHandle(th);
+    *ende_ereignis = g_ende_daten[1];
     return 1;
 }
 
@@ -111,6 +132,7 @@ static int TokenLesen(unsigned char token[32])
 typedef struct {
     HANDLE pipe;
     HANDLE eltern;
+    HANDLE ende;        /* stdin beendet: geordnet beenden */
     HANDLE io;          /* Ereignis fuer OVERLAPPED */
     psb_win *w;
     psb_broker *br;
@@ -123,16 +145,17 @@ static int IoWarten(Lage *l, OVERLAPPED *ov, DWORD frist_ms, DWORD *n)
 {
     ULONGLONG ende = frist_ms == INFINITE ? 0 : GetTickCount64() + frist_ms;
     for (;;) {
-        HANDLE warte[3];
+        HANDLE warte[4];
         DWORD r, rest = INFINITE;
         warte[0] = l->io;
         warte[1] = l->eltern;
         warte[2] = psb_win_job_ereignis(l->w);
+        warte[3] = l->ende;
         if (frist_ms != INFINITE) {
             ULONGLONG jetzt = GetTickCount64();
             rest = jetzt >= ende ? 0 : (DWORD)(ende - jetzt);
         }
-        r = WaitForMultipleObjects(3, warte, FALSE, rest);
+        r = WaitForMultipleObjects(4, warte, FALSE, rest);
         if (r == WAIT_OBJECT_0) {
             if (!GetOverlappedResult(l->pipe, ov, n, FALSE)) {
                 return IO_GETRENNT;
@@ -150,7 +173,8 @@ static int IoWarten(Lage *l, OVERLAPPED *ov, DWORD frist_ms, DWORD *n)
         }
         CancelIoEx(l->pipe, ov);
         GetOverlappedResult(l->pipe, ov, n, TRUE);
-        return r == WAIT_OBJECT_0 + 1 ? IO_ELTERN : (r == WAIT_TIMEOUT ? IO_FRIST : IO_GETRENNT);
+        return (r == WAIT_OBJECT_0 + 1 || r == WAIT_OBJECT_0 + 3) ? IO_ELTERN
+                                                                  : (r == WAIT_TIMEOUT ? IO_FRIST : IO_GETRENNT);
     }
 }
 
@@ -356,7 +380,7 @@ int wmain(int argc, wchar_t **argv)
     psb_backend backend;
     const wchar_t *konfig_pfad = NULL, *pipe_name = NULL;
     DWORD eltern_pid = 0;
-    HANDLE eltern = NULL, journal = INVALID_HANDLE_VALUE, aus;
+    HANDLE eltern = NULL, journal = INVALID_HANDLE_VALUE, aus, ende_ereignis = NULL;
     char fehler[512], *inhalt = NULL, *jtext = NULL;
     size_t inhalt_n = 0, jn = 0;
     unsigned char hash[32];
@@ -400,7 +424,7 @@ int wmain(int argc, wchar_t **argv)
         Log("WARNUNG: laeuft erhoeht (PSB_ERHOEHT_ERLAUBT=ci)");
     }
     /* 2. Token */
-    if (!TokenLesen(bk.token)) {
+    if (!TokenLesen(bk.token, &ende_ereignis)) {
         Log("kein gueltiges Token auf stdin");
         return 4;
     }
@@ -494,6 +518,7 @@ int wmain(int argc, wchar_t **argv)
     }
     l.io = CreateEventW(NULL, TRUE, FALSE, NULL);
     l.eltern = eltern;
+    l.ende = ende_ereignis;
     l.w = w;
     l.br = br;
     if (l.io == NULL) {
@@ -515,7 +540,7 @@ int wmain(int argc, wchar_t **argv)
     for (;;) {
         int r = Verbinden(&l);
         if (r == IO_ELTERN) {
-            Log("Elternprozess beendet");
+            Log(WaitForSingleObject(eltern, 0) == WAIT_OBJECT_0 ? "Elternprozess beendet" : "stdin beendet: Ende");
             break;
         }
         if (r == IO_KAPUTT) {
@@ -527,7 +552,7 @@ int wmain(int argc, wchar_t **argv)
             continue;
         }
         if (!Sitzung(&l, eltern_pid)) {
-            if (WaitForSingleObject(eltern, 0) != WAIT_OBJECT_0) {
+            if (WaitForSingleObject(eltern, 0) != WAIT_OBJECT_0 && WaitForSingleObject(ende_ereignis, 0) != WAIT_OBJECT_0) {
                 code = 9;
             }
             break;

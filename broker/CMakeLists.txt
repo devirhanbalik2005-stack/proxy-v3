@@ -38,6 +38,7 @@ target_link_libraries(sb_kern PUBLIC userenv ole32 advapi32)
 add_library(psb_proto STATIC src/psb_nachricht.c src/psb_broker.c)
 target_include_directories(psb_proto PUBLIC include)
 target_compile_options(psb_proto PRIVATE ${SB_WARNUNGEN})
+target_compile_definitions(psb_proto PUBLIC ${SB_DEFINITIONEN})
 target_link_libraries(psb_proto PUBLIC jansson)
 
 # Windows-Teil: Allowlist, Zustandsordner, Journal-Datei, Backend, Pipe

@@ -458,6 +458,81 @@ impl TaskManager {
             .ok_or(TaskError::ApprovalNotFound(id))
     }
 
+    /// Appends a sandbox event (`sandbox.*`) to a task that is not final.
+    ///
+    /// Sandbox events document a run (request, start, end, loss of the broker, recovery). They do
+    /// not change the projection; state changes still go through [`TaskManager::transition`].
+    pub fn record(
+        &mut self,
+        task_id: &str,
+        kind: &str,
+        payload: serde_json::Value,
+        by: &Principal,
+    ) -> Result<proxy_store::Event> {
+        let valid_kind = kind.len() > "sandbox.".len()
+            && kind.len() <= 64
+            && kind.starts_with("sandbox.")
+            && kind
+                .bytes()
+                .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'.');
+        if !valid_kind {
+            return Err(TaskError::GuardFailed {
+                to: TaskState::RecoveryRequired,
+                reason: format!("event kind {kind:?} is not a sandbox event"),
+            });
+        }
+        let serde_json::Value::Object(mut map) = payload else {
+            return Err(TaskError::GuardFailed {
+                to: TaskState::RecoveryRequired,
+                reason: "sandbox event payload must be an object".into(),
+            });
+        };
+        let task = self.get(task_id)?;
+        if task.state.is_final() {
+            return Err(TaskError::GuardFailed {
+                to: task.state,
+                reason: "task is in a final state".into(),
+            });
+        }
+        map.insert("by".into(), json!(by));
+        Ok(self.store.append(NewEvent::new(
+            Some(task_id),
+            kind,
+            serde_json::Value::Object(map),
+        ))?)
+    }
+
+    /// The approval consumed by the latest transition into `READY`, if the task is `READY` now.
+    ///
+    /// A sandbox run may only start with exactly this approval: an older approval of the same task
+    /// does not authorise a new run.
+    pub fn ready_approval(&self, task_id: &str) -> Result<Option<i64>> {
+        let task = self.get(task_id)?;
+        if task.state != TaskState::Ready {
+            return Ok(None);
+        }
+        let mut pending: Option<i64> = None;
+        let mut current: Option<i64> = None;
+        for e in self.store.task_events(task_id)? {
+            match e.kind.as_str() {
+                "approval.consumed" => {
+                    pending = e.payload_value()?["approval_id"].as_i64();
+                }
+                "task.transition" => {
+                    let p = e.payload_value()?;
+                    current = if p["to"].as_str() == Some(TaskState::Ready.as_str()) {
+                        pending
+                    } else {
+                        None
+                    };
+                    pending = None;
+                }
+                _ => {}
+            }
+        }
+        Ok(current)
+    }
+
     /// Rebuilds the projection from events in memory and compares it with the
     /// stored projection. Returns `true` if both are identical.
     pub fn projection_matches_events(&self) -> Result<bool> {

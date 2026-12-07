@@ -318,8 +318,8 @@ static int Text(json_t *o, const char *name, const char **s, size_t *n, const ch
 
 static int JobId(json_t *o, psb_anfrage *a, char *d, size_t dn)
 {
-    const char *s;
-    size_t n;
+    const char *s = NULL;
+    size_t n = 0;
     if (!Text(o, "job_id", &s, &n, "args", d, dn)) {
         return 0;
     }
@@ -334,8 +334,8 @@ static int JobId(json_t *o, psb_anfrage *a, char *d, size_t dn)
 static int ArgsHello(json_t *o, psb_anfrage *a, char *d, size_t dn, psb_code *code)
 {
     static const Feld f[] = {{"proto_min", 1}, {"proto_max", 1}, {"client", 1}, {"token", 1}};
-    const char *s;
-    size_t n;
+    const char *s = NULL;
+    size_t n = 0;
     if (!FelderPruefen(o, f, 4, "args", d, dn) || !U32(o, "proto_min", 1, 65535, &a->proto_min, "args", d, dn) ||
         !U32(o, "proto_max", 1, 65535, &a->proto_max, "args", d, dn)) {
         return 0;
@@ -388,8 +388,8 @@ static int ArgsStart(json_t *o, psb_anfrage *a, char *d, size_t dn)
                              {"argv", 1},    {"grenzen", 0},     {"warten", 1}};
     static const Feld fg[] = {{"wandzeit_ms", 0}, {"cpu_ms", 0}, {"prozesse", 0}, {"speicher_prozess_mb", 0},
                               {"speicher_job_mb", 0}};
-    const char *s;
-    size_t n, i;
+    const char *s = NULL;
+    size_t n = 0, i;
     json_t *argv, *g, *el;
     if (!FelderPruefen(o, f, 6, "args", d, dn) || !JobId(o, a, d, dn)) {
         return 0;
@@ -478,8 +478,8 @@ static int ArgsOutput(json_t *o, psb_anfrage *a, char *d, size_t dn)
 static int ArgsRecover(json_t *o, psb_anfrage *a, char *d, size_t dn)
 {
     static const Feld f[] = {{"job_id", 1}, {"grund", 1}};
-    const char *s;
-    size_t n;
+    const char *s = NULL;
+    size_t n = 0;
     if (!FelderPruefen(o, f, 2, "args", d, dn) || !JobId(o, a, d, dn) || !Text(o, "grund", &s, &n, "args", d, dn)) {
         return 0;
     }
@@ -516,8 +516,8 @@ psb_code psb_anfrage_lesen(const unsigned char *daten, size_t n, psb_anfrage *a,
     json_t *wurzel, *v, *args;
     psb_code code = PSB_E_SCHEMA;
     unsigned long long id = 0;
-    const char *s;
-    size_t sn, i;
+    const char *s = NULL;
+    size_t sn = 0, i;
     int ok = 0;
 
     memset(a, 0, sizeof *a);

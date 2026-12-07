@@ -239,6 +239,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "proxy-sandbox"
+version = "0.1.0"
+dependencies = [
+ "getrandom",
+ "proxy-store",
+ "proxy-tasks",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "windows-sys",
+]
+
+[[package]]
 name = "proxy-store"
 version = "0.1.0"
 dependencies = [

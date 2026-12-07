@@ -400,10 +400,15 @@ static void B_Sha(void *ctx, const void *d, size_t n, unsigned char aus[32])
 static void B_Zeit(void *ctx, char aus[32])
 {
     SYSTEMTIME st;
+    char puffer[64];
     (void)ctx;
     GetSystemTime(&st);
-    snprintf(aus, 32, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
-             st.wSecond, st.wMilliseconds);
+    /* Werte begrenzt, damit die Laenge feststeht: genau 24 Zeichen */
+    snprintf(puffer, sizeof puffer, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ", (unsigned)(st.wYear % 10000u),
+             (unsigned)(st.wMonth % 100u), (unsigned)(st.wDay % 100u), (unsigned)(st.wHour % 100u),
+             (unsigned)(st.wMinute % 100u), (unsigned)(st.wSecond % 100u), (unsigned)(st.wMilliseconds % 1000u));
+    memcpy(aus, puffer, 24);
+    aus[24] = '\0';
 }
 
 static DWORD WINAPI Arbeiter(LPVOID p)

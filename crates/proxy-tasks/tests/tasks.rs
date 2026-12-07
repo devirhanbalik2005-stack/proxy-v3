@@ -579,3 +579,124 @@ fn doc_table_matches_transition_table() {
         "doc table is stale: run with PROXY_REGEN_DOCS=1"
     );
 }
+
+/// Brings a new task to READY with a fresh granted approval; returns the approval id.
+fn bis_ready(m: &mut TaskManager, id: &str) -> i64 {
+    let sys = Principal::System;
+    m.create(id, "sandbox", None, &[], &sys).expect("create");
+    for s in [
+        TaskState::Analyzing,
+        TaskState::Planning,
+        TaskState::AwaitingApproval,
+    ] {
+        m.transition(id, s, valid_input(s), &sys)
+            .expect("transition");
+    }
+    let a = m.request_approval(id, "run", &sys).expect("request");
+    m.decide(a.id, true, &user()).expect("grant");
+    m.transition(
+        id,
+        TaskState::Ready,
+        TransitionInput {
+            reason: "approved".into(),
+            approval_id: Some(a.id),
+            ..Default::default()
+        },
+        &sys,
+    )
+    .expect("ready");
+    a.id
+}
+
+#[test]
+fn sandbox_events_are_recorded_without_changing_the_projection() {
+    let (_d, mut m) = manager();
+    bis_ready(&mut m, "t1");
+    let sys = Principal::System;
+    let ev = m
+        .record(
+            "t1",
+            "sandbox.angefordert",
+            serde_json::json!({"job_id": "x"}),
+            &sys,
+        )
+        .expect("record");
+    assert_eq!(ev.kind, "sandbox.angefordert");
+    assert!(ev.payload.contains("\"by\""));
+    assert_eq!(m.get("t1").expect("task").state, TaskState::Ready);
+    assert!(m.projection_matches_events().expect("rebuild"));
+    // only sandbox.* and only objects
+    for kind in [
+        "task.transition",
+        "approval.decided",
+        "sandbox.",
+        "sandbox.X",
+        "sandbox.a b",
+        "other",
+    ] {
+        assert!(
+            m.record("t1", kind, serde_json::json!({}), &sys).is_err(),
+            "{kind}"
+        );
+    }
+    assert!(m
+        .record("t1", "sandbox.x", serde_json::json!([1]), &sys)
+        .is_err());
+    assert!(m
+        .record("nope", "sandbox.x", serde_json::json!({}), &sys)
+        .is_err());
+    // not on final tasks
+    m.transition(
+        "t1",
+        TaskState::Cancelled,
+        valid_input(TaskState::Cancelled),
+        &sys,
+    )
+    .expect("cancel");
+    assert!(m
+        .record("t1", "sandbox.x", serde_json::json!({}), &sys)
+        .is_err());
+}
+
+#[test]
+fn ready_approval_is_only_the_latest_one() {
+    let (_d, mut m) = manager();
+    let sys = Principal::System;
+    let first = bis_ready(&mut m, "t2");
+    assert_eq!(m.ready_approval("t2").expect("lookup"), Some(first));
+    // leave READY: no approval counts any more
+    m.transition(
+        "t2",
+        TaskState::Blocked,
+        valid_input(TaskState::Blocked),
+        &sys,
+    )
+    .expect("blocked");
+    assert_eq!(m.ready_approval("t2").expect("lookup"), None);
+    // back to READY only with a new approval; the old one does not count
+    let a = m
+        .request_approval("t2", "run again", &sys)
+        .expect("request");
+    m.decide(a.id, true, &user()).expect("grant");
+    m.transition(
+        "t2",
+        TaskState::Ready,
+        TransitionInput {
+            reason: "again".into(),
+            approval_id: Some(a.id),
+            ..Default::default()
+        },
+        &sys,
+    )
+    .expect("ready");
+    assert_eq!(m.ready_approval("t2").expect("lookup"), Some(a.id));
+    assert_ne!(a.id, first);
+    m.transition(
+        "t2",
+        TaskState::Running,
+        valid_input(TaskState::Running),
+        &sys,
+    )
+    .expect("running");
+    assert_eq!(m.ready_approval("t2").expect("lookup"), None);
+}
