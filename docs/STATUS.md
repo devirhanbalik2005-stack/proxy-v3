@@ -15,7 +15,7 @@ ausdrücklicher Freigabe.
 | Policy deny-by-default | erfüllt | Fälle D01–D03 und alle `deny by default`-Fälle |
 | ≥ 40 Angriffsfälle, dokumentiert | erfüllt (84) | `docs/POLICY_ATTACK_CASES.md`, Test `doc_table_matches_cases` |
 | Symlink/Junction/Hardlink gegen echtes Dateisystem | erfüllt | `crates/proxy-policy/tests/real_fs.rs` |
-| CI Windows, Linux, macOS mit JUnit | siehe CI-Lauf | `.github/workflows/ci.yml` |
+| CI Windows, Linux, macOS mit JUnit | erfüllt | CI-Lauf zu Commit 30b5bcb: ubuntu-24.04, windows-2025, macos-15 und cargo-deny grün; JUnit-Artefakte je Plattform |
 | THIRD_PARTY_NOTICES, keine eigene Lizenz | erfüllt | `THIRD_PARTY_NOTICES.md` |
 
 Die Testergebnisse je Plattform stehen im jeweiligen CI-Lauf (JUnit-Artefakte).
