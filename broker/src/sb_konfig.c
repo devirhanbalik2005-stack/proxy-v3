@@ -169,13 +169,129 @@ static int Zahl(const wchar_t *w, unsigned long long min, unsigned long long max
 /* Text lesen                                                                                 */
 /* ------------------------------------------------------------------------------------------ */
 enum {
-    S_VERSION, S_NAME, S_SID, S_TOOLCHAIN, S_ARBEIT, S_WANDZEIT, S_CPU, S_PROZESSE, S_SPEICHER_P,
+    S_VERSION, S_NAME, S_SID, S_TOOLCHAIN, S_ARBEIT, S_ZUSTAND, S_WANDZEIT, S_CPU, S_PROZESSE, S_SPEICHER_P,
     S_SPEICHER_J, S_ANZAHL
 };
 
 static const wchar_t *const SCHLUESSEL[S_ANZAHL] = {
-    L"version", L"container_name", L"erwartete_sid", L"toolchain", L"arbeit_basis", L"wandzeit_ms",
-    L"cpu_ms", L"prozesse", L"speicher_prozess_mb", L"speicher_job_mb"};
+    L"version", L"container_name", L"erwartete_sid", L"toolchain", L"arbeit_basis", L"zustand_basis",
+    L"wandzeit_ms", L"cpu_ms", L"prozesse", L"speicher_prozess_mb", L"speicher_job_mb"};
+
+/* ------------------------------------------------------------------------------------------ */
+/* Allowlist (PE-6)                                                                           */
+/* ------------------------------------------------------------------------------------------ */
+/* Programme, die selbst beliebige andere Programme oder Skripte ausfuehren. Diese Liste ist ein
+ * Sicherheitsnetz gegen offensichtliche Fehler in der Allowlist, keine vollstaendige Aufzaehlung:
+ * massgeblich bleibt, dass ein Mensch jeden Eintrag der Allowlist bewusst setzt. */
+static const wchar_t *const VERBOTEN[] = {
+    L"cmd.exe", L"command.com", L"powershell.exe", L"powershell_ise.exe", L"pwsh.exe", L"wscript.exe",
+    L"cscript.exe", L"mshta.exe", L"rundll32.exe", L"regsvr32.exe", L"bash.exe", L"sh.exe", L"dash.exe",
+    L"zsh.exe", L"fish.exe", L"wsl.exe", L"wslhost.exe", L"wslconfig.exe", L"conhost.exe", L"explorer.exe",
+    L"msiexec.exe", L"forfiles.exe", L"wmic.exe", L"schtasks.exe", L"at.exe", L"certutil.exe",
+    L"bitsadmin.exe", L"msbuild.exe", L"installutil.exe", L"regasm.exe", L"regsvcs.exe", L"hh.exe",
+    L"cmstp.exe", L"mmc.exe", L"control.exe", L"pcalua.exe", L"scriptrunner.exe", L"runas.exe",
+    L"python.exe", L"pythonw.exe", L"py.exe", L"pyw.exe", L"node.exe", L"perl.exe", L"ruby.exe", L"php.exe",
+    L"java.exe", L"javaw.exe", L"tclsh.exe", L"wish.exe", L"lua.exe", L"busybox.exe", L"env.exe",
+    L"xargs.exe", L"nohup.exe", L"timeout.exe", L"start.exe", L"winrs.exe", L"psexec.exe", L"make.exe",
+    L"mingw32-make.exe", L"cmake.exe", L"ninja.exe", L"git.exe", L"ssh.exe", L"find.exe", L"awk.exe",
+    L"gawk.exe", L"sed.exe"};
+
+int sb_programm_verboten(const wchar_t *pfad)
+{
+    const wchar_t *name;
+    size_t i;
+    if (pfad == NULL) {
+        return 1;
+    }
+    name = wcsrchr(pfad, L'\\');
+    name = name != NULL ? name + 1 : pfad;
+    for (i = 0; i < sizeof VERBOTEN / sizeof VERBOTEN[0]; ++i) {
+        if (_wcsicmp(name, VERBOTEN[i]) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int sb_pfad_in(const wchar_t *innen, const wchar_t *aussen)
+{
+    size_t la, li;
+    if (innen == NULL || aussen == NULL) {
+        return 0;
+    }
+    la = wcslen(aussen);
+    li = wcslen(innen);
+    if (la == 0 || li < la || _wcsnicmp(innen, aussen, la) != 0) {
+        return 0;
+    }
+    return li == la || innen[la] == L'\\';
+}
+
+int sb_konfig_programm(const sb_konfig *k, const wchar_t *name)
+{
+    int i;
+    for (i = 0; k != NULL && name != NULL && i < k->programme_n; ++i) {
+        if (wcscmp(k->programm_name[i], name) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static int ProgrammnameGueltig(const wchar_t *n)
+{
+    size_t l = wcslen(n), i;
+    if (l == 0 || l > SB_PROGRAMMNAME_ZEICHEN) {
+        return 0;
+    }
+    for (i = 0; i < l; ++i) {
+        if (!((n[i] >= L'a' && n[i] <= L'z') || (n[i] >= L'0' && n[i] <= L'9') || n[i] == L'_' || n[i] == L'-')) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int Kopie(wchar_t *ziel, size_t n, const wchar_t *quelle);
+
+static int ProgrammZeile(sb_konfig *k, const wchar_t *name, const wchar_t *wert, unsigned zeilennr, char *fehler,
+                         size_t fn)
+{
+    size_t l;
+    if (!ProgrammnameGueltig(name)) {
+        Meldung(fehler, fn, "Zeile %u: Programmname nur [a-z0-9_-], 1..%d Zeichen", zeilennr,
+                SB_PROGRAMMNAME_ZEICHEN);
+        return 0;
+    }
+    if (sb_konfig_programm(k, name) >= 0) {
+        Meldung(fehler, fn, "Zeile %u: Programm doppelt", zeilennr);
+        return 0;
+    }
+    if (k->programme_n >= SB_MAX_PROGRAMME) {
+        Meldung(fehler, fn, "Zeile %u: mehr als %d Programme", zeilennr, SB_MAX_PROGRAMME);
+        return 0;
+    }
+    if (*wert == L'\0') {
+        Meldung(fehler, fn, "Zeile %u: Wert fehlt", zeilennr);
+        return 0;
+    }
+    l = wcslen(wert);
+    if (!sb_pfad_gueltig(wert) || l < 5 || _wcsicmp(wert + l - 4, L".exe") != 0) {
+        Meldung(fehler, fn, "Zeile %u: Programm muss ein absoluter Pfad auf eine .exe sein", zeilennr);
+        return 0;
+    }
+    if (sb_programm_verboten(wert)) {
+        Meldung(fehler, fn, "Zeile %u: Shells und Skript-Hosts sind nicht erlaubt", zeilennr);
+        return 0;
+    }
+    if (!Kopie(k->programm_name[k->programme_n], SB_PROGRAMMNAME_ZEICHEN + 1, name) ||
+        !Kopie(k->programm_pfad[k->programme_n], MAX_PATH, wert)) {
+        Meldung(fehler, fn, "Zeile %u: Programm zu lang", zeilennr);
+        return 0;
+    }
+    ++k->programme_n;
+    return 1;
+}
 
 static int IstLeer(wchar_t c)
 {
@@ -222,6 +338,9 @@ static int Zeile(sb_konfig *k, int *gesehen, wchar_t *z, unsigned zeilennr, char
     while (ende > wert && IstLeer(ende[-1])) {
         *--ende = L'\0';
     }
+    if (wcsncmp(schluessel, L"programm.", 9) == 0) {
+        return ProgrammZeile(k, schluessel + 9, wert, zeilennr, fehler, fn);
+    }
     for (s = 0; s < S_ANZAHL; ++s) {
         if (wcscmp(schluessel, SCHLUESSEL[s]) == 0) {
             break;
@@ -261,8 +380,10 @@ static int Zeile(sb_konfig *k, int *gesehen, wchar_t *z, unsigned zeilennr, char
         return 1;
     case S_TOOLCHAIN:
     case S_ARBEIT:
+    case S_ZUSTAND:
         if (!sb_pfad_gueltig(wert) ||
-            !Kopie(s == S_TOOLCHAIN ? k->toolchain : k->arbeit_basis, MAX_PATH, wert)) {
+            !Kopie(s == S_TOOLCHAIN ? k->toolchain : (s == S_ARBEIT ? k->arbeit_basis : k->zustand_basis),
+                   MAX_PATH, wert)) {
             Meldung(fehler, fn, "Zeile %u: %ls ist kein gueltiger absoluter Pfad", zeilennr,
                     SCHLUESSEL[s]);
             return 0;
@@ -386,6 +507,20 @@ int sb_konfig_aus_text(const char *text, size_t laenge, sb_konfig *k, char *fehl
         Meldung(fehler, fehler_n, "speicher_job_mb ist kleiner als speicher_prozess_mb");
         goto ende;
     }
+    if (k->programme_n == 0) {
+        Meldung(fehler, fehler_n, "kein Programm in der Allowlist (programm.<name> = ...)");
+        goto ende;
+    }
+    if (sb_pfad_in(k->zustand_basis, k->arbeit_basis) || sb_pfad_in(k->arbeit_basis, k->zustand_basis)) {
+        Meldung(fehler, fehler_n, "zustand_basis und arbeit_basis duerfen sich nicht enthalten");
+        goto ende;
+    }
+    for (i = 0; i < k->programme_n; ++i) {
+        if (sb_pfad_in(k->programm_pfad[i], k->arbeit_basis) || sb_pfad_in(k->programm_pfad[i], k->zustand_basis)) {
+            Meldung(fehler, fehler_n, "Programm %ls liegt in arbeit_basis oder zustand_basis", k->programm_name[i]);
+            goto ende;
+        }
+    }
     ok = 1;
     Meldung(fehler, fehler_n, "in Ordnung");
 ende:
@@ -398,6 +533,16 @@ ende:
 
 int sb_konfig_aus_datei(const wchar_t *pfad, sb_konfig *k, char *fehler, size_t fehler_n)
 {
+    char *inhalt = NULL;
+    size_t n = 0;
+    int ok = sb_konfig_aus_datei_inhalt(pfad, k, fehler, fehler_n, &inhalt, &n);
+    free(inhalt);
+    return ok;
+}
+
+int sb_konfig_aus_datei_inhalt(const wchar_t *pfad, sb_konfig *k, char *fehler, size_t fehler_n, char **inhalt,
+                               size_t *inhalt_n)
+{
     HANDLE h;
     BY_HANDLE_FILE_INFORMATION info;
     FILE_ATTRIBUTE_TAG_INFO tag;
@@ -405,6 +550,10 @@ int sb_konfig_aus_datei(const wchar_t *pfad, sb_konfig *k, char *fehler, size_t 
     char *puffer = NULL;
     DWORD gelesen = 0;
     int ok = 0;
+    if (inhalt != NULL && inhalt_n != NULL) {
+        *inhalt = NULL;
+        *inhalt_n = 0;
+    }
     if (k != NULL) {
         memset(k, 0, sizeof *k);
     }
@@ -449,10 +598,18 @@ int sb_konfig_aus_datei(const wchar_t *pfad, sb_konfig *k, char *fehler, size_t 
     }
     ok = sb_konfig_aus_text(puffer, gelesen, k, fehler, fehler_n);
 ende:
-    free(puffer);
     CloseHandle(h);
     if (!ok) {
         memset(k, 0, sizeof *k);
+        free(puffer);
+        puffer = NULL;
+        gelesen = 0;
+    }
+    if (inhalt != NULL && inhalt_n != NULL) {
+        *inhalt = puffer;
+        *inhalt_n = gelesen;
+    } else {
+        free(puffer);
     }
     return ok;
 }

@@ -1,5 +1,6 @@
 /*
- * test_konfig.c - Unit-Tests fuer Konfiguration, Pfadregeln und Auftragspruefung (AP 3, Paket 2).
+ * test_konfig.c - Unit-Tests fuer Konfiguration, Pfadregeln und Auftragspruefung (AP 3, Paket 2;
+ * Paket 3: zustand_basis und Allowlist programm.<name>, PE-5/PE-6).
  * Keine AppContainer-Profile, keine ACL-Aenderungen. Die Dateitests schreiben nur in einen eigenen
  * Unterordner von %TEMP% und loeschen ihn am Ende.
  */
@@ -33,6 +34,8 @@ static const char *const ZEILEN[] = {
     "prozesse = 8",
     "speicher_prozess_mb = 512",
     "speicher_job_mb = 1024",
+    "zustand_basis = E:\\sandbox\\zustand",
+    "programm.hallo = E:\\werkzeuge\\gcc\\bin\\hallo.exe",
 };
 #define ANZAHL_ZEILEN ((int)(sizeof ZEILEN / sizeof ZEILEN[0]))
 
@@ -89,6 +92,13 @@ static void test_gueltig(void)
     PRUEFE(wcscmp(k.arbeit_basis, L"E:\\sandbox\\arbeit") == 0);
     PRUEFE(k.wandzeit_ms == 120000 && k.cpu_ms == 60000 && k.prozesse == 8);
     PRUEFE(k.speicher_prozess == 512 * SB_MB && k.speicher_job == 1024 * SB_MB);
+    PRUEFE(wcscmp(k.zustand_basis, L"E:\\sandbox\\zustand") == 0);
+    PRUEFE(k.programme_n == 1 && wcscmp(k.programm_name[0], L"hallo") == 0 &&
+           wcscmp(k.programm_pfad[0], L"E:\\werkzeuge\\gcc\\bin\\hallo.exe") == 0);
+    PRUEFE(sb_konfig_programm(&k, L"hallo") == 0 && sb_konfig_programm(&k, L"Hallo") == -1);
+    /* mehrere Programme, Reihenfolge bleibt */
+    PRUEFE(laden(-1, NULL, "programm.gcc_15-2 = E:\\werkzeuge\\gcc\\bin\\gcc.EXE", &k) == 1);
+    PRUEFE(k.programme_n == 2 && wcscmp(k.programm_name[1], L"gcc_15-2") == 0);
 
     /* Kommentare, Leerzeilen, CRLF, BOM, Leerraum um '=' und Nicht-ASCII im Pfad */
     PRUEFE(laden(-1, NULL, "# Kommentar", &k) == 1);
@@ -99,7 +109,8 @@ static void test_gueltig(void)
     snprintf(text, sizeof text,
              "\xEF\xBB\xBFversion = 1\r\ncontainer_name = a\r\nerwartete_sid = S-1-15-2-1-2-3-4-5-6-7\r\n"
              "toolchain = E:\\t\r\narbeit_basis = E:\\a\r\nwandzeit_ms = 1000\r\ncpu_ms = 1000\r\n"
-             "prozesse = 1\r\nspeicher_prozess_mb = 16\r\nspeicher_job_mb = 16");
+             "prozesse = 1\r\nspeicher_prozess_mb = 16\r\nspeicher_job_mb = 16\r\nzustand_basis = E:\\z\r\n"
+             "programm.x = E:\\t\\x.exe");
     PRUEFE(sb_konfig_aus_text(text, strlen(text), &k, fehler, sizeof fehler) == 1);
 }
 
@@ -158,6 +169,39 @@ static void test_abgelehnt(void)
         {-1, NULL, "Version = 1"},                                /* Gross/klein zaehlt */
         {-1, NULL, "ohne gleichheitszeichen"},
         {-1, NULL, "netz = an"},
+        /* Paket 3: zustand_basis (PE-5) */
+        {10, NULL, NULL},                                         /* fehlt */
+        {10, "zustand_basis = zustand", NULL},                    /* relativ */
+        {10, "zustand_basis = E:\\sandbox\\arbeit", NULL},        /* gleich arbeit_basis */
+        {10, "zustand_basis = E:\\sandbox\\arbeit\\z", NULL},     /* in arbeit_basis */
+        {10, "zustand_basis = E:\\SANDBOX", NULL},                /* enthaelt arbeit_basis */
+        /* Paket 3: Allowlist (PE-6) */
+        {11, NULL, NULL},                                         /* kein Programm */
+        {11, "programm.hallo = hallo.exe", NULL},                 /* relativ */
+        {11, "programm.hallo = .\\hallo.exe", NULL},
+        {11, "programm.hallo = E:\\w\\..\\hallo.exe", NULL},
+        {11, "programm.hallo = E:\\w\\hallo", NULL},              /* keine .exe */
+        {11, "programm.hallo = E:\\w\\hallo.bat", NULL},
+        {11, "programm.hallo = E:\\w\\hallo.cmd", NULL},
+        {11, "programm.hallo = E:\\w\\hallo.exe:strom", NULL},
+        {11, "programm.hallo = \"E:\\w\\hallo.exe\"", NULL},
+        {11, "programm.hallo = E:\\w\\hallo.exe -x", NULL},
+        {11, "programm.hallo = \\\\server\\s\\hallo.exe", NULL},
+        {11, "programm.cmd = C:\\Windows\\System32\\cmd.exe", NULL},
+        {11, "programm.ps = C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\PowerShell.exe", NULL},
+        {11, "programm.py = E:\\python\\python.exe", NULL},
+        {11, "programm.r = C:\\Windows\\System32\\rundll32.exe", NULL},
+        {11, "programm.b = E:\\msys\\usr\\bin\\bash.exe", NULL},
+        {11, "programm.e = E:\\msys\\usr\\bin\\env.exe", NULL},
+        {11, "programm.hallo = E:\\sandbox\\arbeit\\hallo.exe", NULL},  /* in arbeit_basis */
+        {11, "programm.hallo = E:\\sandbox\\zustand\\h.exe", NULL},     /* in zustand_basis */
+        {11, "programm.Hallo = E:\\w\\hallo.exe", NULL},          /* Grossbuchstaben im Namen */
+        {11, "programm.hal lo = E:\\w\\hallo.exe", NULL},
+        {11, "programm. = E:\\w\\hallo.exe", NULL},
+        {11, "programm.aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa = E:\\w\\h.exe", NULL},   /* 33 Zeichen */
+        {11, "programm.hallo = ", NULL},
+        {11, "programm = E:\\w\\hallo.exe", NULL},
+        {-1, NULL, "programm.hallo = E:\\w\\anderes.exe"},          /* Name doppelt */
     };
     size_t i;
     sb_konfig k;
@@ -205,6 +249,35 @@ static void test_abgelehnt_roh(void)
         PRUEFE(sb_konfig_aus_text(t, strlen(t), &k, fehler, sizeof fehler) == 0);
         PRUEFE(strstr(fehler, "Zeile 6") != NULL);
     }
+}
+
+static void test_allowlist(void)
+{
+    char text[8192], zeile[128];
+    size_t pos;
+    int i;
+    sb_konfig k;
+    char fehler[256];
+    /* 16 Programme erlaubt, 17 nicht */
+    PRUEFE(text_bauen(text, sizeof text, -1, NULL, NULL));
+    pos = strlen(text);
+    for (i = 1; i < 16; ++i) {
+        snprintf(zeile, sizeof zeile, "programm.p%d = E:\\w\\p%d.exe\n", i, i);
+        memcpy(text + pos, zeile, strlen(zeile) + 1);
+        pos += strlen(zeile);
+    }
+    PRUEFE(sb_konfig_aus_text(text, strlen(text), &k, fehler, sizeof fehler) == 1 && k.programme_n == 16);
+    strcpy(text + pos, "programm.p16 = E:\\w\\p16.exe\n");
+    PRUEFE(sb_konfig_aus_text(text, strlen(text), &k, fehler, sizeof fehler) == 0 && ist_leer(&k));
+    /* Hilfsfunktionen */
+    PRUEFE(sb_programm_verboten(L"C:\\Windows\\System32\\CMD.EXE") == 1);
+    PRUEFE(sb_programm_verboten(L"E:\\gcc\\bin\\gcc.exe") == 0);
+    PRUEFE(sb_programm_verboten(L"E:\\cmd.exe\\gcc.exe") == 0);
+    PRUEFE(sb_pfad_in(L"E:\\a\\b", L"E:\\a") == 1);
+    PRUEFE(sb_pfad_in(L"E:\\A\\B", L"e:\\a") == 1);
+    PRUEFE(sb_pfad_in(L"E:\\a", L"E:\\a") == 1);
+    PRUEFE(sb_pfad_in(L"E:\\ab", L"E:\\a") == 0);
+    PRUEFE(sb_pfad_in(L"E:\\a", L"E:\\a\\b") == 0);
 }
 
 static void test_auftrag(void)
@@ -319,6 +392,7 @@ int main(void)
     test_gueltig();
     test_abgelehnt();
     test_abgelehnt_roh();
+    test_allowlist();
     test_auftrag();
     test_datei();
     printf("sb_konfig: %d Pruefungen, %d Fehler\n", g_geprueft, g_fehler);

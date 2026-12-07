@@ -11,12 +11,20 @@
  *   container_name      = [a-z0-9.-], 1..64 Zeichen, nicht mit '.' oder '-' beginnend/endend
  *   erwartete_sid       = S-1-15-2-<7 Dezimalgruppen>
  *   toolchain           = absoluter Pfad  X:\...
- *   arbeit_basis        = absoluter Pfad  X:\...
+ *   arbeit_basis        = absoluter Pfad  X:\...  (Laufordner lauf_<job_id> entstehen hier)
+ *   zustand_basis       = absoluter Pfad  X:\...  (Journal; ab Paket 3, PE-5)
  *   wandzeit_ms         = 1000..3600000
  *   cpu_ms              = 1000..3600000   (nur User-Zeit, siehe SB-6)
  *   prozesse            = 1..64
  *   speicher_prozess_mb = 16..65536
  *   speicher_job_mb     = speicher_prozess_mb..262144
+ *   programm.<name>     = absoluter Pfad einer .exe  (1..16 Eintraege, ab Paket 3, PE-6)
+ *
+ * Allowlist (PE-6): <name> aus [a-z0-9_-], 1..32 Zeichen, eindeutig. Der Pfad muss auf .exe enden und
+ * darf keine Shell und kein Skript-Host sein (sb_programm_verboten). Er darf weder in arbeit_basis noch
+ * in zustand_basis liegen; arbeit_basis und zustand_basis duerfen sich nicht enthalten. Die Pruefung
+ * der Datei selbst (kanonischer Pfad, kein Link, keine Schreibrechte fuer AppContainer) folgt beim
+ * Start des Brokers und vor jedem Start eines Programms (psb_win.c).
  *
  * Die Werte sind die OBERGRENZEN des Brokers. Ein Auftrag darf sie nur unterschreiten (sb_auftrag_pruefen).
  */
@@ -34,17 +42,23 @@ extern "C" {
 #define SB_KONFIG_MAX_ZEILE      1024              /* Zeichen je Zeile */
 #define SB_SID_ZEICHEN           191
 #define SB_PFAD_MAX              (MAX_PATH - 32)   /* Platz fuer Unterordner wie lauf_<Zeit> */
+#define SB_MAX_PROGRAMME         16
+#define SB_PROGRAMMNAME_ZEICHEN  32
 
 typedef struct {
     wchar_t container_name[SB_NAME_ZEICHEN + 1];
     wchar_t erwartete_sid[SB_SID_ZEICHEN + 1];
     wchar_t toolchain[MAX_PATH];
     wchar_t arbeit_basis[MAX_PATH];
+    wchar_t zustand_basis[MAX_PATH];
     DWORD wandzeit_ms;
     DWORD cpu_ms;
     DWORD prozesse;
     SIZE_T speicher_prozess;    /* Bytes */
     SIZE_T speicher_job;        /* Bytes */
+    int programme_n;
+    wchar_t programm_name[SB_MAX_PROGRAMME][SB_PROGRAMMNAME_ZEICHEN + 1];
+    wchar_t programm_pfad[SB_MAX_PROGRAMME][MAX_PATH];
 } sb_konfig;
 
 /* Liest die Konfiguration aus einem UTF-8-Text. 1 = gueltig, 0 = abgelehnt; dann steht in fehler
@@ -61,6 +75,21 @@ int sb_konfig_aus_datei(const wchar_t *pfad, sb_konfig *k, char *fehler, size_t 
 int sb_pfad_gueltig(const wchar_t *pfad);
 int sb_containername_gueltig(const wchar_t *name);
 int sb_appcontainer_sid_gueltig(const wchar_t *sid);
+
+/* Wie sb_konfig_aus_datei; liefert zusaetzlich den gelesenen Inhalt (malloc, *inhalt_n Bytes), damit
+ * der Aufrufer genau diese Bytes hashen kann. Bei Ablehnung ist *inhalt NULL. */
+int sb_konfig_aus_datei_inhalt(const wchar_t *pfad, sb_konfig *k, char *fehler, size_t fehler_n, char **inhalt,
+                               size_t *inhalt_n);
+
+/* 1 = Dateiname (letztes Segment) ist eine Shell, ein Skript-Host oder ein Programm, das beliebige
+ * andere Programme startet (cmd, powershell, wscript, rundll32, python, env, ...). */
+int sb_programm_verboten(const wchar_t *pfad);
+
+/* 1 = innen ist gleich aussen oder liegt darin (ohne Gross-/Kleinschreibung, an Segmentgrenzen). */
+int sb_pfad_in(const wchar_t *innen, const wchar_t *aussen);
+
+/* Index des Allowlist-Eintrags oder -1. */
+int sb_konfig_programm(const sb_konfig *k, const wchar_t *name);
 
 /* Fuellt einen Auftrag mit den Obergrenzen der Konfiguration. */
 void sb_konfig_auftrag(const sb_konfig *k, sb_auftrag *a, const wchar_t *ordner);
