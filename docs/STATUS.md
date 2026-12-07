@@ -22,6 +22,22 @@ Die Testergebnisse je Plattform stehen im jeweiligen CI-Lauf (JUnit-Artefakte).
 Auf einem Windows-Rechner des Projekts wurde im Rahmen von AP 1 **nichts**
 ausgeführt; Windows ist ausschließlich über die CI geprüft.
 
+## AP 3 – Sandbox-Broker
+
+Freigegeben am 07.12.2026 mit den Festlegungen E-1 bis E-8 (ADR-010).
+
+| Paket | Inhalt | Stand | Nachweis |
+|---|---|---|---|
+| 1 (M0, M1) | Herkunftsnachweis, AK2a-Kern in `broker/` herausgelöst, Kontext statt globaler Zustand, Heap statt statischem Puffer | umgesetzt, CI siehe unten | `broker/PROVENANCE.md`, `broker/tests/` |
+| 2 (M2, M3) | Konfiguration, Quoting nach CommandLineToArgvW, Warten über Job-Completion-Port | offen | – |
+| 3 (M4) | Named-Pipe-Server, Protokoll v1, Slot-Sperre (`BUSY`) | offen | – |
+| 4 (M5) | SB-1 bis SB-7 | offen | – |
+| 5 (M6) | Rust-Client `proxy-sandbox` | offen | – |
+| 6 (M7) | Abnahme T0–T11 und SB-Tests auf dem Zielrechner, nur nach Freigabe | NICHT AUSGEFÜHRT | – |
+
+Die Abnahmetests T0–T11 sind bisher **nicht ausgeführt**. Für keinen dieser
+Tests liegt ein belegtes Ergebnis vor.
+
 ## Offene Punkte
 
 | Nr. | Punkt | Auswirkung |

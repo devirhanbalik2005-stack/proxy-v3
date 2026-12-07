@@ -61,3 +61,60 @@ jobs:
           tool: cargo-deny@0.22.3
       - name: cargo deny
         run: cargo deny --locked check
+
+  broker-msvc:
+    name: broker (windows-2025, MSVC)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Konfigurieren
+        run: cmake -S broker -B build-broker -A x64
+      - name: Bauen
+        run: cmake --build build-broker --config Release
+      - name: Tests (Unit und AppContainer mit Wegwerfprofil)
+        env:
+          SB_CI_WEGWERFPROFIL: "1"
+        run: ctest --test-dir build-broker -C Release --output-on-failure -V --output-junit junit-broker-msvc.xml
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-broker-msvc
+          path: build-broker/junit-broker-msvc.xml
+          if-no-files-found: error
+
+  broker-mingw:
+    name: broker (windows-2025, MSYS2 UCRT64 GCC)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - name: Compiler-Version
+        run: gcc --version && cmake --version
+      - name: Konfigurieren
+        run: cmake -S broker -B build-broker -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - name: Bauen
+        run: cmake --build build-broker
+      - name: Tests (Unit und AppContainer mit Wegwerfprofil)
+        env:
+          SB_CI_WEGWERFPROFIL: "1"
+        run: ctest --test-dir build-broker --output-on-failure -V --output-junit junit-broker-mingw.xml
+      - name: Upload JUnit report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: junit-broker-mingw
+          path: build-broker/junit-broker-mingw.xml
+          if-no-files-found: error

@@ -77,3 +77,29 @@ nicht anders angegeben.
   löst keine Namen auf.
 - **Folgen:** Schutz gegen DNS-Rebinding muss die durchsetzende Schicht leisten
   (aufgelöste Adresse festhalten und erneut prüfen). Offen, siehe STATUS.md.
+
+## ADR-010: Sandbox-Broker in C auf Basis des vorhandenen AK2a-Kerns
+
+- **Entscheidung:** Code wird nur über einen eigenen C-Prozess ausgeführt
+  (`broker/`). Er übernimmt den AK2a-Kern aus dem PoC `sandbox_poc.c` V5 und
+  baut ihn um (Herkunft: `broker/PROVENANCE.md`). Es gibt keine zweite
+  Sandbox. Rust bleibt für Harness, Task Manager, Policy und Orchestrierung
+  zuständig und spricht den Broker über eine versionierte Named Pipe an
+  (4-Byte-Längenpräfix + JSON).
+- **Festlegungen E-1 bis E-8 (freigegeben am 07.12.2026):**
+  - E-1: Code in `proxy-v3/broker/`. Das Original des PoC, SID, lokale Pfade
+    und ACL-Details kommen nicht ins öffentliche Repository, sondern bleiben in
+    der lokalen Konfiguration auf E:.
+  - E-2: gcc 15.2 ucrt64 auf dem Zielrechner; MSVC und MSYS2 UCRT64 GCC in der CI.
+  - E-3: normaler AppContainer, kein LPAC. Ein Wechsel bräuchte neue ACLs und
+    damit eine gesonderte Freigabe; Entscheidung nach der Messung zu SB-3.
+  - E-4: Rahmung mit 4-Byte-Längenpräfix statt JSON-Zeilen.
+  - E-5: Plattenplatz misst der Broker selbst; kein VHDX, keine Admin-Rechte.
+  - E-6: PoC-Grenzen bleiben (120 s, 60 s CPU, 8 Prozesse, 512 MB/1 GB,
+    64 KB Ausgabe); neu CPU-Hard-Cap 50 % und Plattengrenze 1 GB, nur im Broker.
+  - E-7: Alte PoC-Berichte werden nicht gelesen; T0–T11 gelten bis zum
+    freigegebenen Abnahmelauf als NICHT AUSGEFÜHRT.
+  - E-8: Alte Laufordner auf dem Zielrechner bleiben unverändert.
+- **Folgen:** Höchstens ein Sandbox-Lauf gleichzeitig, weitere Anfragen
+  erhalten `BUSY`. Änderungen an Sandbox-Konfiguration, ACLs oder
+  AppContainer-Profil auf dem Zielrechner brauchen eine gesonderte Freigabe.

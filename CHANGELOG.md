@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unveröffentlicht] – AP 3, Paket 1
+
+### Hinzugefügt
+- `broker/`: AK2a-Sandbox-Kern aus dem PoC `sandbox_poc.c` V5 als Bibliothek
+  `sb_kern` herausgelöst (Herkunft und Zuordnung in `broker/PROVENANCE.md`).
+  Globaler Zustand durch `sb_kontext` ersetzt, Umgebungsblock je Aufruf auf
+  dem Heap, `TotalKernelTime` wird gemeldet.
+- Unit-Tests für Befehlszeile, Umgebungsblock, Kontext, Job-Grenzen und
+  SID-Ableitung; Integrationstest mit Wegwerf-AppContainer-Profil nur in der CI.
+- CI-Jobs `broker (windows-2025, MSVC)` und `broker (windows-2025, MSYS2 UCRT64 GCC)`.
+- ADR-010 mit den Festlegungen E-1 bis E-8.
+
 ## [Unveröffentlicht] – AP 1
 
 ### Hinzugefügt
