@@ -29,7 +29,7 @@ Freigegeben am 07.12.2026 mit den Festlegungen E-1 bis E-8 (ADR-010).
 | Paket | Inhalt | Stand | Nachweis |
 |---|---|---|---|
 | 1 (M0, M1) | Herkunftsnachweis, AK2a-Kern in `broker/` herausgelöst, Kontext statt globaler Zustand, Heap statt statischem Puffer | umgesetzt, CI grün | `broker/PROVENANCE.md`, `broker/tests/` |
-| 2 (M2, M3) | Konfiguration, Quoting nach CommandLineToArgvW, Warten über Job-Completion-Port | offen | – |
+| 2 (M2, M3) | Konfiguration, Quoting nach CommandLineToArgvW, Warten über Job-Completion-Port | umgesetzt, CI grün | `broker/src/sb_konfig.c`, `broker/tests/` |
 | 3 (M4) | Named-Pipe-Server, Protokoll v1, Slot-Sperre (`BUSY`) | offen | – |
 | 4 (M5) | SB-1 bis SB-7 | offen | – |
 | 5 (M6) | Rust-Client `proxy-sandbox` | offen | – |
@@ -50,6 +50,33 @@ K3 Wandzeit (Exit `0xDEAD0001`). In K3 meldete der Job neben ca. 2,6 s
 User-Zeit auch ca. 0,4 s Kernel-Zeit, die das vorhandene JOB_TIME-Limit nicht
 zählt; das bestätigt SB-6. Der Zielrechner-Compiler gcc 15.2 ist in der CI
 nicht verfügbar (dort 16.2); der Bau mit 15.2 gehört zur Abnahme (M7).
+
+### Paket 2
+
+CI-Lauf 47935820123 zu Commit b59a1dd, alle Jobs grün:
+
+| Test | MSVC | MSYS2 UCRT64 GCC |
+|---|---|---|
+| `sb_kern_unit` (Quoting: 26 feste Fälle, Rundlauf, 5.000 Zufallslisten; Umgebung; Job-Grenzen; SID) | 88 Prüfungen, 0 Fehler | 88 Prüfungen, 0 Fehler |
+| `sb_konfig_unit` (gültige Dateien, über 50 Ablehnungsfälle, harter Link, Symlink, Auftragsprüfung) | 107 Prüfungen, 0 Fehler | 107 Prüfungen, 0 Fehler |
+| `sb_kern_appcontainer` K1–K8 (Wegwerfprofil, nur CI) | 37 Prüfungen, 0 Fehler | 37 Prüfungen, 0 Fehler |
+| Rust (windows-2025, ubuntu-24.04, macos-15) | je 39 bestanden, 1 übersprungen | |
+
+Beobachtungen aus den CI-Läufen:
+
+- **K4 Abbruch:** Der Lauf endete 1.000 ms nach dem Abbruch aus einem anderen Thread, mit `SB_EXIT_ABBRUCH`.
+- **K6 Prozessgrenze:** Mit Grenze 8 lief das Kind, mit Grenze 1 meldete cmd „Not enough quota“ (1816). Der erste Testentwurf war ungültig: Ohne Gegenprobe hätte ein „Access is denied“ wie eine bestandene Grenze ausgesehen.
+- **K5 CPU-Grenze:** Bei einer Grenze von 1.500 ms beendete Windows den Job erst nach 3,0 bis 8,3 s Wandzeit (2,6 bis 7,2 s User-Zeit). `JOB_TIME` greift also verzögert. Das gehört zu SB-6 und ist **nicht behoben**; die Wandzeit bleibt die verlässliche Grenze.
+- `cmd.exe` startet im Container einen zweiten Prozess (`TotalProcesses = 2` schon bei `echo`). Das zählt gegen die Prozessgrenze.
+
+Bekannte Einschränkungen nach Paket 2:
+
+| Nr. | Punkt |
+|---|---|
+| SB-6 | `JOB_TIME` zählt nur User-Zeit und greift verzögert (siehe K5). Kernel-Zeit wird gemeldet, nicht begrenzt. |
+| Q-1 | Das Quoting schützt nicht vor der eigenen Auswertung von `cmd.exe` (`& | < > ^ % !`). Argumente für `cmd.exe` dürfen nie aus ungeprüften Eingaben stammen. |
+| W-1 | Die Merker für Prozess-, Speicher- und CPU-Grenze beruhen auf Windows-Meldungen, die nicht garantiert sind (CPU hat eine Gegenprüfung über die Abrechnung). Sicherheitsrelevant ist die Durchsetzung durch den Job, nicht der Merker. |
+| W-2 | Im Modus `SB_WARTEN_HAUPTPROZESS` kann `restprozesse_beendet` auch gesetzt sein, wenn nur noch der Konsolenhost lief. |
 
 Die Abnahmetests T0–T11 sind bisher **nicht ausgeführt**. Für keinen dieser
 Tests liegt ein belegtes Ergebnis vor.
