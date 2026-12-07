@@ -191,6 +191,15 @@ impl Broker {
 
     /// Verbindet sich, prueft den Server-Prozess und begruesst den Broker.
     pub fn verbinden(&self) -> Result<(Client<PipeTransport>, HelloErgebnis), SandboxFehler> {
+        let mut client = self.verbinden_ohne_hello()?;
+        let hello = client.hello(&self.token_hex)?;
+        Ok((client, hello))
+    }
+
+    /// Wie [`Broker::verbinden`], aber ohne `hello`. Nur fuer Tests der Authentisierung
+    /// (falsches Token muss `E_AUTH` ergeben und den Broker beenden).
+    #[doc(hidden)]
+    pub fn verbinden_ohne_hello(&self) -> Result<Client<PipeTransport>, SandboxFehler> {
         let bis = Instant::now() + Duration::from_secs(5);
         let pipe = loop {
             match OpenOptions::new()
@@ -213,9 +222,22 @@ impl Broker {
                 self.pid
             )));
         }
-        let mut client = Client::neu(PipeTransport::neu(pipe, Arc::clone(&self.kind)));
-        let hello = client.hello(&self.token_hex)?;
-        Ok((client, hello))
+        Ok(Client::neu(PipeTransport::neu(
+            pipe,
+            Arc::clone(&self.kind),
+        )))
+    }
+
+    /// Beendet den Broker sofort (ohne Journal-Eintrag des Brokers). Seine Sandbox-Prozesse beendet
+    /// `KILL_ON_JOB_CLOSE`; ein laufender Auftrag fuehrt beim naechsten Start in den Modus recovery.
+    pub fn hart_beenden(mut self) -> Result<ExitStatus, SandboxFehler> {
+        self.stdin = None;
+        self.job = None; // KILL_ON_JOB_CLOSE
+        let mut k = self
+            .kind
+            .lock()
+            .map_err(|_| lokal("Broker-Zustand vergiftet"))?;
+        k.wait().map_err(|e| lokal(format!("Broker-Ende: {e}")))
     }
 
     /// Geordnetes Ende: stdin schliessen, der Broker bricht einen laufenden Auftrag ab und schreibt

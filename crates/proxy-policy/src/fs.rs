@@ -80,8 +80,9 @@ fn hard_links(_path: &str, _md: &std::fs::Metadata) -> io::Result<u64> {
     ))
 }
 
-/// The only `unsafe` code of the workspace: one call of
-/// `GetFileInformationByHandle` on a handle owned by `std::fs::File`.
+/// One of the two places with `unsafe` code in the workspace (ADR-006; the other is
+/// `proxy-sandbox/src/win.rs`): one call of `GetFileInformationByHandle` on a handle owned by
+/// `std::fs::File`.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win {
@@ -99,6 +100,8 @@ mod win {
             .access_mode(0)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
+        // SAFETY: BY_HANDLE_FILE_INFORMATION is a plain C struct of integers and FILETIMEs;
+        // all-zero bytes are a valid value.
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
         // SAFETY: the handle is valid for the lifetime of `file`, and `info` is a
         // properly sized, writable BY_HANDLE_FILE_INFORMATION.

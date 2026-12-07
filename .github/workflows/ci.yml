@@ -118,3 +118,76 @@ jobs:
           name: junit-broker-mingw
           path: build-broker/junit-broker-mingw.xml
           if-no-files-found: error
+
+  # End-to-End: Rust-Harness -> echter Broker -> AppContainer (AP 3, Paket 3, Schritt 3.7).
+  # Laeuft nur hier, mit einem Wegwerf-AppContainer-Profil. Keine ACL wird geaendert: das
+  # Testprogramm liegt in einem neuen Unterordner von "C:\Program Files" (erbt Lesen/Ausfuehren
+  # fuer AppContainer), der Laufordner im AC-Ordner des Wegwerfprofils.
+  broker-e2e:
+    name: broker e2e (windows-2025, MSVC + Rust)
+    runs-on: windows-2025
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SB_CI_WEGWERFPROFIL: "1"
+      PSB_ERHOEHT_ERLAUBT: ci
+      PROFIL: proxy.psb.ci.e2e
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install pinned toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Broker bauen (MSVC)
+        run: |
+          cmake -S broker -B build-broker -A x64
+          cmake --build build-broker --config Release
+      - name: Rust-Tests bauen
+        run: cargo build -p proxy-sandbox --tests --locked
+      - name: Wegwerfprofil, Ordner und Konfiguration
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rel = "build-broker\Release"
+          $aus = & "$rel\psb_ci_profil.exe" anlegen $env:PROFIL
+          if ($LASTEXITCODE -ne 0) { throw "psb_ci_profil: $LASTEXITCODE" }
+          $sid = ($aus | Select-String '^SID=(.+)$').Matches[0].Groups[1].Value
+          $ac = ($aus | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value
+          $prog = "C:\Program Files\proxy-psb-ci"
+          New-Item -ItemType Directory -Force $prog | Out-Null
+          Copy-Item "$rel\psb_testprog.exe" "$prog\psb_testprog.exe"
+          $arbeit = Join-Path $ac "Temp\psb-arbeit"
+          New-Item -ItemType Directory -Force $arbeit | Out-Null
+          $zustand = Join-Path $env:RUNNER_TEMP "psb-zustand"
+          New-Item -ItemType Directory -Force $zustand | Out-Null
+          $konfig = Join-Path $env:RUNNER_TEMP "psb-e2e.conf"
+          $text = @(
+            "version = 1",
+            "container_name = $env:PROFIL",
+            "erwartete_sid = $sid",
+            "toolchain = $prog",
+            "arbeit_basis = $arbeit",
+            "zustand_basis = $zustand",
+            "wandzeit_ms = 60000",
+            "cpu_ms = 60000",
+            "prozesse = 8",
+            "speicher_prozess_mb = 256",
+            "speicher_job_mb = 512",
+            "programm.testprog = $prog\psb_testprog.exe"
+          ) -join "`n"
+          [IO.File]::WriteAllText($konfig, $text + "`n", [Text.UTF8Encoding]::new($false))
+          Get-Content $konfig
+          "PSB_E2E_BROKER=$((Resolve-Path "$rel\proxy-sandbox-broker.exe").Path)" >> $env:GITHUB_ENV
+          "PSB_E2E_KONFIG=$konfig" >> $env:GITHUB_ENV
+      - name: E2E-Tests
+        run: |
+          cargo test -p proxy-sandbox --test e2e --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($aus | Select-String 'E2E-11 ok')) { throw "E2E nicht vollstaendig ausgefuehrt" }
+      - name: Journal anzeigen
+        if: always()
+        run: Get-Content (Join-Path $env:RUNNER_TEMP "psb-zustand\jobs.log") -ErrorAction SilentlyContinue
+      - name: Aufraeumen
+        if: always()
+        run: |
+          & "build-broker\Release\psb_ci_profil.exe" entfernen $env:PROFIL
+          Remove-Item -Recurse -Force "C:\Program Files\proxy-psb-ci" -ErrorAction SilentlyContinue
