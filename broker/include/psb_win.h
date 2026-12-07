@@ -1,0 +1,87 @@
+/*
+ * psb_win.h - Windows-Teil des Sandbox-Brokers (AP 3, Paket 3): Allowlist-Pruefung, Zustandsordner,
+ * Journal-Datei, SHA-256, Backend fuer psb_broker (Start ueber sb_kern), Named Pipe und Pruefung
+ * des Gegenuebers.
+ *
+ * Es aendert keine ACLs und keine AppContainer-Einstellungen (PE-5): Sicherheitsbeschreibungen
+ * werden nur gelesen. Der einzige neue Systemzugriff mit Wirkung ist das Anlegen von
+ * <zustand_basis>\jobs.log und von <arbeit_basis>\lauf_<job_id> (vererbte Rechte).
+ */
+#ifndef PSB_WIN_H
+#define PSB_WIN_H
+
+#include "psb.h"
+#include "sb_konfig.h"
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+#define PSB_JOURNAL_NAME     L"jobs.log"
+#define PSB_LAUF_PRAEFIX     L"lauf_"
+#define PSB_PIPE_PRAEFIX     L"\\\\.\\pipe\\proxy-psb-"
+
+/* Rechte, die ein AppContainer an einem Programm oder dessen Ordner NICHT haben darf. */
+#define PSB_SCHREIBRECHTE                                                                              \
+    (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES | FILE_DELETE_CHILD |  \
+     DELETE | WRITE_DAC | WRITE_OWNER | GENERIC_WRITE | GENERIC_ALL)
+
+/* SHA-256 ueber BCrypt. 1 = berechnet. */
+int psb_win_sha256(const void *d, size_t n, unsigned char aus[32]);
+
+/* Durchsucht eine DACL nach erlaubenden Eintraegen fuer AppContainer-SIDs (S-1-15-*), die fuer das
+ * Objekt selbst gelten (ohne INHERIT_ONLY) und Rechte aus maske enthalten. maske 0 = jedes Recht.
+ * Rueckgabe: 1 = kein solcher Eintrag, 0 = Eintrag gefunden oder DACL fehlt (NULL-DACL = alles
+ * erlaubt). */
+int psb_win_dacl_ohne_appcontainer(PACL dacl, int dacl_vorhanden, ACCESS_MASK maske);
+
+/* Zustandsordner (PE-5): existiert, ist ein Ordner, kein Reparse Point, kanonischer Pfad gleich dem
+ * konfigurierten, DACL ohne jeden Eintrag fuer AppContainer. 1 = in Ordnung. */
+int psb_win_zustand_pruefen(const wchar_t *zustand_basis, char *fehler, size_t fehler_n);
+
+/* Arbeitsordner: existiert, Ordner, kein Reparse Point, kanonischer Pfad gleich, Platz fuer
+ * \lauf_<job_id>. 1 = in Ordnung. */
+int psb_win_arbeit_pruefen(const wchar_t *arbeit_basis, char *fehler, size_t fehler_n);
+
+/* Programm der Allowlist (PE-6) pruefen und offen halten: normale Datei, kein Reparse Point, kanonischer
+ * Pfad gleich dem konfigurierten (keine Links, Junctions, 8.3-Namen, SUBST im Pfad), nicht im
+ * AppContainer-Profil, keine Schreibrechte fuer AppContainer an Datei und Ordner. Der Handle teilt
+ * nur Lesen: solange er offen ist, kann niemand die Datei aendern, ersetzen oder umbenennen.
+ * 1 = in Ordnung, *h gesetzt (CloseHandle durch den Aufrufer). */
+int psb_win_programm_oeffnen(const wchar_t *pfad, const wchar_t *acordner, HANDLE *h, char *fehler,
+                             size_t fehler_n);
+
+/* Journal (PE-5) oeffnen oder anlegen und ganz lesen. Nur Anhaengen (FILE_APPEND_DATA ohne
+ * FILE_WRITE_DATA), andere duerfen nur lesen. Abgelehnt: Reparse Point, harte Links, ueber 16 MiB.
+ * 1 = in Ordnung, *text (malloc, darf NULL sein bei leerer Datei) und *n gesetzt. */
+int psb_win_journal_oeffnen(const wchar_t *zustand_basis, HANDLE *h, char **text, size_t *n, char *fehler,
+                            size_t fehler_n);
+/* Haengt zeile + '\n' in einem Schreibvorgang an und bringt sie auf die Platte. 1 = geschrieben. */
+int psb_win_journal_anhaengen(HANDLE h, const char *zeile, size_t n);
+
+/* Backend */
+typedef struct psb_win psb_win;
+psb_win *psb_win_neu(const sb_konfig *k, const sb_kontext *kx, HANDLE journal, HANDLE eltern);
+void psb_win_frei(psb_win *w);
+psb_backend psb_win_backend(psb_win *w);
+void psb_win_broker_setzen(psb_win *w, psb_broker *br);
+/* Ereignis (manuell zurueckgesetzt), das beim Ende des Auftrags gesetzt wird. */
+HANDLE psb_win_job_ereignis(const psb_win *w);
+/* Uebernimmt ein beendetes Ergebnis (falls vorhanden) und meldet es dem Broker. 1 = uebernommen. */
+int psb_win_job_pruefen(psb_win *w);
+
+/* Named Pipe: DACL nur fuer den eigenen Benutzer und SYSTEM, FILE_FLAG_FIRST_PIPE_INSTANCE, eine
+ * Instanz, PIPE_REJECT_REMOTE_CLIENTS, ueberlappend. name muss PSB_PIPE_PRAEFIX + 32 Hex sein. */
+HANDLE psb_win_pipe_anlegen(const wchar_t *name, char *fehler, size_t fehler_n);
+int psb_win_pipe_name_gueltig(const wchar_t *name);
+
+/* Gegenueber: Elternprozess (pid) ist wirklich der Elternprozess, wurde vor uns gestartet, laeuft als
+ * derselbe Benutzer und nicht im AppContainer. Liefert einen Handle (SYNCHRONIZE |
+ * PROCESS_QUERY_LIMITED_INFORMATION), solange der offen ist, wird die PID nicht neu vergeben. */
+HANDLE psb_win_eltern_pruefen(DWORD pid, char *fehler, size_t fehler_n);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* PSB_WIN_H */

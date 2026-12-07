@@ -1,0 +1,833 @@
+/*
+ * psb_win.c - Windows-Teil des Sandbox-Brokers (AP 3, Paket 3). Beschreibung: include/psb_win.h.
+ */
+#include "psb_win.h"
+
+#include <aclapi.h>
+#include <bcrypt.h>
+#include <sddl.h>
+#include <tlhelp32.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+#ifndef STATUS_SUCCESS
+#define STATUS_SUCCESS ((NTSTATUS)0x00000000L)
+#endif
+
+static void Meldung(char *f, size_t n, const char *fmt, ...)
+{
+    va_list ap;
+    if (f == NULL || n == 0) {
+        return;
+    }
+    va_start(ap, fmt);
+    vsnprintf(f, n, fmt, ap);
+    va_end(ap);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* SHA-256                                                                                    */
+/* ------------------------------------------------------------------------------------------ */
+int psb_win_sha256(const void *d, size_t n, unsigned char aus[32])
+{
+    BCRYPT_ALG_HANDLE alg = NULL;
+    BCRYPT_HASH_HANDLE h = NULL;
+    int ok = 0;
+    if (n > 0xFFFFFFFFu) {
+        return 0;
+    }
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, NULL, 0) != STATUS_SUCCESS) {
+        return 0;
+    }
+    if (BCryptCreateHash(alg, &h, NULL, 0, NULL, 0, 0) == STATUS_SUCCESS &&
+        (n == 0 || BCryptHashData(h, (PUCHAR)(ULONG_PTR)d, (ULONG)n, 0) == STATUS_SUCCESS) &&
+        BCryptFinishHash(h, aus, 32, 0) == STATUS_SUCCESS) {
+        ok = 1;
+    }
+    if (h != NULL) {
+        BCryptDestroyHash(h);
+    }
+    BCryptCloseAlgorithmProvider(alg, 0);
+    return ok;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Pfade und Sicherheitsbeschreibungen (nur lesen)                                            */
+/* ------------------------------------------------------------------------------------------ */
+/* Kanonischer Pfad eines offenen Handles ohne \\?\-Praefix. 0 bei Fehler oder Netzpfad. */
+static int KanonischerPfad(HANDLE h, wchar_t *aus, size_t n)
+{
+    wchar_t puffer[MAX_PATH + 8];
+    DWORD l = GetFinalPathNameByHandleW(h, puffer, MAX_PATH + 8, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    const wchar_t *p = puffer;
+    if (l == 0 || l >= MAX_PATH + 8) {
+        return 0;
+    }
+    if (wcsncmp(p, L"\\\\?\\UNC\\", 8) == 0) {
+        return 0;
+    }
+    if (wcsncmp(p, L"\\\\?\\", 4) == 0) {
+        p += 4;
+    }
+    if (wcslen(p) >= n) {
+        return 0;
+    }
+    wcscpy(aus, p);
+    return 1;
+}
+
+static int IstAppContainerSid(PSID sid)
+{
+    static const SID_IDENTIFIER_AUTHORITY app = SECURITY_APP_PACKAGE_AUTHORITY;
+    PSID_IDENTIFIER_AUTHORITY ia;
+    if (sid == NULL || !IsValidSid(sid)) {
+        return 1;   /* unklar: wie ein Treffer behandeln */
+    }
+    ia = GetSidIdentifierAuthority(sid);
+    return ia != NULL && memcmp(ia->Value, app.Value, sizeof app.Value) == 0;
+}
+
+int psb_win_dacl_ohne_appcontainer(PACL dacl, int dacl_vorhanden, ACCESS_MASK maske)
+{
+    ACL_SIZE_INFORMATION info;
+    DWORD i;
+    if (!dacl_vorhanden || dacl == NULL) {
+        return 0;   /* keine DACL: jeder hat vollen Zugriff */
+    }
+    if (!GetAclInformation(dacl, &info, sizeof info, AclSizeInformation)) {
+        return 0;
+    }
+    for (i = 0; i < info.AceCount; ++i) {
+        ACE_HEADER *kopf = NULL;
+        ACCESS_MASK m;
+        PSID sid;
+        if (!GetAce(dacl, i, (LPVOID *)&kopf) || kopf == NULL) {
+            return 0;
+        }
+        if (kopf->AceFlags & INHERIT_ONLY_ACE) {
+            continue;
+        }
+        switch (kopf->AceType) {
+        case ACCESS_ALLOWED_ACE_TYPE: {
+            ACCESS_ALLOWED_ACE *a = (ACCESS_ALLOWED_ACE *)kopf;
+            m = a->Mask;
+            sid = (PSID)&a->SidStart;
+            break;
+        }
+        case ACCESS_ALLOWED_CALLBACK_ACE_TYPE: {
+            ACCESS_ALLOWED_CALLBACK_ACE *a = (ACCESS_ALLOWED_CALLBACK_ACE *)kopf;
+            m = a->Mask;
+            sid = (PSID)&a->SidStart;
+            break;
+        }
+        case ACCESS_DENIED_ACE_TYPE:
+        case ACCESS_DENIED_CALLBACK_ACE_TYPE:
+            continue;   /* Verweigerungen schaden nicht */
+        default:
+            return 0;   /* unbekannte Art (Objekt-ACEs gibt es bei Dateien nicht): ablehnen */
+        }
+        if (IstAppContainerSid(sid) && (maske == 0 || (m & maske) != 0)) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+static int DaclPruefen(HANDLE h, ACCESS_MASK maske, char *f, size_t fn, const char *was)
+{
+    PACL dacl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD r = GetSecurityInfo(h, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd);
+    int ok;
+    if (r != ERROR_SUCCESS) {
+        Meldung(f, fn, "%s: Sicherheitsbeschreibung nicht lesbar (Fehler %lu)", was, (unsigned long)r);
+        return 0;
+    }
+    ok = psb_win_dacl_ohne_appcontainer(dacl, 1, maske);
+    LocalFree(sd);
+    if (!ok) {
+        Meldung(f, fn, "%s: AppContainer haben Rechte (oder DACL fehlt)", was);
+    }
+    return ok;
+}
+
+/* Oeffnet einen Ordner ohne Links zu folgen und prueft Art und kanonischen Pfad. */
+static HANDLE OrdnerOeffnen(const wchar_t *pfad, char *f, size_t fn, const char *was)
+{
+    HANDLE h;
+    BY_HANDLE_FILE_INFORMATION info;
+    FILE_ATTRIBUTE_TAG_INFO tag;
+    wchar_t kanon[MAX_PATH];
+    h = CreateFileW(pfad, READ_CONTROL | FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                    OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        Meldung(f, fn, "%s: nicht vorhanden oder nicht lesbar (Fehler %lu)", was, (unsigned long)GetLastError());
+        return INVALID_HANDLE_VALUE;
+    }
+    if (!GetFileInformationByHandle(h, &info) ||
+        !GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof tag) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) == 0 ||
+        ((info.dwFileAttributes | tag.FileAttributes) & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        Meldung(f, fn, "%s: kein Ordner oder ein Reparse Point", was);
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
+    if (!KanonischerPfad(h, kanon, MAX_PATH) || _wcsicmp(kanon, pfad) != 0) {
+        Meldung(f, fn, "%s: kanonischer Pfad weicht ab (Link, Junction, 8.3-Name oder SUBST im Pfad)", was);
+        CloseHandle(h);
+        return INVALID_HANDLE_VALUE;
+    }
+    return h;
+}
+
+int psb_win_zustand_pruefen(const wchar_t *zustand_basis, char *f, size_t fn)
+{
+    HANDLE h = OrdnerOeffnen(zustand_basis, f, fn, "zustand_basis");
+    int ok;
+    if (h == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    ok = DaclPruefen(h, 0, f, fn, "zustand_basis");
+    CloseHandle(h);
+    return ok;
+}
+
+int psb_win_arbeit_pruefen(const wchar_t *arbeit_basis, char *f, size_t fn)
+{
+    HANDLE h;
+    if (wcslen(arbeit_basis) + 1 + wcslen(PSB_LAUF_PRAEFIX) + PSB_JOB_ID_ZEICHEN > SB_PFAD_MAX) {
+        Meldung(f, fn, "arbeit_basis zu lang fuer \\lauf_<job_id>");
+        return 0;
+    }
+    h = OrdnerOeffnen(arbeit_basis, f, fn, "arbeit_basis");
+    if (h == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    CloseHandle(h);
+    return 1;
+}
+
+int psb_win_programm_oeffnen(const wchar_t *pfad, const wchar_t *acordner, HANDLE *aus, char *f, size_t fn)
+{
+    HANDLE h, ordner;
+    BY_HANDLE_FILE_INFORMATION info;
+    FILE_ATTRIBUTE_TAG_INFO tag;
+    wchar_t kanon[MAX_PATH], eltern[MAX_PATH];
+    wchar_t *trenner;
+    *aus = INVALID_HANDLE_VALUE;
+    if (!sb_pfad_gueltig(pfad) || sb_programm_verboten(pfad)) {
+        Meldung(f, fn, "Programmpfad ungueltig oder verboten");
+        return 0;
+    }
+    if (acordner != NULL && acordner[0] != L'\0' && sb_pfad_in(pfad, acordner)) {
+        Meldung(f, fn, "Programm liegt im AppContainer-Profil");
+        return 0;
+    }
+    /* Nur Lesen teilen: waehrend der Handle offen ist, kann niemand schreiben, loeschen oder
+     * umbenennen. CreateProcessW oeffnet zum Lesen und Ausfuehren und ist damit vertraeglich. */
+    h = CreateFileW(pfad, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        Meldung(f, fn, "Programm nicht lesbar (Fehler %lu)", (unsigned long)GetLastError());
+        return 0;
+    }
+    if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||
+        !GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof tag) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+        ((info.dwFileAttributes | tag.FileAttributes) & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        Meldung(f, fn, "Programm ist keine normale Datei oder ein Reparse Point");
+        CloseHandle(h);
+        return 0;
+    }
+    if (!KanonischerPfad(h, kanon, MAX_PATH) || _wcsicmp(kanon, pfad) != 0) {
+        Meldung(f, fn, "kanonischer Programmpfad weicht ab (Link, Junction, 8.3-Name oder SUBST im Pfad)");
+        CloseHandle(h);
+        return 0;
+    }
+    if (!DaclPruefen(h, PSB_SCHREIBRECHTE, f, fn, "Programm")) {
+        CloseHandle(h);
+        return 0;
+    }
+    wcscpy(eltern, kanon);
+    trenner = wcsrchr(eltern, L'\\');
+    if (trenner == NULL || trenner - eltern < 3) {
+        Meldung(f, fn, "Programm liegt in der Laufwerkswurzel");
+        CloseHandle(h);
+        return 0;
+    }
+    *trenner = L'\0';
+    ordner = OrdnerOeffnen(eltern, f, fn, "Programmordner");
+    if (ordner == INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+        return 0;
+    }
+    if (!DaclPruefen(ordner, PSB_SCHREIBRECHTE, f, fn, "Programmordner")) {
+        CloseHandle(ordner);
+        CloseHandle(h);
+        return 0;
+    }
+    CloseHandle(ordner);
+    *aus = h;
+    return 1;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Journal                                                                                    */
+/* ------------------------------------------------------------------------------------------ */
+int psb_win_journal_oeffnen(const wchar_t *zustand_basis, HANDLE *aus, char **text, size_t *n, char *f, size_t fn)
+{
+    wchar_t pfad[MAX_PATH], kanon[MAX_PATH];
+    HANDLE h;
+    BY_HANDLE_FILE_INFORMATION info;
+    FILE_ATTRIBUTE_TAG_INFO tag;
+    LARGE_INTEGER groesse;
+    char *puffer = NULL;
+    DWORD gelesen = 0;
+    *aus = INVALID_HANDLE_VALUE;
+    *text = NULL;
+    *n = 0;
+    if (swprintf(pfad, MAX_PATH, L"%ls\\%ls", zustand_basis, PSB_JOURNAL_NAME) < 0) {
+        Meldung(f, fn, "Journalpfad zu lang");
+        return 0;
+    }
+    /* FILE_APPEND_DATA ohne FILE_WRITE_DATA: jeder Schreibvorgang geht ans Ende, Vorhandenes kann
+     * ueber diesen Handle nicht ueberschrieben werden. Andere duerfen nur lesen. */
+    h = CreateFileW(pfad, FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_APPEND_DATA | SYNCHRONIZE | READ_CONTROL,
+                    FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        Meldung(f, fn, "Journal nicht oeffenbar (Fehler %lu; laeuft schon ein Broker?)", (unsigned long)GetLastError());
+        return 0;
+    }
+    if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||
+        !GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof tag) ||
+        (info.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0 ||
+        ((info.dwFileAttributes | tag.FileAttributes) & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        Meldung(f, fn, "Journal ist keine normale Datei");
+        goto fehler;
+    }
+    if (info.nNumberOfLinks != 1) {
+        Meldung(f, fn, "Journal hat %lu harte Links", (unsigned long)info.nNumberOfLinks);
+        goto fehler;
+    }
+    if (!KanonischerPfad(h, kanon, MAX_PATH) || _wcsicmp(kanon, pfad) != 0) {
+        Meldung(f, fn, "kanonischer Journalpfad weicht ab");
+        goto fehler;
+    }
+    if (!DaclPruefen(h, 0, f, fn, "Journal")) {
+        goto fehler;
+    }
+    if (!GetFileSizeEx(h, &groesse) || groesse.QuadPart < 0 ||
+        (unsigned long long)groesse.QuadPart > PSB_JOURNAL_MAX_BYTES) {
+        Meldung(f, fn, "Journal groesser als %u Bytes", (unsigned)PSB_JOURNAL_MAX_BYTES);
+        goto fehler;
+    }
+    if (groesse.QuadPart > 0) {
+        puffer = (char *)malloc((size_t)groesse.QuadPart);
+        if (puffer == NULL) {
+            Meldung(f, fn, "kein Speicher");
+            goto fehler;
+        }
+        if (!ReadFile(h, puffer, (DWORD)groesse.QuadPart, &gelesen, NULL) || gelesen != (DWORD)groesse.QuadPart) {
+            Meldung(f, fn, "Journal nicht vollstaendig gelesen");
+            goto fehler;
+        }
+    }
+    *aus = h;
+    *text = puffer;
+    *n = gelesen;
+    return 1;
+fehler:
+    free(puffer);
+    CloseHandle(h);
+    return 0;
+}
+
+int psb_win_journal_anhaengen(HANDLE h, const char *zeile, size_t n)
+{
+    char *p;
+    DWORD geschrieben = 0;
+    int ok;
+    if (n == 0 || n > PSB_JOURNAL_MAX_ZEILE || memchr(zeile, '\n', n) != NULL) {
+        return 0;
+    }
+    p = (char *)malloc(n + 1);
+    if (p == NULL) {
+        return 0;
+    }
+    memcpy(p, zeile, n);
+    p[n] = '\n';
+    ok = WriteFile(h, p, (DWORD)(n + 1), &geschrieben, NULL) && geschrieben == (DWORD)(n + 1) && FlushFileBuffers(h);
+    free(p);
+    return ok;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Backend                                                                                    */
+/* ------------------------------------------------------------------------------------------ */
+struct psb_win {
+    const sb_konfig *k;
+    const sb_kontext *kx;
+    HANDLE journal;
+    HANDLE eltern;
+    HANDLE fertig;            /* manuell zurueckgesetzt */
+    HANDLE arbeiter;
+    sb_lauf *lauf;
+    sb_ergebnis erg;
+    ULONGLONG start_ms, ende_ms;
+    psb_broker *br;
+};
+
+static int B_Journal(void *ctx, const char *zeile, size_t n)
+{
+    psb_win *w = (psb_win *)ctx;
+    return psb_win_journal_anhaengen(w->journal, zeile, n);
+}
+
+static void B_Sha(void *ctx, const void *d, size_t n, unsigned char aus[32])
+{
+    (void)ctx;
+    if (!psb_win_sha256(d, n, aus)) {
+        /* Ohne Hash keine gueltige Kette: sofort beenden. Laufende Prozesse beendet KILL_ON_JOB_CLOSE,
+         * das Journal fuehrt beim naechsten Start in den Modus recovery. */
+        fprintf(stderr, "psb: SHA-256 nicht verfuegbar - Broker beendet sich\n");
+        fflush(stderr);
+        ExitProcess(70);
+    }
+}
+
+static void B_Zeit(void *ctx, char aus[32])
+{
+    SYSTEMTIME st;
+    (void)ctx;
+    GetSystemTime(&st);
+    snprintf(aus, 32, "%04u-%02u-%02uT%02u:%02u:%02u.%03uZ", st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute,
+             st.wSecond, st.wMilliseconds);
+}
+
+static DWORD WINAPI Arbeiter(LPVOID p)
+{
+    psb_win *w = (psb_win *)p;
+    sb_lauf_warten(w->lauf, &w->erg);
+    w->ende_ms = GetTickCount64();
+    SetEvent(w->fertig);
+    return 0;
+}
+
+static wchar_t *Breit(const char *utf8)
+{
+    int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, NULL, 0);
+    wchar_t *w;
+    if (n <= 0) {
+        return NULL;
+    }
+    w = (wchar_t *)calloc((size_t)n, sizeof(wchar_t));
+    if (w != NULL && MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, w, n) != n) {
+        free(w);
+        return NULL;
+    }
+    return w;
+}
+
+static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32, char *detail, size_t dn)
+{
+    psb_win *w = (psb_win *)ctx;
+    wchar_t name[SB_PROGRAMMNAME_ZEICHEN + 1], ordner[MAX_PATH], zeile[SB_ZEILE_ZEICHEN];
+    wchar_t *argv_w[PSB_MAX_ARGV];
+    HANDLE programm = INVALID_HANDLE_VALUE;
+    sb_auftrag a;
+    char f[256];
+    psb_code c = PSB_E_START;
+    int i, idx;
+    size_t l;
+
+    memset(argv_w, 0, sizeof argv_w);
+    *win32 = 0;
+    l = strlen(s->programm);
+    if (l == 0 || l > SB_PROGRAMMNAME_ZEICHEN || s->argc < 0 || s->argc >= SB_MAX_ARGUMENTE) {
+        Meldung(detail, dn, "Auftrag ungueltig");
+        return PSB_E_LIMIT;
+    }
+    for (i = 0; i <= (int)l; ++i) {
+        name[i] = (wchar_t)(unsigned char)s->programm[i];
+    }
+    idx = sb_konfig_programm(w->k, name);
+    if (idx < 0) {
+        Meldung(detail, dn, "Programm nicht in der Allowlist");
+        return PSB_E_PATH;
+    }
+    /* PE-6: Datei vor jedem Start erneut pruefen und bis nach CreateProcessW offen halten */
+    if (!psb_win_programm_oeffnen(w->k->programm_pfad[idx], w->kx->acordner, &programm, f, sizeof f)) {
+        Meldung(detail, dn, "%s", f);
+        return PSB_E_PATH;
+    }
+    for (i = 0; i < s->argc; ++i) {
+        argv_w[i] = Breit(s->argv[i]);
+        if (argv_w[i] == NULL) {
+            Meldung(detail, dn, "argv[%d] nicht umwandelbar", i);
+            c = PSB_E_LIMIT;
+            goto ende;
+        }
+    }
+    sb_konfig_auftrag(w->k, &a, NULL);
+    a.programm = w->k->programm_pfad[idx];
+    for (i = 0; i < s->argc; ++i) {
+        a.argumente[i] = argv_w[i];
+    }
+    a.argumente[s->argc] = NULL;
+    a.wandzeit_ms = s->wandzeit_ms;
+    a.cpu_ms = s->cpu_ms;
+    a.prozesse = s->prozesse;
+    a.speicher_prozess = (SIZE_T)s->speicher_prozess_mb * SB_MB;
+    a.speicher_job = (SIZE_T)s->speicher_job_mb * SB_MB;
+    a.warten = s->warten_job ? SB_WARTEN_JOB : SB_WARTEN_HAUPTPROZESS;
+    /* Befehlszeile vorab: zu lang ist E_LIMIT, nicht E_START */
+    zeile[0] = L'\0';
+    if (!sb_programm_an(zeile, SB_ZEILE_ZEICHEN, a.programm)) {
+        Meldung(detail, dn, "Programmpfad nicht als argv[0] darstellbar");
+        c = PSB_E_PATH;
+        goto ende;
+    }
+    for (i = 0; i < s->argc; ++i) {
+        if (!sb_arg_an(zeile, SB_ZEILE_ZEICHEN, argv_w[i])) {
+            Meldung(detail, dn, "Befehlszeile laenger als %d Zeichen", SB_ZEILE_ZEICHEN);
+            c = PSB_E_LIMIT;
+            goto ende;
+        }
+    }
+    /* Laufordner: muss neu sein */
+    if (swprintf(ordner, MAX_PATH, L"%ls\\%ls", w->k->arbeit_basis, PSB_LAUF_PRAEFIX) < 0) {
+        Meldung(detail, dn, "Laufordner zu lang");
+        c = PSB_E_SETUP;
+        goto ende;
+    }
+    l = wcslen(ordner);
+    for (i = 0; i < PSB_JOB_ID_ZEICHEN && l + 1 < MAX_PATH; ++i) {
+        ordner[l++] = (wchar_t)(unsigned char)s->job_id[i];
+    }
+    ordner[l] = L'\0';
+    if (!sb_pfad_gueltig(ordner) || !CreateDirectoryW(ordner, NULL)) {
+        *win32 = GetLastError();
+        Meldung(detail, dn, "Laufordner nicht angelegt");
+        c = PSB_E_SETUP;
+        goto ende;
+    }
+    a.ordner = ordner;
+    if (!sb_auftrag_pruefen(w->k, &a, f, sizeof f)) {
+        Meldung(detail, dn, "%s", f);
+        c = PSB_E_LIMIT;
+        goto ende;
+    }
+    memset(&w->erg, 0, sizeof w->erg);
+    ResetEvent(w->fertig);
+    w->start_ms = GetTickCount64();
+    if (!sb_lauf_starten(w->kx, &a, &w->lauf, &w->erg)) {
+        *win32 = w->erg.startfehler;
+        Meldung(detail, dn, "%s", w->erg.startstelle != NULL ? w->erg.startstelle : "Start");
+        sb_ergebnis_frei(&w->erg);
+        w->lauf = NULL;
+        c = PSB_E_START;
+        goto ende;
+    }
+    w->arbeiter = CreateThread(NULL, 0, Arbeiter, w, 0, NULL);
+    if (w->arbeiter == NULL) {
+        /* ohne Warte-Thread kein sauberes Ende: abbrechen und hier warten */
+        *win32 = GetLastError();
+        sb_lauf_abbrechen(w->lauf);
+        sb_lauf_warten(w->lauf, &w->erg);
+        sb_lauf_frei(w->lauf);
+        sb_ergebnis_frei(&w->erg);
+        w->lauf = NULL;
+        Meldung(detail, dn, "Warte-Thread nicht gestartet");
+        c = PSB_E_START;
+        goto ende;
+    }
+    c = PSB_OK;
+ende:
+    if (programm != INVALID_HANDLE_VALUE) {
+        CloseHandle(programm);
+    }
+    for (i = 0; i < PSB_MAX_ARGV; ++i) {
+        free(argv_w[i]);
+    }
+    return c;
+}
+
+static void B_Abbrechen(void *ctx)
+{
+    psb_win *w = (psb_win *)ctx;
+    if (w->lauf != NULL) {
+        sb_lauf_abbrechen(w->lauf);
+    }
+}
+
+int psb_win_job_pruefen(psb_win *w)
+{
+    psb_ergebnis e;
+    unsigned char *aus;
+    size_t n;
+    if (w->lauf == NULL || WaitForSingleObject(w->fertig, 0) != WAIT_OBJECT_0) {
+        return 0;
+    }
+    WaitForSingleObject(w->arbeiter, INFINITE);
+    CloseHandle(w->arbeiter);
+    w->arbeiter = NULL;
+    sb_lauf_frei(w->lauf);
+    w->lauf = NULL;
+    ResetEvent(w->fertig);
+    memset(&e, 0, sizeof e);
+    switch (w->erg.ende) {
+    case SB_ENDE_NORMAL: e.ende = PSB_ENDE_NORMAL; break;
+    case SB_ENDE_WANDZEIT: e.ende = PSB_ENDE_WANDZEIT; break;
+    case SB_ENDE_CPUZEIT: e.ende = PSB_ENDE_CPUZEIT; break;
+    case SB_ENDE_ABBRUCH: e.ende = PSB_ENDE_ABBRUCH; break;
+    default: e.ende = PSB_ENDE_FEHLER; break;
+    }
+    e.exit_code = w->erg.exitcode;
+    e.wall_ms = w->ende_ms - w->start_ms;
+    e.user_ms = w->erg.cpu_100ns / 10000ULL;
+    e.kernel_ms = w->erg.kernel_100ns / 10000ULL;
+    e.prozesse_gesamt = w->erg.prozesse_gesamt;
+    e.cpu_grenze = w->erg.cpu_grenze_erreicht != 0;
+    e.prozess_grenze = w->erg.prozess_grenze_erreicht != 0;
+    e.speicher_grenze = w->erg.speicher_grenze_erreicht != 0;
+    e.abnormale_enden = w->erg.abnormale_enden;
+    e.restprozesse_beendet = w->erg.restprozesse_beendet != 0;
+    e.alle_beendet = w->erg.alle_beendet != 0;
+    e.wartefehler = w->erg.wartefehler;
+    e.ausgabe_erzeugt = w->erg.ausgabe_gesamt;
+    e.ausgabe_gekuerzt = w->erg.ausgabe_gekuerzt != 0;
+    aus = (unsigned char *)w->erg.ausgabe;
+    n = w->erg.ausgabe_laenge;
+    w->erg.ausgabe = NULL;   /* geht an den Broker */
+    sb_ergebnis_frei(&w->erg);
+    if (w->br != NULL) {
+        psb_broker_job_fertig(w->br, &e, aus, n);
+    } else {
+        free(aus);
+    }
+    return 1;
+}
+
+static void B_Warten(void *ctx, uint32_t ms)
+{
+    psb_win *w = (psb_win *)ctx;
+    HANDLE warte[2];
+    DWORD r;
+    if (w->lauf == NULL) {
+        return;
+    }
+    warte[0] = w->fertig;
+    warte[1] = w->eltern;
+    r = WaitForMultipleObjects(w->eltern != NULL ? 2 : 1, warte, FALSE, ms);
+    if (r == WAIT_OBJECT_0) {
+        psb_win_job_pruefen(w);
+    }
+}
+
+psb_win *psb_win_neu(const sb_konfig *k, const sb_kontext *kx, HANDLE journal, HANDLE eltern)
+{
+    psb_win *w = (psb_win *)calloc(1, sizeof *w);
+    if (w == NULL) {
+        return NULL;
+    }
+    w->k = k;
+    w->kx = kx;
+    w->journal = journal;
+    w->eltern = eltern;
+    w->fertig = CreateEventW(NULL, TRUE, FALSE, NULL);
+    if (w->fertig == NULL) {
+        free(w);
+        return NULL;
+    }
+    return w;
+}
+
+void psb_win_frei(psb_win *w)
+{
+    if (w == NULL) {
+        return;
+    }
+    if (w->lauf != NULL) {
+        sb_lauf_abbrechen(w->lauf);
+        if (w->arbeiter != NULL) {
+            WaitForSingleObject(w->arbeiter, INFINITE);
+            CloseHandle(w->arbeiter);
+        }
+        sb_lauf_frei(w->lauf);
+        sb_ergebnis_frei(&w->erg);
+    }
+    CloseHandle(w->fertig);
+    free(w);
+}
+
+psb_backend psb_win_backend(psb_win *w)
+{
+    psb_backend b;
+    b.ctx = w;
+    b.journal_anhaengen = B_Journal;
+    b.sha256 = B_Sha;
+    b.zeit = B_Zeit;
+    b.starten = B_Starten;
+    b.abbrechen = B_Abbrechen;
+    b.warten = B_Warten;
+    return b;
+}
+
+void psb_win_broker_setzen(psb_win *w, psb_broker *br)
+{
+    w->br = br;
+}
+
+HANDLE psb_win_job_ereignis(const psb_win *w)
+{
+    return w->fertig;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Named Pipe und Gegenueber                                                                  */
+/* ------------------------------------------------------------------------------------------ */
+int psb_win_pipe_name_gueltig(const wchar_t *name)
+{
+    size_t p = wcslen(PSB_PIPE_PRAEFIX), i;
+    if (name == NULL || wcslen(name) != p + 32 || wcsncmp(name, PSB_PIPE_PRAEFIX, p) != 0) {
+        return 0;
+    }
+    for (i = p; i < p + 32; ++i) {
+        if (!((name[i] >= L'0' && name[i] <= L'9') || (name[i] >= L'a' && name[i] <= L'f'))) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+/* SID des eigenen Benutzers als Text (LocalFree). */
+static wchar_t *EigeneSidText(void)
+{
+    HANDLE t;
+    union {
+        TOKEN_USER tu;
+        unsigned char roh[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_USER)];
+    } puffer;
+    DWORD l = 0;
+    wchar_t *text = NULL;
+    if (!OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t)) {
+        return NULL;
+    }
+    if (GetTokenInformation(t, TokenUser, &puffer, sizeof puffer, &l)) {
+        if (!ConvertSidToStringSidW(puffer.tu.User.Sid, &text)) {
+            text = NULL;
+        }
+    }
+    CloseHandle(t);
+    return text;
+}
+
+HANDLE psb_win_pipe_anlegen(const wchar_t *name, char *f, size_t fn)
+{
+    wchar_t *sid, sddl[256];
+    SECURITY_ATTRIBUTES sa;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    HANDLE h;
+    if (!psb_win_pipe_name_gueltig(name)) {
+        Meldung(f, fn, "Pipe-Name ungueltig");
+        return INVALID_HANDLE_VALUE;
+    }
+    sid = EigeneSidText();
+    if (sid == NULL) {
+        Meldung(f, fn, "eigene SID nicht lesbar");
+        return INVALID_HANDLE_VALUE;
+    }
+    /* Geschuetzte DACL: nur der eigene Benutzer und SYSTEM; kein Eintrag fuer AppContainer. */
+    if (swprintf(sddl, 256, L"D:P(A;;GA;;;%ls)(A;;GA;;;SY)", sid) < 0 ||
+        !ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL)) {
+        LocalFree(sid);
+        Meldung(f, fn, "Sicherheitsbeschreibung nicht erzeugbar");
+        return INVALID_HANDLE_VALUE;
+    }
+    LocalFree(sid);
+    sa.nLength = sizeof sa;
+    sa.lpSecurityDescriptor = sd;
+    sa.bInheritHandle = FALSE;
+    h = CreateNamedPipeW(name, PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE | FILE_FLAG_OVERLAPPED,
+                         PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS, 1,
+                         PSB_MAX_NACHRICHT + 4, PSB_MAX_NACHRICHT + 4, 0, &sa);
+    LocalFree(sd);
+    if (h == INVALID_HANDLE_VALUE) {
+        Meldung(f, fn, "Pipe nicht angelegt (Fehler %lu)", (unsigned long)GetLastError());
+    }
+    return h;
+}
+
+static int GleicherBenutzerOhneAppContainer(HANDLE prozess)
+{
+    HANDLE t1 = NULL, t2 = NULL;
+    union {
+        TOKEN_USER tu;
+        unsigned char roh[SECURITY_MAX_SID_SIZE + sizeof(TOKEN_USER)];
+    } a, b;
+    DWORD l = 0, ac = 1;
+    int ok = 0;
+    if (OpenProcessToken(prozess, TOKEN_QUERY, &t1) && OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &t2) &&
+        GetTokenInformation(t1, TokenUser, &a, sizeof a, &l) && GetTokenInformation(t2, TokenUser, &b, sizeof b, &l) &&
+        GetTokenInformation(t1, TokenIsAppContainer, &ac, sizeof ac, &l)) {
+        ok = EqualSid(a.tu.User.Sid, b.tu.User.Sid) && ac == 0;
+    }
+    if (t1 != NULL) CloseHandle(t1);
+    if (t2 != NULL) CloseHandle(t2);
+    return ok;
+}
+
+HANDLE psb_win_eltern_pruefen(DWORD pid, char *f, size_t fn)
+{
+    HANDLE snap, h;
+    PROCESSENTRY32W pe;
+    DWORD eigene = GetCurrentProcessId(), eltern = 0;
+    FILETIME c1, c2, x, k, u;
+    int gefunden = 0;
+    snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) {
+        Meldung(f, fn, "Prozessliste nicht lesbar");
+        return NULL;
+    }
+    pe.dwSize = sizeof pe;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == eigene) {
+                eltern = pe.th32ParentProcessID;
+                gefunden = 1;
+                break;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    if (!gefunden || eltern != pid || pid == 0) {
+        Meldung(f, fn, "angegebener Elternprozess ist nicht der Elternprozess");
+        return NULL;
+    }
+    h = OpenProcess(SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (h == NULL) {
+        Meldung(f, fn, "Elternprozess nicht oeffenbar (Fehler %lu)", (unsigned long)GetLastError());
+        return NULL;
+    }
+    /* Die PID koennte nach dem Ende des echten Elternprozesses neu vergeben worden sein: der echte
+     * Elternprozess ist aelter als wir. */
+    if (!GetProcessTimes(h, &c1, &x, &k, &u) || !GetProcessTimes(GetCurrentProcess(), &c2, &x, &k, &u) ||
+        CompareFileTime(&c1, &c2) >= 0) {
+        Meldung(f, fn, "Elternprozess ist juenger als der Broker (PID neu vergeben?)");
+        CloseHandle(h);
+        return NULL;
+    }
+    if (WaitForSingleObject(h, 0) != WAIT_TIMEOUT) {
+        Meldung(f, fn, "Elternprozess laeuft nicht mehr");
+        CloseHandle(h);
+        return NULL;
+    }
+    if (!GleicherBenutzerOhneAppContainer(h)) {
+        Meldung(f, fn, "Elternprozess laeuft als anderer Benutzer oder im AppContainer");
+        CloseHandle(h);
+        return NULL;
+    }
+    return h;
+}

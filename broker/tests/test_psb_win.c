@@ -1,0 +1,301 @@
+/*
+ * test_psb_win.c - Unit-Tests fuer den Windows-Teil des Brokers (AP 3, Paket 3). Kein AppContainer-
+ * Profil, keine ACL-Aenderung: Sicherheitsbeschreibungen werden nur im Speicher erzeugt (SDDL) oder
+ * gelesen. Dateien entstehen nur in einem eigenen Unterordner von %TEMP% und werden am Ende entfernt.
+ *
+ *   W-01 SHA-256 (BCrypt) gegen FIPS-180-Beispiele
+ *   W-02 DACL-Pruefung auf AppContainer-Eintraege (S-1-15-*), INHERIT_ONLY, NULL-DACL, Verweigerung
+ *   W-03 Pipe-Namen
+ *   W-04 Programm der Allowlist: offen gehalten -> nicht aenderbar, loeschbar, umbenennbar;
+ *        Ordner statt Datei, fehlende Datei, Symlink und Ordner-Symlink im Pfad, 8.3-Name abgelehnt
+ *   W-05 Journal: anlegen, anhaengen, nur am Ende schreibbar, zweiter Oeffner scheitert, harter Link
+ *        abgelehnt, Inhalt nach erneutem Oeffnen gleich
+ *   W-06 Elternpruefung: eigene PID ist nicht der Elternprozess; der echte Elternprozess besteht
+ */
+#include "psb_win.h"
+
+#include <sddl.h>
+#include <tlhelp32.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+static int g_fehler = 0, g_geprueft = 0;
+
+#define PRUEFE(bed)                                                                                      \
+    do {                                                                                                 \
+        ++g_geprueft;                                                                                    \
+        if (!(bed)) {                                                                                    \
+            ++g_fehler;                                                                                  \
+            fprintf(stderr, "FEHLER %s:%d: %s\n", __FILE__, __LINE__, #bed);                             \
+        }                                                                                                \
+    } while (0)
+
+static void TestSha(void)
+{
+    unsigned char h[32];
+    char hex[65];
+    PRUEFE(psb_win_sha256("abc", 3, h) == 1);
+    psb_hex(h, 32, hex);
+    PRUEFE(strcmp(hex, "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad") == 0);
+    PRUEFE(psb_win_sha256("", 0, h) == 1);
+    psb_hex(h, 32, hex);
+    PRUEFE(strcmp(hex, "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855") == 0);
+    PRUEFE(psb_win_sha256("Hallo", 5, h) == 1);
+    psb_hex(h, 32, hex);
+    PRUEFE(strcmp(hex, "753692ec36adb4c794c973945eb2a99c1649703ea6f76bf259abb4fb838e013e") == 0);
+}
+
+/* -1 = SDDL nicht umsetzbar, sonst Ergebnis der Pruefung */
+static int Dacl(const wchar_t *sddl, ACCESS_MASK maske)
+{
+    PSECURITY_DESCRIPTOR sd = NULL;
+    BOOL vorhanden = FALSE, standard = FALSE;
+    PACL dacl = NULL;
+    int r;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL)) {
+        return -1;
+    }
+    if (!GetSecurityDescriptorDacl(sd, &vorhanden, &dacl, &standard)) {
+        LocalFree(sd);
+        return -1;
+    }
+    r = psb_win_dacl_ohne_appcontainer(dacl, vorhanden, maske);
+    LocalFree(sd);
+    return r;
+}
+
+static void TestDacl(void)
+{
+    /* AC = ALL APPLICATION PACKAGES (S-1-15-2-1) */
+    PRUEFE(Dacl(L"D:(A;;FA;;;WD)(A;;FA;;;SY)", 0) == 1);
+    PRUEFE(Dacl(L"D:(A;;FR;;;AC)", 0) == 0);
+    PRUEFE(Dacl(L"D:(A;;FRFX;;;AC)", PSB_SCHREIBRECHTE) == 1);
+    PRUEFE(Dacl(L"D:(A;;FW;;;AC)", PSB_SCHREIBRECHTE) == 0);
+    PRUEFE(Dacl(L"D:(A;;0x00010000;;;AC)", PSB_SCHREIBRECHTE) == 0);          /* DELETE */
+    PRUEFE(Dacl(L"D:(A;;0x00040000;;;AC)", PSB_SCHREIBRECHTE) == 0);          /* WRITE_DAC */
+    PRUEFE(Dacl(L"D:(A;;GA;;;AC)", PSB_SCHREIBRECHTE) == 0);
+    PRUEFE(Dacl(L"D:(A;;0x40;;;AC)", PSB_SCHREIBRECHTE) == 0);                /* FILE_DELETE_CHILD */
+    PRUEFE(Dacl(L"D:(A;OICIIO;FA;;;AC)", 0) == 1);                           /* gilt nur fuer Kinder */
+    PRUEFE(Dacl(L"D:(D;;FA;;;AC)", 0) == 1);                                 /* Verweigerung */
+    PRUEFE(Dacl(L"D:(A;;FR;;;S-1-15-2-1-2-3-4-5-6-7)", 0) == 0);             /* bestimmter Container */
+    PRUEFE(Dacl(L"D:(A;;FR;;;S-1-15-3-1)", 0) == 0);                         /* Capability-SID */
+    PRUEFE(Dacl(L"D:(A;;FR;;;S-1-15-2-2)", 0) == 0);                         /* ALL RESTRICTED APP PACKAGES */
+    PRUEFE(Dacl(L"D:NO_ACCESS_CONTROL", 0) == 0);                            /* NULL-DACL */
+    PRUEFE(Dacl(L"D:", 0) == 1);                                             /* leere DACL: niemand */
+    PRUEFE(psb_win_dacl_ohne_appcontainer(NULL, 0, 0) == 0);
+}
+
+static void TestPipeName(void)
+{
+    PRUEFE(psb_win_pipe_name_gueltig(L"\\\\.\\pipe\\proxy-psb-0123456789abcdef0123456789abcdef") == 1);
+    PRUEFE(psb_win_pipe_name_gueltig(L"\\\\.\\pipe\\proxy-psb-0123456789ABCDEF0123456789abcdef") == 0);
+    PRUEFE(psb_win_pipe_name_gueltig(L"\\\\.\\pipe\\proxy-psb-0123") == 0);
+    PRUEFE(psb_win_pipe_name_gueltig(L"\\\\server\\pipe\\proxy-psb-0123456789abcdef0123456789abcdef") == 0);
+    PRUEFE(psb_win_pipe_name_gueltig(L"\\\\.\\pipe\\proxy-psb-0123456789abcdef0123456789abcdef0") == 0);
+}
+
+static int Schreiben(const wchar_t *pfad, const char *text)
+{
+    HANDLE h = CreateFileW(pfad, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    DWORD n = 0;
+    int ok;
+    if (h == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    ok = WriteFile(h, text, (DWORD)strlen(text), &n, NULL) && n == strlen(text);
+    CloseHandle(h);
+    return ok;
+}
+
+/* Kanonische Form des Temp-Ordners (GetTempPath kann 8.3-Namen liefern) */
+static int Arbeitsordner(wchar_t *ordner)
+{
+    wchar_t temp[MAX_PATH], lang[MAX_PATH];
+    DWORD r = GetTempPathW(MAX_PATH, temp);
+    if (r == 0 || r >= MAX_PATH || GetLongPathNameW(temp, lang, MAX_PATH) == 0) {
+        return 0;
+    }
+    r = (DWORD)wcslen(lang);
+    if (r > 0 && lang[r - 1] == L'\\') {
+        lang[r - 1] = L'\0';
+    }
+    swprintf(ordner, MAX_PATH, L"%ls\\psb_win_%lu", lang, (unsigned long)GetCurrentProcessId());
+    return sb_pfad_gueltig(ordner) && CreateDirectoryW(ordner, NULL);
+}
+
+static void TestProgramm(const wchar_t *ordner)
+{
+    wchar_t prog[MAX_PATH], neu[MAX_PATH], link[MAX_PATH], unter[MAX_PATH], ulink[MAX_PATH], uprog[MAX_PATH],
+        kurz[MAX_PATH];
+    char f[256];
+    HANDLE h = INVALID_HANDLE_VALUE, h2;
+    swprintf(prog, MAX_PATH, L"%ls\\werkzeug.exe", ordner);
+    swprintf(neu, MAX_PATH, L"%ls\\umbenannt.exe", ordner);
+    swprintf(link, MAX_PATH, L"%ls\\link.exe", ordner);
+    swprintf(unter, MAX_PATH, L"%ls\\langer ordnername", ordner);
+    swprintf(ulink, MAX_PATH, L"%ls\\ordnerlink", ordner);
+    PRUEFE(Schreiben(prog, "MZ kein echtes Programm"));
+
+    if (psb_win_programm_oeffnen(prog, NULL, &h, f, sizeof f)) {
+        /* offen gehalten: weder schreiben noch loeschen noch umbenennen */
+        h2 = CreateFileW(prog, GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                         OPEN_EXISTING, 0, NULL);
+        PRUEFE(h2 == INVALID_HANDLE_VALUE && GetLastError() == ERROR_SHARING_VIOLATION);
+        if (h2 != INVALID_HANDLE_VALUE) CloseHandle(h2);
+        PRUEFE(DeleteFileW(prog) == 0);
+        PRUEFE(MoveFileW(prog, neu) == 0);
+        /* lesen bleibt moeglich (so oeffnet auch CreateProcessW) */
+        h2 = CreateFileW(prog, GENERIC_READ | GENERIC_EXECUTE, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
+                         OPEN_EXISTING, 0, NULL);
+        PRUEFE(h2 != INVALID_HANDLE_VALUE);
+        if (h2 != INVALID_HANDLE_VALUE) CloseHandle(h2);
+        CloseHandle(h);
+        PRUEFE(MoveFileW(prog, neu) == 1 && MoveFileW(neu, prog) == 1);
+    } else {
+        printf("W-04 Positivfall NICHT AUSGEFUEHRT - %s (Temp-Ordner mit AppContainer-Rechten?)\n", f);
+    }
+    /* abgelehnt: Ordner, fehlend, verboten, relativ */
+    PRUEFE(psb_win_programm_oeffnen(ordner, NULL, &h, f, sizeof f) == 0);
+    swprintf(neu, MAX_PATH, L"%ls\\fehlt.exe", ordner);
+    PRUEFE(psb_win_programm_oeffnen(neu, NULL, &h, f, sizeof f) == 0);
+    swprintf(neu, MAX_PATH, L"%ls\\cmd.exe", ordner);
+    PRUEFE(Schreiben(neu, "x"));
+    PRUEFE(psb_win_programm_oeffnen(neu, NULL, &h, f, sizeof f) == 0);
+    PRUEFE(DeleteFileW(neu));
+    PRUEFE(psb_win_programm_oeffnen(L"werkzeug.exe", NULL, &h, f, sizeof f) == 0);
+    /* im AppContainer-Profil (hier: als acordner angegebener Testordner) */
+    PRUEFE(psb_win_programm_oeffnen(prog, ordner, &h, f, sizeof f) == 0);
+    /* Datei-Symlink */
+    if (CreateSymbolicLinkW(link, prog, 0x2)) {
+        PRUEFE(psb_win_programm_oeffnen(link, NULL, &h, f, sizeof f) == 0);
+        PRUEFE(DeleteFileW(link));
+    } else {
+        printf("W-04 Datei-Symlink NICHT AUSGEFUEHRT - Fehler %lu\n", (unsigned long)GetLastError());
+    }
+    /* Ordner-Symlink im Pfad: kanonischer Pfad weicht ab */
+    PRUEFE(CreateDirectoryW(unter, NULL));
+    swprintf(uprog, MAX_PATH, L"%ls\\werkzeug.exe", unter);
+    PRUEFE(Schreiben(uprog, "MZ"));
+    if (CreateSymbolicLinkW(ulink, unter, SYMBOLIC_LINK_FLAG_DIRECTORY | 0x2)) {
+        wchar_t ueber[MAX_PATH];
+        swprintf(ueber, MAX_PATH, L"%ls\\werkzeug.exe", ulink);
+        PRUEFE(psb_win_programm_oeffnen(ueber, NULL, &h, f, sizeof f) == 0);
+        PRUEFE(RemoveDirectoryW(ulink));
+    } else {
+        printf("W-04 Ordner-Symlink NICHT AUSGEFUEHRT - Fehler %lu\n", (unsigned long)GetLastError());
+    }
+    /* 8.3-Name */
+    if (GetShortPathNameW(uprog, kurz, MAX_PATH) > 0 && _wcsicmp(kurz, uprog) != 0) {
+        PRUEFE(psb_win_programm_oeffnen(kurz, NULL, &h, f, sizeof f) == 0);
+    } else {
+        printf("W-04 8.3-Name NICHT AUSGEFUEHRT - keine Kurznamen auf diesem Laufwerk\n");
+    }
+    PRUEFE(DeleteFileW(uprog));
+    PRUEFE(RemoveDirectoryW(unter));
+    PRUEFE(DeleteFileW(prog));
+}
+
+static void TestJournal(const wchar_t *ordner)
+{
+    wchar_t pfad[MAX_PATH], link[MAX_PATH];
+    HANDLE h = INVALID_HANDLE_VALUE, h2 = INVALID_HANDLE_VALUE;
+    char *text = NULL, f[256];
+    size_t n = 99;
+    LARGE_INTEGER null;
+    DWORD w = 0;
+    swprintf(pfad, MAX_PATH, L"%ls\\%ls", ordner, PSB_JOURNAL_NAME);
+    swprintf(link, MAX_PATH, L"%ls\\zweitname.log", ordner);
+    if (!psb_win_journal_oeffnen(ordner, &h, &text, &n, f, sizeof f)) {
+        printf("W-05 NICHT AUSGEFUEHRT - %s (Temp-Ordner mit AppContainer-Rechten?)\n", f);
+        return;
+    }
+    PRUEFE(n == 0 && text == NULL);
+    PRUEFE(psb_win_journal_anhaengen(h, "{\"a\":1}", 7) == 1);
+    PRUEFE(psb_win_journal_anhaengen(h, "{\"b\":2}", 7) == 1);
+    PRUEFE(psb_win_journal_anhaengen(h, "x\ny", 3) == 0);       /* Zeilenumbruch in der Zeile */
+    PRUEFE(psb_win_journal_anhaengen(h, "", 0) == 0);
+    /* zweiter Oeffner (z. B. zweiter Broker) scheitert */
+    PRUEFE(psb_win_journal_oeffnen(ordner, &h2, &text, &n, f, sizeof f) == 0);
+    /* nur Anhaengen: der Dateizeiger wird ignoriert */
+    null.QuadPart = 0;
+    PRUEFE(SetFilePointerEx(h, null, NULL, FILE_BEGIN));
+    PRUEFE(WriteFile(h, "Z\n", 2, &w, NULL) && w == 2);
+    CloseHandle(h);
+    h = INVALID_HANDLE_VALUE;
+    PRUEFE(psb_win_journal_oeffnen(ordner, &h, &text, &n, f, sizeof f) == 1);
+    PRUEFE(n == 18 && text != NULL && memcmp(text, "{\"a\":1}\n{\"b\":2}\nZ\n", 18) == 0);
+    free(text);
+    text = NULL;
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    /* harter Link: abgelehnt */
+    if (CreateHardLinkW(link, pfad, NULL)) {
+        PRUEFE(psb_win_journal_oeffnen(ordner, &h, &text, &n, f, sizeof f) == 0);
+        PRUEFE(DeleteFileW(link));
+    } else {
+        printf("W-05 Hardlink NICHT AUSGEFUEHRT - Fehler %lu\n", (unsigned long)GetLastError());
+    }
+    PRUEFE(DeleteFileW(pfad));
+    /* Zustandsordner: Datei statt Ordner, fehlend */
+    PRUEFE(psb_win_zustand_pruefen(L"E:\\gibt\\es\\nicht\\psb", f, sizeof f) == 0);
+    {
+        wchar_t datei[MAX_PATH];
+        swprintf(datei, MAX_PATH, L"%ls\\datei", ordner);
+        PRUEFE(Schreiben(datei, "x"));
+        PRUEFE(psb_win_zustand_pruefen(datei, f, sizeof f) == 0);
+        PRUEFE(psb_win_arbeit_pruefen(datei, f, sizeof f) == 0);
+        PRUEFE(DeleteFileW(datei));
+    }
+    if (psb_win_zustand_pruefen(ordner, f, sizeof f)) {
+        printf("W-05 Zustandsordner %%TEMP%%: ohne AppContainer-Eintraege\n");
+    } else {
+        printf("W-05 Zustandsordner %%TEMP%%: abgelehnt (%s)\n", f);
+    }
+}
+
+static void TestEltern(void)
+{
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0), h;
+    PROCESSENTRY32W pe;
+    DWORD eltern = 0;
+    char f[256];
+    PRUEFE(psb_win_eltern_pruefen(GetCurrentProcessId(), f, sizeof f) == NULL);
+    PRUEFE(psb_win_eltern_pruefen(4, f, sizeof f) == NULL);
+    if (snap == INVALID_HANDLE_VALUE) {
+        return;
+    }
+    pe.dwSize = sizeof pe;
+    if (Process32FirstW(snap, &pe)) {
+        do {
+            if (pe.th32ProcessID == GetCurrentProcessId()) {
+                eltern = pe.th32ParentProcessID;
+            }
+        } while (Process32NextW(snap, &pe));
+    }
+    CloseHandle(snap);
+    h = psb_win_eltern_pruefen(eltern, f, sizeof f);
+    if (h == NULL) {
+        printf("W-06 echter Elternprozess abgelehnt: %s\n", f);
+    }
+    PRUEFE(h != NULL);
+    if (h != NULL) CloseHandle(h);
+}
+
+int main(void)
+{
+    wchar_t ordner[MAX_PATH];
+    TestSha();
+    TestDacl();
+    TestPipeName();
+    TestEltern();
+    if (Arbeitsordner(ordner)) {
+        TestProgramm(ordner);
+        TestJournal(ordner);
+        PRUEFE(RemoveDirectoryW(ordner));
+    } else {
+        printf("W-04/W-05 NICHT AUSGEFUEHRT - Temp-Ordner nicht nutzbar\n");
+    }
+    printf("psb_win: %d Pruefungen, %d Fehler\n", g_geprueft, g_fehler);
+    return g_fehler == 0 ? 0 : 1;
+}
