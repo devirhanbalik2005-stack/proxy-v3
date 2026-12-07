@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Erzeugt die gemeinsamen Testvektoren von psb/1 (Broker-Tests und Rust-Tests lesen dieselben Dateien).
+
+Aufruf:  python3 -I erzeugen.py   (schreibt neben diese Datei; vorhandene Vektoren werden ueberschrieben)
+
+anfragen/gueltig/<name>.json            Broker muss annehmen; Rust erzeugt dieselben Bytes
+anfragen/ungueltig/<CODE>__<name>.json  Broker muss mit CODE ablehnen
+antworten/gueltig/<op>__<name>.json     Broker erzeugt dieselben Bytes; Rust muss annehmen
+antworten/ungueltig/<op>__<name>.json   Rust muss ablehnen
+"""
+import json
+import os
+import shutil
+
+HIER = os.path.dirname(os.path.abspath(__file__))
+JOB = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f"
+TOKEN = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
+SHA_LEER = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+SHA_HALLO = "753692ec36adb4c794c973945eb2a99c1649703ea6f76bf259abb4fb838e013e"  # "Hallo"
+
+
+def kompakt(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+
+
+def schreiben(ordner, name, daten):
+    pfad = os.path.join(HIER, ordner, name + ".json")
+    with open(pfad, "wb") as f:
+        f.write(daten if isinstance(daten, bytes) else kompakt(daten))
+
+
+def anfrage(op, args, id_=2):
+    return {"v": 1, "id": id_, "op": op, "args": args}
+
+
+ERGEBNIS = {
+    "ende": "normal", "abbruch": "keiner", "exit_code": 0, "wall_ms": 412, "user_ms": 15, "kernel_ms": 31,
+    "prozesse_gesamt": 1, "cpu_grenze": False, "prozess_grenze": False, "speicher_grenze": False,
+    "abnormale_enden": 0, "restprozesse_beendet": False, "alle_beendet": True, "wartefehler": 0,
+    "ausgabe_erzeugt": 5, "ausgabe_gespeichert": 5, "ausgabe_gekuerzt": False, "ausgabe_sha256": SHA_HALLO,
+}
+
+
+def main():
+    for d in ("anfragen/gueltig", "anfragen/ungueltig", "antworten/gueltig", "antworten/ungueltig"):
+        p = os.path.join(HIER, d)
+        if os.path.isdir(p):
+            shutil.rmtree(p)
+        os.makedirs(p)
+
+    # ---------------- gueltige Anfragen ----------------
+    g = "anfragen/gueltig"
+    schreiben(g, "hello", anfrage("hello", {"proto_min": 1, "proto_max": 1, "client": "proxy-sandbox/0.1.0",
+                                             "token": TOKEN}, 1))
+    schreiben(g, "start_minimal", anfrage("start", {"job_id": JOB, "approval_id": "17", "programm": "hallo",
+                                                    "argv": [], "warten": "hauptprozess"}))
+    schreiben(g, "start_voll", anfrage("start", {
+        "job_id": JOB, "approval_id": "task-7:approval.17", "programm": "gcc_15-2",
+        "argv": ["-c", "datei mit leerzeichen.c", "say \"hi\"", "C:\\pfad\\ende\\", "", "\u00e4\u20ac", "a\tb\nc"],
+        "grenzen": {"wandzeit_ms": 30000, "cpu_ms": 20000, "prozesse": 4, "speicher_prozess_mb": 256,
+                    "speicher_job_mb": 512},
+        "warten": "job"}))
+    schreiben(g, "start_grenze_einzeln", anfrage("start", {"job_id": JOB, "approval_id": "17", "programm": "hallo",
+                                                           "argv": ["x"], "grenzen": {"prozesse": 1},
+                                                           "warten": "hauptprozess"}))
+    schreiben(g, "status", anfrage("status", {"job_id": JOB}))
+    schreiben(g, "wait", anfrage("wait", {"job_id": JOB, "timeout_ms": 30000}))
+    schreiben(g, "cancel", anfrage("cancel", {"job_id": JOB}))
+    schreiben(g, "output", anfrage("output", {"job_id": JOB, "offset": 0, "laenge": 32768}))
+    schreiben(g, "release", anfrage("release", {"job_id": JOB}))
+    schreiben(g, "recover", anfrage("recover", {"job_id": JOB, "grund": "nach Absturz gepr\u00fcft"}))
+
+    # ---------------- ungueltige Anfragen ----------------
+    u = "anfragen/ungueltig"
+    hello_ok = kompakt(anfrage("hello", {"proto_min": 1, "proto_max": 1, "client": "c", "token": TOKEN}, 1))
+    status = lambda args: kompakt(anfrage("status", args))  # noqa: E731
+    start = lambda **kw: kompakt(anfrage("start", dict({"job_id": JOB, "approval_id": "17",  # noqa: E731
+                                                         "programm": "hallo", "argv": [],
+                                                         "warten": "hauptprozess"}, **kw)))
+    faelle = {
+        "E_SCHEMA__doppelter_schluessel_huelle": b'{"v":1,"id":2,"id":3,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
+        "E_SCHEMA__doppelter_schluessel_args": b'{"v":1,"id":2,"op":"status","args":{"job_id":"' + JOB.encode() + b'","job_id":"' + JOB.encode() + b'"}}',
+        "E_SCHEMA__doppelter_schluessel_grenzen": start(grenzen={"prozesse": 1}).replace(b'{"prozesse":1}', b'{"prozesse":1,"prozesse":2}'),
+        "E_SCHEMA__unbekannter_schluessel_huelle": kompakt(dict(anfrage("status", {"job_id": JOB}), extra=1)),
+        "E_SCHEMA__unbekannter_schluessel_args": status({"job_id": JOB, "x": 1}),
+        "E_SCHEMA__unbekannter_schluessel_grenzen": start(grenzen={"netz": 1}),
+        "E_SCHEMA__fehlender_schluessel_args": kompakt({"v": 1, "id": 2, "op": "status"}),
+        "E_SCHEMA__fehlender_schluessel_start": kompakt(anfrage("start", {"job_id": JOB, "approval_id": "17",
+                                                                          "programm": "hallo", "argv": []})),
+        "E_SCHEMA__null_wert": start(approval_id=None),
+        "E_SCHEMA__null_grenzen": start(grenzen=None),
+        "E_SCHEMA__id_bruchteil": b'{"v":1,"id":2.0,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
+        "E_SCHEMA__timeout_exponent": b'{"v":1,"id":2,"op":"wait","args":{"job_id":"' + JOB.encode() + b'","timeout_ms":1e3}}',
+        "E_SCHEMA__id_null": kompakt(anfrage("status", {"job_id": JOB}, 0)),
+        "E_SCHEMA__id_negativ": kompakt(anfrage("status", {"job_id": JOB}, -1)),
+        "E_SCHEMA__id_minus_null": b'{"v":1,"id":-0,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
+        "E_SCHEMA__id_zu_gross": kompakt(anfrage("status", {"job_id": JOB}, 9007199254740992)),
+        "E_SCHEMA__id_riesig": b'{"v":1,"id":99999999999999999999,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
+        "E_SCHEMA__id_text": kompakt(anfrage("status", {"job_id": JOB}, "2")),
+        "E_SCHEMA__v_text": b'{"v":"1","id":2,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
+        "E_SCHEMA__op_unbekannt": kompakt(anfrage("exec", {"job_id": JOB})),
+        "E_SCHEMA__op_grossbuchstaben": kompakt(anfrage("STATUS", {"job_id": JOB})),
+        "E_SCHEMA__args_kein_objekt": kompakt({"v": 1, "id": 2, "op": "status", "args": [JOB]}),
+        "E_SCHEMA__oberste_ebene_array": b'[1,2]',
+        "E_SCHEMA__oberste_ebene_text": b'"x"',
+        "E_SCHEMA__text_nach_json": hello_ok + b' {}',
+        "E_SCHEMA__nullbyte_am_ende": hello_ok + b'\x00',
+        "E_SCHEMA__bom": b'\xef\xbb\xbf' + hello_ok,
+        "E_SCHEMA__nul_escape": start(argv=["a\u0000b"]).replace(b'a\x00b', b'a\\u0000b'),
+        "E_SCHEMA__surrogat_einzeln": start(argv=["x"]).replace(b'"x"', b'"\\ud800"'),
+        "E_SCHEMA__utf8_ungueltig": start(argv=["x"]).replace(b'"x"', b'"\xff"'),
+        "E_SCHEMA__utf8_ueberlang": start(argv=["x"]).replace(b'"x"', b'"\xc0\xaf"'),
+        "E_SCHEMA__utf8_surrogat_roh": start(argv=["x"]).replace(b'"x"', b'"\xed\xa0\x80"'),
+        "E_SCHEMA__abgeschnitten": hello_ok[:-3],
+        "E_SCHEMA__tief_verschachtelt": b'{"v":1,"id":2,"op":"status","args":{"job_id":"' + JOB.encode() + b'","x":' + b'[' * 3000 + b']' * 3000 + b'}}',
+        "E_SCHEMA__job_id_grossbuchstaben": status({"job_id": JOB.upper()}),
+        "E_SCHEMA__job_id_kurz": status({"job_id": JOB[:-1]}),
+        "E_SCHEMA__job_id_ohne_striche": status({"job_id": JOB.replace("-", "")}),
+        "E_SCHEMA__job_id_zahl": status({"job_id": 1}),
+        "E_SCHEMA__approval_id_leer": start(approval_id=""),
+        "E_SCHEMA__approval_id_leerzeichen": start(approval_id="a b"),
+        "E_SCHEMA__approval_id_zu_lang": start(approval_id="a" * 65),
+        "E_SCHEMA__programm_pfad": start(programm="C:\\tools\\hallo.exe"),
+        "E_SCHEMA__programm_relativ": start(programm="..\\hallo"),
+        "E_SCHEMA__programm_grossbuchstaben": start(programm="Hallo"),
+        "E_SCHEMA__programm_leer": start(programm=""),
+        "E_SCHEMA__programm_zu_lang": start(programm="a" * 33),
+        "E_SCHEMA__argv_zu_viele": start(argv=["a"] * 25),
+        "E_SCHEMA__argv_zu_lang": start(argv=["a" * 4097]),
+        "E_SCHEMA__argv_kein_text": start(argv=[1]),
+        "E_SCHEMA__argv_kein_array": start(argv="a b"),
+        "E_SCHEMA__grenzen_null": start(grenzen={"wandzeit_ms": 0}),
+        "E_SCHEMA__grenzen_negativ": start(grenzen={"prozesse": -1}),
+        "E_SCHEMA__grenzen_zu_gross": start(grenzen={"prozesse": 4294967296}),
+        "E_SCHEMA__grenzen_bool": start(grenzen={"prozesse": True}),
+        "E_SCHEMA__grenzen_kein_objekt": start(grenzen=[1]),
+        "E_SCHEMA__warten_unbekannt": start(warten="nie"),
+        "E_SCHEMA__timeout_null": kompakt(anfrage("wait", {"job_id": JOB, "timeout_ms": 0})),
+        "E_SCHEMA__timeout_zu_gross": kompakt(anfrage("wait", {"job_id": JOB, "timeout_ms": 30001})),
+        "E_SCHEMA__laenge_null": kompakt(anfrage("output", {"job_id": JOB, "offset": 0, "laenge": 0})),
+        "E_SCHEMA__laenge_zu_gross": kompakt(anfrage("output", {"job_id": JOB, "offset": 0, "laenge": 32769})),
+        "E_SCHEMA__offset_zu_gross": kompakt(anfrage("output", {"job_id": JOB, "offset": 65537, "laenge": 1})),
+        "E_SCHEMA__grund_leer": kompakt(anfrage("recover", {"job_id": JOB, "grund": ""})),
+        "E_SCHEMA__grund_steuerzeichen": kompakt(anfrage("recover", {"job_id": JOB, "grund": "a\nb"})),
+        "E_SCHEMA__grund_zu_lang": kompakt(anfrage("recover", {"job_id": JOB, "grund": "a" * 257})),
+        "E_SCHEMA__client_steuerzeichen": kompakt(anfrage("hello", {"proto_min": 1, "proto_max": 1, "client": "c\u001b",
+                                                                   "token": TOKEN}, 1)),
+        "E_SCHEMA__client_nicht_ascii": kompakt(anfrage("hello", {"proto_min": 1, "proto_max": 1, "client": "\u00e4",
+                                                                 "token": TOKEN}, 1)),
+        "E_SCHEMA__token_grossbuchstaben": kompakt(anfrage("hello", {"proto_min": 1, "proto_max": 1, "client": "c",
+                                                                    "token": TOKEN.upper()}, 1)),
+        "E_SCHEMA__token_kurz": kompakt(anfrage("hello", {"proto_min": 1, "proto_max": 1, "client": "c",
+                                                         "token": TOKEN[:-2]}, 1)),
+        "E_SCHEMA__proto_min_groesser_max": kompakt(anfrage("hello", {"proto_min": 2, "proto_max": 1, "client": "c",
+                                                                     "token": TOKEN}, 1)),
+        "E_SCHEMA__proto_null": kompakt(anfrage("hello", {"proto_min": 0, "proto_max": 1, "client": "c",
+                                                         "token": TOKEN}, 1)),
+        "E_VERSION__v_2": kompakt({"v": 2, "id": 2, "op": "status", "args": {"job_id": JOB}}),
+        "E_VERSION__v_0": kompakt({"v": 0, "id": 2, "op": "status", "args": {"job_id": JOB}}),
+        "E_VERSION__v_2_andere_huelle": kompakt({"v": 2, "id": 2, "neu": True}),
+        "E_VERSION__proto_ohne_1": kompakt(anfrage("hello", {"proto_min": 2, "proto_max": 3, "client": "c",
+                                                            "token": TOKEN}, 1)),
+    }
+    for name, daten in faelle.items():
+        schreiben(u, name, daten)
+
+    # ---------------- gueltige Antworten (Broker erzeugt genau diese Bytes) ----------------
+    a = "antworten/gueltig"
+
+    def ok(id_, result):
+        return {"v": 1, "id": id_, "ok": True, "result": result}
+
+    def fehler(id_, code, detail, win32=0):
+        return {"v": 1, "id": id_, "ok": False, "error": {"code": code, "detail": detail, "win32": win32}}
+
+    schreiben(a, "hello__bereit", ok(1, {"proto": 1, "broker": "0.3.0", "konfig_sha256": SHA_LEER, "modus": "bereit",
+                                         "programme": ["hallo", "gcc_15-2"]}))
+    schreiben(a, "hello__recovery", ok(1, {"proto": 1, "broker": "0.3.0", "konfig_sha256": SHA_LEER,
+                                           "modus": "recovery", "offener_job": JOB, "offener_zustand": "gestartet",
+                                           "programme": ["hallo"]}))
+    schreiben(a, "start__laeuft", ok(2, {"job_id": JOB, "zustand": "laeuft"}))
+    schreiben(a, "status__laeuft", ok(3, {"job_id": JOB, "zustand": "laeuft"}))
+    schreiben(a, "status__beendet", ok(3, {"job_id": JOB, "zustand": "beendet", "ergebnis": ERGEBNIS}))
+    schreiben(a, "wait__bricht_ab", ok(4, {"job_id": JOB, "zustand": "bricht_ab"}))
+    abbruch = dict(ERGEBNIS, ende="abbruch", abbruch="verbindung", exit_code=0xDEAD0003, alle_beendet=True,
+                   ausgabe_erzeugt=70000, ausgabe_gespeichert=65536, ausgabe_gekuerzt=True, ausgabe_sha256=SHA_LEER)
+    schreiben(a, "wait__beendet_abbruch", ok(4, {"job_id": JOB, "zustand": "beendet", "ergebnis": abbruch}))
+    schreiben(a, "cancel__bricht_ab", ok(5, {"job_id": JOB, "zustand": "bricht_ab"}))
+    schreiben(a, "output__teil", ok(6, {"job_id": JOB, "offset": 0, "daten_b64": "SGFsbG8=", "gespeichert": 5,
+                                        "gekuerzt": False, "sha256": SHA_HALLO}))
+    schreiben(a, "output__leer", ok(6, {"job_id": JOB, "offset": 5, "daten_b64": "", "gespeichert": 5,
+                                        "gekuerzt": False, "sha256": SHA_HALLO}))
+    schreiben(a, "release__freigegeben", ok(7, {"job_id": JOB, "zustand": "freigegeben"}))
+    schreiben(a, "recover__bereit", ok(2, {"job_id": JOB, "modus": "bereit"}))
+    schreiben(a, "fehler__busy", fehler(2, "BUSY", "Slot belegt"))
+    schreiben(a, "fehler__schema_id0", fehler(0, "E_SCHEMA", "args.job_id: ungueltig"))
+    schreiben(a, "fehler__start_win32", fehler(2, "E_START", "CreateProcessW", 5))
+
+    # ---------------- ungueltige Antworten (Rust muss ablehnen) ----------------
+    n = "antworten/ungueltig"
+    st = ok(3, {"job_id": JOB, "zustand": "beendet", "ergebnis": ERGEBNIS})
+    roh = kompakt(st)
+    schlecht = {
+        "status__doppelter_schluessel": roh.replace(b'"exit_code":0', b'"exit_code":0,"exit_code":1'),
+        "status__doppelter_schluessel_huelle": roh.replace(b'"ok":true', b'"ok":true,"ok":true'),
+        "status__unbekanntes_feld": kompakt(ok(3, {"job_id": JOB, "zustand": "laeuft", "pid": 4})),
+        "status__unbekanntes_feld_ergebnis": kompakt(ok(3, {"job_id": JOB, "zustand": "beendet",
+                                                            "ergebnis": dict(ERGEBNIS, extra=1)})),
+        "status__ergebnis_null": kompakt(ok(3, {"job_id": JOB, "zustand": "beendet", "ergebnis": None})),
+        "status__exit_code_negativ": kompakt(ok(3, {"job_id": JOB, "zustand": "beendet",
+                                                    "ergebnis": dict(ERGEBNIS, exit_code=-1)})),
+        "status__exit_code_zu_gross": kompakt(ok(3, {"job_id": JOB, "zustand": "beendet",
+                                                     "ergebnis": dict(ERGEBNIS, exit_code=4294967296)})),
+        "status__exit_code_bruchteil": roh.replace(b'"exit_code":0', b'"exit_code":0.0'),
+        "status__bool_als_zahl": roh.replace(b'"alle_beendet":true', b'"alle_beendet":1'),
+        "status__ok_ohne_result": kompakt({"v": 1, "id": 3, "ok": True}),
+        "status__ok_mit_error": kompakt({"v": 1, "id": 3, "ok": True, "result": {"job_id": JOB, "zustand": "laeuft"},
+                                         "error": {"code": "BUSY", "detail": "", "win32": 0}}),
+        "status__fehler_ohne_error": kompakt({"v": 1, "id": 3, "ok": False}),
+        "status__fehler_mit_result": kompakt({"v": 1, "id": 3, "ok": False, "result": {"job_id": JOB, "zustand": "laeuft"},
+                                              "error": {"code": "BUSY", "detail": "", "win32": 0}}),
+        "status__v2": kompakt(dict(st, v=2)),
+        "status__zustand_unbekannt": kompakt(ok(3, {"job_id": JOB, "zustand": "fertig"})),
+        "status__beendet_ohne_ergebnis": kompakt(ok(3, {"job_id": JOB, "zustand": "beendet"})),
+        "status__laeuft_mit_ergebnis": kompakt(ok(3, {"job_id": JOB, "zustand": "laeuft", "ergebnis": ERGEBNIS})),
+        "status__job_id_gross": kompakt(ok(3, {"job_id": JOB.upper(), "zustand": "laeuft"})),
+        "status__sha_kurz": kompakt(ok(3, {"job_id": JOB, "zustand": "beendet",
+                                           "ergebnis": dict(ERGEBNIS, ausgabe_sha256="ab")})),
+        "status__ende_unbekannt": kompakt(ok(3, {"job_id": JOB, "zustand": "beendet",
+                                                 "ergebnis": dict(ERGEBNIS, ende="explodiert")})),
+        "status__gespeichert_zu_gross": kompakt(ok(3, {"job_id": JOB, "zustand": "beendet",
+                                                       "ergebnis": dict(ERGEBNIS, ausgabe_gespeichert=65537)})),
+        "status__text_nach_json": roh + b"x",
+        "status__utf8_ungueltig": roh.replace(b'"laeuft"', b'"\xff"') if b'"laeuft"' in roh else roh.replace(b'"normal"', b'"\xff"'),
+        "hello__unbekanntes_feld": kompakt(ok(1, {"proto": 1, "broker": "0.3.0", "konfig_sha256": SHA_LEER,
+                                                  "modus": "bereit", "programme": [], "token": TOKEN})),
+        "hello__proto_2": kompakt(ok(1, {"proto": 2, "broker": "0.3.0", "konfig_sha256": SHA_LEER,
+                                         "modus": "bereit", "programme": []})),
+        "hello__recovery_ohne_job": kompakt(ok(1, {"proto": 1, "broker": "0.3.0", "konfig_sha256": SHA_LEER,
+                                                   "modus": "recovery", "programme": []})),
+        "hello__bereit_mit_job": kompakt(ok(1, {"proto": 1, "broker": "0.3.0", "konfig_sha256": SHA_LEER,
+                                                "modus": "bereit", "offener_job": JOB, "offener_zustand": "gestartet",
+                                                "programme": []})),
+        "output__b64_ungueltig": kompakt(ok(6, {"job_id": JOB, "offset": 0, "daten_b64": "SGFsbG8", "gespeichert": 5,
+                                                "gekuerzt": False, "sha256": SHA_HALLO})),
+        "output__b64_zeichen": kompakt(ok(6, {"job_id": JOB, "offset": 0, "daten_b64": "SGFs*G8=", "gespeichert": 5,
+                                              "gekuerzt": False, "sha256": SHA_HALLO})),
+        "output__ueber_gespeichert": kompakt(ok(6, {"job_id": JOB, "offset": 4, "daten_b64": "SGFsbG8=", "gespeichert": 5,
+                                                    "gekuerzt": False, "sha256": SHA_HALLO})),
+        "fehler__code_unbekannt": kompakt(fehler(3, "E_NEU", "")),
+        "fehler__detail_steuerzeichen": kompakt(fehler(3, "BUSY", "a\nb")),
+        "fehler__win32_negativ": kompakt(fehler(3, "E_START", "", -5)),
+    }
+    for name, daten in schlecht.items():
+        schreiben(n, name, daten)
+
+
+if __name__ == "__main__":
+    main()
