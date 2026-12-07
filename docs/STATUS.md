@@ -28,12 +28,28 @@ Freigegeben am 07.12.2026 mit den Festlegungen E-1 bis E-8 (ADR-010).
 
 | Paket | Inhalt | Stand | Nachweis |
 |---|---|---|---|
-| 1 (M0, M1) | Herkunftsnachweis, AK2a-Kern in `broker/` herausgelöst, Kontext statt globaler Zustand, Heap statt statischem Puffer | umgesetzt, CI siehe unten | `broker/PROVENANCE.md`, `broker/tests/` |
+| 1 (M0, M1) | Herkunftsnachweis, AK2a-Kern in `broker/` herausgelöst, Kontext statt globaler Zustand, Heap statt statischem Puffer | umgesetzt, CI grün | `broker/PROVENANCE.md`, `broker/tests/` |
 | 2 (M2, M3) | Konfiguration, Quoting nach CommandLineToArgvW, Warten über Job-Completion-Port | offen | – |
 | 3 (M4) | Named-Pipe-Server, Protokoll v1, Slot-Sperre (`BUSY`) | offen | – |
 | 4 (M5) | SB-1 bis SB-7 | offen | – |
 | 5 (M6) | Rust-Client `proxy-sandbox` | offen | – |
 | 6 (M7) | Abnahme T0–T11 und SB-Tests auf dem Zielrechner, nur nach Freigabe | NICHT AUSGEFÜHRT | – |
+
+CI-Lauf 47930997874 zu Commit deb264d, alle Jobs grün:
+
+| Job | Compiler | Ergebnis |
+|---|---|---|
+| broker (windows-2025, MSVC) | MSVC 14.52 (Visual Studio 18), `/W4 /WX /sdl` | 2/2 CTest: `sb_kern_unit` 54 Prüfungen, `sb_kern_appcontainer` 16 Prüfungen, 0 Fehler |
+| broker (windows-2025, MSYS2 UCRT64 GCC) | gcc 16.2.0, `-Wall -Wextra -Wpedantic -Wconversion -Werror` | 2/2 CTest, dieselben Zahlen |
+| test (windows-2025 / ubuntu-24.04 / macos-15) | Rust 1.95.0 | je 39 bestanden, 1 übersprungen |
+| cargo-deny | – | bestanden |
+
+Der AppContainer-Integrationstest lief auf dem CI-Runner mit Wegwerfprofil:
+K1 Start und Ausgabe, K2 Schreibverbot außerhalb (Exit 1, keine Datei),
+K3 Wandzeit (Exit `0xDEAD0001`). In K3 meldete der Job neben ca. 2,6 s
+User-Zeit auch ca. 0,4 s Kernel-Zeit, die das vorhandene JOB_TIME-Limit nicht
+zählt; das bestätigt SB-6. Der Zielrechner-Compiler gcc 15.2 ist in der CI
+nicht verfügbar (dort 16.2); der Bau mit 15.2 gehört zur Abnahme (M7).
 
 Die Abnahmetests T0–T11 sind bisher **nicht ausgeführt**. Für keinen dieser
 Tests liegt ein belegtes Ergebnis vor.
