@@ -9,6 +9,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
+#include <shellapi.h>
 
 static int g_fehler = 0, g_geprueft = 0;
 
@@ -21,24 +22,116 @@ static int g_fehler = 0, g_geprueft = 0;
         }                                                                                   \
     } while (0)
 
-/* --- sb_arg_an: Verhalten des PoC festhalten (Haertung folgt in M3) ------------------------ */
+/* --- sb_arg_an / sb_programm_an: Rundlauf gegen CommandLineToArgvW (Paket 2, B-3) ------- */
+static int rundlauf(const wchar_t *const *args, int anzahl)
+{
+    wchar_t zeile[4096];
+    LPWSTR *argv;
+    int argc = 0, i, gleich;
+    zeile[0] = L'\0';
+    if (!sb_programm_an(zeile, 4096, L"C:\\Programme\\p r\\p.exe")) {
+        return 0;
+    }
+    for (i = 0; i < anzahl; ++i) {
+        if (!sb_arg_an(zeile, 4096, args[i])) {
+            return 0;
+        }
+    }
+    argv = CommandLineToArgvW(zeile, &argc);
+    if (argv == NULL) {
+        return 0;
+    }
+    gleich = (argc == anzahl + 1) && wcscmp(argv[0], L"C:\\Programme\\p r\\p.exe") == 0;
+    for (i = 0; gleich && i < anzahl; ++i) {
+        gleich = (wcscmp(argv[i + 1], args[i]) == 0);
+    }
+    LocalFree(argv);
+    return gleich;
+}
+
 static void test_arg_an(void)
 {
     wchar_t z[64];
-    z[0] = L'\0';
-    PRUEFE(sb_arg_an(z, 64, L"C:\\a\\b.exe") == 1);
-    PRUEFE(wcscmp(z, L"C:\\a\\b.exe") == 0);
-    PRUEFE(sb_arg_an(z, 64, L"mit leer") == 1);
-    PRUEFE(wcscmp(z, L"C:\\a\\b.exe \"mit leer\"") == 0);
-    PRUEFE(sb_arg_an(z, 64, L"x\"y") == 0);                 /* Anfuehrungszeichen abgelehnt */
-    PRUEFE(sb_arg_an(z, 64, L"a b\\") == 0);                /* "...\" abgelehnt */
-    PRUEFE(sb_arg_an(z, 64, L"ohne\\") == 1);               /* ohne Leerzeichen erlaubt */
-    PRUEFE(wcscmp(z, L"C:\\a\\b.exe \"mit leer\" ohne\\") == 0);
+    static const wchar_t *const faelle[] = {
+        L"einfach", L"", L"mit leer", L"tab\there", L"zeile\numbruch", L"vt\vx", L"\"", L"\"\"",
+        L"x\"y", L"a b\\", L"ohne\\", L"\\\\server\\freigabe", L"a\\\\\"b", L"\\\"", L"ende\\\\",
+        L"a\\b c\\", L"& | < > ^ % !", L"%PATH%", L"\u00fc\u00e4\u00f6 \u00df", L"  ", L"\\", L"\\\\ \\\\",
+        L"-o", L"C:\\Pfad mit Leer\\datei.c", L"\"in quotes\"", L"x \"\\\" y"};
+    const int anzahl = (int)(sizeof faelle / sizeof faelle[0]);
+    int i;
 
+    /* Erwartete Kodierungen fuer die wichtigsten Faelle */
     z[0] = L'\0';
-    PRUEFE(sb_arg_an(z, 8, L"1234567") == 1);               /* passt genau */
-    PRUEFE(sb_arg_an(z, 8, L"x") == 0);                     /* Ueberlauf abgelehnt */
-    PRUEFE(wcslen(z) < 8);
+    PRUEFE(sb_arg_an(z, 64, L"einfach") == 1 && wcscmp(z, L"einfach") == 0);
+    PRUEFE(sb_arg_an(z, 64, L"mit leer") == 1 && wcscmp(z, L"einfach \"mit leer\"") == 0);
+    z[0] = L'\0';
+    PRUEFE(sb_arg_an(z, 64, L"") == 1 && wcscmp(z, L"\"\"") == 0);
+    z[0] = L'\0';
+    PRUEFE(sb_arg_an(z, 64, L"x\"y") == 1 && wcscmp(z, L"\"x\\\"y\"") == 0);
+    z[0] = L'\0';
+    PRUEFE(sb_arg_an(z, 64, L"a b\\") == 1 && wcscmp(z, L"\"a b\\\\\"") == 0);
+    z[0] = L'\0';
+    PRUEFE(sb_arg_an(z, 64, L"ohne\\") == 1 && wcscmp(z, L"ohne\\") == 0);
+
+    /* Rundlauf: jedes Argument einzeln und alle zusammen */
+    for (i = 0; i < anzahl; ++i) {
+        PRUEFE(rundlauf(&faelle[i], 1));
+    }
+    PRUEFE(rundlauf(faelle, anzahl));
+
+    /* Ueberlauf: abgelehnt, Zeile unveraendert */
+    z[0] = L'\0';
+    PRUEFE(sb_arg_an(z, 8, L"1234567") == 1);
+    PRUEFE(sb_arg_an(z, 8, L"x") == 0 && wcscmp(z, L"1234567") == 0);
+    z[0] = L'\0';
+    PRUEFE(sb_arg_an(z, 8, L"a") == 1);
+    PRUEFE(sb_arg_an(z, 8, L"\"\"\"") == 0 && wcscmp(z, L"a") == 0);
+    PRUEFE(sb_arg_an(NULL, 8, L"a") == 0 && sb_arg_an(z, 8, NULL) == 0);
+
+    /* Programmpfad */
+    z[0] = L'\0';
+    PRUEFE(sb_programm_an(z, 64, L"C:\\a\\b.exe") == 1 && wcscmp(z, L"C:\\a\\b.exe") == 0);
+    z[0] = L'\0';
+    PRUEFE(sb_programm_an(z, 64, L"C:\\a b\\c.exe") == 1 && wcscmp(z, L"\"C:\\a b\\c.exe\"") == 0);
+    z[0] = L'\0';
+    PRUEFE(sb_programm_an(z, 64, L"C:\\a\"b.exe") == 0 && z[0] == L'\0');
+    PRUEFE(sb_programm_an(z, 64, L"") == 0);
+    wcscpy(z, L"schon");
+    PRUEFE(sb_programm_an(z, 64, L"C:\\x.exe") == 0);   /* nur am Anfang */
+}
+
+/* Zufallsfaelle mit festem Startwert: 5000 Argumentlisten aus heiklen Zeichen */
+static unsigned g_zufall = 0x2545F491u;
+static unsigned zufall(void)
+{
+    g_zufall ^= g_zufall << 13;
+    g_zufall ^= g_zufall >> 17;
+    g_zufall ^= g_zufall << 5;
+    return g_zufall;
+}
+
+static void test_arg_zufall(void)
+{
+    static const wchar_t zeichen[] = {L'a', L' ', L'\t', L'"', L'\\', L'\\', L'\n', L'\v', 0x00FC,
+                                      L'&', L'%', L'^', L'!', L'*', L'?', 0x20AC, L'Z', L'\''};
+    wchar_t puffer[4][16];
+    const wchar_t *args[4];
+    int runde, fehler = 0;
+    for (runde = 0; runde < 5000; ++runde) {
+        int anzahl = (int)(zufall() % 4u) + 1, i;
+        for (i = 0; i < anzahl; ++i) {
+            int len = (int)(zufall() % 15u), j;
+            for (j = 0; j < len; ++j) {
+                puffer[i][j] = zeichen[zufall() % (unsigned)(sizeof zeichen / sizeof zeichen[0])];
+            }
+            puffer[i][len] = L'\0';
+            args[i] = puffer[i];
+        }
+        if (!rundlauf(args, anzahl)) {
+            ++fehler;
+        }
+    }
+    PRUEFE(fehler == 0);
 }
 
 /* --- sb_umgebung_bauen ------------------------------------------------------------------- */
@@ -133,6 +226,7 @@ static void test_job(void)
     sb_auftrag_grundwerte(&a, L"W:\\arbeit");
     PRUEFE(a.wandzeit_ms == 120000 && a.cpu_ms == 60000 && a.prozesse == 8);
     PRUEFE(a.speicher_prozess == 512 * SB_MB && a.speicher_job == 1024 * SB_MB);
+    PRUEFE(a.warten == SB_WARTEN_HAUPTPROZESS);
 
     job = sb_job_erzeugen(&a);
     PRUEFE(job != NULL);
@@ -176,6 +270,7 @@ static void test_sid(void)
 int main(void)
 {
     test_arg_an();
+    test_arg_zufall();
     test_umgebung();
     test_kontext();
     test_job();

@@ -1,0 +1,520 @@
+/*
+ * sb_konfig.c - Konfiguration des Sandbox-Brokers laden und streng pruefen (AP 3, Paket 2, M2).
+ * Format und Regeln: include/sb_konfig.h. Grundsatz: alles, was nicht ausdruecklich erlaubt ist,
+ * wird abgelehnt; bei einer Ablehnung bleibt keine halbe Konfiguration zurueck.
+ */
+#include "sb_konfig.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wchar.h>
+
+static void Meldung(char *fehler, size_t n, const char *fmt, ...)
+{
+    va_list ap;
+    if (fehler == NULL || n == 0) {
+        return;
+    }
+    va_start(ap, fmt);
+    vsnprintf(fehler, n, fmt, ap);
+    va_end(ap);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Einzelregeln                                                                               */
+/* ------------------------------------------------------------------------------------------ */
+static int IstGeraetename(const wchar_t *seg, size_t len)
+{
+    static const wchar_t *const namen[] = {L"CON", L"PRN", L"AUX", L"NUL", L"CONIN$", L"CONOUT$"};
+    size_t basis = 0, i;
+    while (basis < len && seg[basis] != L'.') {
+        ++basis;
+    }
+    for (i = 0; i < sizeof namen / sizeof namen[0]; ++i) {
+        size_t l = wcslen(namen[i]);
+        if (basis == l && _wcsnicmp(seg, namen[i], l) == 0) {
+            return 1;
+        }
+    }
+    /* COM0-9, LPT0-9 und die hochgestellten Ziffern 1-3 */
+    if (basis == 4 && (_wcsnicmp(seg, L"COM", 3) == 0 || _wcsnicmp(seg, L"LPT", 3) == 0)) {
+        wchar_t c = seg[3];
+        if ((c >= L'0' && c <= L'9') || c == 0x00B9 || c == 0x00B2 || c == 0x00B3) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int sb_pfad_gueltig(const wchar_t *pfad)
+{
+    size_t len, i, seg_anfang;
+    if (pfad == NULL) {
+        return 0;
+    }
+    len = wcslen(pfad);
+    if (len < 4 || len > SB_PFAD_MAX) {          /* mindestens X:\a; Laufwerkswurzel allein nicht */
+        return 0;
+    }
+    if (!((pfad[0] >= L'A' && pfad[0] <= L'Z') || (pfad[0] >= L'a' && pfad[0] <= L'z')) ||
+        pfad[1] != L':' || pfad[2] != L'\\') {
+        return 0;
+    }
+    seg_anfang = 3;
+    for (i = 3; i <= len; ++i) {
+        wchar_t c = pfad[i];
+        if (c == L'\\' || c == L'\0') {
+            size_t sl = i - seg_anfang;
+            const wchar_t *seg = pfad + seg_anfang;
+            if (sl == 0) {
+                return 0;                        /* leeres Segment oder abschliessendes '\' */
+            }
+            if ((sl == 1 && seg[0] == L'.') || (sl == 2 && seg[0] == L'.' && seg[1] == L'.')) {
+                return 0;
+            }
+            if (seg[sl - 1] == L'.' || seg[sl - 1] == L' ') {
+                return 0;                        /* Windows wuerde es still entfernen */
+            }
+            if (IstGeraetename(seg, sl)) {
+                return 0;
+            }
+            seg_anfang = i + 1;
+            continue;
+        }
+        if (c < 0x20 || c == L'/' || c == L'<' || c == L'>' || c == L':' || c == L'"' || c == L'|' ||
+            c == L'?' || c == L'*') {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int sb_containername_gueltig(const wchar_t *name)
+{
+    size_t len, i;
+    if (name == NULL) {
+        return 0;
+    }
+    len = wcslen(name);
+    if (len == 0 || len > SB_NAME_ZEICHEN) {
+        return 0;
+    }
+    for (i = 0; i < len; ++i) {
+        wchar_t c = name[i];
+        if (!((c >= L'a' && c <= L'z') || (c >= L'0' && c <= L'9') || c == L'.' || c == L'-')) {
+            return 0;
+        }
+    }
+    return !(name[0] == L'.' || name[0] == L'-' || name[len - 1] == L'.' || name[len - 1] == L'-');
+}
+
+int sb_appcontainer_sid_gueltig(const wchar_t *sid)
+{
+    static const wchar_t praefix[] = L"S-1-15-2-";
+    const wchar_t *p;
+    int gruppen = 0;
+    if (sid == NULL || wcslen(sid) > SB_SID_ZEICHEN || wcsncmp(sid, praefix, 9) != 0) {
+        return 0;
+    }
+    p = sid + 9;
+    for (;;) {
+        unsigned long long wert = 0;
+        int ziffern = 0;
+        while (*p >= L'0' && *p <= L'9') {
+            wert = wert * 10ULL + (unsigned long long)(*p - L'0');
+            if (++ziffern > 10) {
+                return 0;
+            }
+            ++p;
+        }
+        if (ziffern == 0 || wert > 0xFFFFFFFFULL || (ziffern > 1 && p[-ziffern] == L'0')) {
+            return 0;
+        }
+        ++gruppen;
+        if (*p == L'\0') {
+            break;
+        }
+        if (*p != L'-') {
+            return 0;
+        }
+        ++p;
+    }
+    return gruppen == 7;
+}
+
+/* Nur Dezimalziffern, ohne Vorzeichen und ohne fuehrende Null, hoechstens 10 Stellen. */
+static int Zahl(const wchar_t *w, unsigned long long min, unsigned long long max, unsigned long long *aus)
+{
+    unsigned long long wert = 0;
+    size_t i, len = wcslen(w);
+    if (len == 0 || len > 10 || (len > 1 && w[0] == L'0')) {
+        return 0;
+    }
+    for (i = 0; i < len; ++i) {
+        if (w[i] < L'0' || w[i] > L'9') {
+            return 0;
+        }
+        wert = wert * 10ULL + (unsigned long long)(w[i] - L'0');
+    }
+    if (wert < min || wert > max) {
+        return 0;
+    }
+    *aus = wert;
+    return 1;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Text lesen                                                                                 */
+/* ------------------------------------------------------------------------------------------ */
+enum {
+    S_VERSION, S_NAME, S_SID, S_TOOLCHAIN, S_ARBEIT, S_WANDZEIT, S_CPU, S_PROZESSE, S_SPEICHER_P,
+    S_SPEICHER_J, S_ANZAHL
+};
+
+static const wchar_t *const SCHLUESSEL[S_ANZAHL] = {
+    L"version", L"container_name", L"erwartete_sid", L"toolchain", L"arbeit_basis", L"wandzeit_ms",
+    L"cpu_ms", L"prozesse", L"speicher_prozess_mb", L"speicher_job_mb"};
+
+static int IstLeer(wchar_t c)
+{
+    return c == L' ' || c == L'\t';
+}
+
+static int Kopie(wchar_t *ziel, size_t n, const wchar_t *quelle)
+{
+    size_t l = wcslen(quelle);
+    if (l == 0 || l >= n) {
+        return 0;
+    }
+    memcpy(ziel, quelle, (l + 1) * sizeof(wchar_t));
+    return 1;
+}
+
+static int Zeile(sb_konfig *k, int *gesehen, wchar_t *z, unsigned zeilennr, char *fehler, size_t fn)
+{
+    wchar_t *gleich, *schluessel, *wert, *ende;
+    unsigned long long zahl = 0;
+    int s;
+    while (IstLeer(*z)) {
+        ++z;
+    }
+    if (*z == L'\0' || *z == L'#') {
+        return 1;
+    }
+    gleich = wcschr(z, L'=');
+    if (gleich == NULL) {
+        Meldung(fehler, fn, "Zeile %u: '=' fehlt", zeilennr);
+        return 0;
+    }
+    *gleich = L'\0';
+    schluessel = z;
+    ende = gleich;
+    while (ende > schluessel && IstLeer(ende[-1])) {
+        *--ende = L'\0';
+    }
+    wert = gleich + 1;
+    while (IstLeer(*wert)) {
+        ++wert;
+    }
+    ende = wert + wcslen(wert);
+    while (ende > wert && IstLeer(ende[-1])) {
+        *--ende = L'\0';
+    }
+    for (s = 0; s < S_ANZAHL; ++s) {
+        if (wcscmp(schluessel, SCHLUESSEL[s]) == 0) {
+            break;
+        }
+    }
+    if (s == S_ANZAHL) {
+        Meldung(fehler, fn, "Zeile %u: unbekannter Schluessel", zeilennr);
+        return 0;
+    }
+    if (gesehen[s]) {
+        Meldung(fehler, fn, "Zeile %u: Schluessel doppelt", zeilennr);
+        return 0;
+    }
+    gesehen[s] = 1;
+    if (*wert == L'\0') {
+        Meldung(fehler, fn, "Zeile %u: Wert fehlt", zeilennr);
+        return 0;
+    }
+    switch (s) {
+    case S_VERSION:
+        if (!Zahl(wert, SB_KONFIG_VERSION, SB_KONFIG_VERSION, &zahl)) {
+            Meldung(fehler, fn, "Zeile %u: version muss %d sein", zeilennr, SB_KONFIG_VERSION);
+            return 0;
+        }
+        return 1;
+    case S_NAME:
+        if (!sb_containername_gueltig(wert) || !Kopie(k->container_name, SB_NAME_ZEICHEN + 1, wert)) {
+            Meldung(fehler, fn, "Zeile %u: container_name ungueltig", zeilennr);
+            return 0;
+        }
+        return 1;
+    case S_SID:
+        if (!sb_appcontainer_sid_gueltig(wert) || !Kopie(k->erwartete_sid, SB_SID_ZEICHEN + 1, wert)) {
+            Meldung(fehler, fn, "Zeile %u: erwartete_sid ist keine AppContainer-SID", zeilennr);
+            return 0;
+        }
+        return 1;
+    case S_TOOLCHAIN:
+    case S_ARBEIT:
+        if (!sb_pfad_gueltig(wert) ||
+            !Kopie(s == S_TOOLCHAIN ? k->toolchain : k->arbeit_basis, MAX_PATH, wert)) {
+            Meldung(fehler, fn, "Zeile %u: %ls ist kein gueltiger absoluter Pfad", zeilennr,
+                    SCHLUESSEL[s]);
+            return 0;
+        }
+        return 1;
+    case S_WANDZEIT:
+    case S_CPU:
+        if (!Zahl(wert, 1000ULL, 3600000ULL, &zahl)) {
+            Meldung(fehler, fn, "Zeile %u: %ls ausserhalb 1000..3600000", zeilennr, SCHLUESSEL[s]);
+            return 0;
+        }
+        if (s == S_WANDZEIT) {
+            k->wandzeit_ms = (DWORD)zahl;
+        } else {
+            k->cpu_ms = (DWORD)zahl;
+        }
+        return 1;
+    case S_PROZESSE:
+        if (!Zahl(wert, 1ULL, 64ULL, &zahl)) {
+            Meldung(fehler, fn, "Zeile %u: prozesse ausserhalb 1..64", zeilennr);
+            return 0;
+        }
+        k->prozesse = (DWORD)zahl;
+        return 1;
+    case S_SPEICHER_P:
+        if (!Zahl(wert, 16ULL, 65536ULL, &zahl)) {
+            Meldung(fehler, fn, "Zeile %u: speicher_prozess_mb ausserhalb 16..65536", zeilennr);
+            return 0;
+        }
+        k->speicher_prozess = (SIZE_T)zahl * SB_MB;
+        return 1;
+    default: /* S_SPEICHER_J */
+        if (!Zahl(wert, 16ULL, 262144ULL, &zahl)) {
+            Meldung(fehler, fn, "Zeile %u: speicher_job_mb ausserhalb 16..262144", zeilennr);
+            return 0;
+        }
+        k->speicher_job = (SIZE_T)zahl * SB_MB;
+        return 1;
+    }
+}
+
+int sb_konfig_aus_text(const char *text, size_t laenge, sb_konfig *k, char *fehler, size_t fehler_n)
+{
+    wchar_t *w = NULL, *z;
+    int n, i, ok = 0;
+    int gesehen[S_ANZAHL];
+    unsigned zeilennr = 0;
+    if (k == NULL) {
+        return 0;
+    }
+    memset(k, 0, sizeof *k);
+    memset(gesehen, 0, sizeof gesehen);
+    Meldung(fehler, fehler_n, "unbekannter Fehler");
+    if (text == NULL || laenge == 0 || laenge > SB_KONFIG_MAX_BYTES) {
+        Meldung(fehler, fehler_n, "Konfiguration leer oder groesser als %u Bytes", (unsigned)SB_KONFIG_MAX_BYTES);
+        return 0;
+    }
+    if (memchr(text, '\0', laenge) != NULL) {
+        Meldung(fehler, fehler_n, "Konfiguration enthaelt ein Nullbyte");
+        return 0;
+    }
+    if (laenge >= 3 && (unsigned char)text[0] == 0xEF && (unsigned char)text[1] == 0xBB &&
+        (unsigned char)text[2] == 0xBF) {
+        text += 3;   /* UTF-8-BOM */
+        laenge -= 3;
+        if (laenge == 0) {
+            Meldung(fehler, fehler_n, "Konfiguration leer");
+            return 0;
+        }
+    }
+    n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)laenge, NULL, 0);
+    if (n <= 0) {
+        Meldung(fehler, fehler_n, "Konfiguration ist kein gueltiges UTF-8");
+        return 0;
+    }
+    w = (wchar_t *)calloc((size_t)n + 1, sizeof(wchar_t));
+    if (w == NULL) {
+        Meldung(fehler, fehler_n, "kein Speicher");
+        return 0;
+    }
+    if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, text, (int)laenge, w, n) != n) {
+        Meldung(fehler, fehler_n, "Konfiguration ist kein gueltiges UTF-8");
+        goto ende;
+    }
+    w[n] = L'\0';
+    z = w;
+    for (;;) {
+        wchar_t *nl = wcschr(z, L'\n');
+        size_t zl;
+        ++zeilennr;
+        if (nl != NULL) {
+            *nl = L'\0';
+        }
+        zl = wcslen(z);
+        if (zl > 0 && z[zl - 1] == L'\r') {
+            z[--zl] = L'\0';
+        }
+        if (zl > SB_KONFIG_MAX_ZEILE) {
+            Meldung(fehler, fehler_n, "Zeile %u: laenger als %d Zeichen", zeilennr, SB_KONFIG_MAX_ZEILE);
+            goto ende;
+        }
+        if (wcschr(z, L'\r') != NULL) {
+            Meldung(fehler, fehler_n, "Zeile %u: einzelnes CR", zeilennr);
+            goto ende;
+        }
+        if (!Zeile(k, gesehen, z, zeilennr, fehler, fehler_n)) {
+            goto ende;
+        }
+        if (nl == NULL) {
+            break;
+        }
+        z = nl + 1;
+    }
+    for (i = 0; i < S_ANZAHL; ++i) {
+        if (!gesehen[i]) {
+            Meldung(fehler, fehler_n, "Schluessel %ls fehlt", SCHLUESSEL[i]);
+            goto ende;
+        }
+    }
+    if (k->speicher_job < k->speicher_prozess) {
+        Meldung(fehler, fehler_n, "speicher_job_mb ist kleiner als speicher_prozess_mb");
+        goto ende;
+    }
+    ok = 1;
+    Meldung(fehler, fehler_n, "in Ordnung");
+ende:
+    free(w);
+    if (!ok) {
+        memset(k, 0, sizeof *k);
+    }
+    return ok;
+}
+
+int sb_konfig_aus_datei(const wchar_t *pfad, sb_konfig *k, char *fehler, size_t fehler_n)
+{
+    HANDLE h;
+    BY_HANDLE_FILE_INFORMATION info;
+    FILE_ATTRIBUTE_TAG_INFO tag;
+    LARGE_INTEGER groesse;
+    char *puffer = NULL;
+    DWORD gelesen = 0;
+    int ok = 0;
+    if (k != NULL) {
+        memset(k, 0, sizeof *k);
+    }
+    if (k == NULL || !sb_pfad_gueltig(pfad)) {
+        Meldung(fehler, fehler_n, "Pfad der Konfiguration ungueltig");
+        return 0;
+    }
+    /* FILE_FLAG_OPEN_REPARSE_POINT: einem Link wird nicht gefolgt, er wird unten erkannt. */
+    h = CreateFileW(pfad, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                    FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        Meldung(fehler, fehler_n, "Konfiguration nicht lesbar (Fehler %lu)", (unsigned long)GetLastError());
+        return 0;
+    }
+    if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||
+        !GetFileInformationByHandleEx(h, FileAttributeTagInfo, &tag, sizeof tag)) {
+        Meldung(fehler, fehler_n, "Konfiguration ist keine normale Datei");
+        goto ende;
+    }
+    if ((info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0 ||
+        (tag.FileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        Meldung(fehler, fehler_n, "Konfiguration ist ein Ordner oder ein Reparse Point");
+        goto ende;
+    }
+    if (info.nNumberOfLinks != 1) {
+        Meldung(fehler, fehler_n, "Konfiguration hat %lu harte Links", (unsigned long)info.nNumberOfLinks);
+        goto ende;
+    }
+    if (!GetFileSizeEx(h, &groesse) || groesse.QuadPart <= 0 ||
+        (unsigned long long)groesse.QuadPart > SB_KONFIG_MAX_BYTES) {
+        Meldung(fehler, fehler_n, "Konfiguration leer oder groesser als %u Bytes", (unsigned)SB_KONFIG_MAX_BYTES);
+        goto ende;
+    }
+    puffer = (char *)malloc((size_t)groesse.QuadPart);
+    if (puffer == NULL) {
+        Meldung(fehler, fehler_n, "kein Speicher");
+        goto ende;
+    }
+    if (!ReadFile(h, puffer, (DWORD)groesse.QuadPart, &gelesen, NULL) || gelesen != (DWORD)groesse.QuadPart) {
+        Meldung(fehler, fehler_n, "Konfiguration nicht vollstaendig gelesen");
+        goto ende;
+    }
+    ok = sb_konfig_aus_text(puffer, gelesen, k, fehler, fehler_n);
+ende:
+    free(puffer);
+    CloseHandle(h);
+    if (!ok) {
+        memset(k, 0, sizeof *k);
+    }
+    return ok;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* Auftraege                                                                                  */
+/* ------------------------------------------------------------------------------------------ */
+void sb_konfig_auftrag(const sb_konfig *k, sb_auftrag *a, const wchar_t *ordner)
+{
+    memset(a, 0, sizeof *a);
+    a->ordner = ordner;
+    a->wandzeit_ms = k->wandzeit_ms;
+    a->cpu_ms = k->cpu_ms;
+    a->prozesse = k->prozesse;
+    a->speicher_prozess = k->speicher_prozess;
+    a->speicher_job = k->speicher_job;
+    a->umgebung = 0;
+    a->warten = SB_WARTEN_HAUPTPROZESS;
+}
+
+int sb_auftrag_pruefen(const sb_konfig *k, const sb_auftrag *a, char *fehler, size_t fehler_n)
+{
+    int i;
+    if (k == NULL || a == NULL) {
+        Meldung(fehler, fehler_n, "kein Auftrag");
+        return 0;
+    }
+    if (!sb_pfad_gueltig(a->programm) || !sb_pfad_gueltig(a->ordner)) {
+        Meldung(fehler, fehler_n, "Programm oder Arbeitsordner ist kein gueltiger absoluter Pfad");
+        return 0;
+    }
+    for (i = 0; i < SB_MAX_ARGUMENTE && a->argumente[i] != NULL; ++i) {
+    }
+    if (i == SB_MAX_ARGUMENTE) {
+        Meldung(fehler, fehler_n, "Argumentliste ist nicht mit NULL beendet");
+        return 0;
+    }
+    if (a->wandzeit_ms == 0 || a->wandzeit_ms > k->wandzeit_ms) {
+        Meldung(fehler, fehler_n, "Wandzeit ausserhalb 1..%lu ms", (unsigned long)k->wandzeit_ms);
+        return 0;
+    }
+    if (a->cpu_ms == 0 || a->cpu_ms > k->cpu_ms) {
+        Meldung(fehler, fehler_n, "CPU-Zeit ausserhalb 1..%lu ms", (unsigned long)k->cpu_ms);
+        return 0;
+    }
+    if (a->prozesse == 0 || a->prozesse > k->prozesse) {
+        Meldung(fehler, fehler_n, "Prozesse ausserhalb 1..%lu", (unsigned long)k->prozesse);
+        return 0;
+    }
+    if (a->speicher_prozess == 0 || a->speicher_prozess > k->speicher_prozess || a->speicher_job == 0 ||
+        a->speicher_job > k->speicher_job || a->speicher_job < a->speicher_prozess) {
+        Meldung(fehler, fehler_n, "Speichergrenzen ausserhalb der Obergrenzen");
+        return 0;
+    }
+    if (a->umgebung != 0) {
+        Meldung(fehler, fehler_n, "Umgebungsmodus %d ist nur fuer die Diagnose", a->umgebung);
+        return 0;
+    }
+    if (a->warten != SB_WARTEN_HAUPTPROZESS && a->warten != SB_WARTEN_JOB) {
+        Meldung(fehler, fehler_n, "unbekannter Wartemodus");
+        return 0;
+    }
+    Meldung(fehler, fehler_n, "in Ordnung");
+    return 1;
+}

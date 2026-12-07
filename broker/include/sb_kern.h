@@ -32,10 +32,28 @@ extern "C" {
 #define SB_MB               ((SIZE_T)1024 * 1024)
 #define SB_EXIT_WANDZEIT    0xDEAD0001u                /* Exit-Code bei Abbruch durch Wandzeit */
 #define SB_EXIT_AUFRAEUMEN  0xDEAD0002u                /* Exit-Code fuer Restprozesse am Ende */
+#define SB_EXIT_ABBRUCH     0xDEAD0003u                /* Exit-Code bei Abbruch durch den Aufrufer */
+#define SB_EXIT_FEHLER      0xDEAD0004u                /* Exit-Code bei Fehler im Warten des Kerns */
 #define SB_MAX_ARGUMENTE    24
 #define SB_ZEILE_ZEICHEN    8192                       /* Befehlszeile, wie im PoC */
 #define SB_UMGEBUNG_ZEICHEN 4096                       /* Umgebungsblock, wie im PoC */
 #define SB_NAME_ZEICHEN     64                         /* AppContainer-Name, ohne Nullzeichen */
+
+/* Worauf das Warten endet (Paket 2). Beide Modi beenden am Ende ALLE Prozesse des Jobs. */
+typedef enum {
+    SB_WARTEN_HAUPTPROZESS = 0,   /* wie im PoC: Ende des Hauptprozesses, Restprozesse werden beendet */
+    SB_WARTEN_JOB = 1             /* bis kein Prozess im Job mehr laeuft (B-5) */
+} sb_warten;
+
+/* Warum ein Lauf endete. */
+typedef enum {
+    SB_ENDE_UNBEKANNT = 0,        /* nicht gestartet */
+    SB_ENDE_NORMAL,               /* Hauptprozess bzw. Job von selbst beendet */
+    SB_ENDE_WANDZEIT,             /* Wandzeit abgelaufen, Job beendet (SB_EXIT_WANDZEIT) */
+    SB_ENDE_CPUZEIT,              /* JOB_TIME-Grenze (nur User-Zeit, SB-6 bleibt offen) */
+    SB_ENDE_ABBRUCH,              /* sb_lauf_abbrechen, Job beendet (SB_EXIT_ABBRUCH) */
+    SB_ENDE_FEHLER                /* Fehler beim Warten, Job beendet (SB_EXIT_FEHLER) */
+} sb_ende;
 
 /* Protokollausgabe: eine Zeile ohne Zeilenende. Darf NULL sein (dann keine Ausgabe). */
 typedef void (*sb_log_fn)(void *ziel, const char *zeile);
@@ -62,6 +80,7 @@ typedef struct {
     SIZE_T speicher_prozess;
     SIZE_T speicher_job;
     int umgebung;                               /* 0 = Standard (V4); 1 und 3 nur fuer Diagnose */
+    sb_warten warten;                           /* 0 = wie im PoC */
 } sb_auftrag;
 
 typedef struct {
@@ -78,7 +97,19 @@ typedef struct {
     unsigned long long kernel_100ns;            /* TotalKernelTime, nur gemeldet (Grundlage fuer SB-6) */
     DWORD prozesse_gesamt;
     DWORD prozesse_am_ende_aktiv;
+    /* Paket 2: Auswertung ueber den Job-Completion-Port */
+    sb_ende ende;
+    int cpu_grenze_erreicht;                    /* Meldung END_OF_JOB_TIME oder User-Zeit >= Grenze */
+    int prozess_grenze_erreicht;                /* Meldung ACTIVE_PROCESS_LIMIT */
+    int speicher_grenze_erreicht;               /* Meldung PROCESS_MEMORY_LIMIT oder JOB_MEMORY_LIMIT */
+    DWORD abnormale_enden;                      /* Meldungen ABNORMAL_EXIT_PROCESS */
+    int restprozesse_beendet;                   /* Hauptprozess endete, andere liefen noch */
+    int alle_beendet;                           /* am Ende lief kein Prozess des Jobs mehr */
+    DWORD wartefehler;                          /* Windows-Fehler beim Warten, 0 = keiner */
 } sb_ergebnis;
+
+/* Ein laufender Auftrag. Undurchsichtig; nur ueber die sb_lauf_*-Funktionen verwenden. */
+typedef struct sb_lauf sb_lauf;
 
 /* Kontext vorbereiten. 1 = in Ordnung, 0 = Name oder Toolchain-Pfad leer oder zu lang. */
 int sb_kontext_init(sb_kontext *k, const wchar_t *container_name, const wchar_t *toolchain,
@@ -98,8 +129,16 @@ int sb_umgebungswerte_ermitteln(sb_kontext *k);
 /* Umgebungsblock (UTF-16, sortiert, doppelt nullterminiert). n in Zeichen. 1 = in Ordnung. */
 int sb_umgebung_bauen(const sb_kontext *k, wchar_t *block, size_t n, const wchar_t *ordner, int modus);
 
-/* Haengt ein Argument an eine Befehlszeile an (Regeln des PoC, Haertung folgt in M3, B-3). */
+/* Haengt ein Argument so an eine Befehlszeile an, dass CommandLineToArgvW und die C-Laufzeit es
+ * unveraendert zuruecklesen (Paket 2, B-3). Leere Argumente und Argumente mit Leerzeichen, Tab,
+ * Zeilenumbruch oder '"' werden in Anfuehrungszeichen gesetzt; Backslashes vor '"' und am Ende werden
+ * verdoppelt. 1 = angehaengt; 0 = kein Platz, dann ist die Zeile unveraendert.
+ * ACHTUNG: cmd.exe wertet & | < > ^ % und ! selbst aus; diese Regeln schuetzen davor NICHT. */
 int sb_arg_an(wchar_t *zeile, size_t n, const wchar_t *arg);
+
+/* Programmpfad als erstes Element: argv[0] kennt keine Escape-Regeln. Abgelehnt werden '"' und
+ * leere Pfade; mit Leerzeichen oder Tab wird er in Anfuehrungszeichen gesetzt. */
+int sb_programm_an(wchar_t *zeile, size_t n, const wchar_t *programm);
 
 /* Job Object mit allen Grenzen des Auftrags. NULL bei Fehler (GetLastError). */
 HANDLE sb_job_erzeugen(const sb_auftrag *a);
@@ -107,7 +146,21 @@ HANDLE sb_job_erzeugen(const sb_auftrag *a);
 /* Grundwerte des PoC: 120 s Wandzeit, 60 s CPU, 8 Prozesse, 512 MB je Prozess, 1 GB je Job. */
 void sb_auftrag_grundwerte(sb_auftrag *a, const wchar_t *ordner);
 
-/* Fuehrt einen Auftrag vollstaendig aus: Job, Pipe, Start, Warten, Aufraeumen, Abrechnung. */
+/* Startet einen Auftrag. 1 = gestartet (*lauf gesetzt), 0 = Start gescheitert (Angaben in *e, *lauf
+ * NULL). *e muss bis sb_lauf_warten dasselbe Objekt bleiben (die Ausgabe wird dorthin geschrieben). */
+int sb_lauf_starten(const sb_kontext *k, const sb_auftrag *a, sb_lauf **lauf, sb_ergebnis *e);
+
+/* Wartet ueber den Job-Completion-Port bis zum Ende (Wandzeit, CPU, Abbruch, Fehler), beendet alle
+ * Prozesse des Jobs und fuellt *e. Die Meldungen des Ports sind laut Windows nicht garantiert; jede
+ * Entscheidung wird deshalb zusaetzlich alle 250 ms ueber Prozess-Handle und Job-Abrechnung geprueft. */
+void sb_lauf_warten(sb_lauf *lauf, sb_ergebnis *e);
+
+/* Bricht einen Lauf ab. Darf aus einem anderen Thread aufgerufen werden, solange sb_lauf_frei noch
+ * nicht aufgerufen wurde. 1 = Abbruch gemeldet. */
+int sb_lauf_abbrechen(sb_lauf *lauf);
+void sb_lauf_frei(sb_lauf *lauf);
+
+/* Fuehrt einen Auftrag vollstaendig aus: starten, warten, freigeben. */
 void sb_ausfuehren(const sb_kontext *k, const sb_auftrag *a, sb_ergebnis *e);
 void sb_ergebnis_frei(sb_ergebnis *e);
 

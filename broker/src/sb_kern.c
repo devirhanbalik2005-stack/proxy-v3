@@ -1,6 +1,7 @@
 /*
  * sb_kern.c - AK2a-Sandbox-Kern, herausgeloest aus sandbox_poc.c V5 (siehe broker/PROVENANCE.md).
  *
+ * Paket 2: Quoting nach CommandLineToArgvW (B-3) und Warten ueber den Job-Completion-Port (B-5).
  * Paket 1 (M1): gleiches Verhalten wie im PoC. Geaendert sind nur
  *   - der globale Zustand -> sb_kontext (B-1),
  *   - der statische Umgebungspuffer -> je Aufruf auf dem Heap (B-2),
@@ -223,23 +224,102 @@ int sb_umgebungswerte_ermitteln(sb_kontext *k)
 /* ------------------------------------------------------------------------------------------ */
 /* Befehlszeile, Umgebung, Job                                                                */
 /* ------------------------------------------------------------------------------------------ */
-/* PoC: ArgAn, Z. 204. Unveraendert; korrektes Quoting nach CommandLineToArgvW folgt in M3 (B-3). */
+/* PoC: ArgAn, Z. 204. Paket 2 (B-3): ersetzt durch die Regeln, nach denen CommandLineToArgvW und die
+ * C-Laufzeit eine Befehlszeile zerlegen. Der PoC lehnte '"' ab und behandelte Tab und Backslash-Folgen
+ * nicht; jetzt wird jedes Argument so kodiert, dass es unveraendert zurueckgelesen wird. */
+static int ZeichenAn(wchar_t *z, size_t n, size_t *pos, wchar_t c)
+{
+    if (*pos + 1 >= n) {
+        return 0;
+    }
+    z[(*pos)++] = c;
+    z[*pos] = L'\0';
+    return 1;
+}
+
+static int BackslashesAn(wchar_t *z, size_t n, size_t *pos, size_t anzahl)
+{
+    size_t i;
+    for (i = 0; i < anzahl; ++i) {
+        if (!ZeichenAn(z, n, pos, L'\\')) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
 int sb_arg_an(wchar_t *zeile, size_t n, const wchar_t *arg)
 {
-    size_t len = wcslen(zeile);
-    int r;
-    if (wcschr(arg, L'"') != NULL) {
+    size_t pos, anfang, i;
+    int ok = 1;
+    if (zeile == NULL || arg == NULL || n == 0) {
         return 0;
     }
-    if (wcschr(arg, L' ') != NULL && arg[0] != L'\0' && arg[wcslen(arg) - 1] == L'\\') {
-        return 0;   /* "...\" wuerde das schliessende Anfuehrungszeichen maskieren */
-    }
-    if (len >= n) {
+    pos = wcslen(zeile);
+    if (pos >= n) {
         return 0;
     }
-    r = swprintf(zeile + len, n - len, (wcschr(arg, L' ') != NULL) ? L"%ls\"%ls\"" : L"%ls%ls",
-                 (len > 0) ? L" " : L"", arg);
-    return (r > 0 && (size_t)r < n - len);
+    anfang = pos;
+    if (pos > 0) {
+        ok = ZeichenAn(zeile, n, &pos, L' ');
+    }
+    if (ok && arg[0] != L'\0' && wcspbrk(arg, L" \t\n\v\"") == NULL) {
+        for (i = 0; ok && arg[i] != L'\0'; ++i) {
+            ok = ZeichenAn(zeile, n, &pos, arg[i]);
+        }
+    } else if (ok) {
+        ok = ZeichenAn(zeile, n, &pos, L'"');
+        for (i = 0; ok; ++i) {
+            size_t bs = 0;
+            while (arg[i] == L'\\') {
+                ++bs;
+                ++i;
+            }
+            if (arg[i] == L'\0') {
+                ok = BackslashesAn(zeile, n, &pos, bs * 2);   /* vor dem schliessenden '"' */
+                break;
+            }
+            if (arg[i] == L'"') {
+                ok = BackslashesAn(zeile, n, &pos, bs * 2 + 1) && ZeichenAn(zeile, n, &pos, L'"');
+            } else {
+                ok = BackslashesAn(zeile, n, &pos, bs) && ZeichenAn(zeile, n, &pos, arg[i]);
+            }
+        }
+        ok = ok && ZeichenAn(zeile, n, &pos, L'"');
+    }
+    if (!ok) {
+        zeile[anfang] = L'\0';   /* nichts halb Angehaengtes zuruecklassen */
+    }
+    return ok;
+}
+
+int sb_programm_an(wchar_t *zeile, size_t n, const wchar_t *programm)
+{
+    size_t pos, anfang, i;
+    int ok = 1, quoten;
+    if (zeile == NULL || programm == NULL || programm[0] == L'\0' || n == 0 ||
+        wcschr(programm, L'"') != NULL) {
+        return 0;
+    }
+    pos = wcslen(zeile);
+    if (pos != 0 || pos >= n) {
+        return 0;                /* der Programmpfad steht immer am Anfang */
+    }
+    anfang = pos;
+    quoten = (wcspbrk(programm, L" \t") != NULL);
+    if (quoten) {
+        ok = ZeichenAn(zeile, n, &pos, L'"');
+    }
+    for (i = 0; ok && programm[i] != L'\0'; ++i) {
+        ok = ZeichenAn(zeile, n, &pos, programm[i]);
+    }
+    if (ok && quoten) {
+        ok = ZeichenAn(zeile, n, &pos, L'"');
+    }
+    if (!ok) {
+        zeile[anfang] = L'\0';
+    }
+    return ok;
 }
 
 /* PoC: JobErzeugen, Z. 506. */
@@ -386,7 +466,7 @@ static DWORD WINAPI LeserThread(LPVOID p)
 }
 
 /* PoC: ImContainerStarten, Z. 602. Startet angehalten, weist dem Job zu, setzt fort.
- * Der Umgebungsblock liegt jetzt je Aufruf auf dem Heap statt in einem statischen Puffer (B-2). */
+ * Befehlszeile und Umgebungsblock liegen je Aufruf auf dem Heap (B-2). */
 static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE job, HANDLE std_ein,
                               HANDLE std_aus, PROCESS_INFORMATION *pi, DWORD *fehler, const char **stelle)
 {
@@ -407,7 +487,7 @@ static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE j
         *fehler = ERROR_NOT_ENOUGH_MEMORY;
         goto ende;
     }
-    if (k->sid == NULL || !sb_arg_an(zeile, SB_ZEILE_ZEICHEN, a->programm)) {
+    if (k->sid == NULL || !sb_programm_an(zeile, SB_ZEILE_ZEICHEN, a->programm)) {
         *fehler = ERROR_INVALID_PARAMETER;
         goto ende;
     }
@@ -416,6 +496,10 @@ static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE j
             *fehler = ERROR_INVALID_PARAMETER;
             goto ende;
         }
+    }
+    if (i == SB_MAX_ARGUMENTE) {
+        *fehler = ERROR_INVALID_PARAMETER;   /* Liste nicht mit NULL beendet */
+        goto ende;
     }
     *stelle = "Umgebungsblock (eigener Code, kein Windows-Aufruf)";
     if (!sb_umgebung_bauen(k, umgebung, SB_UMGEBUNG_ZEICHEN, a->ordner, a->umgebung)) {
@@ -504,81 +588,299 @@ static int EingabeNul(HANDLE *h)
     return (*h != INVALID_HANDLE_VALUE);
 }
 
-/* PoC: Ausfuehren, Z. 710. */
-void sb_ausfuehren(const sb_kontext *k, const sb_auftrag *a, sb_ergebnis *e)
+/* ------------------------------------------------------------------------------------------ */
+/* Paket 2: Lauf mit Job-Completion-Port (B-5)                                                */
+/* ------------------------------------------------------------------------------------------ */
+#define SB_PRUEF_TAKT_MS   250u      /* Gegenpruefung, weil Port-Meldungen nicht garantiert sind */
+#define SB_ENDE_FRIST_MS   10000u    /* so lange nach TerminateJobObject auf das Ende warten (PoC: 10 s) */
+
+struct sb_lauf {
+    HANDLE job;
+    HANDLE port;
+    HANDLE prozess;
+    HANDLE haupt_thread;
+    HANDLE lese_thread;
+    HANDLE lesen;
+    DWORD pid;
+    DWORD wandzeit_ms;
+    DWORD cpu_ms;
+    sb_warten warten;
+    ULONGLONG start_ms;
+    Leser leser;
+};
+
+/* Eigene Schluessel am Port: der Job meldet mit (ULONG_PTR)lauf, ein Abbruch mit SCHLUESSEL_ABBRUCH. */
+#define SCHLUESSEL_JOB(l)     ((ULONG_PTR)(l))
+#define SCHLUESSEL_ABBRUCH(l) ((ULONG_PTR)&(l)->port)
+
+static void LaufSchliessen(sb_lauf *l)
+{
+    if (l->haupt_thread != NULL) CloseHandle(l->haupt_thread);
+    if (l->prozess != NULL) CloseHandle(l->prozess);
+    if (l->lese_thread != NULL) CloseHandle(l->lese_thread);
+    if (l->lesen != NULL) CloseHandle(l->lesen);
+    if (l->job != NULL) CloseHandle(l->job);     /* KILL_ON_JOB_CLOSE: beendet alles, was noch laeuft */
+    if (l->port != NULL) CloseHandle(l->port);
+    free(l);
+}
+
+int sb_lauf_starten(const sb_kontext *k, const sb_auftrag *a, sb_lauf **aus, sb_ergebnis *e)
 {
     SECURITY_ATTRIBUTES sa;
-    HANDLE lesen = NULL, schreiben = NULL, nul = NULL, job = NULL, thread = NULL;
+    HANDLE schreiben = NULL, nul = NULL;
     PROCESS_INFORMATION pi;
-    Leser leser;
-    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION acc;
+    JOBOBJECT_ASSOCIATE_COMPLETION_PORT acp;
+    sb_lauf *l;
 
     memset(e, 0, sizeof *e);
-    memset(&leser, 0, sizeof leser);
     memset(&pi, 0, sizeof pi);
-    e->ausgabe = (char *)calloc(1, SB_AUSGABE_GRENZE + 1);
-    if (e->ausgabe == NULL) {
-        e->startfehler = ERROR_NOT_ENOUGH_MEMORY;
-        return;
+    *aus = NULL;
+    if (a->warten != SB_WARTEN_HAUPTPROZESS && a->warten != SB_WARTEN_JOB) {
+        e->startfehler = ERROR_INVALID_PARAMETER;
+        e->startstelle = "Auftrag (Wartemodus)";
+        return 0;
     }
+    l = (sb_lauf *)calloc(1, sizeof *l);
+    e->ausgabe = (char *)calloc(1, SB_AUSGABE_GRENZE + 1);
+    if (l == NULL || e->ausgabe == NULL) {
+        free(l);
+        e->startfehler = ERROR_NOT_ENOUGH_MEMORY;
+        return 0;
+    }
+    l->wandzeit_ms = a->wandzeit_ms;
+    l->cpu_ms = a->cpu_ms;
+    l->warten = a->warten;
     sa.nLength = sizeof sa;
     sa.lpSecurityDescriptor = NULL;
     sa.bInheritHandle = TRUE;
-    if (!CreatePipe(&lesen, &schreiben, &sa, 0) || !SetHandleInformation(lesen, HANDLE_FLAG_INHERIT, 0) ||
+    e->startstelle = "Pipe";
+    if (!CreatePipe(&l->lesen, &schreiben, &sa, 0) || !SetHandleInformation(l->lesen, HANDLE_FLAG_INHERIT, 0) ||
         !EingabeNul(&nul)) {
         e->startfehler = GetLastError();
-        goto ende;
+        goto fehler;
     }
-    job = sb_job_erzeugen(a);
-    if (job == NULL) {
+    e->startstelle = "Job";
+    l->job = sb_job_erzeugen(a);
+    if (l->job == NULL) {
         e->startfehler = GetLastError();
-        goto ende;
+        goto fehler;
     }
-    if (!ImContainerStarten(k, a, job, nul, schreiben, &pi, &e->startfehler, &e->startstelle)) {
-        goto ende;
+    /* Der Port muss VOR AssignProcessToJobObject am Job haengen, sonst fehlen fruehe Meldungen. */
+    e->startstelle = "Completion-Port";
+    l->port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 1);
+    if (l->port == NULL) {
+        e->startfehler = GetLastError();
+        goto fehler;
     }
+    acp.CompletionKey = (PVOID)SCHLUESSEL_JOB(l);
+    acp.CompletionPort = l->port;
+    if (!SetInformationJobObject(l->job, JobObjectAssociateCompletionPortInformation, &acp, sizeof acp)) {
+        e->startfehler = GetLastError();
+        goto fehler;
+    }
+    e->startstelle = NULL;
+    if (!ImContainerStarten(k, a, l->job, nul, schreiben, &pi, &e->startfehler, &e->startstelle)) {
+        goto fehler;
+    }
+    l->start_ms = GetTickCount64();
+    l->prozess = pi.hProcess;
+    l->haupt_thread = pi.hThread;
+    l->pid = pi.dwProcessId;
     e->gestartet = 1;
     CloseHandle(schreiben);
-    schreiben = NULL;
     CloseHandle(nul);
-    nul = NULL;
 
-    leser.lesen = lesen;
-    leser.puffer = e->ausgabe;
-    leser.grenze = SB_AUSGABE_GRENZE;
-    thread = CreateThread(NULL, 0, LeserThread, &leser, 0, NULL);
+    l->leser.lesen = l->lesen;
+    l->leser.puffer = e->ausgabe;
+    l->leser.grenze = SB_AUSGABE_GRENZE;
+    l->lese_thread = CreateThread(NULL, 0, LeserThread, &l->leser, 0, NULL);
+    *aus = l;
+    return 1;
 
-    if (WaitForSingleObject(pi.hProcess, a->wandzeit_ms) == WAIT_TIMEOUT) {
-        e->wandzeit_ueberschritten = 1;
-        TerminateJobObject(job, SB_EXIT_WANDZEIT);
-        WaitForSingleObject(pi.hProcess, 10000);
+fehler:
+    if (schreiben != NULL) CloseHandle(schreiben);
+    if (nul != NULL && nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
+    LaufSchliessen(l);
+    return 0;
+}
+
+int sb_lauf_abbrechen(sb_lauf *lauf)
+{
+    if (lauf == NULL || lauf->port == NULL) {
+        return 0;
     }
-    GetExitCodeProcess(pi.hProcess, &e->exitcode);
+    return PostQueuedCompletionStatus(lauf->port, 0, SCHLUESSEL_ABBRUCH(lauf), NULL) ? 1 : 0;
+}
+
+static DWORD AktiveProzesse(HANDLE job, DWORD *fehler)
+{
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION acc;
     memset(&acc, 0, sizeof acc);
-    if (QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &acc, sizeof acc, NULL)) {
+    if (!QueryInformationJobObject(job, JobObjectBasicAccountingInformation, &acc, sizeof acc, NULL)) {
+        *fehler = GetLastError();
+        return 1;   /* im Zweifel: laeuft noch */
+    }
+    return acc.ActiveProcesses;
+}
+
+void sb_lauf_warten(sb_lauf *l, sb_ergebnis *e)
+{
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION acc;
+    ULONGLONG frist = l->start_ms + l->wandzeit_ms, jetzt;
+    int laeuft = 1, haupt_beendet = 0;
+
+    e->ende = SB_ENDE_UNBEKANNT;
+    for (;;) {
+        DWORD warte = SB_PRUEF_TAKT_MS, bytes = 0, fehler = 0;
+        ULONG_PTR schluessel = 0;
+        LPOVERLAPPED ov = NULL;
+        BOOL ok;
+
+        jetzt = GetTickCount64();
+        if (laeuft && jetzt >= frist) {
+            /* Wandzeit wie im PoC: Job beenden, dann bis zu 10 s auf das Ende warten. */
+            e->wandzeit_ueberschritten = 1;
+            e->ende = SB_ENDE_WANDZEIT;
+            TerminateJobObject(l->job, SB_EXIT_WANDZEIT);
+            laeuft = 0;
+            frist = jetzt + SB_ENDE_FRIST_MS;
+            continue;
+        }
+        if (!laeuft && jetzt >= frist) {
+            break;   /* Ende-Frist abgelaufen; KILL_ON_JOB_CLOSE raeumt beim Schliessen auf */
+        }
+        if (frist - jetzt < warte) {
+            warte = (DWORD)(frist - jetzt);
+        }
+
+        ok = GetQueuedCompletionStatus(l->port, &bytes, &schluessel, &ov, warte);
+        if (!ok && ov == NULL) {
+            fehler = GetLastError();
+            if (fehler != WAIT_TIMEOUT) {
+                e->wartefehler = fehler;
+                if (laeuft) {
+                    e->ende = SB_ENDE_FEHLER;
+                    TerminateJobObject(l->job, SB_EXIT_FEHLER);
+                    laeuft = 0;
+                    frist = GetTickCount64() + SB_ENDE_FRIST_MS;
+                } else {
+                    break;
+                }
+            }
+        } else if (schluessel == SCHLUESSEL_ABBRUCH(l)) {
+            if (laeuft) {
+                e->ende = SB_ENDE_ABBRUCH;
+                TerminateJobObject(l->job, SB_EXIT_ABBRUCH);
+                laeuft = 0;
+                frist = GetTickCount64() + SB_ENDE_FRIST_MS;
+            }
+        } else if (schluessel == SCHLUESSEL_JOB(l)) {
+            DWORD pid = (DWORD)(ULONG_PTR)ov;
+            switch (bytes) {
+            case JOB_OBJECT_MSG_END_OF_JOB_TIME:
+                e->cpu_grenze_erreicht = 1;
+                if (laeuft) {
+                    e->ende = SB_ENDE_CPUZEIT;   /* Windows beendet den Job selbst */
+                }
+                break;
+            case JOB_OBJECT_MSG_ACTIVE_PROCESS_LIMIT:
+                e->prozess_grenze_erreicht = 1;
+                break;
+            case JOB_OBJECT_MSG_PROCESS_MEMORY_LIMIT:
+            case JOB_OBJECT_MSG_JOB_MEMORY_LIMIT:
+                e->speicher_grenze_erreicht = 1;
+                break;
+            case JOB_OBJECT_MSG_ABNORMAL_EXIT_PROCESS:
+                ++e->abnormale_enden;
+                if (pid == l->pid) {
+                    haupt_beendet = 1;
+                }
+                break;
+            case JOB_OBJECT_MSG_EXIT_PROCESS:
+                if (pid == l->pid) {
+                    haupt_beendet = 1;
+                }
+                break;
+            default:
+                break;   /* NEW_PROCESS, ACTIVE_PROCESS_ZERO: unten ueber die Abrechnung geprueft */
+            }
+        }
+
+        /* Gegenpruefung unabhaengig von den Meldungen */
+        if (!haupt_beendet && WaitForSingleObject(l->prozess, 0) == WAIT_OBJECT_0) {
+            haupt_beendet = 1;
+        }
+        fehler = 0;
+        if (AktiveProzesse(l->job, &fehler) == 0) {
+            e->alle_beendet = 1;
+            if (laeuft) {
+                laeuft = 0;
+                if (e->ende == SB_ENDE_UNBEKANNT) {
+                    e->ende = SB_ENDE_NORMAL;
+                }
+            }
+            break;
+        }
+        if (fehler != 0 && e->wartefehler == 0) {
+            e->wartefehler = fehler;
+        }
+        if (laeuft && haupt_beendet && l->warten == SB_WARTEN_HAUPTPROZESS) {
+            /* PoC-Verhalten: Hauptprozess zu Ende, Restprozesse (z. B. T8-Kinder) beenden. */
+            e->restprozesse_beendet = 1;
+            if (e->ende == SB_ENDE_UNBEKANNT) {
+                e->ende = SB_ENDE_NORMAL;
+            }
+            TerminateJobObject(l->job, SB_EXIT_AUFRAEUMEN);
+            laeuft = 0;
+            frist = GetTickCount64() + SB_ENDE_FRIST_MS;
+        }
+    }
+
+    GetExitCodeProcess(l->prozess, &e->exitcode);
+    memset(&acc, 0, sizeof acc);
+    if (QueryInformationJobObject(l->job, JobObjectBasicAccountingInformation, &acc, sizeof acc, NULL)) {
         e->cpu_100ns = (unsigned long long)acc.TotalUserTime.QuadPart;
         e->kernel_100ns = (unsigned long long)acc.TotalKernelTime.QuadPart;
         e->prozesse_gesamt = acc.TotalProcesses;
         e->prozesse_am_ende_aktiv = acc.ActiveProcesses;
     }
-    TerminateJobObject(job, SB_EXIT_AUFRAEUMEN);   /* Restprozesse (z. B. T8-Kinder) beenden */
-    if (thread != NULL) {
-        if (WaitForSingleObject(thread, 15000) == WAIT_TIMEOUT) {
-            CancelSynchronousIo(thread);
-            WaitForSingleObject(thread, 5000);
+    /* Fallback fuer eine verlorene END_OF_JOB_TIME-Meldung. Zaehlt wie JOB_TIME nur User-Zeit (SB-6). */
+    if (l->cpu_ms > 0 && e->cpu_100ns >= (unsigned long long)l->cpu_ms * 10000ULL) {
+        e->cpu_grenze_erreicht = 1;
+        if (e->ende == SB_ENDE_NORMAL) {
+            e->ende = SB_ENDE_CPUZEIT;
         }
-        CloseHandle(thread);
     }
-    e->ausgabe_laenge = leser.gespeichert;
-    e->ausgabe_gesamt = leser.gesamt;
-    e->ausgabe_gekuerzt = (leser.gesamt > leser.gespeichert);
-    CloseHandle(pi.hThread);
-    CloseHandle(pi.hProcess);
-ende:
-    if (schreiben != NULL) CloseHandle(schreiben);
-    if (lesen != NULL) CloseHandle(lesen);
-    if (nul != NULL && nul != INVALID_HANDLE_VALUE) CloseHandle(nul);
-    if (job != NULL) CloseHandle(job);
+    if (e->ende == SB_ENDE_UNBEKANNT) {
+        e->ende = SB_ENDE_FEHLER;   /* Ende nicht feststellbar */
+    }
+    TerminateJobObject(l->job, SB_EXIT_AUFRAEUMEN);   /* wie im PoC: nichts darf weiterlaufen */
+    if (l->lese_thread != NULL) {
+        if (WaitForSingleObject(l->lese_thread, 15000) == WAIT_TIMEOUT) {
+            CancelSynchronousIo(l->lese_thread);
+            WaitForSingleObject(l->lese_thread, 5000);
+        }
+    }
+    e->ausgabe_laenge = l->leser.gespeichert;
+    e->ausgabe_gesamt = l->leser.gesamt;
+    e->ausgabe_gekuerzt = (l->leser.gesamt > l->leser.gespeichert);
+}
+
+void sb_lauf_frei(sb_lauf *lauf)
+{
+    if (lauf != NULL) {
+        LaufSchliessen(lauf);
+    }
+}
+
+/* PoC: Ausfuehren, Z. 710. Jetzt: starten, warten ueber den Completion-Port, freigeben. */
+void sb_ausfuehren(const sb_kontext *k, const sb_auftrag *a, sb_ergebnis *e)
+{
+    sb_lauf *l = NULL;
+    if (sb_lauf_starten(k, a, &l, e)) {
+        sb_lauf_warten(l, e);
+        sb_lauf_frei(l);
+    }
 }
 
 void sb_ergebnis_frei(sb_ergebnis *e)

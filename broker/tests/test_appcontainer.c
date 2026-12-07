@@ -10,6 +10,12 @@
  *   K1 cmd.exe /c echo laeuft im AppContainer, Ausgabe erfasst, Exit 0
  *   K2 Schreiben in einen Ordner ohne Freigabe fuer den Container scheitert (Datei entsteht nicht)
  *   K3 Endlosschleife endet an der Wandzeit mit SB_EXIT_WANDZEIT, Kernel- und User-Zeit gemeldet
+ * Paket 2 (Job-Completion-Port):
+ *   K4 Abbruch aus einem anderen Thread beendet den Lauf (SB_ENDE_ABBRUCH, SB_EXIT_ABBRUCH)
+ *   K5 CPU-Grenze (JOB_TIME, nur User-Zeit) beendet eine Endlosschleife vor der Wandzeit
+ *   K6 Prozessgrenze 1: ein Kindprozess wird verweigert und gemeldet
+ *   K7 Wartemodus HAUPTPROZESS: Hintergrund-Kind wird nach Ende des Hauptprozesses beendet
+ *   K8 Wartemodus JOB: dasselbe Kind haelt den Lauf bis zur Wandzeit
  */
 #include "sb_kern.h"
 
@@ -36,13 +42,23 @@ static void log_stdout(void *ziel, const char *zeile)
     printf("  | %s\n", zeile);
 }
 
+static DWORD WINAPI abbrechen_spaeter(LPVOID p)
+{
+    Sleep(1000);
+    return (DWORD)sb_lauf_abbrechen((sb_lauf *)p);
+}
+
 static void ausgabe_zeigen(const char *test, const sb_ergebnis *e)
 {
     printf("%s gestartet=%d stelle=%s fehler=%lu exit=0x%08lX wandzeit=%d user_ms=%llu kernel_ms=%llu "
-           "prozesse=%lu ausgabe=%llu Bytes\n",
+           "prozesse=%lu ausgabe=%llu Bytes ende=%d cpu=%d proz=%d speicher=%d abnormal=%lu rest=%d alle=%d "
+           "wartefehler=%lu\n",
            test, e->gestartet, e->startstelle ? e->startstelle : "", (unsigned long)e->startfehler,
            (unsigned long)e->exitcode, e->wandzeit_ueberschritten, e->cpu_100ns / 10000ULL,
-           e->kernel_100ns / 10000ULL, (unsigned long)e->prozesse_gesamt, e->ausgabe_gesamt);
+           e->kernel_100ns / 10000ULL, (unsigned long)e->prozesse_gesamt, e->ausgabe_gesamt, (int)e->ende,
+           e->cpu_grenze_erreicht, e->prozess_grenze_erreicht, e->speicher_grenze_erreicht,
+           (unsigned long)e->abnormale_enden, e->restprozesse_beendet, e->alle_beendet,
+           (unsigned long)e->wartefehler);
     if (e->ausgabe != NULL && e->ausgabe_laenge > 0) {
         printf("%s Ausgabe: %.*s\n", test, (int)(e->ausgabe_laenge > 400 ? 400 : e->ausgabe_laenge),
                e->ausgabe);
@@ -97,6 +113,7 @@ int main(void)
     PRUEFE(e.exitcode == 0);
     PRUEFE(e.ausgabe != NULL && strstr(e.ausgabe, "SB_KERN_OK") != NULL);
     PRUEFE(e.wandzeit_ueberschritten == 0);
+    PRUEFE(e.ende == SB_ENDE_NORMAL && e.alle_beendet == 1 && e.wartefehler == 0);
     sb_ergebnis_frei(&e);
 
     /* K2: Schreiben ausserhalb (RUNNER_TEMP hat keine Freigabe fuer AppContainer) */
@@ -138,7 +155,117 @@ int main(void)
     PRUEFE(e.wandzeit_ueberschritten == 1);
     PRUEFE(e.exitcode == SB_EXIT_WANDZEIT);
     PRUEFE(e.cpu_100ns + e.kernel_100ns > 0);
+    PRUEFE(e.ende == SB_ENDE_WANDZEIT && e.alle_beendet == 1);
     sb_ergebnis_frei(&e);
+
+    /* K4: Abbruch aus einem anderen Thread */
+    {
+        sb_lauf *lauf = NULL;
+        HANDLE t;
+        sb_auftrag_grundwerte(&a, k.actemp);
+        a.programm = cmd;
+        a.argumente[0] = L"/c";
+        a.argumente[1] = L"for";
+        a.argumente[2] = L"/L";
+        a.argumente[3] = L"%i";
+        a.argumente[4] = L"in";
+        a.argumente[5] = L"(1,0,2)";
+        a.argumente[6] = L"do";
+        a.argumente[7] = L"@rem";
+        a.wandzeit_ms = 30000;
+        PRUEFE(sb_lauf_starten(&k, &a, &lauf, &e) == 1);
+        if (lauf != NULL) {
+            ULONGLONG t0 = GetTickCount64();
+            t = CreateThread(NULL, 0, abbrechen_spaeter, lauf, 0, NULL);
+            PRUEFE(t != NULL);
+            sb_lauf_warten(lauf, &e);
+            if (t != NULL) {
+                DWORD rc = 0;
+                WaitForSingleObject(t, INFINITE);
+                GetExitCodeThread(t, &rc);
+                PRUEFE(rc == 1);
+                CloseHandle(t);
+            }
+            printf("K4 Dauer bis zum Ende: %llu ms\n", GetTickCount64() - t0);
+            PRUEFE(GetTickCount64() - t0 < 15000);
+            sb_lauf_frei(lauf);
+        }
+        ausgabe_zeigen("K4", &e);
+        PRUEFE(e.ende == SB_ENDE_ABBRUCH && e.exitcode == SB_EXIT_ABBRUCH && e.alle_beendet == 1);
+        PRUEFE(e.wandzeit_ueberschritten == 0);
+        sb_ergebnis_frei(&e);
+    }
+
+    /* K5: CPU-Grenze vor der Wandzeit */
+    sb_auftrag_grundwerte(&a, k.actemp);
+    a.programm = cmd;
+    a.argumente[0] = L"/c";
+    a.argumente[1] = L"for";
+    a.argumente[2] = L"/L";
+    a.argumente[3] = L"%i";
+    a.argumente[4] = L"in";
+    a.argumente[5] = L"(1,0,2)";
+    a.argumente[6] = L"do";
+    a.argumente[7] = L"@rem";
+    a.cpu_ms = 1500;
+    a.wandzeit_ms = 30000;
+    sb_ausfuehren(&k, &a, &e);
+    ausgabe_zeigen("K5", &e);
+    PRUEFE(e.gestartet == 1);
+    PRUEFE(e.ende == SB_ENDE_CPUZEIT && e.cpu_grenze_erreicht == 1);
+    PRUEFE(e.wandzeit_ueberschritten == 0 && e.alle_beendet == 1);
+    sb_ergebnis_frei(&e);
+
+    /* K6: Prozessgrenze 1, cmd darf kein Kind starten */
+    sb_auftrag_grundwerte(&a, k.actemp);
+    a.programm = cmd;
+    a.argumente[0] = L"/c";
+    a.argumente[1] = cmd;
+    a.argumente[2] = L"/c";
+    a.argumente[3] = L"echo";
+    a.argumente[4] = L"SB_KIND_LIEF";
+    a.prozesse = 1;
+    a.wandzeit_ms = 30000;
+    sb_ausfuehren(&k, &a, &e);
+    ausgabe_zeigen("K6", &e);
+    PRUEFE(e.gestartet == 1);
+    PRUEFE(e.prozess_grenze_erreicht == 1);
+    PRUEFE(e.ausgabe != NULL && strstr(e.ausgabe, "SB_KIND_LIEF") == NULL);
+    PRUEFE(e.ende == SB_ENDE_NORMAL && e.alle_beendet == 1);
+    sb_ergebnis_frei(&e);
+
+    /* K7/K8: Hintergrund-Kind (start /b) in beiden Wartemodi */
+    {
+        int modus;
+        for (modus = 0; modus < 2; ++modus) {
+            sb_auftrag_grundwerte(&a, k.actemp);
+            a.programm = cmd;
+            a.argumente[0] = L"/c";
+            a.argumente[1] = L"start";
+            a.argumente[2] = L"/b";
+            a.argumente[3] = cmd;
+            a.argumente[4] = L"/c";
+            a.argumente[5] = L"for";
+            a.argumente[6] = L"/L";
+            a.argumente[7] = L"%i";
+            a.argumente[8] = L"in";
+            a.argumente[9] = L"(1,0,2)";
+            a.argumente[10] = L"do";
+            a.argumente[11] = L"@rem";
+            a.wandzeit_ms = 4000;
+            a.warten = (modus == 0) ? SB_WARTEN_HAUPTPROZESS : SB_WARTEN_JOB;
+            sb_ausfuehren(&k, &a, &e);
+            ausgabe_zeigen(modus == 0 ? "K7" : "K8", &e);
+            PRUEFE(e.gestartet == 1 && e.alle_beendet == 1);
+            PRUEFE(e.prozesse_gesamt >= 2);
+            if (modus == 0) {
+                PRUEFE(e.ende == SB_ENDE_NORMAL && e.restprozesse_beendet == 1 && e.wandzeit_ueberschritten == 0);
+            } else {
+                PRUEFE(e.ende == SB_ENDE_WANDZEIT && e.wandzeit_ueberschritten == 1);
+            }
+            sb_ergebnis_frei(&e);
+        }
+    }
 
     sb_kontext_frei(&k);
     hr = DeleteAppContainerProfile(name);
