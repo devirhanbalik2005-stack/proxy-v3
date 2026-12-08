@@ -159,6 +159,9 @@ def speichern():
 def messung(name):
     def deko(fn):
         def inner():
+            nur = [x.strip() for x in os.environ.get("MESS_NUR", "").split(",") if x.strip()]
+            if nur and not any(name.startswith(x + "_") for x in nur):
+                return
             log(f"=== {name} ===")
             try:
                 r = fn()
@@ -390,6 +393,10 @@ def m4_lauf(art, n, **kw):
         lief += 1
         roh = open(p, "rb").read()
         kopf, _, rest = roh.partition(b"\n")
+        if len(kopf.split()) != 2:
+            # Datei angelegt (Code des Kindes lief), aber vor dem ersten Satz beendet (Lauf 48010155566)
+            saetze.append(0)
+            continue
         pid, q = kopf.split()
         saetze.append(len(rest) // 64)
         e = proz(b, int(pid))
@@ -598,7 +605,7 @@ def m6():
                 t0 = time.perf_counter()
                 for a in aufrufe:
                     run(a, ac=False, debug=None if env is None else "log", cwd=cwd, temp=cwd, toolchain=TC,
-                        timeout_ms=900000, extra_env=env or [])
+                        timeout_ms=300000, extra_env=env or [])
                 w.append(time.perf_counter() - t0)
             vergleich[f"{name}/{modus}"] = stat(w)
     erg["debug_heap_dauer_s_3_wiederholungen"] = vergleich

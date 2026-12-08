@@ -616,6 +616,16 @@ static void Bericht(const wchar_t *datei, DWORD root_pid, DWORD root_exit, LONGL
     fclose(f);
 }
 
+/* Ende der Debug-Schleife: Wurzel beendet und kein aktiver Prozess mehr im Job. Die Zaehlung ueber
+ * EXIT_PROCESS_DEBUG_EVENT allein endete nie, wenn die Torwache einen Prozess im
+ * CREATE_PROCESS_DEBUG_EVENT beendet hatte (Lauf 48010155566: 50 von 50 Laeufen bis zum Zeitlimit). */
+static int JobLeer(void)
+{
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION acc;
+    return QueryInformationJobObject(G.job, JobObjectBasicAccountingInformation, &acc, sizeof acc, NULL) &&
+           acc.ActiveProcesses == 0;
+}
+
 static int DebugSchleife(HANDLE root, DWORD timeout_ms, int *debug_prozesse)
 {
     DEBUG_EVENT ev;
@@ -624,7 +634,7 @@ static int DebugSchleife(HANDLE root, DWORD timeout_ms, int *debug_prozesse)
     while (GetTickCount64() < bis) {
         DWORD weiter = DBG_CONTINUE;
         if (!WaitForDebugEvent(&ev, 200)) {
-            if (root_weg && aktiv <= 0) break;
+            if (root_weg && (aktiv <= 0 || JobLeer())) break;
             continue;
         }
         switch (ev.dwDebugEventCode) {
@@ -687,9 +697,9 @@ static int DebugSchleife(HANDLE root, DWORD timeout_ms, int *debug_prozesse)
         }
         ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, weiter);
         if (WaitForSingleObject(root, 0) == WAIT_OBJECT_0) root_weg = 1;
-        if (root_weg && aktiv <= 0) break;
+        if (root_weg && (aktiv <= 0 || JobLeer())) break;
     }
-    return root_weg && aktiv <= 0;
+    return root_weg && (aktiv <= 0 || JobLeer());
 }
 
 static int Run(int argc, wchar_t **argv)

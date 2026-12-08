@@ -93,6 +93,10 @@ jobs:
           ) | ForEach-Object { $_ >> $env:GITHUB_ENV }
       - name: Messungen
         shell: pwsh
+        # Lauf 4: nur die in Lauf 3 offenen oder abgebrochenen Messungen; M1, M3, M5, M8a liegen aus
+        # Lauf 48010155566 vor. Leer lassen fuer alle Messungen.
+        env:
+          MESS_NUR: "M0,M2,M4,M6,M7a,M7b"
         run: python -u messphase/messung.py
       - name: Zusammenfassung
         if: always()
