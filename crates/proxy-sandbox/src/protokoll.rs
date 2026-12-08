@@ -581,6 +581,27 @@ pub fn dateiname_gueltig(name: &str, segmente: usize) -> bool {
         })
 }
 
+/// Endungen fuer Eingaben einer Kette (P-1, wie `psb_endung_eingabe`): nur Quellen und Header. `cc1`
+/// sucht DLLs im aktuellen Verzeichnis (Kettenordner) vor `PATH`; `.dll`, `.exe` u. a. sind deshalb
+/// als Eingabe verboten.
+pub const ENDUNGEN_EINGABE: &[&str] = &[
+    ".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".inc",
+];
+
+/// Name einer Eingabedatei (wie `psb_eingabename_gueltig`): [`dateiname_gueltig`], Zwischenordner
+/// ohne `.`, Endung aus [`ENDUNGEN_EINGABE`] (Gross-/Kleinschreibung egal).
+pub fn eingabename_gueltig(name: &str) -> bool {
+    if !dateiname_gueltig(name, MAX_NAME_SEGMENTE) {
+        return false;
+    }
+    let (ordner, letztes) = name.rsplit_once('/').unwrap_or(("", name));
+    let l = letztes.to_ascii_lowercase();
+    !ordner.contains('.')
+        && ENDUNGEN_EINGABE
+            .iter()
+            .any(|e| l.len() > e.len() && l.ends_with(e))
+}
+
 #[derive(Serialize)]
 pub(crate) struct KetteArgs<'a> {
     pub kette_id: &'a JobId,
@@ -1613,6 +1634,29 @@ mod tests {
         }
         let alle: Vec<u8> = (0..=255u8).collect();
         assert_eq!(base64_lesen(&base64_schreiben(&alle)).expect("ok"), alle);
+    }
+
+    #[test]
+    fn eingabenamen_wie_broker() {
+        for n in ["a.c", "src/inc/x.HPP", "x.inc", "y.cpp"] {
+            assert!(eingabename_gueltig(n), "{n}");
+        }
+        for n in [
+            "zlib1.dll",
+            "ZLIB1.DLL",
+            "cc1.exe",
+            "cc1.exe.local",
+            "a.c.dll",
+            "a.s",
+            "a.o",
+            "Makefile",
+            "x.dll/a.c",
+            "v1.2/a.c",
+            "c",
+            "../a.c",
+        ] {
+            assert!(!eingabename_gueltig(n), "{n}");
+        }
     }
 
     #[test]

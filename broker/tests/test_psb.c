@@ -1637,6 +1637,23 @@ static void TestKette(void)
     PRUEFE(psb_dateiname_gueltig("console.c", 9, 4) == 1);
     PRUEFE(psb_dateiname_gueltig("a b", 3, 4) == 0);
     PRUEFE(psb_dateiname_gueltig("a.c:stream", 10, 4) == 0);
+    /* P-1: Endungen (Eingaben nur Quellen/Header; im Kettenordner zusaetzlich .s und .o) */
+    PRUEFE(psb_eingabename_gueltig("a.c", 3) == 1);
+    PRUEFE(psb_eingabename_gueltig("src/inc/x.HPP", 13) == 1);
+    PRUEFE(psb_eingabename_gueltig("x.inc", 5) == 1);
+    PRUEFE(psb_eingabename_gueltig("zlib1.dll", 9) == 0);
+    PRUEFE(psb_eingabename_gueltig("ZLIB1.DLL", 9) == 0);
+    PRUEFE(psb_eingabename_gueltig("cc1.exe", 7) == 0);
+    PRUEFE(psb_eingabename_gueltig("cc1.exe.local", 13) == 0);
+    PRUEFE(psb_eingabename_gueltig("a.c.dll", 7) == 0);
+    PRUEFE(psb_eingabename_gueltig("a.s", 3) == 0);
+    PRUEFE(psb_eingabename_gueltig("a.o", 3) == 0);
+    PRUEFE(psb_eingabename_gueltig("Makefile", 8) == 0);
+    PRUEFE(psb_eingabename_gueltig("x.dll/a.c", 9) == 0);
+    PRUEFE(psb_eingabename_gueltig("v1.2/a.c", 8) == 0);
+    PRUEFE(psb_eingabename_gueltig("c", 1) == 0);
+    PRUEFE(psb_endung_kette("a.o", 3) == 1 && psb_endung_kette("a.S", 3) == 1 && psb_endung_kette("a.c", 3) == 1);
+    PRUEFE(psb_endung_kette("p.exe", 5) == 0 && psb_endung_kette("x.dll", 5) == 0 && psb_endung_kette("o", 1) == 0);
     /* Base64 streng */
     {
         unsigned char z[16];
@@ -1670,6 +1687,9 @@ static void TestKette(void)
            Enthaelt(ant, "\"groesse\":5"));
     PRUEFE(Senden(br, KSchreiben(id++, KETTE, "src/a.c", 3, "bG8="), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
     PRUEFE(Senden(br, KSchreiben(id++, KETTE, "src/a.c", 0, "bG8="), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    /* P-1: DLL und andere Endungen als Eingabe: E_PATH, nichts geschrieben */
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE, "zlib1.dll", 0, "bG8="), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE, "a.o", 0, "bG8="), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
     PRUEFE((Senden(br, KSchreiben(id++, KETTE, "../a.c", 0, "bG8="), ant, sizeof ant) & PSB_F_TRENNEN) != 0 &&
            Enthaelt(ant, "E_SCHEMA"));
     /* nach Schemafehler neu verbinden: die Kette ist danach verwaist */

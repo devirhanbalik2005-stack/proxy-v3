@@ -272,6 +272,13 @@ int psb_hex64_gueltig(const char *s, size_t n);
 int psb_hex32_gueltig(const char *s, size_t n);   /* broker_id, nonce */
 /* Dateiname einer Kette (PROTOCOL.md 8, AP 4). segmente_max 1 = nur ein Segment (datei_lesen). */
 int psb_dateiname_gueltig(const char *s, size_t n, int segmente_max);
+/* P-1 (Abschlusspruefung AP 3): Endungen in der Kette. Eingaben (datei_schreiben) nur Quellen und
+ * Header; im Kettenordner vor einem Schritt zusaetzlich .s und .o. Keine .dll/.exe u. a.: cc1 sucht
+ * DLLs im aktuellen Verzeichnis vor PATH. seg = letztes Segment, Gross-/Kleinschreibung egal. */
+int psb_endung_eingabe(const char *seg, size_t n);
+int psb_endung_kette(const char *seg, size_t n);
+/* psb_dateiname_gueltig mit allen Segmenten, Zwischenordner ohne '.', Endung nach psb_endung_eingabe */
+int psb_eingabename_gueltig(const char *s, size_t n);
 
 /* ------------------------------------------------------------------------------------------ */
 /* Broker: Sitzung, Slot, Journal                                                             */

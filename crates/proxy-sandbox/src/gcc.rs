@@ -29,9 +29,9 @@ use crate::harness::{
     SandboxDienst,
 };
 use crate::protokoll::{
-    dateiname_gueltig, Ende, Grenzen, JobId, Programmname, Sha256Hex, StartAuftrag, Warten,
-    MAX_ARGV, MAX_ARG_BYTES, MAX_DATEI_BYTES, MAX_KETTE_BYTES, MAX_KETTE_DATEIEN,
-    MAX_NAME_SEGMENTE,
+    dateiname_gueltig, eingabename_gueltig, Ende, Grenzen, JobId, Programmname, Sha256Hex,
+    StartAuftrag, Warten, ENDUNGEN_EINGABE, MAX_ARGV, MAX_ARG_BYTES, MAX_DATEI_BYTES,
+    MAX_KETTE_BYTES, MAX_KETTE_DATEIEN, MAX_NAME_SEGMENTE,
 };
 
 /// Sprache des Auftrags (bestimmt Treiber und Compiler).
@@ -227,8 +227,12 @@ pub fn auftrag_pruefen(a: &GccAuftrag, programme: &[Programmname]) -> Result<(),
     let mut namen = BTreeSet::new();
     let mut summe: u64 = 0;
     for (n, d) in &a.dateien {
-        if !dateiname_gueltig(n, MAX_NAME_SEGMENTE) {
-            return Err(format!("Dateiname {n:?} ungueltig"));
+        // P-1: nur Quellen und Header (cc1 laedt DLLs aus dem Kettenordner vor PATH)
+        if !eingabename_gueltig(n) {
+            return Err(format!(
+                "Dateiname {n:?} ungueltig: nur Quellen und Header ({})",
+                ENDUNGEN_EINGABE.join(" ")
+            ));
         }
         if d.is_empty() || d.len() as u64 > MAX_DATEI_BYTES {
             return Err(format!("Datei {n}: leer oder zu gross"));
@@ -588,9 +592,17 @@ impl Kette<'_, '_> {
         programm: &str,
         argv: Vec<String>,
     ) -> Result<Vec<u8>, HarnessFehler> {
+        let nr = self.schritte.len() + 1;
+        // P-2: Abbruch vor dem Start pruefen (kein weiterer Prozess, keine Journalzeile)
+        if self.abbruch.load(std::sync::atomic::Ordering::SeqCst) {
+            return Err(self.scheitern(
+                dienst,
+                TaskState::Cancelled,
+                &format!("Abbruch vor Schritt {nr} ({rolle})"),
+            ));
+        }
         let job = JobId::zufaellig()
             .map_err(|e| HarnessFehler::NichtZulaessig(format!("kein Zufall: {e}")))?;
-        let nr = self.schritte.len() + 1;
         let programm_n = Programmname::neu(programm)
             .map_err(|e| HarnessFehler::NichtZulaessig(e.to_string()))?;
         let auftrag = StartAuftrag {
@@ -1582,8 +1594,44 @@ mod tests {
             "{r:?}"
         );
         assert_eq!(tm.get("a").expect("t").state, TaskState::Cancelled);
-        assert_eq!(b.starts, 1);
+        // P-2: Abbruch vor einem Schritt startet keinen Prozess mehr
+        assert_eq!(b.starts, 0);
         assert_eq!(b.geschlossen, 1);
+        assert!(arten(&tm, "a").contains(&s("sandbox.kette_beendet")));
+    }
+
+    /// P-1: DLL, EXE und andere Endungen als Eingabe werden vor jedem Start abgelehnt.
+    #[test]
+    fn dll_als_eingabe_abgelehnt() {
+        let (_d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        bis_ready(&mut tm, "d");
+        let p = programme(&b);
+        for n in [
+            "zlib1.dll",
+            "libgmp-10.DLL",
+            "cc1.exe",
+            "cc1.exe.local",
+            "x.manifest",
+            "a.o",
+            "x.dll/y.h",
+        ] {
+            let mut a = auftrag_c();
+            a.dateien.push((s(n), b"MZ".to_vec()));
+            let r = ausfuehren(&mut tm, "d", &mut b, &a, &p);
+            assert!(
+                matches!(r, Err(HarnessFehler::NichtZulaessig(_))),
+                "{n}: {r:?}"
+            );
+        }
+        assert_eq!(tm.get("d").expect("t").state, TaskState::Ready);
+        assert_eq!(b.starts, 0);
+        assert!(b.ketten.is_empty());
+        // auch der Modell-Broker (wie psb_broker.c) nimmt keine DLL an
+        let k = JobId::zufaellig().expect("z");
+        b.kette_oeffnen(&k).expect("oeffnen");
+        assert!(b.datei_schreiben(&k, "zlib1.dll", b"MZ").is_err());
+        assert!(b.datei_schreiben(&k, "a.c", b"int a;").is_ok());
     }
 
     #[test]

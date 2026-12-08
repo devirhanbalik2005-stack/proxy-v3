@@ -295,7 +295,7 @@ jobs:
           "PSB_GCC_ZUSTAND=$zustand" >> $env:GITHUB_ENV
           "PSB_GCC_TOOLCHAIN=$env:TC" >> $env:GITHUB_ENV
           "PSB_GCC_PROJEKTE=$((Resolve-Path 'messphase\projekte').Path)" >> $env:GITHUB_ENV
-      - name: GCC-Einzelschritte E2E (G-00 bis G-06)
+      - name: GCC-Einzelschritte E2E (G-00 bis G-07)
         run: |
           cargo test -p proxy-sandbox --test e2e_gcc --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

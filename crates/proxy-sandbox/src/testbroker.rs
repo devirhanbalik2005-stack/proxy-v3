@@ -763,6 +763,9 @@ impl SandboxDienst for TestBroker {
         if let Err(e) = self.kette_pruefen(kette) {
             return self.antwort(Err(e));
         }
+        if !crate::protokoll::eingabename_gueltig(name) {
+            return self.antwort(Err(fehl(FehlerCode::Path, "nur Quellen und Header")));
+        }
         let k = self.kette.as_mut().expect("geprueft");
         if k.schritte || k.dateien.contains_key(name) {
             return self.antwort(Err(fehl(FehlerCode::State, "nach Schritt oder vorhanden")));

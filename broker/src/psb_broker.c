@@ -1488,6 +1488,9 @@ static int OpDateiSchreiben(psb_broker *br, const psb_anfrage *a, Fehler *f, uns
     if (br->kette != 1) {
         return Fehl(f, PSB_E_STATE, "Dateien nur vor dem ersten Schritt");
     }
+    if (!psb_eingabename_gueltig(a->name, strlen(a->name))) {
+        return Fehl(f, PSB_E_PATH, "nur Quellen und Header (.c .h .cc .cpp .cxx .hh .hpp .hxx .inc)");
+    }
     if (a->datei_offset == 0 && br->kette_dateien >= PSB_KETTE_MAX_DATEIEN) {
         return Fehl(f, PSB_E_LIMIT, "zu viele Dateien in der Kette");
     }

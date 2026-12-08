@@ -252,6 +252,62 @@ int psb_dateiname_gueltig(const char *s, size_t n, int segmente_max)
     return 1;
 }
 
+static int EndungIn(const char *seg, size_t n, const char *const *liste)
+{
+    size_t i, k;
+    for (i = 0; liste[i] != NULL; ++i) {
+        size_t l = strlen(liste[i]);
+        if (n <= l) {
+            continue;
+        }
+        for (k = 0; k < l; ++k) {
+            char c = seg[n - l + k];
+            if (c >= 'A' && c <= 'Z') {
+                c = (char)(c - 'A' + 'a');
+            }
+            if (c != liste[i][k]) {
+                break;
+            }
+        }
+        if (k == l) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static const char *const ENDUNGEN_EINGABE[] = {".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".inc", NULL};
+static const char *const ENDUNGEN_ERZEUGT[] = {".s", ".o", NULL};
+
+int psb_endung_eingabe(const char *seg, size_t n)
+{
+    return seg != NULL && EndungIn(seg, n, ENDUNGEN_EINGABE);
+}
+
+int psb_endung_kette(const char *seg, size_t n)
+{
+    return seg != NULL && (EndungIn(seg, n, ENDUNGEN_EINGABE) || EndungIn(seg, n, ENDUNGEN_ERZEUGT));
+}
+
+int psb_eingabename_gueltig(const char *s, size_t n)
+{
+    size_t i, letztes = 0;
+    if (!psb_dateiname_gueltig(s, n, PSB_NAME_SEGMENTE)) {
+        return 0;
+    }
+    for (i = 0; i < n; ++i) {
+        if (s[i] == '/') {
+            letztes = i + 1;
+        }
+    }
+    for (i = 0; i < letztes; ++i) {
+        if (s[i] == '.') {
+            return 0;   /* Zwischenordner ohne Punkt (kein "x.dll" als Ordner) */
+        }
+    }
+    return psb_endung_eingabe(s + letztes, n - letztes);
+}
+
 static int B64Wert(char c)
 {
     if (c >= 'A' && c <= 'Z') {

@@ -15,6 +15,8 @@
 //! * `PSB_GCC_PROJEKTE`: `messphase/projekte`
 //! * `PSB_ERHOEHT_ERLAUBT=ci`
 //!
+//! G-07 (P-1): DLL-Dateien als Eingabe werden abgelehnt.
+//!
 //! Fehlt `PSB_GCC_BROKER`, meldet der Test "NICHT AUSGEFUEHRT"; die CI prueft die letzte Kennung.
 #![cfg(windows)]
 
@@ -453,6 +455,32 @@ fn gcc_einzelschritte_e2e() {
     assert_eq!(tm.get("g5").expect("t").state, TaskState::Ready);
     assert_eq!(starts_im_journal(&u.zustand), vorher);
     println!("G-05 ok: verbotene Optionen abgelehnt, nichts gestartet, Aufgabe READY");
+
+    // --- G-07: DLL als Eingabe (P-1) -> abgelehnt, nichts gestartet ---------------------------
+    // cc1.exe findet seine DLLs nur ueber PATH; das aktuelle Verzeichnis (Kettenordner) kommt davor.
+    // Vor der Behebung lud cc1 eine Eingabe "zlib1.dll" (CI 48099625761: Exit 0xC000012F).
+    bis_ready(&mut tm, "g7");
+    let vorher = starts_im_journal(&u.zustand);
+    for n in ["zlib1.dll", "libgmp-10.dll", "cc1.exe.local", "x.manifest"] {
+        let mut mit_dll = dateien(&p1);
+        mit_dll.push((s(n), b"keine echte DLL".to_vec()));
+        let r = gcc_kette_ausfuehren(
+            &mut tm,
+            "g7",
+            &mut c,
+            &auftrag(Sprache::C, mit_dll, &["b.c"], &["-O1"], &[], Ziel::Objekte),
+            &programme,
+            &info(),
+            &abbruch,
+        );
+        assert!(
+            matches!(r, Err(HarnessFehler::NichtZulaessig(_))),
+            "{n}: {r:?}"
+        );
+    }
+    assert_eq!(tm.get("g7").expect("t").state, TaskState::Ready);
+    assert_eq!(starts_im_journal(&u.zustand), vorher, "nichts gestartet");
+    println!("G-07 ok: DLL/EXE/Manifest als Eingabe abgelehnt, nichts gestartet");
 
     // --- G-06: Gegenprobe Kind-Richtlinie: der GCC-Treiber selbst kann cc1 nicht starten -------
     // Roher Client (am Harness vorbei, deshalb zuletzt): gcc -c im Container muss scheitern.

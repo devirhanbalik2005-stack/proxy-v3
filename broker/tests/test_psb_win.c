@@ -13,7 +13,7 @@
  *   W-07 SB-4/SB-7: sb_baum_leeren folgt keinem Reparse Point (Junction, Ordner-Symlink, Datei-Symlink),
  *        harter Link und ADS bleiben am Ziel unberuehrt, schreibgeschuetzte Datei, tiefe Ordner,
  *        "ausser"-Eintrag bleibt; sb_belegung zaehlt Links nicht mit
- *   W-08 Kette (AP 4): Kettenordner anlegen, Dateien anhaengen und lesen (SHA-256), Reste frueherer
+ *   W-08 Kette (AP 4): Pruefung vor jedem Schritt (P-1, keine DLL/EXE), Kettenordner anlegen, Dateien anhaengen und lesen (SHA-256), Reste frueherer
  *        Ketten werden entfernt, fremde Eintraege fail closed; Junction, harter Link und Symlink im
  *        Kettenordner werden beim Lesen und Schreiben abgelehnt, das Ziel bleibt unberuehrt; der offene
  *        Ordner ist nicht umbenennbar; Aufraeumen bei offener Kette laesst nur sie stehen
@@ -534,9 +534,25 @@ static void TestKette(const wchar_t *ordner)
     PRUEFE(b.datei_lesen(b.ctx, "fehlt.o", 0, 2, &daten, &n, &groesse, sha, &w32, d, sizeof d) == PSB_E_PATH);
     free(daten);
     daten = NULL;
+    /* P-1: vor jedem Schritt nur Quellen, Header, .s und .o im Kettenordner; DLL/EXE (cc1 sucht DLLs im
+     * aktuellen Verzeichnis vor PATH), Manifest und Reparse Points sperren den Start */
+    PRUEFE(psb_win_kette_pruefen(w, d, sizeof d) == 1);
+    {
+        static const wchar_t *const boese[] = {L"zlib1.dll", L"src\\libgmp-10.DLL", L"p.exe", L"cc1.exe.local",
+                                               L"x.manifest", L"ohne_endung"};
+        size_t i;
+        for (i = 0; i < sizeof boese / sizeof boese[0]; ++i) {
+            swprintf(p, MAX_PATH, L"%ls\\%ls", kette, boese[i]);
+            PRUEFE(Schreiben(p, "MZ"));
+            PRUEFE(psb_win_kette_pruefen(w, d, sizeof d) == 0);
+            PRUEFE(DeleteFileW(p));
+        }
+    }
+    PRUEFE(psb_win_kette_pruefen(w, d, sizeof d) == 1);
     /* Angriffe aus dem Container (hier vom Test nachgestellt): Junction, harter Link, Symlink */
     swprintf(p, MAX_PATH, L"%ls\\j", kette);
     PRUEFE(Junction(p, ziel) == 0);
+    PRUEFE(psb_win_kette_pruefen(w, d, sizeof d) == 0);   /* Junction im Kettenordner */
     PRUEFE(b.datei_schreiben(b.ctx, "j/neu.c", 0, (const unsigned char *)"x", 1, &groesse, &w32, d, sizeof d) ==
            PSB_E_PATH);
     swprintf(p, MAX_PATH, L"%ls\\neu.c", ziel);

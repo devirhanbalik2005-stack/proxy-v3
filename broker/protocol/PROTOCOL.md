@@ -276,6 +276,9 @@ Gemeinsame Formate:
   Broker endet) -> Programmpruefung, Befehlszeile, Laufordner und Start (`E_PATH`, `E_LIMIT`,
   `E_SETUP`, `E_START`; dann Journal `ende` mit `startfehler` + `release`, Slot frei, `job_id` bleibt
   gesperrt).
+  Mit `kette_id` prueft der Broker vor dem Start den Kettenordner ohne Linkverfolgung (P-1): erlaubt
+  sind nur Ordner und Dateien mit Endungen der Eingaben sowie `.s` und `.o`; jede andere Datei (`.dll`,
+  `.exe`, `.local`, `.manifest` ...) und jeder Reparse Point ergeben `E_SETUP` (Journal `startfehler`).
 
 ### status / wait / cancel / release
 
@@ -352,6 +355,8 @@ kette_schliessen "args":{"kette_id":"..."}               "result":{"kette_id":".
 * `datei_schreiben`: nur vor dem ersten Schritt (`E_STATE`), nur Anhaengen: `offset` 0 legt neu an,
   sonst muss `offset` die aktuelle Groesse sein (`E_STATE`). 1..32768 Bytes kanonisches Base64. Je Kette
   hoechstens 256 Dateien und 64 MiB (`E_LIMIT`).
+  Nur Quellen und Header (`E_PATH`): Endung `.c .h .cc .cpp .cxx .hh .hpp .hxx .inc` (Gross-/Kleinschreibung
+  egal), Zwischenordner ohne `.`. Grund (P-1): `cc1` sucht DLLs im aktuellen Verzeichnis vor `PATH`.
 * `datei_lesen`: nur ein Segment; `offset` > `groesse`: `E_LIMIT`; `sha256` ueber die ganze Datei.
   Abgelehnt (`E_PATH`): fehlt, Reparse Point, harter Link (mehr als ein Name), keine normale Datei,
   kanonischer Pfad ausserhalb des Kettenordners, ueber 64 MiB (`E_LIMIT`).

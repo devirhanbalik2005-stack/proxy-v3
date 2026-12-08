@@ -719,6 +719,84 @@ static int KettenPfad(const psb_win *w, const char *name, size_t bis, wchar_t *a
     return sb_pfad_gueltig(aus);
 }
 
+static int KetteBaumPruefen(const wchar_t *ordner, int tiefe, char *f, size_t fn)
+{
+    wchar_t muster[MAX_PATH + 4], kind[MAX_PATH];
+    WIN32_FIND_DATAW d;
+    HANDLE s;
+    int ok = 1;
+    if (tiefe > PSB_NAME_SEGMENTE + 2) {
+        Meldung(f, fn, "Kettenordner zu tief verschachtelt");
+        return 0;
+    }
+    if (swprintf(muster, MAX_PATH + 4, L"%ls\\*", ordner) < 0) {
+        Meldung(f, fn, "Pfad zu lang");
+        return 0;
+    }
+    s = FindFirstFileExW(muster, FindExInfoBasic, &d, FindExSearchNameMatch, NULL, 0);
+    if (s == INVALID_HANDLE_VALUE) {
+        Meldung(f, fn, "Kettenordner nicht lesbar (Fehler %lu)", (unsigned long)GetLastError());
+        return 0;
+    }
+    do {
+        char a[PSB_NAME_SEGMENT_BYTES + 1];
+        size_t i, n = wcslen(d.cFileName);
+        if (wcscmp(d.cFileName, L".") == 0 || wcscmp(d.cFileName, L"..") == 0) {
+            continue;
+        }
+        if ((d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+            Meldung(f, fn, "Reparse Point im Kettenordner: %.60ls", d.cFileName);
+            ok = 0;
+            break;
+        }
+        if (n > PSB_NAME_SEGMENT_BYTES) {
+            Meldung(f, fn, "Name im Kettenordner zu lang");
+            ok = 0;
+            break;
+        }
+        for (i = 0; i < n; ++i) {
+            if (d.cFileName[i] == 0 || d.cFileName[i] >= 128) {
+                break;
+            }
+            a[i] = (char)d.cFileName[i];
+        }
+        a[i] = '\0';
+        if (i != n) {
+            Meldung(f, fn, "Name im Kettenordner nicht ASCII");
+            ok = 0;
+            break;
+        }
+        if ((d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+            if (swprintf(kind, MAX_PATH, L"%ls\\%ls", ordner, d.cFileName) < 0 ||
+                !KetteBaumPruefen(kind, tiefe + 1, f, fn)) {
+                if (f[0] == '\0') {
+                    Meldung(f, fn, "Pfad zu lang");
+                }
+                ok = 0;
+                break;
+            }
+        } else if (!psb_endung_kette(a, n)) {
+            Meldung(f, fn, "unzulaessige Datei im Kettenordner: %.60s", a);
+            ok = 0;
+            break;
+        }
+    } while (FindNextFileW(s, &d));
+    FindClose(s);
+    return ok;
+}
+
+int psb_win_kette_pruefen(psb_win *w, char *f, size_t fn)
+{
+    if (f != NULL && fn > 0) {
+        f[0] = '\0';
+    }
+    if (w == NULL || w->kette_h == NULL) {
+        Meldung(f, fn, "keine Kette offen");
+        return 0;
+    }
+    return KetteBaumPruefen(w->kette_ordner, 0, f, fn);
+}
+
 static psb_code B_KetteOeffnen(void *ctx, const char *kette_id, uint32_t *win32, char *detail, size_t dn)
 {
     psb_win *w = (psb_win *)ctx;
@@ -1041,7 +1119,13 @@ static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
         goto ende;
     }
     if (s->kette_id != NULL) {
-        /* AP 4: Schritt einer Kette laeuft im Ordner der Kette */
+        /* AP 4: Schritt einer Kette laeuft im Ordner der Kette. P-1: vorher pruefen, dass dort nur Quellen,
+         * Header, .s und .o liegen (keine DLL, die cc1 aus dem aktuellen Verzeichnis laden wuerde). */
+        if (!psb_win_kette_pruefen(w, f, sizeof f)) {
+            Meldung(detail, dn, "Kettenordner: %s", f);
+            c = PSB_E_SETUP;
+            goto ende;
+        }
         wcscpy(ordner, w->kette_ordner);
         goto ordner_fertig;
     }

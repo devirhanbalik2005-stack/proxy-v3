@@ -11,12 +11,12 @@ use serde::de::DeserializeOwned;
 
 use crate::protokoll::{
     self, antwort_lesen_pos, approval_id_gueltig, base64_lesen, base64_schreiben,
-    dateiname_gueltig, AbgleichEndeArgs, Anker, Bindung, BrokerFehler, DateiErgebnis,
-    DateiLesenArgs, DateiSchreibenArgs, FehlerCode, GeschriebenErgebnis, HelloArgs, HelloErgebnis,
-    IntegritaetMeldenArgs, JobArgs, JobId, JournalLesenArgs, JournalPos, KetteArgs, KetteErgebnis,
-    KettenPhase, ModusErgebnis, OutputArgs, OutputErgebnis, ProtokollFehler, Pruefen, RecoverArgs,
-    RecoverErgebnis, Sha256Hex, StartAuftrag, WaitArgs, ZeilenErgebnis, ZustandErgebnis,
-    MAX_DATEI_BYTES, MAX_NACHRICHT, MAX_NAME_SEGMENTE, MAX_STUECK, MAX_WARTEN_MS, MIN_NACHRICHT,
+    dateiname_gueltig, eingabename_gueltig, AbgleichEndeArgs, Anker, Bindung, BrokerFehler,
+    DateiErgebnis, DateiLesenArgs, DateiSchreibenArgs, FehlerCode, GeschriebenErgebnis, HelloArgs,
+    HelloErgebnis, IntegritaetMeldenArgs, JobArgs, JobId, JournalLesenArgs, JournalPos, KetteArgs,
+    KetteErgebnis, KettenPhase, ModusErgebnis, OutputArgs, OutputErgebnis, ProtokollFehler,
+    Pruefen, RecoverArgs, RecoverErgebnis, Sha256Hex, StartAuftrag, WaitArgs, ZeilenErgebnis,
+    ZustandErgebnis, MAX_DATEI_BYTES, MAX_NACHRICHT, MAX_STUECK, MAX_WARTEN_MS, MIN_NACHRICHT,
 };
 
 /// Fehler eines Transports.
@@ -488,10 +488,7 @@ impl<T: Transport> Client<T> {
         name: &str,
         daten: &[u8],
     ) -> Result<(), SandboxFehler> {
-        if !dateiname_gueltig(name, MAX_NAME_SEGMENTE)
-            || daten.is_empty()
-            || daten.len() as u64 > MAX_DATEI_BYTES
-        {
+        if !eingabename_gueltig(name) || daten.is_empty() || daten.len() as u64 > MAX_DATEI_BYTES {
             return Err(SandboxFehler::Lokal(format!(
                 "Datei {name}: Name ungueltig, leer oder zu gross"
             )));

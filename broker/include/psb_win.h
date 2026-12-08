@@ -91,6 +91,12 @@ HANDLE psb_win_job_ereignis(const psb_win *w);
 /* Uebernimmt ein beendetes Ergebnis (falls vorhanden) und meldet es dem Broker. 1 = uebernommen. */
 int psb_win_job_pruefen(psb_win *w);
 
+/* P-1 (Abschlusspruefung AP 3): Kettenordner vor einem Schritt pruefen, ohne Links zu folgen. Erlaubt sind
+ * nur Ordner und Dateien mit psb_endung_kette (Quellen, Header, .s, .o); jeder Reparse Point, jede andere
+ * Datei (.dll, .exe, .local, .manifest ...) und Namen ausserhalb von ASCII sind ein Fehler. cc1 sucht DLLs
+ * im aktuellen Verzeichnis vor PATH. 1 = sauber; ohne offene Kette 0. */
+int psb_win_kette_pruefen(psb_win *w, char *fehler, size_t fehler_n);
+
 /* Named Pipe: DACL nur fuer den eigenen Benutzer und SYSTEM, FILE_FLAG_FIRST_PIPE_INSTANCE, eine
  * Instanz, PIPE_REJECT_REMOTE_CLIENTS, ueberlappend. name muss PSB_PIPE_PRAEFIX + 32 Hex sein. */
 HANDLE psb_win_pipe_anlegen(const wchar_t *name, char *fehler, size_t fehler_n);
