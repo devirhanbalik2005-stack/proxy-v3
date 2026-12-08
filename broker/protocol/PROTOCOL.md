@@ -1,8 +1,9 @@
-# psb/1 – Protokoll zwischen Rust-Harness und Sandbox-Broker
+# psb/2 – Protokoll zwischen Rust-Harness und Sandbox-Broker
 
-Stand: AP 3 Paket 3. Verbindlich sind diese Beschreibung und die Beispieldateien unter
+Stand: AP 3, S3-1 (psb/2). psb/2 ersetzt psb/1 vollstaendig; ein psb/1-Client wird mit `E_VERSION`
+abgelehnt (kein Downgrade). Verbindlich sind diese Beschreibung und die Beispieldateien unter
 `beispiele/`; beide Seiten (C-Broker und Rust-Crate `proxy-sandbox`) pruefen sich in ihren Tests
-gegen dieselben Dateien. `psb-v1.schema.json` beschreibt dieselben Regeln als JSON Schema
+gegen dieselben Dateien. `psb-v2.schema.json` beschreibt dieselben Regeln als JSON Schema
 (Dokumentation; die Durchsetzung geschieht im Code, siehe unten).
 
 ## 1. Transport
@@ -46,14 +47,14 @@ Bereiche). Parser im Harness: `serde_json` mit `deny_unknown_fields` und typisie
 ## 4. Anfrage
 
 ```json
-{"v":1,"id":1,"op":"hello","args":{...}}
+{"v":2,"id":1,"op":"hello","args":{...}}
 ```
 
 | Feld | Regel |
 |---|---|
-| `v` | Ganzzahl. Ist sie nicht 1: `E_VERSION` (trennt). |
+| `v` | Ganzzahl. Ist sie nicht 2: `E_VERSION` (trennt). |
 | `id` | Ganzzahl. Die erste Anfrage einer Sitzung hat 1, jede weitere genau 1 mehr. Sonst `E_SEQUENCE` (trennt). |
-| `op` | `hello`, `start`, `status`, `wait`, `cancel`, `output`, `release`, `recover` |
+| `op` | `hello`, `start`, `status`, `wait`, `cancel`, `output`, `release`, `recover`, `journal_lesen`, `abgleich_ende`, `integritaet_melden`, `journal_anlegen`, `integritaet_aufheben` |
 | `args` | Objekt, Inhalt je Operation (Abschnitt 6) |
 
 Die erste Anfrage muss `hello` sein, `hello` ist nur einmal je Sitzung erlaubt (`E_SEQUENCE`).
@@ -61,11 +62,15 @@ Die erste Anfrage muss `hello` sein, `hello` ist nur einmal je Sitzung erlaubt (
 ## 5. Antwort
 
 ```json
-{"v":1,"id":1,"ok":true,"result":{...}}
-{"v":1,"id":1,"ok":false,"error":{"code":"BUSY","detail":"...","win32":0}}
+{"v":2,"id":1,"ok":true,"journal":{"n":7,"sha256":"<64 Hex>"},"result":{...}}
+{"v":2,"id":1,"ok":false,"journal":{"n":7,"sha256":"<64 Hex>"},"error":{"code":"BUSY","detail":"...","win32":0}}
 ```
 
 * `id` ist die der Anfrage. Kann eine Anfrage nicht gelesen werden (Rahmen, JSON, Schema), ist `id` 0.
+* `journal`: Position des Journals **nach** der Operation: `n` ist die Nummer der letzten Zeile,
+  `sha256` deren Hash (SHA-256 der Zeilenbytes ohne `\n`). Ohne Journal `n = 0` und 64 Nullen; `n = 0`
+  gilt genau dann, wenn `sha256` aus Nullen besteht. Das Harness verwirft eine Antwort, deren Position
+  hinter die zuletzt gesehene zurueckfaellt (Ausnahme: nach erfolgreichem `journal_anlegen`).
 * `detail`: ASCII, hoechstens 200 Zeichen, nur zur Diagnose.
 * `win32`: Windows-Fehlercode oder 0.
 
@@ -76,40 +81,175 @@ Die erste Anfrage muss `hello` sein, `hello` ist nur einmal je Sitzung erlaubt (
 | `E_FRAME` | Rahmenlaenge ungueltig oder Rahmen unvollstaendig | ja |
 | `E_SCHEMA` | JSON oder Schema ungueltig | ja |
 | `E_SEQUENCE` | falsche `id`, `hello` fehlt oder doppelt | ja |
-| `E_VERSION` | `v` oder Protokollbereich passt nicht | ja |
+| `E_VERSION` | `v` oder Protokollbereich passt nicht (auch: psb/1-Client) | ja |
 | `E_AUTH` | Token falsch. Der Broker beendet sich danach. | ja |
 | `BUSY` | Slot belegt (laeuft, bricht ab oder beendet, nicht freigegeben) | nein |
 | `E_DUPLICATE` | `job_id` wurde schon einmal verwendet (Journal) | nein |
 | `E_UNKNOWN_JOB` | `job_id` ist nicht der Auftrag im Slot | nein |
 | `E_STATE` | Operation im aktuellen Zustand nicht erlaubt | nein |
-| `E_LIMIT` | Grenze ueber der Obergrenze der Konfiguration, Befehlszeile zu lang | nein |
+| `E_LIMIT` | Grenze ueber der Obergrenze der Konfiguration, Befehlszeile zu lang, `ab` hinter dem Journal | nein |
 | `E_PATH` | Programmname nicht in der Allowlist oder Programmpruefung gescheitert | nein |
 | `E_START` | Start gescheitert (`win32` gesetzt) | nein |
-| `E_RECOVERY` | Broker im Wiederherstellungsmodus, nur `recover` erlaubt | nein |
+| `E_RECOVERY` | offener Auftrag, nur `recover` erlaubt | nein |
 | `E_SETUP` | Laufordner nicht anlegbar | nein |
 | `E_INTERNAL` | interner Fehler, auch: Journal nicht schreibbar. Der Broker beendet sich danach. | ja |
+| `E_MODUS` | Modus `ohne_journal` oder `abgleich`: Betrieb noch nicht erlaubt | nein |
+| `E_INTEGRITAET` | Broker im Integritaetsmodus | nein |
+| `E_FREIGABE` | Bindung passt nicht: `befund_sha256` nicht der aktuelle Befund, `nonce` bereits verwendet, oder `abgleich_ende` nennt nicht das Ende des Journals | nein |
 
-## 6. Operationen
+## 6. Modi und erlaubte Operationen
+
+Der Broker kennt fuenf Modi (`modus` in `hello` und in den Antworten der Journal-Operationen):
+
+| Modus | Wann | erlaubt (ausser `hello`) |
+|---|---|---|
+| `ohne_journal` | `jobs.log` fehlt, kein Anker im `hello` | `journal_anlegen` (Genesis mit Freigabe) |
+| `abgleich` | Journal vorhanden, Harness hat noch nicht abgeglichen; auch nach Genesis und nach `integritaet_aufheben` | `journal_lesen`, `abgleich_ende`, `integritaet_melden` |
+| `integritaet` | Befund (Abschnitt 7.2), bis eine Freigabe ihn aufhebt | `journal_lesen`, `journal_anlegen` (neu beginnen), `integritaet_aufheben` (uebernehmen, nur psb/2-Journal) |
+| `bereit` | nach `abgleich_ende`, kein offener Auftrag | `start`, `status`, `wait`, `cancel`, `output`, `release`, `journal_lesen` |
+| `recovery` | nach `abgleich_ende`, offener Auftrag im Journal | `recover` (mit Freigabe), `journal_lesen` |
+
+Andere Operationen: `E_MODUS` (ohne_journal, abgleich), `E_INTEGRITAET` (integritaet), `E_RECOVERY`
+bzw. `E_STATE` (recovery). Keiner dieser Fehler trennt.
+
+Der Broker schreibt im Modus `abgleich` und `integritaet` nichts ins Journal; die einzigen
+Schreibvorgaenge ausserhalb von `bereit`/`recovery` sind `journal_anlegen` und `integritaet_aufheben`,
+beide nur mit gebundener Freigabe.
+
+## 7. Befund und gebundene Freigaben
+
+### 7.1 Befund
+
+Jede Antwort auf `hello`, `abgleich_ende`, `integritaet_melden`, `journal_anlegen` und
+`integritaet_aufheben` enthaelt `befund` und `befund_sha256`. `befund_sha256` ist der SHA-256 dieses
+kanonischen Textes (UTF-8, jede Zeile mit `\n`, fehlende Werte als `-`):
+
+```text
+psb-befund/2
+zustand=<modus>
+grund=<grund oder ->
+konfig_sha256=<64 Hex>
+ort=<Kennung des Zustandsordners: Volume-Seriennummer und Datei-ID, oder ->
+broker_id=<32 Hex oder ->
+journal_n=<n>
+journal_sha256=<64 Hex>
+anker_broker_id=<32 Hex oder ->
+anker_n=<n>
+anker_sha256=<64 Hex oder ->
+offener_job=<job_id oder ->
+```
+
+Beide Seiten berechnen den Text selbst (`psb_befund_text` im Broker, `Befund::text` im Harness); das
+Harness prueft, dass `befund_sha256` zum gelieferten Befund passt.
+
+### 7.2 Gruende fuer den Integritaetsmodus
+
+| `grund` | Ausloeser |
+|---|---|
+| `journal_leer` | `jobs.log` existiert, hat aber keine Zeile |
+| `journal_v1` | Journal aus psb/1 (erste Zeile `oeffnen`, keine `broker_id`). Nur `journal_anlegen` (Migration) |
+| `journal_fehlt` | Harness nennt einen Anker, aber `jobs.log` fehlt (X1) |
+| `anker_fehlt` | Broker im Betrieb, Harness ohne Anker |
+| `broker_id_abweichend` | Anker gehoert zu einem anderen Journal |
+| `journal_kuerzer_als_anker` | Journal endet vor der Anker-Zeile (gekuerzt, ersetzt) |
+| `hash_abweichend` | Zeile `anker.n` hat einen anderen Hash als der Anker |
+| `harness_befund` | Harness meldet einen Befund aus dem Abgleich (`integritaet_melden`) |
+
+### 7.3 Bindung
+
+`journal_anlegen`, `integritaet_aufheben` und `recover` tragen `approval_id`, `nonce` (32 Hex, 128 Bit
+Zufall des Harness) und `befund_sha256`. Der Broker nimmt sie nur an, wenn `befund_sha256` gleich dem
+jetzt berechneten Befund ist und `nonce` in diesem Journal noch nie verwendet wurde (`E_FREIGABE`). Alle
+drei Werte werden in die Journal-Zeile geschrieben. Die Freigabe selbst (ein Mensch hat zugestimmt,
+gueltig, nur einmal verwendbar) prueft und verbraucht das Harness im Event Store (ADR-013).
+
+## 8. Operationen
 
 Gemeinsame Formate:
 
 * `job_id`: UUID in Kleinbuchstaben, `xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx` (Hex).
 * `approval_id`: 1..64 Zeichen aus `A-Z a-z 0-9 . _ : -`.
+* `broker_id`, `nonce`: 32 Hex-Zeichen, klein.
 
 ### hello
 
 ```json
-"args":{"proto_min":1,"proto_max":1,"client":"proxy-sandbox/0.1.0","token":"<64 Hex, klein>"}
-"result":{"proto":1,"broker":"0.3.0","konfig_sha256":"<64 Hex>","modus":"bereit","programme":["hallo"]}
+"args":{"proto_min":2,"proto_max":2,"client":"proxy-sandbox/0.2.0","token":"<64 Hex, klein>",
+        "anker":{"broker_id":"<32 Hex>","n":7,"sha256":"<64 Hex>"}}
+"result":{"proto":2,"broker":"0.4.0","konfig_sha256":"<64 Hex>","modus":"abgleich","broker_id":"<32 Hex>",
+          "befund":{...},"befund_sha256":"<64 Hex>","programme":["hallo"]}
 ```
 
-* `proto_min` <= `proto_max`, beide 1..65535; 1 muss im Bereich liegen, sonst `E_VERSION`.
+* `proto_min` <= `proto_max`, beide 1..65535; 2 muss im Bereich liegen, sonst `E_VERSION`.
 * `client`: 1..64 druckbare ASCII-Zeichen.
 * `token`: der beim Start ueber stdin uebergebene Wert. Vergleich in konstanter Zeit.
   Falsch: `E_AUTH`, Broker beendet sich.
-* `modus`: `bereit` oder `recovery`. Bei `recovery` zusaetzlich
-  `"offener_job":"<job_id>","offener_zustand":"gestartet"|"beendet"`.
+* `anker` (optional): letzte Journal-Position, die das Harness im Event Store verankert hat (`n` >= 1).
+  Der Broker prueft sie gegen das Journal (Abschnitt 7.2) und wechselt bei einer Abweichung in den
+  Integritaetsmodus.
+* `broker_id`: Kennung des Journals aus der Genesis-Zeile, `-` ohne Journal oder bei psb/1-Journal.
+* `modus` `recovery`: zusaetzlich `"offener_job":"<job_id>","offener_zustand":"gestartet"|"beendet"`;
+  in allen anderen Modi fehlen beide Felder.
 * `programme`: Namen der Allowlist in der Reihenfolge der Konfiguration.
+
+### journal_lesen
+
+```json
+"args":{"ab":1}
+"result":{"ab":1,"zeilen":["{\"n\":1,...}","{\"n\":2,...}"]}
+```
+
+* Nur mit Journal (sonst `E_MODUS`). `ab` 1..`journal.n`+1, sonst `E_LIMIT`; bei `journal.n`+1 ist
+  `zeilen` leer.
+* Hoechstens 256 Zeilen und etwa 24000 Rohbytes je Antwort; das Harness liest in Stuecken weiter.
+* Zeilen ohne `\n`. Das Harness prueft jede Zeile selbst (Kette, Nummer, Feldsatz je `art`).
+
+### abgleich_ende
+
+```json
+"args":{"n":7,"sha256":"<64 Hex>"}
+"result":{"modus":"bereit","broker_id":"...","befund":{...},"befund_sha256":"..."}
+```
+
+* Nur im Modus `abgleich`. `n`/`sha256` muessen genau das Ende des Journals nennen (`E_FREIGABE`):
+  das Harness bestaetigt, alle Zeilen gelesen und abgeglichen zu haben.
+* Der Broker schreibt eine Zeile `oeffnen` und wechselt nach `bereit` bzw. `recovery`. Die neue
+  Position steht in `journal`; das Harness verankert sie.
+
+### integritaet_melden
+
+```json
+"args":{"befund_sha256":"<64 Hex>"}
+```
+
+* Nur im Modus `abgleich`; `befund_sha256` muss der aktuelle Befund sein (`E_FREIGABE`). Wechsel in
+  `integritaet` mit `grund` `harness_befund`. Es wird nichts geschrieben.
+
+### journal_anlegen
+
+```json
+"args":{"approval_id":"9","nonce":"<32 Hex>","befund_sha256":"<64 Hex>"}
+```
+
+* Nur im Modus `ohne_journal` ohne Anker (erste Genesis) oder im Modus `integritaet` (neu beginnen,
+  auch Migration eines psb/1-Journals); sonst `E_STATE`. Slot belegt: `BUSY`.
+* Ablauf: neue `broker_id` (128 Bit Zufall); ein vorhandenes `jobs.log` wird nach
+  `jobs.archiv.<Zeit>.log` umbenannt (nie geloescht); die Genesis-Zeile wird in `jobs.log.neu`
+  geschrieben, auf die Platte gebracht und ohne Ersetzen nach `jobs.log` umbenannt.
+* Genesis-Zeile: `proto`, `broker_id`, `approval_id`, `nonce`, `befund_sha256`, `konfig_sha256`,
+  `broker`, `vorgaenger_n` und `vorgaenger_sha256` (Position des archivierten Journals, 0 und Nullen
+  ohne Vorgaenger).
+* Danach Modus `abgleich`. Die `job_id` eines offenen Auftrags im alten Journal bleiben gesperrt.
+
+### integritaet_aufheben
+
+```json
+"args":{"approval_id":"9","nonce":"<32 Hex>","befund_sha256":"<64 Hex>"}
+```
+
+* Nur im Modus `integritaet` und nur bei einem psb/2-Journal (sonst `E_STATE`).
+* Schreibt `integritaet_aufgehoben` (Bindung, alter Anker) und wechselt nach `abgleich`; das Harness
+  gleicht danach ab Zeile 1 ab und verankert neu.
 
 ### start
 
@@ -126,6 +266,7 @@ Gemeinsame Formate:
   `speicher_prozess_mb`, `speicher_job_mb`. Jeder Wert >= 1 und <= Obergrenze der Konfiguration,
   sonst `E_LIMIT`. Fehlende Felder: Obergrenze der Konfiguration.
 * `warten`: `hauptprozess` oder `job`.
+* Nur im Modus `bereit` (Abschnitt 6).
 * Reihenfolge im Broker: Slot frei? (`BUSY`/`E_RECOVERY`) -> `job_id` neu? (`E_DUPLICATE`) ->
   Programm in Allowlist? (`E_PATH`) -> Grenzen (`E_LIMIT`) -> Journal `start` (sonst `E_INTERNAL`,
   Broker endet) -> Programmpruefung, Befehlszeile, Laufordner und Start (`E_PATH`, `E_LIMIT`,
@@ -177,32 +318,35 @@ Gemeinsame Formate:
 ### recover
 
 ```json
-"args":{"job_id":"...","grund":"Lauf nach Absturz geprueft"}
+"args":{"job_id":"...","grund":"Lauf nach Absturz geprueft","approval_id":"9","nonce":"<32 Hex>",
+        "befund_sha256":"<64 Hex>"}
 "result":{"job_id":"...","modus":"bereit"}
 ```
 
-* Nur im Modus `recovery` und nur fuer `offener_job` (`E_STATE` / `E_UNKNOWN_JOB`).
-* `grund`: 1..256 Bytes, keine Steuerzeichen. Schreibt Journal `recover`.
+* Nur im Modus `recovery` und nur fuer `offener_job` (`E_STATE` / `E_UNKNOWN_JOB`), Bindung nach 7.3.
+* `grund`: 1..256 Bytes, keine Steuerzeichen. Schreibt Journal `recover` mit Bindung.
 * Der offene Auftrag wird **nicht** erneut ausgefuehrt; seine `job_id` bleibt gesperrt
   (`E_DUPLICATE`). Ein neuer Versuch braucht eine neue `job_id` und eine neue Freigabe im Harness.
 
-## 7. Verbindungsverlust (PE-2)
+## 9. Verbindungsverlust (PE-2)
 
 Trennt der Client die Verbindung (oder schreibt der Broker vergeblich), waehrend ein Auftrag laeuft,
 bricht der Broker ihn ab (`abbruch: verbindung`), schreibt das Journal `ende` und behaelt das
 Ergebnis bis zur Freigabe. Das Harness verbindet sich neu und liest den Zustand ueber `status`.
 
-## 8. Journal (Zustandsordner, PE-5)
+## 10. Journal (Zustandsordner, PE-5)
 
 Datei `<zustand_basis>\jobs.log`, nur Anhaengen. Eine Zeile je Ereignis, kompaktes JSON (ASCII),
 Zeilenende `\n`:
 
 ```json
-{"n":1,"vor":"000...000","zeit":"2026-12-08T00:00:00.000Z","art":"oeffnen","konfig_sha256":"...","broker":"0.3.0"}
-{"n":2,"vor":"<sha256 der Zeile 1>","zeit":"...","art":"start","job_id":"...","approval_id":"17","programm":"hallo","warten":"hauptprozess"}
-{"n":3,"vor":"...","zeit":"...","art":"ende","job_id":"...","ende":"normal","abbruch":"keiner","exit_code":0,"ausgabe_sha256":"..."}
-{"n":4,"vor":"...","zeit":"...","art":"release","job_id":"..."}
-{"n":5,"vor":"...","zeit":"...","art":"recover","job_id":"...","grund":"..."}
+{"n":1,"vor":"000...000","zeit":"2026-12-08T00:00:00.000Z","art":"genesis","proto":2,"broker_id":"<32 Hex>","approval_id":"9","nonce":"<32 Hex>","befund_sha256":"...","konfig_sha256":"...","broker":"0.4.0","vorgaenger_n":0,"vorgaenger_sha256":"000...000"}
+{"n":2,"vor":"<sha256 der Zeile 1>","zeit":"...","art":"oeffnen","konfig_sha256":"...","broker":"0.4.0"}
+{"n":3,"vor":"...","zeit":"...","art":"start","job_id":"...","approval_id":"17","programm":"hallo","warten":"hauptprozess"}
+{"n":4,"vor":"...","zeit":"...","art":"ende","job_id":"...","ende":"normal","abbruch":"keiner","exit_code":0,"ausgabe_sha256":"..."}
+{"n":5,"vor":"...","zeit":"...","art":"release","job_id":"..."}
+{"n":6,"vor":"...","zeit":"...","art":"recover","job_id":"...","grund":"...","approval_id":"...","nonce":"...","befund_sha256":"..."}
+{"n":7,"vor":"...","zeit":"...","art":"integritaet_aufgehoben","approval_id":"...","nonce":"...","befund_sha256":"...","anker_n":5,"anker_sha256":"..."}
 ```
 
 * `vor` ist der SHA-256 der vorigen Zeile (ohne `\n`), bei Zeile 1 64 Nullen; `n` zaehlt lueckenlos.
@@ -210,9 +354,25 @@ Zeilenende `\n`:
 * `ende.ende` kennt zusaetzlich `startfehler` (Start gescheitert, es lief kein Prozess).
 * Scheitert das Schreiben einer Zeile, beendet sich der Broker (`E_INTERNAL`): der Zustand der Datei
   ist dann unbekannt. Laufende Prozesse beendet `KILL_ON_JOB_CLOSE`.
+* Zeile 1 ist immer `genesis` (psb/2); `genesis` kommt nur in Zeile 1 vor. Ein Journal mit `oeffnen`
+  in Zeile 1 ist ein psb/1-Journal: Integritaetsmodus `journal_v1`, nur Migration ueber `journal_anlegen`.
+* Der Broker legt `jobs.log` nie selbst an (`OPEN_EXISTING`); nur `journal_anlegen` erzeugt es.
+* Eine Sperrdatei `broker.lock` verhindert zwei Broker auf demselben Zustandsordner.
 * Beim Start prueft der Broker die ganze Datei (Kette, Nummern, Schema, Abfolge). Jeder Fehler und
   eine unvollstaendige letzte Zeile verhindern den Start des Brokers (Fehlermeldung auf stderr).
   Der Broker repariert das Journal nie selbst.
-* Ein `start` ohne spaeteres `release` oder `recover` versetzt den Broker in den Modus `recovery`.
+* Ein `start` ohne spaeteres `release` oder `recover` versetzt den Broker nach dem Abgleich in den
+  Modus `recovery`.
   Der Auftrag wird nie automatisch wiederholt.
 * Hoechstens 16 MiB und 4096 Bytes je Zeile.
+
+## 11. Abgleich im Harness (Kurzfassung, Einzelheiten ADR-013)
+
+1. `hello` mit dem Anker aus dem Event Store (`sandbox.anker`).
+2. Modus `abgleich`: `journal_lesen` ab Zeile 1 (ohne Anker) oder ab Anker+1; jede Zeile wird geprueft
+   und gegen die `sandbox.*`-Ereignisse abgeglichen. Automatisch geschieht nur: neue Position verankern,
+   eine Aufgabe im Zustand RUNNING ohne Ende nach RECOVERY_REQUIRED setzen. Eine Zeile ohne passende
+   Absicht im Event Store fuehrt zu `integritaet_melden`.
+3. `abgleich_ende` mit dem Ende des Journals; die Effekte und der neue Anker werden in einer Transaktion
+   geschrieben.
+4. Erst danach sind Laeufe erlaubt; vor jedem Lauf muss der Anker gleich der Position des Brokers sein.

@@ -268,6 +268,18 @@ fn broker_e2e() {
     assert_eq!((erg.ende, erg.exit_code), (Ende::Normal, 42));
     println!("E2E-03 ok: exit_code 42");
 
+    // --- E2E-03K: Kindprozesse sind gesperrt (S-1, ADR-012) ---------------------------------
+    // psb_testprog "kind" versucht, sich selbst als Kind zu starten. Erwartet: 367
+    // (ERROR_CHILD_PROCESS_BLOCKED), kein zweiter Prozess im Job.
+    let (erg, text) = lauf_text(&mut c, &auftrag(&["kind"], None, Warten::Job));
+    assert_eq!(
+        text.trim_end(),
+        "kind:fehler 367",
+        "Kindprozess muss blockiert sein"
+    );
+    assert_eq!(erg.prozesse_gesamt, 1, "nur der Hauptprozess lief");
+    println!("E2E-03K ok: Kindprozess blockiert (367), prozesse_gesamt 1");
+
     // --- E2E-04: BUSY bei zweitem Start, E_DUPLICATE, E_PATH, E_LIMIT --------------------------
     let lang = auftrag(&["schlafen", "20000"], None, Warten::Hauptprozess);
     c.start(&lang).expect("start lang");

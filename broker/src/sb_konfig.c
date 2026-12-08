@@ -647,6 +647,10 @@ int sb_auftrag_pruefen(const sb_konfig *k, const sb_auftrag *a, char *fehler, si
         Meldung(fehler, fehler_n, "Argumentliste ist nicht mit NULL beendet");
         return 0;
     }
+    if (a->kinder_erlaubt_nur_test != 0) {
+        Meldung(fehler, fehler_n, "Kindprozesse sind im Broker immer gesperrt (ADR-012)");
+        return 0;
+    }
     if (a->wandzeit_ms == 0 || a->wandzeit_ms > k->wandzeit_ms) {
         Meldung(fehler, fehler_n, "Wandzeit ausserhalb 1..%lu ms", (unsigned long)k->wandzeit_ms);
         return 0;

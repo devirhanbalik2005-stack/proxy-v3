@@ -291,6 +291,10 @@ static void test_auftrag(void)
     a.argumente[0] = L"-v";
     PRUEFE(sb_auftrag_pruefen(&k, &a, fehler, sizeof fehler) == 1);
     PRUEFE(a.wandzeit_ms == k.wandzeit_ms && a.cpu_ms == k.cpu_ms && a.prozesse == k.prozesse);
+    PRUEFE(a.kinder_erlaubt_nur_test == 0);         /* ADR-012: Kinder gesperrt */
+    a.kinder_erlaubt_nur_test = 1;
+    PRUEFE(sb_auftrag_pruefen(&k, &a, fehler, sizeof fehler) == 0);
+    a.kinder_erlaubt_nur_test = 0;
 
     a.wandzeit_ms = k.wandzeit_ms + 1;
     PRUEFE(sb_auftrag_pruefen(&k, &a, fehler, sizeof fehler) == 0);

@@ -81,6 +81,10 @@ typedef struct {
     SIZE_T speicher_job;
     int umgebung;                               /* 0 = Standard (V4); 1 und 3 nur fuer Diagnose */
     sb_warten warten;                           /* 0 = wie im PoC */
+    /* S-1 (ADR-012): 0 = Kindprozesse gesperrt (CHILD_PROCESS_RESTRICTED, ohne Konsole). 1 nur fuer
+     * test_appcontainer (Gegenproben K6a/K7/K8 der Job-Grenzen). Der Broker setzt das Feld nie; es ist
+     * weder ueber psb/2 noch ueber die Konfiguration erreichbar. */
+    int kinder_erlaubt_nur_test;
 } sb_auftrag;
 
 typedef struct {

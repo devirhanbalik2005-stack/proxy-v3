@@ -1,0 +1,1127 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:proxy:psb:2",
+  "title": "psb/2 - Anfragen und Antworten zwischen Harness und Sandbox-Broker",
+  "description": "Dokumentation der Regeln aus PROTOCOL.md (psb/2). Durchgesetzt werden sie im Broker (Jansson + Schemapruefung in psb_nachricht.c) und im Harness (serde, crates/proxy-sandbox/src/protokoll.rs). Zusaetzlich zum Schema gilt: keine doppelten Schluessel, keine Zahlen mit Bruchteil oder Exponent, Nachricht hoechstens 65536 Bytes. Zusaetzlich: journal.n = 0 genau dann, wenn journal.sha256 aus 64 Nullen besteht; befund_sha256 = SHA-256 des kanonischen Befund-Textes (PROTOCOL.md Abschnitt 7). Nicht im Schema ausdrueckbar und nur im Code geprueft: proto_min <= proto_max mit 2 im Bereich, gueltiges UTF-8 ohne Surrogate und ohne \\u0000, BOM, Base64-Inhalt und offset <= gespeichert.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/anfrage"
+    },
+    {
+      "$ref": "#/$defs/antwort"
+    }
+  ],
+  "$defs": {
+    "u32": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4294967295
+    },
+    "u64": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "id": {
+      "type": "integer",
+      "minimum": 1,
+      "maximum": 9007199254740991
+    },
+    "hex64": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "job_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+    },
+    "approval_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,64}$"
+    },
+    "programm": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{1,32}$"
+    },
+    "text_ohne_steuerzeichen": {
+      "type": "string",
+      "pattern": "^[^\\u0000-\\u001f\\u007f]*$"
+    },
+    "anfrage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "id",
+        "op",
+        "args"
+      ],
+      "properties": {
+        "v": {
+          "const": 2
+        },
+        "id": {
+          "$ref": "#/$defs/id"
+        },
+        "op": {
+          "enum": [
+            "hello",
+            "start",
+            "status",
+            "wait",
+            "cancel",
+            "output",
+            "release",
+            "recover",
+            "journal_lesen",
+            "abgleich_ende",
+            "integritaet_melden",
+            "journal_anlegen",
+            "integritaet_aufheben"
+          ]
+        },
+        "args": {
+          "type": "object"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "hello"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_hello"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "start"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_start"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "status",
+                  "cancel",
+                  "release"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_job"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "wait"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_wait"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "output"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_output"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "recover"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_recover"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "journal_lesen"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_journal_lesen"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "abgleich_ende"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_abgleich_ende"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "integritaet_melden"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_integritaet_melden"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "enum": [
+                  "journal_anlegen",
+                  "integritaet_aufheben"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_bindung"
+              }
+            }
+          }
+        }
+      ]
+    },
+    "args_hello": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "proto_min",
+        "proto_max",
+        "client",
+        "token"
+      ],
+      "properties": {
+        "proto_min": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "proto_max": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535
+        },
+        "client": {
+          "type": "string",
+          "pattern": "^[\\u0020-\\u007e]{1,64}$"
+        },
+        "token": {
+          "$ref": "#/$defs/hex64"
+        },
+        "anker": {
+          "$ref": "#/$defs/anker"
+        }
+      }
+    },
+    "grenzen": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "wandzeit_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        },
+        "cpu_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        },
+        "prozesse": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64
+        },
+        "speicher_prozess_mb": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "speicher_job_mb": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 262144
+        }
+      }
+    },
+    "args_start": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "approval_id",
+        "programm",
+        "argv",
+        "warten"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "approval_id": {
+          "$ref": "#/$defs/approval_id"
+        },
+        "programm": {
+          "$ref": "#/$defs/programm"
+        },
+        "argv": {
+          "type": "array",
+          "maxItems": 24,
+          "items": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        },
+        "grenzen": {
+          "$ref": "#/$defs/grenzen"
+        },
+        "warten": {
+          "enum": [
+            "hauptprozess",
+            "job"
+          ]
+        }
+      }
+    },
+    "args_job": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/job_id"
+        }
+      }
+    },
+    "args_wait": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "timeout_ms"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "timeout_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 30000
+        }
+      }
+    },
+    "args_output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "offset",
+        "laenge"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "laenge": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32768
+        }
+      }
+    },
+    "args_recover": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "grund",
+        "approval_id",
+        "nonce",
+        "befund_sha256"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "grund": {
+          "$ref": "#/$defs/grund_text"
+        },
+        "approval_id": {
+          "$ref": "#/$defs/approval_id"
+        },
+        "nonce": {
+          "$ref": "#/$defs/hex32"
+        },
+        "befund_sha256": {
+          "$ref": "#/$defs/hex64"
+        }
+      }
+    },
+    "antwort": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "v",
+        "id",
+        "ok",
+        "journal"
+      ],
+      "properties": {
+        "v": {
+          "const": 2
+        },
+        "id": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991
+        },
+        "ok": {
+          "type": "boolean"
+        },
+        "result": {
+          "type": "object"
+        },
+        "error": {
+          "$ref": "#/$defs/fehler"
+        },
+        "journal": {
+          "$ref": "#/$defs/journal_pos"
+        }
+      },
+      "oneOf": [
+        {
+          "properties": {
+            "ok": {
+              "const": true
+            }
+          },
+          "required": [
+            "result"
+          ],
+          "not": {
+            "required": [
+              "error"
+            ]
+          }
+        },
+        {
+          "properties": {
+            "ok": {
+              "const": false
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "not": {
+            "required": [
+              "result"
+            ]
+          }
+        }
+      ]
+    },
+    "fehler": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "code",
+        "detail",
+        "win32"
+      ],
+      "properties": {
+        "code": {
+          "enum": [
+            "E_FRAME",
+            "E_SCHEMA",
+            "E_SEQUENCE",
+            "E_VERSION",
+            "E_AUTH",
+            "BUSY",
+            "E_DUPLICATE",
+            "E_UNKNOWN_JOB",
+            "E_STATE",
+            "E_LIMIT",
+            "E_PATH",
+            "E_START",
+            "E_RECOVERY",
+            "E_SETUP",
+            "E_INTERNAL",
+            "E_MODUS",
+            "E_INTEGRITAET",
+            "E_FREIGABE"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "pattern": "^[\\u0020-\\u007e]{0,200}$"
+        },
+        "win32": {
+          "$ref": "#/$defs/u32"
+        }
+      }
+    },
+    "result_hello": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "proto",
+        "broker",
+        "konfig_sha256",
+        "modus",
+        "broker_id",
+        "befund",
+        "befund_sha256",
+        "programme"
+      ],
+      "properties": {
+        "proto": {
+          "const": 2
+        },
+        "broker": {
+          "type": "string",
+          "pattern": "^[0-9a-z.+-]{1,31}$"
+        },
+        "konfig_sha256": {
+          "$ref": "#/$defs/hex64"
+        },
+        "modus": {
+          "$ref": "#/$defs/modus"
+        },
+        "broker_id": {
+          "$ref": "#/$defs/hex32_oder_strich"
+        },
+        "offener_job": {
+          "$ref": "#/$defs/job_id"
+        },
+        "offener_zustand": {
+          "enum": [
+            "gestartet",
+            "beendet"
+          ]
+        },
+        "befund": {
+          "$ref": "#/$defs/befund"
+        },
+        "befund_sha256": {
+          "$ref": "#/$defs/hex64"
+        },
+        "programme": {
+          "type": "array",
+          "maxItems": 16,
+          "items": {
+            "$ref": "#/$defs/programm"
+          }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "modus": {
+                "const": "recovery"
+              }
+            },
+            "required": [
+              "modus"
+            ]
+          },
+          "then": {
+            "required": [
+              "offener_job",
+              "offener_zustand"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "offener_job"
+                  ]
+                },
+                {
+                  "required": [
+                    "offener_zustand"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "result_zustand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "zustand"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "zustand": {
+          "enum": [
+            "laeuft",
+            "bricht_ab",
+            "beendet",
+            "freigegeben"
+          ]
+        },
+        "ergebnis": {
+          "$ref": "#/$defs/ergebnis"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "zustand": {
+                "const": "beendet"
+              }
+            },
+            "required": [
+              "zustand"
+            ]
+          },
+          "then": {
+            "required": [
+              "ergebnis"
+            ]
+          },
+          "else": {
+            "not": {
+              "required": [
+                "ergebnis"
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "ergebnis": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ende",
+        "abbruch",
+        "exit_code",
+        "wall_ms",
+        "user_ms",
+        "kernel_ms",
+        "prozesse_gesamt",
+        "cpu_grenze",
+        "prozess_grenze",
+        "speicher_grenze",
+        "abnormale_enden",
+        "restprozesse_beendet",
+        "alle_beendet",
+        "wartefehler",
+        "ausgabe_erzeugt",
+        "ausgabe_gespeichert",
+        "ausgabe_gekuerzt",
+        "ausgabe_sha256"
+      ],
+      "properties": {
+        "ende": {
+          "enum": [
+            "normal",
+            "wandzeit",
+            "cpuzeit",
+            "abbruch",
+            "fehler"
+          ]
+        },
+        "abbruch": {
+          "enum": [
+            "keiner",
+            "auftrag",
+            "verbindung",
+            "beenden"
+          ]
+        },
+        "exit_code": {
+          "$ref": "#/$defs/u32"
+        },
+        "wall_ms": {
+          "$ref": "#/$defs/u64"
+        },
+        "user_ms": {
+          "$ref": "#/$defs/u64"
+        },
+        "kernel_ms": {
+          "$ref": "#/$defs/u64"
+        },
+        "prozesse_gesamt": {
+          "$ref": "#/$defs/u32"
+        },
+        "cpu_grenze": {
+          "type": "boolean"
+        },
+        "prozess_grenze": {
+          "type": "boolean"
+        },
+        "speicher_grenze": {
+          "type": "boolean"
+        },
+        "abnormale_enden": {
+          "$ref": "#/$defs/u32"
+        },
+        "restprozesse_beendet": {
+          "type": "boolean"
+        },
+        "alle_beendet": {
+          "type": "boolean"
+        },
+        "wartefehler": {
+          "$ref": "#/$defs/u32"
+        },
+        "ausgabe_erzeugt": {
+          "$ref": "#/$defs/u64"
+        },
+        "ausgabe_gespeichert": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "ausgabe_gekuerzt": {
+          "type": "boolean"
+        },
+        "ausgabe_sha256": {
+          "$ref": "#/$defs/hex64"
+        }
+      }
+    },
+    "result_output": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "offset",
+        "daten_b64",
+        "gespeichert",
+        "gekuerzt",
+        "sha256"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "daten_b64": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$",
+          "maxLength": 43692
+        },
+        "gespeichert": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65536
+        },
+        "gekuerzt": {
+          "type": "boolean"
+        },
+        "sha256": {
+          "$ref": "#/$defs/hex64"
+        }
+      }
+    },
+    "result_recover": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "modus"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "modus": {
+          "const": "bereit"
+        }
+      }
+    },
+    "hex32": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$"
+    },
+    "hex32_oder_strich": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/hex32"
+        },
+        {
+          "const": "-"
+        }
+      ]
+    },
+    "grund_text": {
+      "allOf": [
+        {
+          "$ref": "#/$defs/text_ohne_steuerzeichen"
+        },
+        {
+          "minLength": 1,
+          "maxLength": 256
+        }
+      ]
+    },
+    "modus": {
+      "enum": [
+        "ohne_journal",
+        "abgleich",
+        "integritaet",
+        "bereit",
+        "recovery"
+      ]
+    },
+    "anker": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "broker_id",
+        "n",
+        "sha256"
+      ],
+      "properties": {
+        "broker_id": {
+          "$ref": "#/$defs/hex32"
+        },
+        "n": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "sha256": {
+          "$ref": "#/$defs/hex64"
+        }
+      }
+    },
+    "args_bindung": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "approval_id",
+        "nonce",
+        "befund_sha256"
+      ],
+      "properties": {
+        "approval_id": {
+          "$ref": "#/$defs/approval_id"
+        },
+        "nonce": {
+          "$ref": "#/$defs/hex32"
+        },
+        "befund_sha256": {
+          "$ref": "#/$defs/hex64"
+        }
+      }
+    },
+    "args_journal_lesen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ab"
+      ],
+      "properties": {
+        "ab": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        }
+      }
+    },
+    "args_abgleich_ende": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "n",
+        "sha256"
+      ],
+      "properties": {
+        "n": {
+          "$ref": "#/$defs/u64"
+        },
+        "sha256": {
+          "$ref": "#/$defs/hex64"
+        }
+      }
+    },
+    "args_integritaet_melden": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "befund_sha256"
+      ],
+      "properties": {
+        "befund_sha256": {
+          "$ref": "#/$defs/hex64"
+        }
+      }
+    },
+    "journal_pos": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "n",
+        "sha256"
+      ],
+      "properties": {
+        "n": {
+          "$ref": "#/$defs/u64"
+        },
+        "sha256": {
+          "$ref": "#/$defs/hex64"
+        }
+      }
+    },
+    "befund": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "zustand",
+        "grund",
+        "konfig_sha256",
+        "ort",
+        "broker_id",
+        "journal_n",
+        "journal_sha256",
+        "anker_broker_id",
+        "anker_n",
+        "anker_sha256",
+        "offener_job"
+      ],
+      "properties": {
+        "zustand": {
+          "$ref": "#/$defs/modus"
+        },
+        "grund": {
+          "type": "string",
+          "pattern": "^(-|[a-z0-9_]{1,40})$"
+        },
+        "konfig_sha256": {
+          "$ref": "#/$defs/hex64"
+        },
+        "ort": {
+          "type": "string",
+          "pattern": "^[\\u0020-\\u007e]{1,80}$"
+        },
+        "broker_id": {
+          "$ref": "#/$defs/hex32_oder_strich"
+        },
+        "journal_n": {
+          "$ref": "#/$defs/u64"
+        },
+        "journal_sha256": {
+          "$ref": "#/$defs/hex64"
+        },
+        "anker_broker_id": {
+          "$ref": "#/$defs/hex32_oder_strich"
+        },
+        "anker_n": {
+          "$ref": "#/$defs/u64"
+        },
+        "anker_sha256": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/hex64"
+            },
+            {
+              "const": "-"
+            }
+          ]
+        },
+        "offener_job": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/job_id"
+            },
+            {
+              "const": "-"
+            }
+          ]
+        }
+      }
+    },
+    "result_modus": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "modus",
+        "broker_id",
+        "befund",
+        "befund_sha256"
+      ],
+      "properties": {
+        "modus": {
+          "$ref": "#/$defs/modus"
+        },
+        "broker_id": {
+          "$ref": "#/$defs/hex32_oder_strich"
+        },
+        "offener_job": {
+          "$ref": "#/$defs/job_id"
+        },
+        "offener_zustand": {
+          "enum": [
+            "gestartet",
+            "beendet"
+          ]
+        },
+        "befund": {
+          "$ref": "#/$defs/befund"
+        },
+        "befund_sha256": {
+          "$ref": "#/$defs/hex64"
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "modus": {
+                "const": "recovery"
+              }
+            },
+            "required": [
+              "modus"
+            ]
+          },
+          "then": {
+            "required": [
+              "offener_job",
+              "offener_zustand"
+            ]
+          },
+          "else": {
+            "not": {
+              "anyOf": [
+                {
+                  "required": [
+                    "offener_job"
+                  ]
+                },
+                {
+                  "required": [
+                    "offener_zustand"
+                  ]
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "result_zeilen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "ab",
+        "zeilen"
+      ],
+      "properties": {
+        "ab": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9007199254740991
+        },
+        "zeilen": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "string",
+            "maxLength": 4096
+          }
+        }
+      }
+    }
+  }
+}

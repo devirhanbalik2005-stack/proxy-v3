@@ -16,6 +16,11 @@
  *   K6 Prozessgrenze 1: ein Kindprozess wird verweigert und gemeldet
  *   K7 Wartemodus HAUPTPROZESS: Hintergrund-Kind wird nach Ende des Hauptprozesses beendet
  *   K8 Wartemodus JOB: dasselbe Kind haelt den Lauf bis zur Wandzeit
+ *   (K6a, K6b, K7, K8 pruefen die Job-Grenzen als zweite Linie und laufen deshalb mit
+ *    kinder_erlaubt_nur_test = 1; im Betrieb sind Kindprozesse gesperrt, ADR-012)
+ * S-1:
+ *   K9 Standard (Kinder gesperrt): cmd /c start /b /wait cmd /c echo -> das Kind laeuft nicht,
+ *      nur ein Prozess im Job
  */
 #include "sb_kern.h"
 
@@ -238,6 +243,7 @@ int main(void)
             a.argumente[7] = L"SB_KIND_LIEF";
             a.prozesse = (runde == 0) ? 8 : 1;
             a.wandzeit_ms = 30000;
+            a.kinder_erlaubt_nur_test = 1;
             sb_ausfuehren(&k, &a, &e);
             ausgabe_zeigen(runde == 0 ? "K6a" : "K6b", &e);
             PRUEFE(e.gestartet == 1 && e.ende == SB_ENDE_NORMAL && e.alle_beendet == 1);
@@ -270,6 +276,7 @@ int main(void)
             a.argumente[11] = L"@rem";
             a.wandzeit_ms = 4000;
             a.warten = (modus == 0) ? SB_WARTEN_HAUPTPROZESS : SB_WARTEN_JOB;
+            a.kinder_erlaubt_nur_test = 1;
             sb_ausfuehren(&k, &a, &e);
             ausgabe_zeigen(modus == 0 ? "K7" : "K8", &e);
             PRUEFE(e.gestartet == 1 && e.alle_beendet == 1);
@@ -282,6 +289,27 @@ int main(void)
             sb_ergebnis_frei(&e);
         }
     }
+
+    /* K9: Standard: Kindprozesse gesperrt (CHILD_PROCESS_RESTRICTED), auch mit Prozessgrenze 8 */
+    sb_auftrag_grundwerte(&a, k.actemp);
+    a.programm = cmd;
+    a.argumente[0] = L"/c";
+    a.argumente[1] = L"start";
+    a.argumente[2] = L"/b";
+    a.argumente[3] = L"/wait";
+    a.argumente[4] = cmd;
+    a.argumente[5] = L"/c";
+    a.argumente[6] = L"echo";
+    a.argumente[7] = L"SB_KIND_LIEF";
+    a.prozesse = 8;
+    a.wandzeit_ms = 30000;
+    a.warten = SB_WARTEN_JOB;
+    sb_ausfuehren(&k, &a, &e);
+    ausgabe_zeigen("K9", &e);
+    PRUEFE(e.gestartet == 1 && e.alle_beendet == 1);
+    PRUEFE(e.ausgabe == NULL || strstr(e.ausgabe, "SB_KIND_LIEF") == NULL);
+    PRUEFE(e.prozesse_gesamt == 1);
+    sb_ergebnis_frei(&e);
 
     sb_kontext_frei(&k);
     hr = DeleteAppContainerProfile(name);

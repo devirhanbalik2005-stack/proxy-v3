@@ -475,6 +475,10 @@ static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE j
     SIZE_T groesse = 0;
     LPPROC_THREAD_ATTRIBUTE_LIST liste = NULL;
     HANDLE erben[2];
+    /* S-1 (ADR-012): Kein Prozess im Container darf Kindprozesse erzeugen. Die Richtlinie wird als
+     * Token-Eigenschaft an alle Nachfahren vererbt und gilt auch fuer Debugger-Starts. Gemessen in der
+     * CI: Start eines Kindes scheitert mit 367 (ERROR_CHILD_PROCESS_BLOCKED), M0/M2K. */
+    DWORD kind_richtlinie = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     wchar_t *zeile = NULL;
     wchar_t *umgebung = NULL;
     int i, ok = 0;
@@ -512,13 +516,13 @@ static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE j
     sc.Capabilities = NULL;        /* keine Faehigkeiten: kein Netz, keine Bibliotheken */
     sc.CapabilityCount = 0;
 
-    InitializeProcThreadAttributeList(NULL, 2, 0, &groesse);
+    InitializeProcThreadAttributeList(NULL, 3, 0, &groesse);
     liste = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, groesse);
     if (liste == NULL) {
         *fehler = ERROR_NOT_ENOUGH_MEMORY;
         goto ende;
     }
-    if (!InitializeProcThreadAttributeList(liste, 2, 0, &groesse)) {
+    if (!InitializeProcThreadAttributeList(liste, 3, 0, &groesse)) {
         *fehler = GetLastError();
         HeapFree(GetProcessHeap(), 0, liste);
         liste = NULL;
@@ -530,7 +534,10 @@ static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE j
     if (!UpdateProcThreadAttribute(liste, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &sc, sizeof sc,
                                    NULL, NULL) ||
         !UpdateProcThreadAttribute(liste, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, erben,
-                                   (std_ein == std_aus) ? sizeof(HANDLE) : sizeof erben, NULL, NULL)) {
+                                   (std_ein == std_aus) ? sizeof(HANDLE) : sizeof erben, NULL, NULL) ||
+        (!a->kinder_erlaubt_nur_test &&
+         !UpdateProcThreadAttribute(liste, 0, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &kind_richtlinie,
+                                    sizeof kind_richtlinie, NULL, NULL))) {
         *fehler = GetLastError();
         goto ende;
     }
@@ -545,7 +552,8 @@ static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE j
     *stelle = "CreateProcessW";
     if (CreateProcessW(a->programm, zeile, NULL, NULL, TRUE,
                        EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT |
-                           CREATE_NO_WINDOW,
+                           /* ohne Konsole: conhost waere ein Kind und der Start scheitert (0xC0000142, M0) */
+                           (a->kinder_erlaubt_nur_test ? CREATE_NO_WINDOW : DETACHED_PROCESS),
                        umgebung, a->ordner, &si.StartupInfo, pi)) {
         *stelle = "AssignProcessToJobObject";
         if (AssignProcessToJobObject(job, pi->hProcess)) {
