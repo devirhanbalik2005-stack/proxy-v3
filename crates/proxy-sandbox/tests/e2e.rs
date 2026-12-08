@@ -559,6 +559,94 @@ fn broker_e2e() {
     }
     assert!(!broker.laeuft(), "Broker beendet sich nach E_AUTH");
     println!("E2E-13 ok: E_AUTH beendet den Broker");
+
+    // --- E2E-14: Absturzserie (externer Killer, keine Testhaken im Broker) --------------------
+    // Der Broker wird zu festen Zeitpunkten waehrend eines Harness-Laufs hart beendet. Danach muss
+    // der Abgleich ohne Integritaetsbefund gelingen: entweder ist nichts offen (Bereit) oder genau
+    // der abgebrochene Auftrag (Recovery), der nur mit Freigabe abgeschlossen wird.
+    let mut bereit = 0u32;
+    let mut offen = 0u32;
+    let mut fertig = 0u32;
+    for (i, verzug_ms) in [0u64, 20, 60, 120, 250, 400, 700, 1000, 1500, 2600]
+        .into_iter()
+        .enumerate()
+    {
+        let broker = Broker::starten(&start).expect("Broker startet");
+        let mut c = broker.verbinden_ohne_hello().expect("verbinden");
+        let l = verbinden(&mut tm, &mut c, broker.token()).expect("Abgleich");
+        assert_eq!(l, Lage::Bereit, "Serie {i}: vor dem Lauf");
+        let id = format!("e2e-serie-{i}");
+        bis_ready(&mut tm, &id);
+        let lauf = harness_lauf(&["schlafen", "2000"], Duration::from_secs(60));
+        let ergebnis = std::thread::scope(|s| {
+            let h = s.spawn(|| {
+                im_sandbox_ausfuehren(
+                    &mut tm,
+                    &id,
+                    &mut c,
+                    &lauf,
+                    &info(),
+                    &AtomicBool::new(false),
+                )
+            });
+            std::thread::sleep(Duration::from_millis(verzug_ms));
+            let _ = broker.hart_beenden();
+            h.join().expect("Thread")
+        });
+        if ergebnis.is_ok() {
+            fertig += 1;
+        }
+        drop(c);
+        let broker = Broker::starten(&start).expect("Broker startet nach Absturz");
+        let mut c = broker.verbinden_ohne_hello().expect("verbinden");
+        match verbinden(&mut tm, &mut c, broker.token()).expect("Abgleich") {
+            Lage::Bereit => bereit += 1,
+            Lage::Recovery {
+                job_id,
+                befund,
+                befund_sha256,
+            } => {
+                assert_eq!(
+                    job_id, lauf.job_id,
+                    "Serie {i}: nur der eigene Auftrag ist offen"
+                );
+                let aid = erteilen(
+                    &mut tm,
+                    &befund,
+                    &befund_sha256,
+                    FreigabeArt::Recover(job_id.clone()),
+                );
+                assert_eq!(
+                    recover(&mut tm, &mut c, aid, "E2E-14 Absturzserie").expect("recover"),
+                    Lage::Bereit
+                );
+                offen += 1;
+            }
+            andere => panic!("Serie {i} ({verzug_ms} ms): {andere:?}"),
+        }
+        let state = tm.get(&id).expect("task").state;
+        assert!(
+            matches!(
+                state,
+                TaskState::RecoveryRequired | TaskState::Validating | TaskState::Blocked
+            ),
+            "Serie {i}: {state:?}"
+        );
+        assert!(tm.projection_matches_events().expect("rebuild"));
+        assert!(tm.store().verify_chain().is_ok());
+        assert_eq!(
+            anker_lesen(&tm).expect("anker").map(|a| a.position()),
+            c.position().cloned(),
+            "Serie {i}: Anker = Ende des Journals"
+        );
+        drop(c);
+        broker
+            .beenden(Duration::from_secs(10))
+            .expect("geordnetes Ende");
+    }
+    println!(
+        "E2E-14 ok: 10 Abstuerze, {bereit} ohne offenen Auftrag, {offen} mit recover, {fertig} Laeufe vor dem Absturz fertig, kein Integritaetsbefund"
+    );
 }
 
 fn bis_ready(m: &mut TaskManager, id: &str) {

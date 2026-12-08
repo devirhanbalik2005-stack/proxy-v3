@@ -183,7 +183,7 @@ jobs:
         run: |
           cargo test -p proxy-sandbox --test e2e --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not ($aus | Select-String 'E2E-13 ok')) { throw "E2E nicht vollstaendig ausgefuehrt" }
+          if (-not ($aus | Select-String 'E2E-14 ok')) { throw "E2E nicht vollstaendig ausgefuehrt" }
       - name: Journal anzeigen
         if: always()
         run: |
