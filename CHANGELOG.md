@@ -14,7 +14,13 @@
   (G-00 bis G-06) und CI-Job `gcc-einzelschritte` mit GCC 15.2.0.
 - `docs/GCC_EINZELSCHRITTE.md`, ADR-015.
 
+### Sicherheit
+- P-1: `cc1`/`cc1plus` luden DLLs aus dem Kettenordner (aktuelles Verzeichnis vor `PATH`). Eingaben
+  der Kette nur noch mit Endungen von Quellen und Headern (`E_PATH`); vor jedem Kettenschritt prüft der
+  Broker den Ordner (nur Quellen, Header, `.s`, `.o`, keine Reparse Points, sonst `E_SETUP`).
+
 ### Geändert
+- P-2: Ein Abbruch wird vor jedem Kettenschritt geprüft; danach startet kein Prozess mehr.
 - Abgleich nach einem Neustart des Harness: eine offene GCC-Kette führt zu
   `sandbox.kette_abgebrochen` und `RECOVERY_REQUIRED` (Lücke S7), auch ohne offenen Auftrag.
 - Aufräumen des Brokers entfernt auch verwaiste `kette_*`-Ordner.

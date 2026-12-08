@@ -262,6 +262,11 @@ nicht anders angegeben.
     Absturz des Harness zwischen zwei Schritten).
 - **Verworfen:** Harness liest/schreibt direkt im Arbeitsordner (folgt Links des Containers); Treiber
   mit erlaubten Kindern (ADR-012); `TEMP` auf den Arbeitsordner und Aufraeumen aus (schwaecht SB-7).
+- **Nachtrag (Abschlusspruefung AP 3, P-1):** `cc1`/`cc1plus` luden DLLs aus dem Kettenordner, weil
+  das aktuelle Verzeichnis vor `PATH` durchsucht wird; eine Eingabe `zlib1.dll` wurde geladen ([CI] Lauf
+  48099625761, Exit `0xC000012F`). Behoben: Eingaben nur Quellen und Header (Broker und Harness), vor
+  jedem Schritt Pruefung des Kettenordners (nur Quellen, Header, `.s`, `.o`, keine Reparse Points). Abbruch
+  wird vor jedem Schritt geprueft (P-2). Belege: P-10, W-08, `gcc.rs` `dll_als_eingabe_abgelehnt`, G-07.
 - **Keine Schutzwirkung behauptet fuer:** Code in Plugins/DLLs der Toolchain selbst (laeuft im
   jeweiligen Schritt mit, ohne Kinder); die Toolchain gilt als vertrauenswuerdig und liegt ausserhalb
   des Schreibbereichs des Containers. Das gebaute Programm fuehrt nur die CI ausserhalb aus.

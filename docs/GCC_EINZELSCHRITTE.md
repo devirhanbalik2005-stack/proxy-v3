@@ -136,6 +136,12 @@ start            wie bisher, zusaetzlich optional "kette_id":"..."
   ausserhalb des Kettenordners.
 * `kette_schliessen`: Handle schliessen, dann `sb_baum_leeren` (folgt keinen Reparse Points).
 * Zwischen zwei Schritten laeuft kein Containerprozess (Job mit `KILL_ON_JOB_CLOSE`, Slot frei).
+* **DLL-Suchpfad (P-1, Abschlusspruefung AP 3):** `cc1`/`cc1plus` liegen nicht in `bin\` und finden
+  ihre DLLs ueber `PATH`; Windows durchsucht das aktuelle Verzeichnis (Kettenordner) davor. Deshalb:
+  Eingaben nur mit Endungen von Quellen und Headern (Broker `psb_eingabename_gueltig`, Harness
+  `eingabename_gueltig`), und vor jedem Schritt `psb_win_kette_pruefen`: nur Ordner und Dateien mit
+  diesen Endungen sowie `.s`/`.o`, kein Reparse Point, sonst `E_SETUP`. Beleg vor der Behebung: CI-Lauf
+  48099625761, `cc1` endete mit `0xC000012F` bei einer Eingabe `zlib1.dll`.
 
 ## 5. Controller im Harness (`proxy-sandbox::gcc`)
 
@@ -145,6 +151,7 @@ start            wie bisher, zusaetzlich optional "kette_id":"..."
 link_optionen: [..], ziel: Objekte | Programm(name), grenzen, max_dauer_schritt, gcc_version }`.
 `Programm(name)` muss auf `.exe` enden; `gcc_version` (z. B. `15.2.0`) wird gegen die Sonde geprueft.
 
+* Dateien: nur Quellen und Header (`.c .h .cc .cpp .cxx .hh .hpp .hxx .inc`, P-1).
 * Quellen: `.c` (C) bzw. `.cpp`/`.cc`/`.cxx` (C++); Stammnamen eindeutig (Ausgaben `stamm.s`,
   `stamm.o` im Kettenordner); Namen nach 4.2.
 * Optionen (Allowlist; alles andere wird abgelehnt): `-O0..3`, `-Os`, `-Og`, `-Oz`, `-g`, `-g0..3`,
@@ -207,7 +214,7 @@ Endzustand). Jeder neue Versuch braucht `READY` und damit eine neue menschliche 
 | C, Linux/Windows | P-10 Kette: Zustaende, Namen, Anhaengen, BUSY, verwaist, argv 128 | `broker/tests/test_psb.c` |
 | C, Windows | W-08 Kette: sicheres Schreiben/Lesen, Junction, harter Link, Symlink, Umbenennen gesperrt, Aufraeumen mit `behalten` | `broker/tests/test_psb_win.c` |
 | Rust, Modell | 13 Tests: Zerlegung, Optionen, Auftragspruefung, Sonden-Pruefung, C-Programm (8 Auftraege), C++-Objekte, Uebersetzungsfehler, verbotene Option, manipulierte Sonde, Broker verloren, Abbruch, abgelehnter Start, Absturz des Harness zwischen zwei Schritten | `crates/proxy-sandbox/src/gcc.rs` |
-| E2E, CI | G-00 Genesis/Allowlist, G-01 C (3 Dateien, `-lm`, 10 Auftraege, Ausgabe = Referenzbau ausserhalb), G-02 C++17 statisch (8 Auftraege, Ausgabe = Referenz), G-03 nur Objekte, G-04 Uebersetzungsfehler (keine weiteren Starts, kein Neuversuch), G-05 verbotene Optionen (nichts startet), G-06 Gegenprobe: Treiber `gcc -c` im Container scheitert, `prozesse_gesamt` 1 | `crates/proxy-sandbox/tests/e2e_gcc.rs`, CI-Job `gcc-einzelschritte` |
+| E2E, CI | G-00 Genesis/Allowlist, G-01 C (3 Dateien, `-lm`, 10 Auftraege, Ausgabe = Referenzbau ausserhalb), G-02 C++17 statisch (8 Auftraege, Ausgabe = Referenz), G-03 nur Objekte, G-04 Uebersetzungsfehler (keine weiteren Starts, kein Neuversuch), G-05 verbotene Optionen (nichts startet), G-06 Gegenprobe: Treiber `gcc -c` im Container scheitert, `prozesse_gesamt` 1, G-07 DLL/EXE als Eingabe abgelehnt (P-1) | `crates/proxy-sandbox/tests/e2e_gcc.rs`, CI-Job `gcc-einzelschritte` |
 
 Bestehende Tests (E2E-00..14, SB1-7, P-01..09, Rust-Modelltests) muessen unveraendert bestehen.
 
