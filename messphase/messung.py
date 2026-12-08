@@ -39,6 +39,7 @@ os.makedirs(OUT, exist_ok=True)
 os.makedirs(ARBEIT, exist_ok=True)
 ERG = {"messungen": {}, "umgebung": {}}
 ZAEHLER = [0]
+CONHOST = os.path.join(SYS32, "conhost.exe")
 NO_DEBUG_HEAP = "_NO_DEBUG_HEAP=1"
 
 
@@ -54,12 +55,28 @@ def neu_ordner(name):
 
 
 def mess(args, timeout=900):
-    r = subprocess.run([MESS] + args, capture_output=True, text=True, timeout=timeout)
-    return r.returncode, r.stdout, r.stderr
+    """Ausgaben ueber Dateien statt Pipes: ein haengender Enkelprozess kann den Aufrufer nicht blockieren
+    (Lauf 47976776558 hing 4 h in subprocess.communicate)."""
+    ZAEHLER[0] += 1
+    fo = os.path.join(ARBEIT, f"mess_out_{ZAEHLER[0]}.txt")
+    fe = os.path.join(ARBEIT, f"mess_err_{ZAEHLER[0]}.txt")
+    with open(fo, "wb") as o, open(fe, "wb") as e:
+        p = subprocess.Popen([MESS] + args, stdout=o, stderr=e, stdin=subprocess.DEVNULL)
+        try:
+            rc = p.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            try:
+                p.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                pass
+            rc = -1
+    lies = lambda f: open(f, encoding="utf-8", errors="replace").read()
+    return rc, lies(fo), lies(fe)
 
 
 def run(cmd, ac=True, restricted=False, acg=False, debug=None, kill=None, allow=None, poll=5,
-        cwd=None, temp=None, toolchain=None, limit=64, timeout_ms=600000, extra_env=()):
+        cwd=None, temp=None, toolchain=None, limit=64, timeout_ms=120000, extra_env=(), detached=False):
     """Startet cmd ueber mess run. Rueckgabe: dict mit exit, bericht, stdout, stderr, dauer_s."""
     ZAEHLER[0] += 1
     bericht = os.path.join(OUT, "berichte", f"r{ZAEHLER[0]}.json")
@@ -73,6 +90,8 @@ def run(cmd, ac=True, restricted=False, acg=False, debug=None, kill=None, allow=
         a += ["--restricted"]
     if acg:
         a += ["--acg"]
+    if detached:
+        a += ["--detached"]
     if debug:
         a += ["--debug", debug]
     if kill:
@@ -99,7 +118,8 @@ def run(cmd, ac=True, restricted=False, acg=False, debug=None, kill=None, allow=
     if os.path.exists(aus):
         with open(aus, encoding="utf-8", errors="replace") as f:
             text = f.read()
-    return {"exit": rc, "bericht": b, "stdout": text, "stderr": se.strip()[-2000:], "dauer_s": dauer}
+    return {"exit": rc, "bericht": b, "stdout": text, "stderr": se.strip()[-2000:], "dauer_s": dauer,
+            "zeit_ueberschritten": bool((b or {}).get("debug_zeit_ueberschritten")) or rc in (-1, 1003)}
 
 
 def ms(b, dq):
@@ -159,7 +179,8 @@ def m0():
     r = subprocess.run([KIND, "spawn", KIND, "kurz"], capture_output=True, text=True, timeout=60)
     erg["kind_direkt"] = {"exit": r.returncode, "stdout": r.stdout.strip(), "stderr": r.stderr.strip()[-300:]}
     for name, kw in {"ohne_ac": dict(ac=False), "ac": dict(ac=True), "ohne_ac_restricted": dict(ac=False, restricted=True),
-                     "ac_restricted": dict(ac=True, restricted=True)}.items():
+                     "ac_restricted": dict(ac=True, restricted=True), "ac_detached": dict(ac=True, detached=True),
+                     "ac_restricted_detached": dict(ac=True, restricted=True, detached=True)}.items():
         r = run([KIND, "spawn", KIND, "kurz"], **kw)
         b = r["bericht"] or {}
         erg[name] = {"exit": r["exit"], "root_exit": b.get("root_exit"), "start_fehler": b.get("start_fehler"),
@@ -178,6 +199,11 @@ def m1():
         "ac_restricted": dict(ac=True, restricted=True),
         "restricted_ohne_ac": dict(ac=False, restricted=True),
         "ac_restricted_acg": dict(ac=True, restricted=True, acg=True),
+        # ohne Konsole (kein conhost.exe als Kind), Lauf 47976776558
+        "ac_detached": dict(ac=True, detached=True),
+        "ac_restricted_detached": dict(ac=True, restricted=True, detached=True),
+        "restricted_ohne_ac_detached": dict(ac=False, restricted=True, detached=True),
+        "ac_restricted_acg_detached": dict(ac=True, restricted=True, acg=True, detached=True),
     }
     erg = {}
     for name, kw in varianten.items():
@@ -198,14 +224,15 @@ def m1():
         zeilen["total_processes"] = sorted(set(zeilen["total_processes"]), key=str)
         erg[name] = zeilen
     # Policy-Abfrage im Prozess und Start eines Systemprogramms (cmd.exe)
-    pol = run([KIND, "policy"], ac=True, restricted=True)
-    cmd = run([KIND, "spawn", os.path.join(SYS32, "cmd.exe"), "/c", "exit", "3"], ac=True, restricted=True)
+    pol = run([KIND, "policy"], ac=True, restricted=True, detached=True)
+    cmd = run([KIND, "spawn", os.path.join(SYS32, "cmd.exe"), "/c", "exit", "3"], ac=True, restricted=True,
+              detached=True)
     cmd_ohne = run([KIND, "spawn", os.path.join(SYS32, "cmd.exe"), "/c", "exit", "3"], ac=True)
     erg["policy_im_prozess"] = pol["stdout"].strip()
     erg["cmd_mit_restricted"] = cmd["stdout"].strip()
     erg["cmd_ohne_restricted"] = cmd_ohne["stdout"].strip()
-    ok = (erg["ac_restricted"]["root_gestartet"] == n and erg["ac_restricted"]["spawn_ok"] == 0
-          and erg["ac"]["spawn_ok"] == n)
+    ok = (erg["ac_restricted_detached"]["root_exit"].get("0", 0) == n
+          and erg["ac_restricted_detached"]["spawn_ok"] == 0 and erg["ac"]["spawn_ok"] == n)
     return {"status": "bestanden" if ok else "fehlgeschlagen", "wiederholungen": n, "ergebnis": erg}
 
 
@@ -214,16 +241,33 @@ def m1():
 @messung("M2_debug_torwache")
 def m2():
     n = 50
-    allow = allow_datei("allow_kind.txt", [KIND, ERLAUBT])
-    erg = {"verboten_gesehen": 0, "verboten_getoetet": 0, "marker_vorhanden": 0, "root_gestartet": 0,
+    # conhost.exe startet Windows fuer jedes Konsolenprogramm als Kind im selben Job; ohne Freigabe
+    # beendet die Torwache es und das Konsolenprogramm haengt (Lauf 47976776558, siehe ohne_conhost_freigabe)
+    allow = allow_datei("allow_kind.txt", [KIND, ERLAUBT, CONHOST])
+    ohne = allow_datei("allow_kind_ohne_conhost.txt", [KIND, ERLAUBT])
+    oc = []
+    for i in range(3):
+        d = neu_ordner("m2o")
+        r = run([KIND, "spawn", ERLAUBT, "marker", os.path.join(d, "m.txt")], debug="gate", allow=ohne,
+                timeout_ms=30000)
+        b = r["bericht"] or {}
+        oc.append({"exit": r["exit"], "root_exit": b.get("root_exit"), "zeit_ueberschritten": r["zeit_ueberschritten"],
+                   "marker": os.path.exists(os.path.join(d, "m.txt")), "dauer_s": round(r["dauer_s"], 2),
+                   "getoetet": [p["bild"].split("\\")[-1] for p in b.get("prozesse", []) if p["getoetet"]]})
+    erg_oc = oc
+    erg = {"ohne_conhost_freigabe": erg_oc, "verboten_gesehen": 0, "verboten_getoetet": 0, "marker_vorhanden": 0, "root_gestartet": 0,
            "entscheidung_ms": [], "fehler": []}
     for i in range(n):
         d = neu_ordner("m2")
         marker = os.path.join(d, "m.txt")
-        r = run([KIND, "spawn", VERBOTEN, "marker", marker], debug="gate", allow=allow)
+        r = run([KIND, "spawn", VERBOTEN, "marker", marker], debug="gate", allow=allow, detached=True,
+                timeout_ms=60000)
         b = r["bericht"] or {}
         if b.get("root_pid"):
             erg["root_gestartet"] += 1
+        if r["zeit_ueberschritten"]:
+            erg.setdefault("zeit_ueberschritten", 0)
+            erg["zeit_ueberschritten"] += 1
         v = [p for p in b.get("prozesse", []) if p["bild"].lower().endswith("verboten.exe")]
         if v:
             erg["verboten_gesehen"] += 1
@@ -238,12 +282,13 @@ def m2():
     # Gegenprobe: erlaubtes Programm laeuft und legt den Marker an
     d = neu_ordner("m2k")
     marker = os.path.join(d, "m.txt")
-    r = run([KIND, "spawn", ERLAUBT, "marker", marker], debug="gate", allow=allow)
+    r = run([KIND, "spawn", ERLAUBT, "marker", marker], debug="gate", allow=allow, detached=True, timeout_ms=60000)
     erg["gegenprobe_erlaubt_marker"] = os.path.exists(marker)
     # Verschachtelt: erlaubt -> verboten
     d = neu_ordner("m2n")
     marker = os.path.join(d, "m.txt")
-    r = run([KIND, "spawn", ERLAUBT, "spawn", VERBOTEN, "marker", marker], debug="gate", allow=allow)
+    r = run([KIND, "spawn", ERLAUBT, "spawn", VERBOTEN, "marker", marker], debug="gate", allow=allow, detached=True,
+            timeout_ms=60000)
     erg["verschachtelt_marker"] = os.path.exists(marker)
     erg["verschachtelt_prozesse"] = [(p["bild"].split("\\")[-1], p["erlaubt"], p["getoetet"])
                                      for p in (r["bericht"] or {}).get("prozesse", [])]
@@ -253,7 +298,8 @@ def m2():
         d = neu_ordner("m2f")
         marker = os.path.join(d, "m.txt")
         # ERLAUBT darf laufen und startet VERBOTEN als eigener Debugger
-        r = run([KIND, "spawn", ERLAUBT, "spawndebug", VERBOTEN, "marker", marker], debug="gate", allow=allow)
+        r = run([KIND, "spawn", ERLAUBT, "spawndebug", VERBOTEN, "marker", marker], debug="gate", allow=allow,
+                detached=True, timeout_ms=60000)
         b = r["bericht"] or {}
         if os.path.exists(marker):
             flucht["marker_vorhanden"] += 1
@@ -331,7 +377,7 @@ def m3():
 # ---------------------------------------------------------------------------------------------
 # M4 Reaktionszeit der Job-Ueberwachung (nachtraegliche Beendigung) im Vergleich zur Torwache
 def m4_lauf(art, n, **kw):
-    allow = allow_datei("allow_nur_kind.txt", [KIND])
+    allow = allow_datei("allow_nur_kind.txt", [KIND, CONHOST])
     d = neu_ordner("m4_" + art)
     r = run([KIND, "serie", str(n), "20", VERBOTEN, "zaehler", os.path.join(d, "z_%d.txt")], allow=allow,
             timeout_ms=300000, **kw)
@@ -372,8 +418,8 @@ def m4():
         "torwache_debug": m4_lauf("gate", 50, debug="gate", poll=-1),
     }
     # Ausfall der Ueberwachung: ohne Pruefung muss die Zaehlung die ungeprueften Prozesse zeigen
-    allow = allow_datei("allow_nur_kind.txt", [KIND])
-    r = run([KIND, "serie", "5", "0", VERBOTEN, "kurz"], allow=allow, poll=-1)
+    allow = allow_datei("allow_nur_kind.txt", [KIND, CONHOST])
+    r = run([KIND, "serie", "5", "0", VERBOTEN, "kurz"], allow=allow, poll=-1, detached=True)
     b = r["bericht"]
     erg["ueberwachung_aus"] = {"total_processes": b["total_processes"], "geprueft": b["geprueft"],
                                "ungeprueft_erkennbar": b["total_processes"] > b["geprueft"]}
@@ -565,6 +611,7 @@ def allow_gcc():
     pfade = []
     for n in namen:
         pfade += tc_suche(n)
+    pfade.append(CONHOST)
     return allow_datei("allow_gcc.txt", pfade), pfade
 
 
@@ -591,7 +638,7 @@ def m7a():
             for a in aufrufe:
                 r = run(a, ac=True, debug="gate" if "torwache" in modus else None,
                         allow=allow if "torwache" in modus else None, cwd=cwd, temp=cwd, toolchain=TC,
-                        extra_env=[NO_DEBUG_HEAP] if "torwache" in modus else [])
+                        extra_env=[NO_DEBUG_HEAP] if "torwache" in modus else [], timeout_ms=600000)
                 b = r["bericht"] or {}
                 ok = ok and r["exit"] == 0
                 for p in b.get("prozesse", []):
@@ -636,7 +683,7 @@ def m7a():
                 for a in aufrufe:
                     run(a, ac=True, debug="gate" if modus != "ac" else None,
                         allow=allow if modus != "ac" else None, cwd=cwd, temp=cwd, toolchain=TC,
-                        extra_env=[NO_DEBUG_HEAP] if modus != "ac" else [])
+                        extra_env=[NO_DEBUG_HEAP] if modus != "ac" else [], timeout_ms=600000)
                 w.append(time.perf_counter() - t0)
             zeiten[f"{name}/{modus}"] = stat(w)
     erg["dauer_s_3_wiederholungen"] = zeiten
@@ -698,10 +745,11 @@ def m7b():
                                 neu.append(x)
                             args = neu
                     r = run([exe] + args, ac=True, restricted=True, acg=(modus == "restricted_acg"), cwd=cwd,
-                            temp=cwd, toolchain=TC)
+                            temp=cwd, toolchain=TC, detached=True, timeout_ms=600000)
                     b = r["bericht"] or {}
-                    protokoll.append({"bild": os.path.basename(exe), "exit": r["exit"],
-                                      "prozesse": b.get("total_processes"), "stderr": r["stderr"][-400:]})
+                    protokoll.append({"bild": os.path.basename(exe), "exit": r["exit"], "root_exit": b.get("root_exit"),
+                                      "prozesse": b.get("total_processes"), "stderr": r["stderr"][-400:],
+                                      "ausgabe": r["stdout"][-600:]})
                     ok = ok and r["exit"] == 0
                     if not ok:
                         break
@@ -722,12 +770,14 @@ def m7b():
     schritte, _ = gcc_schritte([GCC, "a.o", "b.o", "c.o", "-o", "p1.exe", "-lm"], cwd)
     c2 = [s for s in schritte if os.path.basename(s[0]).lower().startswith("collect2")]
     if c2:
-        r = run(c2[0], ac=True, restricted=True, cwd=cwd, temp=cwd, toolchain=TC,
+        r = run(c2[0], ac=True, restricted=True, cwd=cwd, temp=cwd, toolchain=TC, detached=True,
                 extra_env=["COLLECT_GCC=" + GCC])
-        erg["gegenprobe_collect2_restricted"] = {"exit": r["exit"], "stderr": r["stderr"][-400:]}
+        erg["gegenprobe_collect2_restricted"] = {"exit": r["exit"], "root_exit": (r["bericht"] or {}).get("root_exit"),
+                                                 "ausgabe": r["stdout"][-400:], "stderr": r["stderr"][-400:]}
     # Treiber gcc selbst unter restricted (muss scheitern)
-    r = run([GCC, "-c", "a.c", "-o", "a2.o"], ac=True, restricted=True, cwd=cwd, temp=cwd, toolchain=TC)
-    erg["gegenprobe_treiber_restricted"] = {"exit": r["exit"], "stderr": r["stderr"][-400:]}
+    r = run([GCC, "-c", "a.c", "-o", "a2.o"], ac=True, restricted=True, cwd=cwd, temp=cwd, toolchain=TC, detached=True)
+    erg["gegenprobe_treiber_restricted"] = {"exit": r["exit"], "root_exit": (r["bericht"] or {}).get("root_exit"),
+                                            "ausgabe": r["stdout"][-400:], "stderr": r["stderr"][-400:]}
     return {"status": "gemessen", "ergebnis": erg}
 
 

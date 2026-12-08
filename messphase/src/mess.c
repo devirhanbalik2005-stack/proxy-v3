@@ -22,7 +22,7 @@
  *   --kill msg|poll      Job-Ueberwachung: nicht erlaubte Prozesse nach Meldung bzw. Abfrage beenden
  *   --allow <datei>      erlaubte Programme (UTF-8, ein absoluter Pfad je Zeile), Vergleich per Datei-ID
  *   --poll <ms>          Abfrageintervall Prozessliste/Abrechnung (0 = Dauerschleife, -1 = aus; Standard 5)
- *   --cwd, --stdout, --toolchain, --temp, --env K=V, --timeout <ms>, --limit <n>, --bericht <datei>
+ *   --detached, --cwd, --stdout, --toolchain, --temp, --env K=V, --timeout <ms>, --limit <n>, --bericht <datei>
  */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -67,6 +67,8 @@ static struct {
     HANDLE erlaubt_h[MAX_ERLAUBT];
     wchar_t erlaubt_pfad[MAX_ERLAUBT][MAX_PATH];
     int erlaubt_n;
+    int debug_zeit_ueberschritten; /* DebugSchleife endete durch Zeitablauf, nicht durch Ende aller Prozesse */
+    DWORD waechter_ms;
 } G;
 
 static LONGLONG Qpc(void)
@@ -559,6 +561,17 @@ static int Ordner(int argc, wchar_t **argv)
     return Sddl(pfad);
 }
 
+/* Waechter: beendet den Job und das Messprogramm, falls ein Lauf haengt (Lauf 47976776558). */
+static DWORD WINAPI Waechter(LPVOID p)
+{
+    (void)p;
+    Sleep(G.waechter_ms);
+    if (G.job != NULL) TerminateJobObject(G.job, 0xDEAD0008);
+    fprintf(stderr, "Waechter: Lauf nach %lu ms abgebrochen\n", (unsigned long)G.waechter_ms);
+    fflush(stderr);
+    ExitProcess(1003);
+}
+
 /* ------------------------------------------------------------------------------------------ */
 /* run                                                                                        */
 /* ------------------------------------------------------------------------------------------ */
@@ -580,12 +593,12 @@ static void Bericht(const wchar_t *datei, DWORD root_pid, DWORD root_exit, LONGL
                "\"start_fehler\":%lu,\"total_processes\":%lu,\"total_terminated\":%lu,\"active\":%lu,"
                "\"meldungen_new\":%ld,\"meldungen_exit\":%ld,\"meldungen_zero\":%ld,\"meldungen_limit\":%ld,"
                "\"liste_max_zugeordnet\":%lu,\"liste_max_in_liste\":%lu,\"debug_prozesse\":%d,\"geprueft\":%d,"
-               "\"rest_beendet\":%d,\"poll_ms\":%d,\"verlauf\":[",
+               "\"rest_beendet\":%d,\"poll_ms\":%d,\"debug_zeit_ueberschritten\":%d,\"verlauf\":[",
             fr.QuadPart, t0, t1, (unsigned long)root_pid, (unsigned long)root_exit, (unsigned long)start_fehler,
             (unsigned long)acc.TotalProcesses, (unsigned long)acc.TotalTerminatedProcesses,
             (unsigned long)acc.ActiveProcesses, G.meldungen_new, G.meldungen_exit, G.meldungen_zero,
             G.meldungen_limit, (unsigned long)G.liste_max_zugeordnet, (unsigned long)G.liste_max_in_liste,
-            debug_prozesse, geprueft, rest_beendet, G.poll_ms);
+            debug_prozesse, geprueft, rest_beendet, G.poll_ms, G.debug_zeit_ueberschritten);
     for (i = 0; i < G.verlauf_n; ++i) {
         fprintf(f, "%s[%lu,%lld]", i ? "," : "", (unsigned long)G.verlauf_total[i], G.verlauf_t[i]);
     }
@@ -684,7 +697,7 @@ static int Run(int argc, wchar_t **argv)
     const wchar_t *ac = NULL, *cwd = NULL, *aus = NULL, *toolchain = NULL, *temp = NULL, *bericht = NULL;
     const wchar_t *allow = NULL;
     wchar_t *extra[32];
-    int extra_n = 0, restricted = 0, acg = 0, i, start = -1, debug_prozesse = 0, rest = 0;
+    int extra_n = 0, restricted = 0, acg = 0, detached = 0, i, start = -1, debug_prozesse = 0, rest = 0;
     DWORD timeout = 600000, limit = 64, root_exit = 0xFFFFFFFF, start_fehler = 0;
     PSID sid = NULL;
     SECURITY_CAPABILITIES sc;
@@ -708,6 +721,7 @@ static int Run(int argc, wchar_t **argv)
         if (wcscmp(a, L"--") == 0) { start = i + 1; break; }
         else if (wcscmp(a, L"--restricted") == 0) restricted = 1;
         else if (wcscmp(a, L"--acg") == 0) acg = 1;
+        else if (wcscmp(a, L"--detached") == 0) detached = 1;
         else if (w == NULL) return 2;
         else if (wcscmp(a, L"--ac") == 0) { ac = w; ++i; }
         else if (wcscmp(a, L"--debug") == 0) { G.debug = 1; G.gate = wcscmp(w, L"gate") == 0; ++i; }
@@ -743,6 +757,8 @@ static int Run(int argc, wchar_t **argv)
         fprintf(stderr, "job %lu\n", (unsigned long)GetLastError());
         return 3;
     }
+    G.waechter_ms = timeout + 60000;
+    CloseHandle(CreateThread(NULL, 0, Waechter, NULL, 0, NULL));
     threads[0] = CreateThread(NULL, 0, MeldungsThread, NULL, 0, NULL);
     threads[1] = G.poll_ms >= 0 ? CreateThread(NULL, 0, AbfrageThread, NULL, 0, NULL) : NULL;
 
@@ -793,7 +809,10 @@ static int Run(int argc, wchar_t **argv)
     zeile = (wchar_t *)calloc(32768, sizeof(wchar_t));
     for (i = start; i < argc && zeile != NULL; ++i) ArgAn(zeile, 32768, argv[i]);
     umgebung = Umgebung(toolchain, temp, sid != NULL ? lokal : NULL, extra, extra_n);
-    flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW |
+    /* --detached: ohne Konsole und damit ohne conhost.exe als Kindprozess (Lauf 47976776558: mit
+     * CHILD_PROCESS_RESTRICTED scheitert ein Konsolenprogramm mit CREATE_NO_WINDOW an 0xC0000142). */
+    flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT |
+            (detached ? DETACHED_PROCESS : CREATE_NO_WINDOW) |
             (G.debug ? DEBUG_PROCESS : 0);
     t0 = Qpc();
     if (!CreateProcessW(argv[start], zeile, NULL, NULL, TRUE, flags, umgebung, cwd, &si.StartupInfo, &pi)) {
@@ -810,7 +829,7 @@ static int Run(int argc, wchar_t **argv)
     }
     ResumeThread(pi.hThread);
     if (G.debug) {
-        DebugSchleife(pi.hProcess, timeout, &debug_prozesse);
+        G.debug_zeit_ueberschritten = !DebugSchleife(pi.hProcess, timeout, &debug_prozesse);
     } else {
         WaitForSingleObject(pi.hProcess, timeout);
     }
