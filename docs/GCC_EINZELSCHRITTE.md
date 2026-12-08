@@ -1,7 +1,8 @@
 # GCC-Einzelschritt-Controller (Grundlage ADR-012; Broker-Kette AP 3, Controller AP 4)
 
-Stand: 08.12.2026, Branch `claude/gcc-einzelschritte`; umgesetzt und in der CI belegt (Lauf
-48105399294 zu 07bfdac, mit P-1/P-2, ADR-015). Belegarten wie im Projekt: [Code], [CI],
+Stand: 08.12.2026, Branch `claude/gcc-einzelschritte` @ f0001d5; umgesetzt und in der CI belegt
+(Lauf 48160497024, 8/8 Jobs, mit P-1/P-2 (ADR-015), P-3, P-5, P-8/G-08 und dem Abnahmelauf
+`abnahme.rs`; GCC 15.2.0-8 wie auf dem Zielrechner). Belegarten wie im Projekt: [Code], [CI],
 [Modell], [Annahme], [offen]. Nicht ausgefuehrte Tests sind als **NICHT AUSGEFUEHRT** markiert.
 
 ## 1. Ziel und Rahmen
@@ -148,8 +149,10 @@ start            wie bisher, zusaetzlich optional "kette_id":"..."
 ### 5.1 Auftrag und Vorpruefung (vor jedem Zustandswechsel)
 
 `GccAuftrag { sprache: C | Cxx, dateien: [(name, bytes)], quellen: [name], optionen: [..],
-link_optionen: [..], ziel: Objekte | Programm(name), grenzen, max_dauer_schritt, gcc_version }`.
+link_optionen: [..], ziel: Objekte | Programm(name), grenzen, max_dauer_schritt, max_dauer_kette,
+gcc_version }`.
 `Programm(name)` muss auf `.exe` enden; `gcc_version` (z. B. `15.2.0`) wird gegen die Sonde geprueft.
+`max_dauer_kette: Option<Duration>` ist die Gesamtfrist der Kette (P-5, siehe 5.2 Punkt 6).
 
 * Dateien: nur Quellen und Header (`.c .h .cc .cpp .cxx .hh .hpp .hxx .inc`, P-1).
 * Quellen: `.c` (C) bzw. `.cpp`/`.cc`/`.cxx` (C++); Stammnamen eindeutig (Ausgaben `stamm.s`,
@@ -178,7 +181,7 @@ link_optionen: [..], ziel: Objekte | Programm(name), grenzen, max_dauer_schritt,
    * `-c <stamm>.s ...` -> je Quelle ein `as`-Schritt mit `-o <stamm>.o`
    * nur `Programm`: `<stamm>.o ... -o <prog> <link-optionen>` -> `collect2` wird zu `ld`, `-plugin`,
      `-plugin-opt*` entfallen
-5. Pruefung der Sondenausgabe (fail closed): Ausgabe nicht gekuerzt; Zeile `gcc version 15.2.0`
+5. Pruefung der Sondenausgabe (fail closed): Ausgabe der **Sonde** nicht gekuerzt (P-3); Zeile `gcc version 15.2.0`
    vorhanden; nur Zeilen, die mit ` "` beginnen, sind Schritte (Zerlegung wie `gcc_zeile_zerlegen`);
    Programm je Phase genau wie erwartet (`cc1`/`cc1plus`, `as`, `collect2`/`ld`; `lto*`, `cpp` u. a.
    abgelehnt); Anzahl Schritte = Anzahl Quellen (Link: 1); `-o` genau die erwartete Datei; kein
@@ -187,6 +190,14 @@ link_optionen: [..], ziel: Objekte | Programm(name), grenzen, max_dauer_schritt,
 6. Jeder Schritt (Sonde wie Werkzeug): `sandbox.angefordert` (mit `kette_id`, `schritt`, `rolle`) ->
    `start` mit `kette_id` -> `gestartet` + Anker -> `wait` -> `output` -> `release` -> `beendet` +
    Anker. Exit-Code != 0 oder `ende` != `normal`: Kette scheitert.
+   * **Gesamtfrist (P-5):** Ist `max_dauer_kette` gesetzt, wird vor jedem Schritt (nach der
+     Abbruchpruefung P-2) die Restzeit berechnet. Ist sie aufgebraucht, startet kein Schritt mehr; die
+     Kette scheitert mit „Gesamtfrist der Kette vor Schritt <n> (<rolle>) abgelaufen“. Sonst bekommt der
+     Schritt hoechstens `min(max_dauer_schritt, Restzeit)` als Wandzeit.
+   * **Gekuerzte Ausgabe (P-3):** Nur bei der Sonde ist eine gekuerzte Ausgabe (> 64 KiB) ein Fehler
+     (fail closed, die Schritte werden aus ihr abgeleitet). Bei `cc1`/`cc1plus`/`as`/`ld` wird die
+     Kuerzung als Ereignis `sandbox.kette_ausgabe` mit `{kette_id, schritt, gekuerzt: true,
+     ausgabe_auszug}` festgehalten, und die Kette laeuft weiter (z. B. viele Warnungen).
 7. Ergebnis: `datei_lesen` je Ziel (`.o` bzw. Programm), SHA-256 geprueft; `kette_schliessen`;
    eine Transaktion `sandbox.kette_beendet` (Erfolg, Dateien mit SHA-256) + `VALIDATING`.
 
@@ -195,6 +206,8 @@ link_optionen: [..], ziel: Objekte | Programm(name), grenzen, max_dauer_schritt,
 | Lage | Ereignis | Aufgabe danach |
 |---|---|---|
 | Vorpruefung scheitert | keins | unveraendert (`READY`) |
+| Gesamtfrist `max_dauer_kette` vor einem Schritt abgelaufen (P-5) | `kette_beendet{erfolg:false, grund}`, kein weiterer Start | `FAILED` |
+| Unzulaessige Datei im Kettenordner vor einem Schritt (P-1/P-8) | `start` scheitert mit `E_SETUP`; Journal `start`, `ende startfehler`, `release` | `FAILED` |
 | Schritt endet mit Exit != 0, Grenze, `platte`, `cpuzeit` | `beendet`, `kette_beendet{erfolg:false}` | `FAILED` |
 | Sonde liefert unerwartete Schritte/Argumente | `kette_beendet{erfolg:false, grund}` | `FAILED` |
 | `kette_oeffnen`/`datei_*` lehnt ab (`E_PATH`, `E_LIMIT`, `E_SETUP`, `E_STATE`) | `kette_beendet` | `FAILED` |
@@ -213,8 +226,16 @@ Endzustand). Jeder neue Versuch braucht `READY` und damit eine neue menschliche 
 |---|---|---|
 | C, Linux/Windows | P-10 Kette: Zustaende, Namen, Anhaengen, BUSY, verwaist, argv 128 | `broker/tests/test_psb.c` |
 | C, Windows | W-08 Kette: sicheres Schreiben/Lesen, Junction, harter Link, Symlink, Umbenennen gesperrt, Aufraeumen mit `behalten` | `broker/tests/test_psb_win.c` |
-| Rust, Modell | 13 Tests: Zerlegung, Optionen, Auftragspruefung, Sonden-Pruefung, C-Programm (8 Auftraege), C++-Objekte, Uebersetzungsfehler, verbotene Option, manipulierte Sonde, Broker verloren, Abbruch, abgelehnter Start, Absturz des Harness zwischen zwei Schritten | `crates/proxy-sandbox/src/gcc.rs` |
-| E2E, CI | G-00 Genesis/Allowlist, G-01 C (3 Dateien, `-lm`, 10 Auftraege, Ausgabe = Referenzbau ausserhalb), G-02 C++17 statisch (8 Auftraege, Ausgabe = Referenz), G-03 nur Objekte, G-04 Uebersetzungsfehler (keine weiteren Starts, kein Neuversuch), G-05 verbotene Optionen (nichts startet), G-06 Gegenprobe: Treiber `gcc -c` im Container scheitert, `prozesse_gesamt` 1, G-07 DLL/EXE als Eingabe abgelehnt (P-1) | `crates/proxy-sandbox/tests/e2e_gcc.rs`, CI-Job `gcc-einzelschritte` |
+| Rust, Modell | 16 Tests: Zerlegung, Optionen, Auftragspruefung, Sonden-Pruefung, C-Programm (8 Auftraege), C++-Objekte, Uebersetzungsfehler, verbotene Option, manipulierte Sonde, Broker verloren, Abbruch, abgelehnter Start, Absturz des Harness zwischen zwei Schritten, DLL als Eingabe (P-1), `gekuerzte_ausgabe_nur_bei_der_sonde_fatal` (P-3), `gesamtfrist_beendet_die_kette` (P-5) | `crates/proxy-sandbox/src/gcc.rs` |
+| E2E, CI | G-00 Genesis/Allowlist, G-01 C (3 Dateien, `-lm`, 10 Auftraege, Ausgabe = Referenzbau ausserhalb), G-02 C++17 statisch (8 Auftraege, Ausgabe = Referenz), G-03 nur Objekte, G-04 Uebersetzungsfehler (keine weiteren Starts, kein Neuversuch), G-05 verbotene Optionen (nichts startet), G-06 Gegenprobe: Treiber `gcc -c` im Container scheitert, `prozesse_gesamt` 1, G-07 DLL/EXE als Eingabe abgelehnt (P-1), **G-08** Ordnerpruefung am echten Broker (P-8): der Test legt `zlib1.dll` direkt in `kette_<id>` (nur mit `PSB_GCC_ARBEIT`, Wegwerfprofil); der naechste `cc1`-Start scheitert mit `E_SETUP` „Kettenordner: unzulaessige Datei im Kettenordner: zlib1.dll“, das Journal hat fuer den Auftrag genau `start`, `ende startfehler`, `release` (Regel „zuerst das Journal“) | `crates/proxy-sandbox/tests/e2e_gcc.rs`, CI-Job `gcc-einzelschritte` |
+| Abnahme, CI und Zielrechner | `abnahme.rs` (B-3): T1 Bau in Einzelschritten ueber `gcc_kette_ausfuehren`, T2 das gebaute Programm ueber die Allowlist im AppContainer (`im_sandbox_ausfuehren`), ohne Journal-Manipulation; siehe `docs/ABNAHME_T0_T11.md` | `crates/proxy-sandbox/tests/abnahme.rs`, CI-Schritt „Abnahmelauf B-3“ |
+
+CI-Ergebnisse zu f0001d5 (Lauf 48160497024): G-00 bis G-08 PASS mit GCC 15.2.0-8 / binutils 2.45.1-1
+(gepinnt, Versionen nach der Installation geprueft); Abnahme T1 PASS (6 Einzelschritte, `t2.exe`
+138.860 Bytes), T2 PASS (`T2 lauf ok appcontainer=1 summe=42`). Verlauf: G-08 war im ersten Lauf
+(48155458365) FAIL, weil die Testerwartung „keine Journalzeile `start`“ falsch war; behoben in 2c48b62.
+Der Abnahmelauf war in 48159315067 FAIL, weil das Aufraeumen von `<AC>\Temp` durch den vorherigen
+Broker seinen Arbeitsordner geloescht hatte; behoben in f0001d5.
 
 Bestehende Tests (E2E-00..14, SB1-7, P-01..09, Rust-Modelltests) muessen unveraendert bestehen.
 
@@ -223,6 +244,11 @@ Bestehende Tests (E2E-00..14, SB1-7, P-01..09, Rust-Modelltests) muessen unverae
 * Code in Plugins/DLLs der Toolchain laeuft im jeweiligen Schritt mit (ADR-012); die Toolchain gilt als
   vertrauenswuerdig, sie liegt ausserhalb des Container-Schreibbereichs (PE-6).
 * LTO und `-pipe` bleiben unmoeglich.
-* Das gebaute Programm wird von der CI ausserhalb der Sandbox ausgefuehrt (nur Pruefung der Ausgabe),
-  nie vom Broker (nicht in der Allowlist).
+* In G-01/G-02 fuehrt die CI das gebaute Programm ausserhalb der Sandbox aus (Vergleich mit dem
+  Referenzbau). Im Container laeuft ein gebautes Programm nur, wenn es in einen fuer den Container nicht
+  beschreibbaren Ordner kopiert und ausdruecklich in die Allowlist der Konfiguration eingetragen wird
+  (Abnahme T2); der Controller selbst traegt nichts ein.
+* Toolchain der CI: seit 3c1474f gepinnt auf die Pakete des Zielrechners (gcc 15.2.0-8, binutils
+  2.45.1-1, crt/headers/winpthreads 13.0.0.r391); vorher lief die CI mit dem jeweils neuesten Paket
+  (15.2.0-14 / binutils 2.47-5).
 * Restricted Token zusaetzlich: weiter Kandidat (ADR-012), nicht Teil dieser Arbeit.

@@ -13,6 +13,18 @@
 - Tests: `test_psb` P-10, `test_psb_win` W-08, 13 Modelltests in `gcc.rs`, E2E `e2e_gcc.rs`
   (G-00 bis G-06) und CI-Job `gcc-einzelschritte` mit GCC 15.2.0.
 - `docs/GCC_EINZELSCHRITTE.md`, ADR-015.
+- P-5: `GccAuftrag.max_dauer_kette` (Gesamtfrist der Kette). Nach Ablauf startet kein Schritt mehr
+  (`FAILED`), jeder Schritt bekommt höchstens die Restzeit als Wandzeit (3c1474f).
+- G-08 (P-8) in `e2e_gcc.rs`: Ordnerprüfung der Kette am echten Broker. Eine `zlib1.dll`, die direkt
+  in `kette_<id>` liegt, verhindert den nächsten Start mit `E_SETUP`; Journal für den Auftrag genau
+  `start`, `ende startfehler`, `release` (3c1474f, Erwartung berichtigt in 2c48b62).
+- B-4: `psb_testprog` mit den Modi `lesen <pfad>` (T5) und `speicher <mb>` (T7); E2E-T5 (Datei im
+  Benutzerprofil im Container nicht lesbar, Gegenprobe außerhalb und System32 lesbar) und E2E-T7
+  (Speichergrenze der Konfiguration und des Auftrags, `speicher_grenze`) in `e2e.rs` (3c1474f).
+- B-3: Abnahmelauf `crates/proxy-sandbox/tests/abnahme.rs` (`#[ignore]`): T1 (GCC-Kette im Container)
+  und T2 (gebautes Programm über die Allowlist im AppContainer) über den Harness, ohne
+  Journal-Manipulation und ohne `PSB_ERHOEHT_ERLAUBT`; Genesis nur mit `PSB_ABN_FREIGABE=ja`;
+  Ergebnis je Test als JSON-Zeile (PASS / FAIL / NOT_EXECUTED) (c2d755c).
 
 ### Sicherheit
 - P-1: `cc1`/`cc1plus` luden DLLs aus dem Kettenordner (aktuelles Verzeichnis vor `PATH`). Eingaben
@@ -24,6 +36,20 @@
 - Abgleich nach einem Neustart des Harness: eine offene GCC-Kette führt zu
   `sandbox.kette_abgebrochen` und `RECOVERY_REQUIRED` (Lücke S7), auch ohne offenen Auftrag.
 - Aufräumen des Brokers entfernt auch verwaiste `kette_*`-Ordner.
+- P-3: Eine gekürzte Ausgabe (> 64 KiB) ist nur bei der Sonde `gcc -###` ein Fehler; bei
+  `cc1`/`cc1plus`/`as`/`ld` wird sie als `sandbox.kette_ausgabe` mit `gekuerzt: true` festgehalten
+  (3c1474f).
+- `docs/ABNAHME_T0_T11.md`, `docs/STATUS.md` und `docs/GCC_EINZELSCHRITTE.md` auf den Stand f0001d5
+  gebracht (T1, T2, T5, T7 mit CI-Vorbeleg, Ausführungswege, G-08, P-3, P-5).
+
+### CI
+- Job `gcc-einzelschritte`: MSYS2-Pakete auf die Versionen des Zielrechners gepinnt (gcc 15.2.0-8,
+  binutils 2.45.1-1, crt/headers/winpthreads 13.0.0.r391 u. a., 17 Pakete per `pacman -U`), Versionen
+  nach der Installation mit `pacman -Q` geprüft; vorher das jeweils neueste Paket (15.2.0-14).
+  Schritt G-00 bis G-08 mit `PSB_GCC_ARBEIT`; neuer Schritt „Abnahmelauf B-3“ (3c1474f, c2d755c).
+- Der Arbeitsordner des Abnahmelaufs wird erst im Abnahmeschritt angelegt, weil das Aufräumen von
+  `<AC>\Temp` durch den vorherigen Broker ihn sonst löscht (f0001d5).
+- Lauf 48160497024 zu f0001d5: 8/8 Jobs grün (G-00..G-08, E2E-T5, E2E-T7, Abnahme T1/T2 PASS).
 
 ## [Unveröffentlicht] – AP 3, Abschluss (S-1, S3-1, SB-1 bis SB-7)
 

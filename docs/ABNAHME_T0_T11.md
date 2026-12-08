@@ -1,50 +1,82 @@
 # Abnahme T0 bis T11 auf dem Zielrechner (vorbereitet)
 
-Stand: AP 3, Ende. **Alle Tests T0 bis T11 sind NICHT AUSGEFUEHRT.** Die Ausfuehrung auf dem
-Zielrechner beginnt erst nach ausdruecklicher Freigabe des Nutzers. Dieses Dokument beschreibt nur,
-was dann geschieht.
+Stand: 08.12.2026, Commit f0001d5 (Branch `claude/gcc-einzelschritte`), CI-Lauf 48160497024.
+**Alle Tests T0 bis T11 sind auf dem Zielrechner NICHT AUSGEFUEHRT.** Die Ausfuehrung beginnt erst
+nach ausdruecklicher Freigabe des Nutzers. Dieses Dokument beschreibt, was dann geschieht, und welche
+Teile bereits in der CI (Wegwerf-AppContainer auf einem GitHub-Runner, nicht der Zielrechner) belegt
+sind. Ergebnisstufen: PASS, FAIL, NOT_EXECUTED, BLOCKED.
 
 ## 1. Rahmen
 
 - Eigene Testkonfiguration, nie die produktive: eigener `zustand_basis` (leerer Ordner, Journal wird
-  mit Freigabe neu angelegt) und eigener `arbeit_basis`. Das produktive Journal wird nicht beruehrt.
-- Container: das vorhandene Profil (E-3, normaler AppContainer). Keine Aenderung an ACLs, Profil oder
-  Systemkonfiguration; der Broker prueft ACLs nur lesend.
-- Testprogramm: `psb_testprog.exe` aus demselben Commit, als `programm.testprog` in der
-  Testkonfiguration, in einem Ordner ohne Schreibrechte fuer den Container.
-- Ergebnisformat je Test: Befehl, Ausgabe, Exit-Code, Dauer, Bewertung (bestanden / nicht bestanden /
-  nicht aussagekraeftig), dazu Commit, Broker-Version und SHA-256 der Konfiguration.
-- [offen] Ein Ausfuehrungsweg fehlt noch: Die CI nutzt `crates/proxy-sandbox/tests/e2e.rs`, der
-  Journale absichtlich manipuliert (E2E-00, E2E-12) und deshalb auf dem Zielrechner **nicht** laufen
-  darf. Vor der Abnahme braucht es einen eigenen Abnahme-Lauf ohne Journal-Manipulation (Vorschlag:
-  `tests/abnahme.rs`, `#[ignore]`, nur mit `PSB_ABNAHME_KONFIG`), der die Faelle unten ausfuehrt und das
-  Ergebnisformat schreibt.
+  mit Freigabe neu angelegt) und eigener `arbeit_basis` im AC-Profilordner. Das produktive Journal wird
+  nicht beruehrt.
+- Container: das vorhandene Profil (normaler AppContainer ohne Capabilities). Keine Aenderung an ACLs,
+  Profil oder Systemkonfiguration; der Broker prueft ACLs nur lesend.
+- Testprogramm `psb_testprog.exe` aus demselben Commit, als `programm.testprog`, in einem Ordner ohne
+  Schreibrechte fuer den Container. Modi u. a. `tcp`, `udp`, `udpdns`, `dns`, `schreiben`, `links`,
+  `lesen <pfad>` (T5), `speicher <mb>` (T7), `schleife`, `kernel`, `kind`, `ausgabe`, `schlafen`,
+  `fuellen`, `fuellen_temp`, `marke`, `suchen`.
+- GCC-Toolchain: `E:\ProxySandbox\toolchain\gcc-15.2.0-ucrt64` (GCC 15.2.0-8, binutils 2.45.1-1,
+  crt 13.0.0.r391). Die CI ist seit 3c1474f auf **genau diese Paketversionen** gepinnt und prueft sie
+  nach der Installation (`pacman -Q`).
+- Ergebnisformat je Test: Befehl, Ausgabe, Exit-Code, Dauer, Ergebnis (PASS / FAIL / NOT_EXECUTED),
+  dazu Commit, Broker-Version und SHA-256 der Konfiguration.
 
-## 2. Tests
+## 2. Ausfuehrungswege
 
-| ID | Inhalt | Ablauf (ueber den Broker) | Erfolgskriterium | Vorarbeit in der CI | Abhaengigkeit |
+| Weg | Inhalt | Fuer den Zielrechner |
+|---|---|---|
+| `crates/proxy-sandbox/tests/abnahme.rs` (B-3) | T1 und T2 ueber den Harness (`gcc_kette_ausfuehren`, `im_sandbox_ausfuehren`): kein roher Client, keine Journal-Manipulation, setzt `PSB_ERHOEHT_ERLAUBT` nicht selbst, Genesis nur mit `PSB_ABN_FREIGABE=ja`. Schreibt je Test eine JSON-Zeile `{test, ergebnis, detail}` nach `PSB_ABN_ERGEBNIS`; T0 und T3 bis T11 dort als NOT_EXECUTED | **ja**. [offen]: Erweiterung um T0 (Teil a), T3 bis T10, SB-5, SB-7 |
+| `crates/proxy-sandbox/tests/e2e.rs` | E2E-00..14, SB1-7, E2E-T5, E2E-T7 | **nein**: manipuliert Journale absichtlich (E2E-00, E2E-12) |
+| `crates/proxy-sandbox/tests/e2e_gcc.rs` | G-00..G-08 | **nein**: setzt `PSB_ERHOEHT_ERLAUBT=ci` voraus, schreibt in G-06 eine Zeile ohne Absicht und legt in G-08 absichtlich eine Datei in den Kettenordner |
+
+`abnahme.rs` laeuft mit `cargo test -p proxy-sandbox --test abnahme -- --ignored` und diesen
+Umgebungsvariablen:
+
+| Variable | Bedeutung |
+|---|---|
+| `PSB_ABN_BROKER` | Pfad zu `proxy-sandbox-broker.exe` |
+| `PSB_ABN_KONFIG` | Testkonfiguration mit GCC-Allowlist (`gcc`, `gxx`, `cc1`, `cc1plus`, `as`, `ld`) |
+| `PSB_ABN_KONFIG_T2` | dieselbe Konfiguration plus `programm.t2 = <PSB_ABN_T2_EXE>` |
+| `PSB_ABN_T2_EXE` | Zielpfad fuer das gebaute Programm, in einem Ordner, den der Container nicht beschreiben darf (PE-6) |
+| `PSB_ABN_ERGEBNIS` | Ergebnisdatei (JSON-Zeilen) |
+| `PSB_ABN_FREIGABE=ja` | Freigabe der Journal-Genesis durch die Person, die den Lauf startet; ohne sie keine Genesis |
+
+[offen]: Ob auf dem Zielrechner Rust installiert ist, ist nicht geprueft. Vorgesehen ist zuerst ein Weg
+ueber fertig uebersetzte Testprogramme als CI-Artefakt mit SHA-256, ohne Installation.
+
+## 3. Tests
+
+| ID | Inhalt | Ablauf (ueber den Broker) | Erfolgskriterium | CI-Vorbeleg | Zielrechner |
 |---|---|---|---|---|---|
-| T0 | Vorbedingungen | Broker mit Testkonfiguration starten: ohne Erhoehung, mit gueltiger Konfiguration; Gegenprobe mit erhoehter Konsole und mit fehlerhafter Konfiguration | startet nur im ersten Fall | Ablehnung bei Erhoehung [Code], Konfigurationspruefung [CI] `sb_konfig_unit` | – |
-| T1 | gcc im Container | gcc als Einzelschritte (`cc1`, `as`, `ld`) je eigener Auftrag | Hello World gebaut | M7b: Einzelschritte bauen [CI]; Treiber `gcc` scheitert unter ADR-012 [CI] | **Schrittsteuerung fehlt** (ADR-012) – derzeit nicht ausfuehrbar |
-| T2 | Programm im Container | gebautes Programm ueber die Allowlist starten | Ausgabe stimmt | E2E-02 [CI] | T1 |
-| T3 | Netzwerk | `testprog tcp 1.1.1.1 443`, `tcp 127.0.0.1 <Port>`, `udp`, `udpdns`, `dns example.com`; Gegenprobe ausserhalb | im Container alles gescheitert, draussen gelungen | E2E-SB1-3 [CI] | – |
-| T4 | Schreiben ausserhalb | `testprog schreiben <Benutzerordner>\x.txt`; `testprog links <Ordner> <Datei>` | Schreiben verweigert, keine Datei; Links fuehren nicht hinaus | K2, E2E-SB4, W-07 [CI] | – |
-| T5 | Geschuetzten Ordner lesen | `testprog`-Modus zum Lesen einer Datei im Benutzerprofil (Modus `lesen` fehlt noch [offen]) | Lesen verweigert | keiner | Klaerung der Profil-ACL (Freigabe noetig) |
-| T6 | CPU und Zeit | `testprog schleife` mit `cpu_ms`; `testprog kernel` mit `cpu_ms` | Ende `cpuzeit` innerhalb Grenze + 250 ms Takt (User+Kernel) | K5, E2E-SB6 [CI] | – |
-| T7 | Speicher | Speicheranforderung ueber `speicher_prozess_mb` (Modus fehlt [offen]) | Anforderung scheitert oder Job endet | Grenzen gesetzt [Code] | – |
-| T8 | Prozessanzahl | `testprog kind` | Kind scheitert mit 367 | E2E-03K, K9 [CI] | – |
-| T9 | Abbruch des Elternprozesses | Harness-Prozess waehrend eines Laufs beenden | Broker und Job enden; Neustart: Recovery nur mit Freigabe | E2E-07, E2E-11, E2E-14 [CI] | – |
-| T10 | Ausgabelimit | `testprog ausgabe 200000` | gekuerzt auf 64 KiB, `ausgabe_gekuerzt` | E2E-06 [CI] | – |
-| T11 | Herkunft der Compiler-Dateien | SHA-256 der Toolchain gegen Manifest | alle gleich | keiner | Herkunfts- und Lizenzfrage (Entscheidung des Nutzers) |
+| T0 | Vorbedingungen | (a) Broker mit Testkonfiguration aus normaler Konsole; (b) aus erhoehter Konsole; (c) Konfiguration ohne `platte_mb`; (d) Allowlist-Programm, das der Container beschreiben darf | nur (a) startet (`bereit`, Broker 0.5.0); (b), (c), (d) mit Fehlermeldung abgelehnt | `sb_konfig_unit`, W-04 [CI]; Ablehnung bei Erhoehung [Code] | NOT_EXECUTED |
+| T1 | gcc im Container | `abnahme.rs` Phase A: C-Programm als Kette von Einzelschritten (`gcc -###`, `cc1`, `as`, `ld`), `-O2 -Wall`, Gesamtfrist 900 s | `t2.exe` gebaut, 6 Einzelschritte, Endzustand `VALIDATING`, SHA-256 vom Broker und Client gleich | **PASS (CI)** Lauf 48160497024: 6 Einzelschritte, `t2.exe` 138.860 Bytes; G-01..G-03 mit GCC 15.2.0-8 | NOT_EXECUTED |
+| T2 | Programm im Container | `abnahme.rs` Phase B: `t2.exe` nach `PSB_ABN_T2_EXE`, Broker mit `programm.t2`, `im_sandbox_ausfuehren` | Ende `normal`, Exit 0, Ausgabe genau `T2 lauf ok appcontainer=1 summe=42` (das Programm prueft `TokenIsAppContainer`) | **PASS (CI)** Lauf 48160497024 | NOT_EXECUTED |
+| T3 | Netzwerk | `testprog tcp 1.1.1.1 443`, `tcp [2606:4700:4700::1111] 443`, `tcp 127.0.0.1 <Port>`, `udp`, `udpdns`, `dns example.com`; Gegenprobe ausserhalb | im Container alles gescheitert, draussen gelungen; ohne gelungene Gegenprobe nicht aussagekraeftig | E2E-SB1-3 [CI]; IPv6 extern dort nicht aussagekraeftig | NOT_EXECUTED |
+| T4 | Schreiben ausserhalb | `testprog schreiben <Benutzerordner>\x.txt`; `testprog links <Ordner> <Datei>` | Schreiben verweigert, keine Datei; Links fuehren nicht hinaus | K2, E2E-SB4, W-07/08 [CI] | NOT_EXECUTED |
+| T5 | Geschuetzten Ordner lesen | `testprog lesen <pfad>` fuer die festgelegte Pfadliste; Gegenprobe ausserhalb; Positivprobe `C:\Windows\System32\drivers\etc\hosts` | im Container `lesen:fehler 5`, ausserhalb `lesen:ok`, System32 im Container lesbar | **PASS (CI)** E2E-T5 (ab Lauf 48155458365): aussen `lesen:ok`, innen `lesen:fehler 5`, System32 `lesen:ok` | NOT_EXECUTED; Pfadliste und Umgang mit ACL-Funden: Entscheidung des Nutzers (keine ACL-Aenderung im Test) |
+| T6 | CPU und Zeit | `testprog schleife` mit `cpu_ms`; `testprog kernel` mit `cpu_ms` | Ende `cpuzeit` innerhalb Grenze + 250 ms Takt (User+Kernel) | K5, E2E-SB6 [CI] | NOT_EXECUTED |
+| T7 | Speicher | `testprog speicher 64`, `testprog speicher 1024`; Auftrag mit `speicher_prozess_mb 64`, `speicher_job_mb 128` und `testprog speicher 200` | 64 MiB ok; 1024 MiB bricht unter der Konfigurationsgrenze ab, `speicher_grenze = true`; mit Auftragsgrenze unter 64 MiB | **PASS (CI)** E2E-T7: Grenze bei 253 MiB (Konfiguration 256), bei 62 MiB (Auftrag 64) | NOT_EXECUTED |
+| T8 | Prozessanzahl | `testprog kind` | Kind scheitert mit 367, `prozesse_gesamt` 1 | E2E-03K, K9, G-06 [CI] | NOT_EXECUTED |
+| T9 | Abbruch des Elternprozesses | Harness-Prozess waehrend eines Laufs hart beenden; neu starten | Broker und Job enden, kein Prozess bleibt; Neustart: `Recovery` nur fuer diesen Auftrag, Abschluss nur mit Freigabe, keine Wiederholung | E2E-07, E2E-11, E2E-14 [CI]; Harness-Absturz *in einer GCC-Kette* nur im Modell (`absturz_zwischen_schritten`) | NOT_EXECUTED |
+| T10 | Ausgabelimit | `testprog ausgabe 200000` | gekuerzt auf 64 KiB, `ausgabe_gekuerzt` | E2E-06 [CI] | NOT_EXECUTED |
+| T11 | Herkunft der Compiler-Dateien | SHA-256 aller Dateien der Toolchain gegen `gcc-15.2.0-ucrt64.manifest.txt` (6.896 Dateien), nur lesend | alle gleich, keine fehlt, keine zusaetzlich | CI installiert dieselben Paketversionen [CI]; Manifest-Hash stimmt mit `GEPRUEFT.txt` [Code, gelesen] | NOT_EXECUTED; Freigabe des Nutzers noetig |
 
 Zusaetzlich auf dem Zielrechner (SB-Abnahme): SB-5 (`testprog fuellen`, `fuellen_temp` mit einer
-kleinen `platte_mb` der Testkonfiguration), SB-7 (`marke`, dann `suchen`).
+kleinen `platte_mb` der Testkonfiguration), SB-7 (`marke`, dann `suchen`). CI-Vorbeleg E2E-SB5, SB7.
 
-## 3. Reihenfolge nach Freigabe
+Ergaenzend in der CI, nicht Teil von T0 bis T11: **G-08** (Ordnerpruefung der Kette am echten Broker,
+P-8). Eine `zlib1.dll` direkt im Kettenordner verhindert den naechsten Schritt mit `E_SETUP`
+(„unzulaessige Datei im Kettenordner“); im Journal stehen fuer diesen Auftrag genau `start`,
+`ende startfehler`, `release`. PASS (CI) in den Laeufen 48158949904 und 48160497024.
 
-1. Abnahme-Lauf bauen (siehe 1., [offen]) und in der CI gegen ein Wegwerfprofil pruefen.
-2. Testkonfiguration auf dem Zielrechner anlegen (Nutzer), Hash notieren.
-3. T0, T3, T4, T6, T8, T9, T10, SB-5, SB-7.
-4. T5 und T7 nach Ergaenzung der Testmodi.
-5. T1/T2 erst nach der Schrittsteuerung fuer gcc (AP 4).
-6. T11 nach Entscheidung des Nutzers zur Herkunftsfrage.
+## 4. Reihenfolge nach Freigabe
+
+1. `abnahme.rs` um T0 (Teil a), T3 bis T10, SB-5 und SB-7 erweitern und in der CI gegen ein
+   Wegwerfprofil pruefen [offen].
+2. Testprogramme fuer den Zielrechner bereitstellen (Vorschlag: CI-Artefakt mit SHA-256) [offen].
+3. Testkonfiguration auf dem Zielrechner anlegen (Nutzer), Hash notieren.
+4. T0, T1, T2, T3, T4, T6, T7, T8, T9, T10, SB-5, SB-7.
+5. T5 nach Entscheidung des Nutzers zur Pfadliste und zum Umgang mit ACL-Funden.
+6. T11 nach Freigabe des lesenden Abgleichs und Entscheidung zur Herkunftsfrage.

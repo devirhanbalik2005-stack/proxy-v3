@@ -1,8 +1,10 @@
 # Umsetzungsstand
 
-Stand 08.12.2026: AP 3 auf CI-Ebene weitgehend abgeschlossen; offen sind die Abnahme auf dem
-Zielrechner (T0–T11), Testwege für T2/T5/T7 und `capabilities` (Kriterium 4). Spätere Arbeitspakete
-beginnen erst nach ausdrücklicher Freigabe.
+Stand 08.12.2026, Branch `claude/gcc-einzelschritte` @ f0001d5 (nicht gemergt): AP 3 auf CI-Ebene
+abgeschlossen bis auf `capabilities` (Kriterium 4, B-2). Testwege für T2, T5 und T7 sind vorhanden und in
+der CI bestanden (Lauf 48160497024, 8/8 Jobs). Offen sind die Abnahme auf dem Zielrechner (T0–T11
+NICHT AUSGEFÜHRT), B-2, R-2, P-4 und W-04 unter MinGW. Spätere Arbeitspakete beginnen erst nach
+ausdrücklicher Freigabe.
 
 ## AP 1 – Abnahmekriterien
 
@@ -158,14 +160,17 @@ Bekannte Einschränkungen nach AP 3:
 
 | Nr. | Punkt |
 |---|---|
-| E-1 | gcc läuft über den Broker nicht mehr als Treiber (ADR-012). Seit Broker 0.5.0 und dem GCC-Controller (Branch `claude/gcc-einzelschritte`, ADR-015) als Kette von Einzelschritten; T1/T2 auf dem Zielrechner **NICHT AUSGEFÜHRT**. |
+| E-1 | gcc läuft über den Broker nicht mehr als Treiber (ADR-012). Seit Broker 0.5.0 und dem GCC-Controller (Branch `claude/gcc-einzelschritte`, ADR-015) als Kette von Einzelschritten; T1/T2 in der CI PASS (`abnahme.rs`, Lauf 48160497024), auf dem Zielrechner **NICHT AUSGEFÜHRT**. |
 | E-2 | W^X über geschützte DACL wirkt nicht (M7b-WX): Gebautes ist im Container startbar. Ausführen verhindern nur Kind-Richtlinie und Allowlist. |
 | E-3 | SB-5 misst nur `<AC>\Temp` und den Arbeitsordner; andere beschreibbare Orte im Profil zählen nicht. Überschreitung bis zu einem Takt (250 ms) Schreibleistung. |
 | E-4 | SB-7 ist Weg A (ein Slot, Aufräumen). Benannte Objekte im Container-Namensraum werden nicht geprüft. |
 | E-5 | IPv6 nach außen ist in der CI nicht aussagekräftig geprüft (Runner ohne IPv6). |
 | E-6 | Kein Bedienweg (CLI) für Befund, Freigabe, Genesis und Recover; nur Bibliothek und Tests. |
-| E-7 | Keine DACL-Prüfung des Event Store, keine Instanzsperre des Harness. |
-| E-8 | T0–T11 **NICHT AUSGEFÜHRT** (Vorbereitung: `docs/ABNAHME_T0_T11.md`). |
+| E-7 | Keine DACL-Prüfung des Event Store, keine Instanzsperre des Harness (R-2). Muss vor dem produktiven Betrieb und spätestens vor parallelen Agentensträngen in AP 4 umgesetzt sein. |
+| E-8 | T0–T11 auf dem Zielrechner **NICHT AUSGEFÜHRT** (Vorbereitung: `docs/ABNAHME_T0_T11.md`). CI-Vorbelege für T1, T2, T5, T7 vorhanden. Der Abnahmelauf `abnahme.rs` deckt bisher nur T1 und T2 ab. |
+| E-9 | `capabilities` (Integrationskriterium 4, B-2) fehlt. Vorgesehen: Garantietabelle im Harness, gebunden an die Broker-Version, ohne Protokolländerung (Entscheidung offen). |
+| E-10 | P-4: Die Antwort auf `datei_schreiben` enthält keinen SHA-256; den Hash der Eingaben kennt nur der Harness. |
+| E-11 | Harness-Absturz innerhalb einer GCC-Kette nur im Modell belegt, nicht am echten Broker. |
 
 ## Broker 0.5.0 und GCC-Einzelschritte (Branch `claude/gcc-einzelschritte`, nicht gemergt)
 
@@ -174,7 +179,37 @@ Dateioperationen `kette_oeffnen`, `datei_schreiben`, `datei_lesen`, `kette_schli
 Kettenordners) gehört zur Sicherheitsgrundlage von **AP 3**. Der GCC-Controller
 (`proxy-sandbox::gcc`, Build-Orchestrierung) gehört zu **AP 4**.
 
-Spezifikation: `docs/GCC_EINZELSCHRITTE.md`; Entscheidung ADR-015 mit Nachtrag P-1/P-2. Letzter
+Spezifikation: `docs/GCC_EINZELSCHRITTE.md`; Entscheidung ADR-015 mit Nachtrag P-1/P-2.
+
+### Stand f0001d5 (P-3, P-5, P-8/G-08, B-3, B-4, Toolchain wie Zielrechner)
+
+Commits: 3c1474f (P-3, P-5, G-08, E2E-T5/T7, Testmodi `lesen`/`speicher`, CI-Toolchain gepinnt),
+2c48b62 (Journalerwartung G-08 berichtigt), c2d755c (Abnahmelauf `abnahme.rs`), f0001d5
+(Arbeitsordner des Abnahmelaufs). Broker-C-Code, Journalformat, Protokoll psb/2 und
+Sicherheitsrichtlinien sind unverändert; geändert ist nur das Testprogramm `psb_testprog.c`.
+
+CI-Lauf 48160497024 zu f0001d5, alle 8 Jobs grün (`test (macos-15)` erst im zweiten Versuch, weil im
+ersten kein Runner zugewiesen war; derselbe Commit):
+
+| Job / Test | Ergebnis [CI] |
+|---|---|
+| gcc einzelschritte (windows-2025) | Toolchain gepinnt und geprüft: gcc 15.2.0-8 (`gcc.exe (Rev8) 15.2.0`), binutils 2.45.1-1, 17 Pakete. G-00 bis G-08 PASS. **G-08**: `zlib1.dll` direkt im Kettenordner, `cc1`-Start scheitert mit `E_SETUP` „Kettenordner: unzulaessige Datei im Kettenordner: zlib1.dll“, Journal genau `start`, `ende startfehler`, `release` |
+| Abnahmelauf B-3 (im Job gcc einzelschritte) | **T1 PASS**: 6 Einzelschritte über `gcc_kette_ausfuehren`, `t2.exe` 138.860 Bytes, SHA-256 `82df5ddd…8262`. **T2 PASS**: `t2.exe` über die Allowlist im AppContainer, Ende normal, Exit 0, Ausgabe `T2 lauf ok appcontainer=1 summe=42`. T0, T3–T11 dort NOT_EXECUTED |
+| broker e2e (windows-2025, MSVC + Rust) | E2E-00..14, SB1-7 unverändert PASS. **E2E-T5 PASS**: Datei im Benutzerprofil außen `lesen:ok`, im Container `lesen:fehler 5`, System32 im Container lesbar. **E2E-T7 PASS**: Konfigurationsgrenze 256 MiB greift bei 253 MiB, Auftragsgrenze 64 MiB bei 62 MiB, `speicher_grenze = true` |
+| broker (MSVC / MSYS2 UCRT64 GCC) | 5/5 CTest; `psb_windows_unit` 190 bzw. 189; W-04 „8.3-Name“ unter MinGW **NICHT AUSGEFÜHRT** (Temp-Laufwerk ohne Kurznamen), unter MSVC PASS |
+| test (windows-2025 / ubuntu-24.04 / macos-15) | PASS, darin die neuen Modelltests `gekuerzte_ausgabe_nur_bei_der_sonde_fatal` (P-3) und `gesamtfrist_beendet_die_kette` (P-5) |
+| cargo-deny | PASS |
+
+Verlauf: Lauf 48155458365 (3c1474f) G-08 FAIL, Ursache falsche Testerwartung (der Broker schreibt nach
+„zuerst das Journal“ die Zeile `start` vor der Ordnerprüfung), behoben in 2c48b62 (Lauf 48158949904
+8/8). Lauf 48159315067 (c2d755c) Abnahmelauf FAIL, Ursache: das Aufräumen von `<AC>\Temp` durch den
+vorherigen Broker löschte den Arbeitsordner, behoben in f0001d5.
+
+Lokal (Linux): `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings` (Linux und
+`x86_64-pc-windows-gnu`) PASS; `cargo test --workspace` 103 bestanden, 0 fehlgeschlagen.
+
+### Vorheriger Stand 07bfdac
+
 CI-Lauf 48105399294 zu Commit 07bfdac, alle 8 Jobs grün:
 
 | Job / Test | Ergebnis [CI] |
