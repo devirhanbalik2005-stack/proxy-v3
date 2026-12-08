@@ -348,7 +348,7 @@ static int JZeile(psb_broker *br, const char *zeile, size_t n, char *offen, int 
                                        {"nonce"}, {"befund_sha256"}};
     static const JFeld f_aufgehoben[] = {{"n"}, {"vor"}, {"zeit"}, {"art"}, {"approval_id"}, {"nonce"},
                                          {"befund_sha256"}, {"anker_n"}, {"anker_sha256"}};
-    static const char *const enden[] = {"normal", "wandzeit", "cpuzeit", "abbruch", "fehler", "startfehler", NULL};
+    static const char *const enden[] = {"normal", "wandzeit", "cpuzeit", "abbruch", "fehler", "startfehler", "platte", NULL};
     static const char *const abbrueche[] = {"keiner", "auftrag", "verbindung", "beenden", NULL};
     static const char *const warten[] = {"hauptprozess", "job", NULL};
     json_error_t je;

@@ -172,6 +172,7 @@ jobs:
             "prozesse = 8",
             "speicher_prozess_mb = 256",
             "speicher_job_mb = 512",
+            "platte_mb = 64",
             "programm.testprog = $prog\psb_testprog.exe"
           ) -join "`n"
           [IO.File]::WriteAllText($konfig, $text + "`n", [Text.UTF8Encoding]::new($false))
@@ -179,6 +180,7 @@ jobs:
           "PSB_E2E_BROKER=$((Resolve-Path "$rel\proxy-sandbox-broker.exe").Path)" >> $env:GITHUB_ENV
           "PSB_E2E_KONFIG=$konfig" >> $env:GITHUB_ENV
           "PSB_E2E_ZUSTAND=$zustand" >> $env:GITHUB_ENV
+          "PSB_E2E_TESTPROG=$prog\psb_testprog.exe" >> $env:GITHUB_ENV
       - name: E2E-Tests
         run: |
           cargo test -p proxy-sandbox --test e2e --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus

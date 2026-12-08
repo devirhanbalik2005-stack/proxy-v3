@@ -355,6 +355,20 @@ HANDLE sb_job_erzeugen(const sb_auftrag *a)
                              JOB_OBJECT_UILIMIT_EXITWINDOWS | JOB_OBJECT_UILIMIT_GLOBALATOMS |
                              JOB_OBJECT_UILIMIT_HANDLES | JOB_OBJECT_UILIMIT_READCLIPBOARD |
                              JOB_OBJECT_UILIMIT_SYSTEMPARAMETERS | JOB_OBJECT_UILIMIT_WRITECLIPBOARD;
+    {
+        /* E-6 / SB-6: harte CPU-Obergrenze, damit ein Lauf (auch mit Kernel-Last) den Rechner nicht
+         * auslastet. Scheitert das Setzen, entsteht kein Job (fail closed). */
+        JOBOBJECT_CPU_RATE_CONTROL_INFORMATION rate;
+        memset(&rate, 0, sizeof rate);
+        rate.ControlFlags = JOB_OBJECT_CPU_RATE_CONTROL_ENABLE | JOB_OBJECT_CPU_RATE_CONTROL_HARD_CAP;
+        rate.CpuRate = SB_CPU_RATE;
+        if (!SetInformationJobObject(job, JobObjectCpuRateControlInformation, &rate, sizeof rate)) {
+            DWORD fehler = GetLastError();
+            CloseHandle(job);
+            SetLastError(fehler);
+            return NULL;
+        }
+    }
     if (!SetInformationJobObject(job, JobObjectBasicUIRestrictions, &ui, sizeof ui)) {
         DWORD f = GetLastError();
         CloseHandle(job);
@@ -597,6 +611,279 @@ static int EingabeNul(HANDLE *h)
 }
 
 /* ------------------------------------------------------------------------------------------ */
+/* SB-4, SB-5, SB-7: Belegung messen, Ordner leeren ohne Reparse Points zu folgen              */
+/* ------------------------------------------------------------------------------------------ */
+#define SB_LANG_ZEICHEN 32768u   /* \\?\-Pfade */
+#define SB_BAUM_TIEFE   64
+/* FileDispositionInfoEx (Windows 10 1809+); aeltere MinGW-Kopfdateien kennen den Namen nicht. */
+#define SB_DISPOSITION_EX ((FILE_INFO_BY_HANDLE_CLASS)21)
+
+static int PfadIn(const wchar_t *innen, const wchar_t *aussen)
+{
+    size_t la, li;
+    if (innen == NULL || aussen == NULL) {
+        return 0;
+    }
+    la = wcslen(aussen);
+    li = wcslen(innen);
+    if (la == 0 || li < la || _wcsnicmp(innen, aussen, la) != 0) {
+        return 0;
+    }
+    return li == la || innen[la] == L'\\';
+}
+
+static void FehlerText(char *f, size_t fn, const char *was, const wchar_t *pfad, DWORD code)
+{
+    if (f != NULL && fn > 0) {
+        snprintf(f, fn, "%s (Fehler %lu): %.120ls", was, (unsigned long)code, pfad);
+    }
+}
+
+/* Haengt "\\name" an; 0 = zu lang. */
+static int Anhaengen(wchar_t *pfad, size_t *len, const wchar_t *name)
+{
+    size_t n = wcslen(name);
+    if (*len + 1 + n + 1 > SB_LANG_ZEICHEN) {
+        return 0;
+    }
+    pfad[(*len)++] = L'\\';
+    memcpy(pfad + *len, name, (n + 1) * sizeof(wchar_t));
+    *len += n;
+    return 1;
+}
+
+static int IstPunkt(const wchar_t *n)
+{
+    return wcscmp(n, L".") == 0 || wcscmp(n, L"..") == 0;
+}
+
+static int Belegung(wchar_t *pfad, size_t len, int tiefe, unsigned long long *summe)
+{
+    WIN32_FIND_DATAW d;
+    HANDLE h;
+    int ok = 1;
+    if (tiefe > SB_BAUM_TIEFE || !Anhaengen(pfad, &len, L"*")) {
+        return 0;
+    }
+    h = FindFirstFileExW(pfad, FindExInfoBasic, &d, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    len -= 2;
+    pfad[len] = L'\0';
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD f = GetLastError();
+        return f == ERROR_FILE_NOT_FOUND || f == ERROR_PATH_NOT_FOUND || f == ERROR_ACCESS_DENIED;
+    }
+    do {
+        size_t l2 = len;
+        if (IstPunkt(d.cFileName)) {
+            continue;
+        }
+        if (d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) {
+            continue;   /* nicht folgen */
+        }
+        if (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            if (!Anhaengen(pfad, &l2, d.cFileName) || !Belegung(pfad, l2, tiefe + 1, summe)) {
+                ok = 0;
+            }
+            pfad[len] = L'\0';
+        } else {
+            *summe += ((unsigned long long)d.nFileSizeHigh << 32) | d.nFileSizeLow;
+        }
+    } while (ok && FindNextFileW(h, &d));
+    FindClose(h);
+    return ok;
+}
+
+static wchar_t *LangerPfad(const wchar_t *ordner, size_t *len)
+{
+    wchar_t *p;
+    size_t n = wcslen(ordner);
+    if (n + 5 > SB_LANG_ZEICHEN) {
+        return NULL;
+    }
+    p = (wchar_t *)calloc(SB_LANG_ZEICHEN, sizeof(wchar_t));
+    if (p == NULL) {
+        return NULL;
+    }
+    if (wcsncmp(ordner, L"\\\\?\\", 4) == 0) {
+        memcpy(p, ordner, (n + 1) * sizeof(wchar_t));
+        *len = n;
+    } else {
+        memcpy(p, L"\\\\?\\", 4 * sizeof(wchar_t));
+        memcpy(p + 4, ordner, (n + 1) * sizeof(wchar_t));
+        *len = n + 4;
+    }
+    return p;
+}
+
+int sb_belegung(const wchar_t *ordner, unsigned long long *summe)
+{
+    size_t len = 0;
+    wchar_t *p;
+    int ok;
+    *summe = 0;
+    if (ordner == NULL || ordner[0] == L'\0') {
+        return 1;
+    }
+    p = LangerPfad(ordner, &len);
+    if (p == NULL) {
+        return 0;
+    }
+    ok = Belegung(p, len, 0, summe);
+    free(p);
+    return ok;
+}
+
+/* Loescht genau diesen Eintrag (Datei, leerer Ordner oder Reparse Point selbst). */
+static int EintragLoeschen(const wchar_t *pfad, char *f, size_t fn)
+{
+    FILE_DISPOSITION_INFO_EX dx;
+    FILE_DISPOSITION_INFO d;
+    FILE_BASIC_INFO b;
+    HANDLE h;
+    int versuch;
+    for (versuch = 0; versuch < 20; ++versuch) {
+        h = CreateFileW(pfad, DELETE | FILE_READ_ATTRIBUTES | FILE_WRITE_ATTRIBUTES,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            DWORD e = GetLastError();
+            if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) {
+                return 1;
+            }
+            if (e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED) {
+                FehlerText(f, fn, "Eintrag nicht oeffenbar", pfad, e);
+                return 0;
+            }
+            Sleep(100);
+            continue;
+        }
+        memset(&dx, 0, sizeof dx);
+        dx.Flags = FILE_DISPOSITION_FLAG_DELETE | FILE_DISPOSITION_FLAG_POSIX_SEMANTICS |
+                   FILE_DISPOSITION_FLAG_IGNORE_READONLY_ATTRIBUTE;
+        if (SetFileInformationByHandle(h, SB_DISPOSITION_EX, &dx, sizeof dx)) {
+            CloseHandle(h);
+            return 1;
+        }
+        /* aeltere Dateisysteme: Schreibschutz entfernen, dann klassisch loeschen */
+        memset(&b, 0, sizeof b);
+        if (GetFileInformationByHandleEx(h, FileBasicInfo, &b, sizeof b) &&
+            (b.FileAttributes & FILE_ATTRIBUTE_READONLY)) {
+            b.FileAttributes &= ~(DWORD)FILE_ATTRIBUTE_READONLY;
+            if (b.FileAttributes == 0) {
+                b.FileAttributes = FILE_ATTRIBUTE_NORMAL;
+            }
+            SetFileInformationByHandle(h, FileBasicInfo, &b, sizeof b);
+        }
+        d.DeleteFile = TRUE;
+        if (SetFileInformationByHandle(h, FileDispositionInfo, &d, sizeof d)) {
+            CloseHandle(h);
+            return 1;
+        }
+        {
+            DWORD e = GetLastError();
+            CloseHandle(h);
+            if (e != ERROR_SHARING_VIOLATION && e != ERROR_ACCESS_DENIED && e != ERROR_DIR_NOT_EMPTY) {
+                FehlerText(f, fn, "Eintrag nicht loeschbar", pfad, e);
+                return 0;
+            }
+        }
+        Sleep(100);
+    }
+    FehlerText(f, fn, "Eintrag nach 20 Versuchen nicht loeschbar", pfad, GetLastError());
+    return 0;
+}
+
+static int Leeren(wchar_t *pfad, size_t len, int tiefe, const wchar_t *ausser, char *f, size_t fn)
+{
+    WIN32_FIND_DATAW d;
+    HANDLE h;
+    int ok = 1;
+    if (tiefe > SB_BAUM_TIEFE) {
+        FehlerText(f, fn, "Ordner tiefer als 64 Ebenen", pfad, 0);
+        return 0;
+    }
+    if (!Anhaengen(pfad, &len, L"*")) {
+        FehlerText(f, fn, "Pfad zu lang", pfad, 0);
+        return 0;
+    }
+    h = FindFirstFileExW(pfad, FindExInfoBasic, &d, FindExSearchNameMatch, NULL, FIND_FIRST_EX_LARGE_FETCH);
+    len -= 2;
+    pfad[len] = L'\0';
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) {
+            return 1;
+        }
+        FehlerText(f, fn, "Ordner nicht lesbar", pfad, e);
+        return 0;
+    }
+    do {
+        size_t l2 = len;
+        if (IstPunkt(d.cFileName) || (ausser != NULL && tiefe == 0 && _wcsicmp(d.cFileName, ausser) == 0)) {
+            continue;
+        }
+        if (!Anhaengen(pfad, &l2, d.cFileName)) {
+            FehlerText(f, fn, "Pfad zu lang", pfad, 0);
+            ok = 0;
+            break;
+        }
+        /* Ein Reparse Point (Junction, Symlink, Mount Point) wird nie betreten, nur selbst geloescht. */
+        if ((d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
+            if (!Leeren(pfad, l2, tiefe + 1, NULL, f, fn)) {
+                ok = 0;
+            }
+        }
+        if (ok && !EintragLoeschen(pfad, f, fn)) {
+            ok = 0;
+        }
+        pfad[len] = L'\0';
+    } while (ok && FindNextFileW(h, &d));
+    FindClose(h);
+    return ok;
+}
+
+int sb_baum_leeren(const wchar_t *ordner, const wchar_t *ausser, int selbst, char *fehler, size_t fehler_n)
+{
+    size_t len = 0;
+    wchar_t *p;
+    int ok;
+    DWORD attr;
+    if (ordner == NULL || ordner[0] == L'\0') {
+        return 1;
+    }
+    p = LangerPfad(ordner, &len);
+    if (p == NULL) {
+        FehlerText(fehler, fehler_n, "Pfad zu lang", ordner, 0);
+        return 0;
+    }
+    attr = GetFileAttributesW(p);
+    if (attr == INVALID_FILE_ATTRIBUTES) {
+        DWORD e = GetLastError();
+        free(p);
+        if (e == ERROR_FILE_NOT_FOUND || e == ERROR_PATH_NOT_FOUND) {
+            return 1;
+        }
+        FehlerText(fehler, fehler_n, "Ordner nicht pruefbar", ordner, e);
+        return 0;
+    }
+    if (attr & FILE_ATTRIBUTE_REPARSE_POINT) {
+        /* Der Ordner selbst ist ein Link: nie betreten, hoechstens den Link entfernen. */
+        ok = selbst ? EintragLoeschen(p, fehler, fehler_n) : 0;
+        if (!selbst) {
+            FehlerText(fehler, fehler_n, "Ordner ist ein Reparse Point", ordner, 0);
+        }
+        free(p);
+        return ok;
+    }
+    ok = Leeren(p, len, 0, ausser, fehler, fehler_n);
+    if (ok && selbst) {
+        ok = EintragLoeschen(p, fehler, fehler_n);
+    }
+    free(p);
+    return ok;
+}
+
+/* ------------------------------------------------------------------------------------------ */
 /* Paket 2: Lauf mit Job-Completion-Port (B-5)                                                */
 /* ------------------------------------------------------------------------------------------ */
 #define SB_PRUEF_TAKT_MS   250u      /* Gegenpruefung, weil Port-Meldungen nicht garantiert sind */
@@ -615,6 +902,10 @@ struct sb_lauf {
     sb_warten warten;
     ULONGLONG start_ms;
     Leser leser;
+    /* SB-5: gemessene Ordner (leer = keiner) und Grenze in Bytes, 0 = keine */
+    wchar_t platte_ordner[2][MAX_PATH];
+    unsigned long long platte;
+    ULONGLONG platte_naechste;
 };
 
 /* Eigene Schluessel am Port: der Job meldet mit (ULONG_PTR)lauf, ein Abbruch mit SCHLUESSEL_ABBRUCH. */
@@ -658,6 +949,16 @@ int sb_lauf_starten(const sb_kontext *k, const sb_auftrag *a, sb_lauf **aus, sb_
     l->wandzeit_ms = a->wandzeit_ms;
     l->cpu_ms = a->cpu_ms;
     l->warten = a->warten;
+    /* SB-5: <AC>\Temp und der Arbeitsordner; liegt der Arbeitsordner in <AC>\Temp, zaehlt er dort mit. */
+    l->platte = a->platte;
+    if (a->platte > 0) {
+        if (k->actemp[0] != L'\0' && wcslen(k->actemp) < MAX_PATH) {
+            wcscpy(l->platte_ordner[0], k->actemp);
+        }
+        if (a->ordner != NULL && wcslen(a->ordner) < MAX_PATH && !PfadIn(a->ordner, k->actemp)) {
+            wcscpy(l->platte_ordner[1], a->ordner);
+        }
+    }
     sa.nLength = sizeof sa;
     sa.lpSecurityDescriptor = NULL;
     sa.bInheritHandle = TRUE;
@@ -729,6 +1030,43 @@ static DWORD AktiveProzesse(HANDLE job, DWORD *fehler)
         return 1;   /* im Zweifel: laeuft noch */
     }
     return acc.ActiveProcesses;
+}
+
+/* SB-5/SB-6: Grenzen, die Windows nicht selbst durchsetzt; je Takt geprueft. */
+static void GrenzenPruefen(sb_lauf *l, sb_ergebnis *e, int *laeuft, ULONGLONG *frist)
+{
+    JOBOBJECT_BASIC_ACCOUNTING_INFORMATION acc;
+    ULONGLONG jetzt = GetTickCount64();
+    memset(&acc, 0, sizeof acc);
+    if (l->cpu_ms > 0 &&
+        QueryInformationJobObject(l->job, JobObjectBasicAccountingInformation, &acc, sizeof acc, NULL)) {
+        unsigned long long summe =
+            (unsigned long long)acc.TotalUserTime.QuadPart + (unsigned long long)acc.TotalKernelTime.QuadPart;
+        if (summe >= (unsigned long long)l->cpu_ms * 10000ULL) {
+            e->cpu_grenze_erreicht = 1;
+            e->ende = SB_ENDE_CPUZEIT;
+            TerminateJobObject(l->job, SB_EXIT_CPUZEIT);
+            *laeuft = 0;
+            *frist = jetzt + SB_ENDE_FRIST_MS;
+            return;
+        }
+    }
+    if (l->platte > 0 && jetzt >= l->platte_naechste) {
+        unsigned long long a = 0, b = 0;
+        int ok = sb_belegung(l->platte_ordner[0], &a) && sb_belegung(l->platte_ordner[1], &b);
+        l->platte_naechste = jetzt + SB_PLATTE_TAKT_MS;
+        if (a + b > e->platte_max) {
+            e->platte_max = a + b;
+        }
+        if (!ok || a + b > l->platte) {
+            /* nicht messbar zaehlt wie ueberschritten (fail closed) */
+            e->platte_grenze_erreicht = 1;
+            e->ende = SB_ENDE_PLATTE;
+            TerminateJobObject(l->job, SB_EXIT_PLATTE);
+            *laeuft = 0;
+            *frist = jetzt + SB_ENDE_FRIST_MS;
+        }
+    }
 }
 
 void sb_lauf_warten(sb_lauf *l, sb_ergebnis *e)
@@ -812,6 +1150,10 @@ void sb_lauf_warten(sb_lauf *l, sb_ergebnis *e)
             default:
                 break;   /* NEW_PROCESS, ACTIVE_PROCESS_ZERO: unten ueber die Abrechnung geprueft */
             }
+        }
+
+        if (laeuft) {
+            GrenzenPruefen(l, e, &laeuft, &frist);
         }
 
         /* Gegenpruefung unabhaengig von den Meldungen */

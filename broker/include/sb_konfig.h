@@ -14,10 +14,11 @@
  *   arbeit_basis        = absoluter Pfad  X:\...  (Laufordner lauf_<job_id> entstehen hier)
  *   zustand_basis       = absoluter Pfad  X:\...  (Journal; ab Paket 3, PE-5)
  *   wandzeit_ms         = 1000..3600000
- *   cpu_ms              = 1000..3600000   (nur User-Zeit, siehe SB-6)
+ *   cpu_ms              = 1000..3600000   (User- plus Kernel-Zeit, SB-6)
  *   prozesse            = 1..64
  *   speicher_prozess_mb = 16..65536
  *   speicher_job_mb     = speicher_prozess_mb..262144
+ *   platte_mb           = 16..1048576     (SB-5: Arbeitsordner + <AC>\Temp, ab AP 3 F6)
  *   programm.<name>     = absoluter Pfad einer .exe  (1..16 Eintraege, ab Paket 3, PE-6)
  *
  * Allowlist (PE-6): <name> aus [a-z0-9_-], 1..32 Zeichen, eindeutig. Der Pfad muss auf .exe enden und
@@ -56,6 +57,7 @@ typedef struct {
     DWORD prozesse;
     SIZE_T speicher_prozess;    /* Bytes */
     SIZE_T speicher_job;        /* Bytes */
+    unsigned long long platte;  /* Bytes (SB-5) */
     int programme_n;
     wchar_t programm_name[SB_MAX_PROGRAMME][SB_PROGRAMMNAME_ZEICHEN + 1];
     wchar_t programm_pfad[SB_MAX_PROGRAMME][MAX_PATH];

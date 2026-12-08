@@ -170,12 +170,12 @@ static int Zahl(const wchar_t *w, unsigned long long min, unsigned long long max
 /* ------------------------------------------------------------------------------------------ */
 enum {
     S_VERSION, S_NAME, S_SID, S_TOOLCHAIN, S_ARBEIT, S_ZUSTAND, S_WANDZEIT, S_CPU, S_PROZESSE, S_SPEICHER_P,
-    S_SPEICHER_J, S_ANZAHL
+    S_SPEICHER_J, S_PLATTE, S_ANZAHL
 };
 
 static const wchar_t *const SCHLUESSEL[S_ANZAHL] = {
     L"version", L"container_name", L"erwartete_sid", L"toolchain", L"arbeit_basis", L"zustand_basis",
-    L"wandzeit_ms", L"cpu_ms", L"prozesse", L"speicher_prozess_mb", L"speicher_job_mb"};
+    L"wandzeit_ms", L"cpu_ms", L"prozesse", L"speicher_prozess_mb", L"speicher_job_mb", L"platte_mb"};
 
 /* ------------------------------------------------------------------------------------------ */
 /* Allowlist (PE-6)                                                                           */
@@ -415,12 +415,19 @@ static int Zeile(sb_konfig *k, int *gesehen, wchar_t *z, unsigned zeilennr, char
         }
         k->speicher_prozess = (SIZE_T)zahl * SB_MB;
         return 1;
-    default: /* S_SPEICHER_J */
+    case S_SPEICHER_J:
         if (!Zahl(wert, 16ULL, 262144ULL, &zahl)) {
             Meldung(fehler, fn, "Zeile %u: speicher_job_mb ausserhalb 16..262144", zeilennr);
             return 0;
         }
         k->speicher_job = (SIZE_T)zahl * SB_MB;
+        return 1;
+    default: /* S_PLATTE (SB-5) */
+        if (!Zahl(wert, 16ULL, 1048576ULL, &zahl)) {
+            Meldung(fehler, fn, "Zeile %u: platte_mb ausserhalb 16..1048576", zeilennr);
+            return 0;
+        }
+        k->platte = (unsigned long long)zahl * 1024ULL * 1024ULL;
         return 1;
     }
 }
@@ -628,6 +635,7 @@ void sb_konfig_auftrag(const sb_konfig *k, sb_auftrag *a, const wchar_t *ordner)
     a->speicher_job = k->speicher_job;
     a->umgebung = 0;
     a->warten = SB_WARTEN_HAUPTPROZESS;
+    a->platte = k->platte;
 }
 
 int sb_auftrag_pruefen(const sb_konfig *k, const sb_auftrag *a, char *fehler, size_t fehler_n)
@@ -645,6 +653,10 @@ int sb_auftrag_pruefen(const sb_konfig *k, const sb_auftrag *a, char *fehler, si
     }
     if (i == SB_MAX_ARGUMENTE) {
         Meldung(fehler, fehler_n, "Argumentliste ist nicht mit NULL beendet");
+        return 0;
+    }
+    if (a->platte == 0 || a->platte > k->platte) {
+        Meldung(fehler, fehler_n, "Plattengrenze fehlt oder liegt ueber platte_mb (SB-5)");
         return 0;
     }
     if (a->kinder_erlaubt_nur_test != 0) {

@@ -65,6 +65,7 @@ const char *psb_ende_name(psb_ende e)
     case PSB_ENDE_NORMAL: return "normal";
     case PSB_ENDE_WANDZEIT: return "wandzeit";
     case PSB_ENDE_CPUZEIT: return "cpuzeit";
+    case PSB_ENDE_PLATTE: return "platte";
     case PSB_ENDE_ABBRUCH: return "abbruch";
     case PSB_ENDE_FEHLER: return "fehler";
     }

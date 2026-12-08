@@ -34,6 +34,10 @@ extern "C" {
 #define SB_EXIT_AUFRAEUMEN  0xDEAD0002u                /* Exit-Code fuer Restprozesse am Ende */
 #define SB_EXIT_ABBRUCH     0xDEAD0003u                /* Exit-Code bei Abbruch durch den Aufrufer */
 #define SB_EXIT_FEHLER      0xDEAD0004u                /* Exit-Code bei Fehler im Warten des Kerns */
+#define SB_EXIT_PLATTE      0xDEAD0005u                /* Exit-Code bei Ueberschreiten der Plattengrenze (SB-5) */
+#define SB_EXIT_CPUZEIT     0xDEAD0006u                /* Exit-Code bei User+Kernel-Zeit ueber der Grenze (SB-6) */
+#define SB_CPU_RATE         5000u                      /* E-6: harte CPU-Obergrenze 50 % (1/100 Prozent) */
+#define SB_PLATTE_TAKT_MS   250u                       /* SB-5: Abfrage der Belegung */
 #define SB_MAX_ARGUMENTE    24
 #define SB_ZEILE_ZEICHEN    8192                       /* Befehlszeile, wie im PoC */
 #define SB_UMGEBUNG_ZEICHEN 4096                       /* Umgebungsblock, wie im PoC */
@@ -50,9 +54,10 @@ typedef enum {
     SB_ENDE_UNBEKANNT = 0,        /* nicht gestartet */
     SB_ENDE_NORMAL,               /* Hauptprozess bzw. Job von selbst beendet */
     SB_ENDE_WANDZEIT,             /* Wandzeit abgelaufen, Job beendet (SB_EXIT_WANDZEIT) */
-    SB_ENDE_CPUZEIT,              /* JOB_TIME-Grenze (nur User-Zeit, SB-6 bleibt offen) */
+    SB_ENDE_CPUZEIT,              /* CPU-Grenze: JOB_TIME (User-Zeit) oder User+Kernel >= Grenze (SB-6) */
     SB_ENDE_ABBRUCH,              /* sb_lauf_abbrechen, Job beendet (SB_EXIT_ABBRUCH) */
-    SB_ENDE_FEHLER                /* Fehler beim Warten, Job beendet (SB_EXIT_FEHLER) */
+    SB_ENDE_FEHLER,               /* Fehler beim Warten, Job beendet (SB_EXIT_FEHLER) */
+    SB_ENDE_PLATTE                /* Plattengrenze ueberschritten, Job beendet (SB_EXIT_PLATTE, SB-5) */
 } sb_ende;
 
 /* Protokollausgabe: eine Zeile ohne Zeilenende. Darf NULL sein (dann keine Ausgabe). */
@@ -85,6 +90,8 @@ typedef struct {
      * test_appcontainer (Gegenproben K6a/K7/K8 der Job-Grenzen). Der Broker setzt das Feld nie; es ist
      * weder ueber psb/2 noch ueber die Konfiguration erreichbar. */
     int kinder_erlaubt_nur_test;
+    /* SB-5: Grenze fuer die Belegung von Arbeitsordner + <AC>\Temp in Bytes; 0 = keine (nur Tests). */
+    unsigned long long platte;
 } sb_auftrag;
 
 typedef struct {
@@ -110,10 +117,24 @@ typedef struct {
     int restprozesse_beendet;                   /* Hauptprozess endete, andere liefen noch */
     int alle_beendet;                           /* am Ende lief kein Prozess des Jobs mehr */
     DWORD wartefehler;                          /* Windows-Fehler beim Warten, 0 = keiner */
+    int platte_grenze_erreicht;                 /* SB-5 */
+    unsigned long long platte_max;              /* hoechste gemessene Belegung in Bytes (SB-5) */
 } sb_ergebnis;
 
 /* Ein laufender Auftrag. Undurchsichtig; nur ueber die sb_lauf_*-Funktionen verwenden. */
 typedef struct sb_lauf sb_lauf;
+
+/* SB-5: Summe der Dateigroessen unter ordner (ohne ordner selbst). Reparse Points werden nicht
+ * verfolgt (zaehlen 0). 1 = gemessen; 0 = zu tief (> 64 Ebenen) oder Pfad zu lang. */
+int sb_belegung(const wchar_t *ordner, unsigned long long *summe);
+
+/* SB-4/SB-7: Loescht den Inhalt von ordner (und ordner selbst, wenn selbst = 1), ohne je einem Reparse
+ * Point zu folgen: Junctions, Symlinks und Mount Points werden als Eintrag geloescht, ihr Ziel bleibt
+ * unberuehrt; harte Links verlieren nur diesen Namen; alternative Datenstroeme gehen mit der Datei.
+ * Schreibgeschuetzte Eintraege werden trotzdem geloescht. ausser (darf NULL sein): ein direkter Eintrag
+ * von ordner, der bleibt. Voraussetzung: kein Prozess des Containers laeuft mehr (keine Wettlaeufe).
+ * 1 = alles entfernt; 0 = Rest geblieben (fehler beschreibt den ersten). */
+int sb_baum_leeren(const wchar_t *ordner, const wchar_t *ausser, int selbst, char *fehler, size_t fehler_n);
 
 /* Kontext vorbereiten. 1 = in Ordnung, 0 = Name oder Toolchain-Pfad leer oder zu lang. */
 int sb_kontext_init(sb_kontext *k, const wchar_t *container_name, const wchar_t *toolchain,

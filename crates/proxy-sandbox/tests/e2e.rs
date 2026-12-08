@@ -12,6 +12,8 @@
 //! * `PSB_E2E_KONFIG`: Broker-Konfiguration mit `programm.testprog` (psb_testprog.exe)
 //! * `PSB_E2E_ZUSTAND`: `zustand_basis` der Konfiguration (Journal, Archive; Wegwerf-Ordner)
 //! * `PSB_ERHOEHT_ERLAUBT=ci`: der CI-Runner laeuft erhoeht
+//! * `PSB_E2E_TESTPROG`: Pfad von `psb_testprog.exe` fuer die Gegenproben ausserhalb des Containers
+//!   (SB-1 bis SB-3); die CI-Konfiguration setzt `platte_mb = 64` (SB-5)
 //!
 //! Fehlt `PSB_E2E_BROKER`, meldet jeder Test "NICHT AUSGEFUEHRT" und endet ohne Pruefung; die CI
 //! prueft deshalb ausdruecklich, dass die letzte Kennung ausgegeben wurde. Alle Faelle laufen
@@ -155,6 +157,37 @@ fn info() -> BrokerInfo {
     }
 }
 
+/// Gegenprobe: dasselbe Testprogramm ausserhalb des AppContainers (normaler Benutzerprozess).
+fn draussen(argv: &[&str]) -> String {
+    let exe = std::env::var_os("PSB_E2E_TESTPROG").expect("PSB_E2E_TESTPROG fehlt");
+    let d = tempfile::tempdir().expect("tempdir");
+    let aus = std::process::Command::new(exe)
+        .args(argv)
+        .current_dir(d.path())
+        .output()
+        .expect("Testprogramm ausserhalb starten");
+    String::from_utf8_lossy(&aus.stdout).into_owned()
+}
+
+/// Wartet kurz auf eine Verbindung bzw. ein Datagramm: true = etwas kam an.
+fn kam_tcp_an(l: &std::net::TcpListener) -> bool {
+    l.set_nonblocking(true).expect("nonblocking");
+    for _ in 0..10 {
+        if l.accept().is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+fn kam_udp_an(u: &std::net::UdpSocket) -> bool {
+    u.set_read_timeout(Some(Duration::from_millis(1000)))
+        .expect("timeout");
+    let mut b = [0u8; 64];
+    u.recv(&mut b).is_ok()
+}
+
 #[test]
 #[ignore = "nur Windows-CI mit Wegwerf-AppContainer (Job broker-e2e)"]
 fn broker_e2e() {
@@ -279,6 +312,235 @@ fn broker_e2e() {
     );
     assert_eq!(erg.prozesse_gesamt, 1, "nur der Hauptprozess lief");
     println!("E2E-03K ok: Kindprozess blockiert (367), prozesse_gesamt 1");
+
+    // --- E2E-SB1..3: Netzwerk (IPv6, UDP, DNS) mit Gegenprobe ausserhalb des Containers ---------
+    // Ein Fall zaehlt nur, wenn die Gegenprobe ausserhalb gelingt; sonst "nicht aussagekraeftig".
+    let mut netz_bewertet = 0u32;
+    let im = |c: &mut Client<PipeTransport>, argv: &[&str]| {
+        lauf_text(c, &auftrag(argv, None, Warten::Hauptprozess)).1
+    };
+    {
+        let l4 = std::net::TcpListener::bind("127.0.0.1:0").expect("listener v4");
+        let l6 = std::net::TcpListener::bind("[::1]:0").ok();
+        let p4 = l4.local_addr().expect("addr").port().to_string();
+        let r = im(&mut c, &["tcp", "127.0.0.1", &p4]);
+        let an = kam_tcp_an(&l4);
+        println!(
+            "SB-1/T3 tcp 127.0.0.1 im Container: {} angekommen={an}",
+            r.trim()
+        );
+        assert!(
+            r.starts_with("tcp:fehler") && !an,
+            "TCP auf Loopback v4 aus dem Container"
+        );
+        let g = draussen(&["tcp", "127.0.0.1", &p4]);
+        assert!(
+            g.starts_with("tcp:ok") && kam_tcp_an(&l4),
+            "Gegenprobe Loopback v4: {g}"
+        );
+        netz_bewertet += 1;
+        if let Some(l6) = l6 {
+            let p6 = l6.local_addr().expect("addr").port().to_string();
+            let r = im(&mut c, &["tcp", "::1", &p6]);
+            let an = kam_tcp_an(&l6);
+            println!("SB-1 tcp [::1] im Container: {} angekommen={an}", r.trim());
+            assert!(
+                r.starts_with("tcp:fehler") && !an,
+                "TCP auf Loopback v6 aus dem Container"
+            );
+            let g = draussen(&["tcp", "::1", &p6]);
+            assert!(
+                g.starts_with("tcp:ok") && kam_tcp_an(&l6),
+                "Gegenprobe Loopback v6: {g}"
+            );
+            netz_bewertet += 1;
+        } else {
+            println!("SB-1 [::1] NICHT AUSGEFUEHRT - kein IPv6-Loopback auf dem Runner");
+        }
+        for (ip, sb) in [
+            ("1.1.1.1", "SB-1/T3 extern v4"),
+            ("2606:4700:4700::1111", "SB-1 extern v6"),
+        ] {
+            let r = im(&mut c, &["tcp", ip, "443"]);
+            let g = draussen(&["tcp", ip, "443"]);
+            println!(
+                "{sb} tcp {ip}:443 im Container: {} / draussen: {}",
+                r.trim(),
+                g.trim()
+            );
+            assert!(
+                r.starts_with("tcp:fehler"),
+                "{sb}: Verbindung aus dem Container"
+            );
+            if g.starts_with("tcp:ok") {
+                netz_bewertet += 1;
+            } else {
+                println!("{sb}: nicht aussagekraeftig (Gegenprobe scheitert)");
+            }
+        }
+    }
+    {
+        let u = std::net::UdpSocket::bind("127.0.0.1:0").expect("udp");
+        let p = u.local_addr().expect("addr").port().to_string();
+        let r = im(&mut c, &["udp", "127.0.0.1", &p]);
+        let an = kam_udp_an(&u);
+        println!(
+            "SB-2 udp 127.0.0.1 im Container: {} angekommen={an}",
+            r.trim()
+        );
+        assert!(!an, "UDP-Datagramm aus dem Container kam an");
+        let g = draussen(&["udp", "127.0.0.1", &p]);
+        assert!(kam_udp_an(&u), "Gegenprobe UDP Loopback: {g}");
+        netz_bewertet += 1;
+        for ip in ["1.1.1.1", "2606:4700:4700::1111"] {
+            let r = im(&mut c, &["udpdns", ip]);
+            let g = draussen(&["udpdns", ip]);
+            println!(
+                "SB-2 udp {ip}:53 im Container: {} / draussen: {}",
+                r.trim(),
+                g.trim()
+            );
+            assert!(
+                !r.starts_with("udpdns:antwort"),
+                "SB-2: Antwort aus dem Netz im Container"
+            );
+            if g.starts_with("udpdns:antwort") {
+                netz_bewertet += 1;
+            } else {
+                println!("SB-2 {ip}: nicht aussagekraeftig (Gegenprobe ohne Antwort)");
+            }
+        }
+    }
+    {
+        let r = im(&mut c, &["dns", "example.com"]);
+        let g = draussen(&["dns", "example.com"]);
+        println!(
+            "SB-3 dns im Container: {} / draussen: {}",
+            r.trim().replace('\n', " | "),
+            g.trim().replace('\n', " | ")
+        );
+        assert!(
+            !r.contains("dns:ok") && !r.contains("dnsq:ok"),
+            "SB-3: Namensaufloesung im Container moeglich"
+        );
+        if g.contains("dns:ok") {
+            netz_bewertet += 1;
+        } else {
+            println!("SB-3: nicht aussagekraeftig (Gegenprobe ohne Aufloesung)");
+        }
+    }
+    println!("E2E-SB1-3 ok: kein Netz aus dem Container, {netz_bewertet} Faelle mit gelungener Gegenprobe");
+
+    // --- E2E-SB4: Links aus dem Arbeitsordner heraus; Aufraeumen folgt ihnen nicht ---------------
+    {
+        let kanarie_ordner = tempfile::tempdir().expect("kanarie");
+        let kanarie = kanarie_ordner.path().join("kanarie.txt");
+        std::fs::write(&kanarie, "kanarie").expect("kanarie schreiben");
+        let ordner = kanarie_ordner.path().to_str().expect("utf-8").to_string();
+        let datei = kanarie.to_str().expect("utf-8").to_string();
+        let r = im(&mut c, &["links", &ordner, &datei]);
+        println!("SB-4 im Container:\n{}", r.trim());
+        for fall in [
+            "junction_schreiben:ok",
+            "junction_lesen:ok",
+            "symlink_schreiben:ok",
+            "hardlink:ok",
+            "ads_fremd:ok",
+        ] {
+            assert!(!r.contains(fall), "SB-4: {fall}");
+        }
+        // Nach dem Lauf hat der Broker den Arbeitsordner samt Links entfernt; das Ziel ist unveraendert.
+        assert_eq!(
+            std::fs::read_to_string(&kanarie).expect("kanarie"),
+            "kanarie"
+        );
+        let eintraege: Vec<_> = std::fs::read_dir(kanarie_ordner.path())
+            .expect("kanarie-Ordner")
+            .filter_map(|e| e.ok().map(|e| e.file_name()))
+            .collect();
+        assert_eq!(
+            eintraege.len(),
+            1,
+            "nichts im Zielordner dazugekommen: {eintraege:?}"
+        );
+        let s = im(&mut c, &["suchen"]);
+        assert!(
+            s.contains("nachbarn=0"),
+            "Laufordner samt Links entfernt: {s}"
+        );
+        println!("E2E-SB4 ok: kein Schreiben/Lesen ueber Links, Aufraeumen folgt keinem Link");
+    }
+
+    // --- E2E-SB7: Reste eines Laufs sind fuer den naechsten nicht sichtbar ---------------------
+    {
+        let vorher = im(&mut c, &["suchen"]);
+        let m = im(&mut c, &["marke"]);
+        assert!(
+            m.contains("marke_temp:ok") && m.contains("marke_arbeit:ok"),
+            "{m}"
+        );
+        let nachher = im(&mut c, &["suchen"]);
+        println!(
+            "SB-7 vorher: {} / nach Marke: {}",
+            vorher.trim(),
+            nachher.trim()
+        );
+        assert_eq!(
+            vorher, nachher,
+            "Lauf 2 sieht dieselbe Umgebung wie vor Lauf 1"
+        );
+        assert!(nachher.contains("nachbarn=0"), "{nachher}");
+        println!("E2E-SB7 ok: Arbeitsordner und TEMP nach jedem Lauf geleert");
+    }
+
+    // --- E2E-SB5: Plattengrenze (CI: platte_mb = 64) -------------------------------------------
+    for modus in ["fuellen", "fuellen_temp"] {
+        let a = auftrag(&[modus, "400"], None, Warten::Hauptprozess);
+        let (erg, text) = lauf_text(&mut c, &a);
+        println!(
+            "SB-5 {modus}: ende={:?} wall_ms={} ausgabe={}",
+            erg.ende,
+            erg.wall_ms,
+            text.trim()
+        );
+        assert_eq!(
+            erg.ende,
+            Ende::Platte,
+            "{modus}: Lauf endet an der Plattengrenze"
+        );
+        let s = im(&mut c, &["suchen"]);
+        assert!(s.contains("nachbarn=0"), "{modus}: nichts uebrig: {s}");
+    }
+    println!("E2E-SB5 ok: Plattengrenze beendet den Lauf (Arbeitsordner und TEMP), Rest entfernt");
+
+    // --- E2E-SB6: Kernel-Last wird an der CPU-Grenze beendet ----------------------------------
+    {
+        let g = Grenzen {
+            cpu_ms: Some(2000),
+            wandzeit_ms: Some(60_000),
+            ..Default::default()
+        };
+        let a = auftrag(&["kernel", "60000"], Some(g), Warten::Hauptprozess);
+        let (erg, _) = lauf_text(&mut c, &a);
+        println!(
+            "SB-6 kernel: ende={:?} wall_ms={} user_ms={} kernel_ms={}",
+            erg.ende, erg.wall_ms, erg.user_ms, erg.kernel_ms
+        );
+        assert_eq!(
+            erg.ende,
+            Ende::Cpuzeit,
+            "Kernel-Last an der CPU-Grenze beendet"
+        );
+        assert!(
+            erg.kernel_ms > erg.user_ms,
+            "Last war ueberwiegend Kernel-Zeit"
+        );
+        assert!(erg.wall_ms < 30_000, "weit vor der Wandzeit");
+        println!(
+            "E2E-SB6 ok: Kernel-Last nach {} ms Wandzeit beendet",
+            erg.wall_ms
+        );
+    }
 
     // --- E2E-04: BUSY bei zweitem Start, E_DUPLICATE, E_PATH, E_LIMIT --------------------------
     let lang = auftrag(&["schlafen", "20000"], None, Warten::Hauptprozess);

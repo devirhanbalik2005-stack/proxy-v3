@@ -34,6 +34,7 @@ static const char *const ZEILEN[] = {
     "prozesse = 8",
     "speicher_prozess_mb = 512",
     "speicher_job_mb = 1024",
+    "platte_mb = 1024",
     "zustand_basis = E:\\sandbox\\zustand",
     "programm.hallo = E:\\werkzeuge\\gcc\\bin\\hallo.exe",
 };
@@ -109,7 +110,7 @@ static void test_gueltig(void)
     snprintf(text, sizeof text,
              "\xEF\xBB\xBFversion = 1\r\ncontainer_name = a\r\nerwartete_sid = S-1-15-2-1-2-3-4-5-6-7\r\n"
              "toolchain = E:\\t\r\narbeit_basis = E:\\a\r\nwandzeit_ms = 1000\r\ncpu_ms = 1000\r\n"
-             "prozesse = 1\r\nspeicher_prozess_mb = 16\r\nspeicher_job_mb = 16\r\nzustand_basis = E:\\z\r\n"
+             "prozesse = 1\r\nspeicher_prozess_mb = 16\r\nspeicher_job_mb = 16\r\nplatte_mb = 16\r\nzustand_basis = E:\\z\r\n"
              "programm.x = E:\\t\\x.exe");
     PRUEFE(sb_konfig_aus_text(text, strlen(text), &k, fehler, sizeof fehler) == 1);
 }

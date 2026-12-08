@@ -102,13 +102,14 @@ impl GepruefteZeile {
 }
 
 const KOPF: [&str; 4] = ["n", "vor", "zeit", "art"];
-const ENDEN: [&str; 6] = [
+const ENDEN: [&str; 7] = [
     "normal",
     "wandzeit",
     "cpuzeit",
     "abbruch",
     "fehler",
     "startfehler",
+    "platte",
 ];
 const ABBRUECHE: [&str; 4] = ["keiner", "auftrag", "verbindung", "beenden"];
 

@@ -53,6 +53,8 @@ target_link_libraries(proxy-sandbox-broker PRIVATE psb_win)
 # Nur fuer Tests und CI
 add_executable(psb_testprog tests/psb_testprog.c)
 target_compile_options(psb_testprog PRIVATE ${SB_WARNUNGEN})
+target_compile_definitions(psb_testprog PRIVATE ${SB_DEFINITIONEN})
+target_link_libraries(psb_testprog PRIVATE ws2_32 dnsapi)
 add_executable(psb_ci_profil tools/psb_ci_profil.c)
 target_compile_options(psb_ci_profil PRIVATE ${SB_WARNUNGEN})
 target_link_libraries(psb_ci_profil PRIVATE userenv ole32 advapi32)

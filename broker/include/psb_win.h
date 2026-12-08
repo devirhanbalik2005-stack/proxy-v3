@@ -45,6 +45,10 @@ int psb_win_zustand_pruefen(const wchar_t *zustand_basis, char *fehler, size_t f
  * \lauf_<job_id>. 1 = in Ordnung. */
 int psb_win_arbeit_pruefen(const wchar_t *arbeit_basis, char *fehler, size_t fehler_n);
 
+/* SB-7/SB-4: Reste frueherer Laeufe entfernen (<AC>\Temp, arbeit_basis), ohne Reparse Points zu folgen.
+ * 1 = nichts uebrig. Nur aufrufen, wenn kein Lauf aktiv ist. */
+int psb_win_aufraeumen(const sb_konfig *k, const sb_kontext *kx, char *fehler, size_t fehler_n);
+
 /* Programm der Allowlist (PE-6) pruefen und offen halten: normale Datei, kein Reparse Point, kanonischer
  * Pfad gleich dem konfigurierten (keine Links, Junctions, 8.3-Namen, SUBST im Pfad), nicht im
  * AppContainer-Profil, keine Schreibrechte fuer AppContainer an Datei und Ordner. Der Handle teilt

@@ -712,7 +712,8 @@
             "wandzeit",
             "cpuzeit",
             "abbruch",
-            "fehler"
+            "fehler",
+            "platte"
           ]
         },
         "abbruch": {

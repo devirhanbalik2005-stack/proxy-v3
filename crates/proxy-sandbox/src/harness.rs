@@ -174,6 +174,7 @@ fn ende_text(e: Ende) -> &'static str {
         Ende::Cpuzeit => "cpuzeit",
         Ende::Abbruch => "abbruch",
         Ende::Fehler => "fehler",
+        Ende::Platte => "platte",
     }
 }
 

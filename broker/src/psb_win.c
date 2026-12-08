@@ -571,6 +571,70 @@ static DWORD WINAPI Arbeiter(LPVOID p)
     return 0;
 }
 
+/* SB-7 (Weg A) und SB-4: entfernt alles, was fruehere Laeufe hinterlassen haben, ohne Reparse Points
+ * zu folgen. <AC>\Temp wird geleert (ausser dem Eintrag, der arbeit_basis enthaelt). arbeit_basis wird
+ * geleert, wenn es im Profilordner des Containers liegt; sonst werden nur lauf_*-Ordner entfernt und
+ * jeder andere Eintrag gilt als Rest. 1 = nichts mehr uebrig. Nur aufrufen, wenn kein Lauf aktiv ist. */
+int psb_win_aufraeumen(const sb_konfig *k, const sb_kontext *kx, char *f, size_t fn)
+{
+    const wchar_t *arbeit = k->arbeit_basis;
+    const wchar_t *temp = kx->actemp;
+    wchar_t ausser[MAX_PATH], muster[MAX_PATH + 4], pfad[MAX_PATH];
+    const wchar_t *ausser_p = NULL;
+    WIN32_FIND_DATAW d;
+    HANDLE h;
+    int ok = 1;
+    if (temp[0] != L'\0') {
+        size_t lt = wcslen(temp);
+        if (sb_pfad_in(arbeit, temp) && wcslen(arbeit) > lt) {
+            const wchar_t *rest = arbeit + lt + 1;
+            size_t n = wcscspn(rest, L"\\");
+            if (n == 0 || n >= MAX_PATH) {
+                Meldung(f, fn, "arbeit_basis in <AC>\\Temp nicht bestimmbar");
+                return 0;
+            }
+            wmemcpy(ausser, rest, n);
+            ausser[n] = L'\0';
+            ausser_p = ausser;
+        }
+        if (!sb_baum_leeren(temp, ausser_p, 0, f, fn)) {
+            return 0;
+        }
+    }
+    if (kx->acordner[0] != L'\0' && sb_pfad_in(arbeit, kx->acordner)) {
+        return sb_baum_leeren(arbeit, NULL, 0, f, fn);
+    }
+    if (swprintf(muster, MAX_PATH + 4, L"%ls\\*", arbeit) < 0) {
+        Meldung(f, fn, "arbeit_basis zu lang");
+        return 0;
+    }
+    h = FindFirstFileExW(muster, FindExInfoBasic, &d, FindExSearchNameMatch, NULL, 0);
+    if (h == INVALID_HANDLE_VALUE) {
+        DWORD e = GetLastError();
+        if (e == ERROR_FILE_NOT_FOUND) {
+            return 1;
+        }
+        Meldung(f, fn, "arbeit_basis nicht lesbar (Fehler %lu)", (unsigned long)e);
+        return 0;
+    }
+    do {
+        if (wcscmp(d.cFileName, L".") == 0 || wcscmp(d.cFileName, L"..") == 0) {
+            continue;
+        }
+        if (wcsncmp(d.cFileName, PSB_LAUF_PRAEFIX, wcslen(PSB_LAUF_PRAEFIX)) != 0) {
+            Meldung(f, fn, "unbekannter Eintrag in arbeit_basis: %.60ls", d.cFileName);
+            ok = 0;
+            break;
+        }
+        if (swprintf(pfad, MAX_PATH, L"%ls\\%ls", arbeit, d.cFileName) < 0 || !sb_baum_leeren(pfad, NULL, 1, f, fn)) {
+            ok = 0;
+            break;
+        }
+    } while (FindNextFileW(h, &d));
+    FindClose(h);
+    return ok;
+}
+
 static wchar_t *Breit(const char *utf8)
 {
     int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8, -1, NULL, 0);
@@ -652,6 +716,12 @@ static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
             goto ende;
         }
     }
+    /* SB-7: vor jedem Start darf nichts von frueheren Laeufen uebrig sein (fail closed) */
+    if (!psb_win_aufraeumen(w->k, w->kx, f, sizeof f)) {
+        Meldung(detail, dn, "Rest frueherer Laeufe: %s", f);
+        c = PSB_E_SETUP;
+        goto ende;
+    }
     /* Laufordner: muss neu sein */
     if (swprintf(ordner, MAX_PATH, L"%ls\\%ls", w->k->arbeit_basis, PSB_LAUF_PRAEFIX) < 0) {
         Meldung(detail, dn, "Laufordner zu lang");
@@ -729,15 +799,23 @@ int psb_win_job_pruefen(psb_win *w)
     WaitForSingleObject(w->arbeiter, INFINITE);
     CloseHandle(w->arbeiter);
     w->arbeiter = NULL;
-    sb_lauf_frei(w->lauf);
+    sb_lauf_frei(w->lauf);   /* KILL_ON_JOB_CLOSE: danach laeuft nichts mehr im Job */
     w->lauf = NULL;
     ResetEvent(w->fertig);
+    {
+        /* SB-7: sofort aufraeumen; misslingt es, verweigert der naechste Start (E_SETUP). */
+        char rest[256];
+        if (!psb_win_aufraeumen(w->k, w->kx, rest, sizeof rest)) {
+            fprintf(stderr, "psb: Aufraeumen nach dem Lauf unvollstaendig: %s\n", rest);
+        }
+    }
     memset(&e, 0, sizeof e);
     switch (w->erg.ende) {
     case SB_ENDE_NORMAL: e.ende = PSB_ENDE_NORMAL; break;
     case SB_ENDE_WANDZEIT: e.ende = PSB_ENDE_WANDZEIT; break;
     case SB_ENDE_CPUZEIT: e.ende = PSB_ENDE_CPUZEIT; break;
     case SB_ENDE_ABBRUCH: e.ende = PSB_ENDE_ABBRUCH; break;
+    case SB_ENDE_PLATTE: e.ende = PSB_ENDE_PLATTE; break;
     default: e.ende = PSB_ENDE_FEHLER; break;
     }
     e.exit_code = w->erg.exitcode;

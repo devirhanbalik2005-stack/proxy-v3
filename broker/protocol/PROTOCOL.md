@@ -293,7 +293,7 @@ Gemeinsame Formate:
 
 | Feld | Typ |
 |---|---|
-| `ende` | `normal`, `wandzeit`, `cpuzeit`, `abbruch`, `fehler` |
+| `ende` | `normal`, `wandzeit`, `cpuzeit` (User- plus Kernel-Zeit, SB-6), `abbruch`, `fehler`, `platte` (Plattengrenze, SB-5) |
 | `abbruch` | `keiner`, `auftrag`, `verbindung`, `beenden` |
 | `exit_code` | 0..4294967295 |
 | `wall_ms`, `user_ms`, `kernel_ms` | Ganzzahl >= 0 |

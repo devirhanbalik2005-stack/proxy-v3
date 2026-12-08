@@ -724,6 +724,8 @@ pub enum Ende {
     Cpuzeit,
     Abbruch,
     Fehler,
+    /// Plattengrenze ueberschritten (SB-5).
+    Platte,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]

@@ -147,7 +147,14 @@ void psb_rahmen_kopf(uint32_t laenge, unsigned char kopf[4]);
 /* ------------------------------------------------------------------------------------------ */
 /* Ergebnis eines Auftrags                                                                    */
 /* ------------------------------------------------------------------------------------------ */
-typedef enum { PSB_ENDE_NORMAL = 0, PSB_ENDE_WANDZEIT, PSB_ENDE_CPUZEIT, PSB_ENDE_ABBRUCH, PSB_ENDE_FEHLER } psb_ende;
+typedef enum {
+    PSB_ENDE_NORMAL = 0,
+    PSB_ENDE_WANDZEIT,
+    PSB_ENDE_CPUZEIT,
+    PSB_ENDE_ABBRUCH,
+    PSB_ENDE_FEHLER,
+    PSB_ENDE_PLATTE   /* SB-5 */
+} psb_ende;
 typedef enum { PSB_ABBRUCH_KEINER = 0, PSB_ABBRUCH_AUFTRAG, PSB_ABBRUCH_VERBINDUNG, PSB_ABBRUCH_BEENDEN } psb_abbruch;
 
 typedef struct {

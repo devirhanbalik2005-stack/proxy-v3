@@ -10,9 +10,14 @@
  *        Ordner statt Datei, fehlende Datei, Symlink und Ordner-Symlink im Pfad, 8.3-Name abgelehnt
  *   W-05 Journal: anlegen, anhaengen, nur am Ende schreibbar, zweiter Oeffner scheitert, harter Link
  *        abgelehnt, Inhalt nach erneutem Oeffnen gleich
+ *   W-07 SB-4/SB-7: sb_baum_leeren folgt keinem Reparse Point (Junction, Ordner-Symlink, Datei-Symlink),
+ *        harter Link und ADS bleiben am Ziel unberuehrt, schreibgeschuetzte Datei, tiefe Ordner,
+ *        "ausser"-Eintrag bleibt; sb_belegung zaehlt Links nicht mit
  *   W-06 Elternpruefung: eigene PID ist nicht der Elternprozess; der echte Elternprozess besteht
  */
 #include "psb_win.h"
+
+#include <winioctl.h>
 
 #include <sddl.h>
 #include <tlhelp32.h>
@@ -313,6 +318,137 @@ static void TestJournal(const wchar_t *ordner)
     }
 }
 
+static int Existiert(const wchar_t *p)
+{
+    return GetFileAttributesW(p) != INVALID_FILE_ATTRIBUTES;
+}
+
+static DWORD Junction(const wchar_t *link, const wchar_t *ziel)
+{
+    /* wie psb_testprog: Mount Point ueber FSCTL_SET_REPARSE_POINT */
+    struct {
+        DWORD tag;
+        WORD laenge, reserviert, ea, el, aa, al;
+        WCHAR p[1024];
+    } m;
+    wchar_t ersatz[600];
+    HANDLE h;
+    DWORD n = 0;
+    size_t le, la;
+    if (!CreateDirectoryW(link, NULL)) {
+        return GetLastError();
+    }
+    swprintf(ersatz, 600, L"\\??\\%ls", ziel);
+    le = wcslen(ersatz);
+    la = wcslen(ziel);
+    memset(&m, 0, sizeof m);
+    m.tag = IO_REPARSE_TAG_MOUNT_POINT;
+    m.el = (WORD)(le * sizeof(WCHAR));
+    m.aa = (WORD)((le + 1) * sizeof(WCHAR));
+    m.al = (WORD)(la * sizeof(WCHAR));
+    memcpy(m.p, ersatz, le * sizeof(WCHAR));
+    memcpy(m.p + le + 1, ziel, la * sizeof(WCHAR));
+    m.laenge = (WORD)(8 + (le + 1 + la + 1) * sizeof(WCHAR));
+    h = CreateFileW(link, GENERIC_WRITE, 0, NULL, OPEN_EXISTING, FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_BACKUP_SEMANTICS,
+                    NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return GetLastError();
+    }
+    if (!DeviceIoControl(h, FSCTL_SET_REPARSE_POINT, &m, (DWORD)(8 + m.laenge), NULL, 0, &n, NULL)) {
+        DWORD f = GetLastError();
+        CloseHandle(h);
+        return f;
+    }
+    CloseHandle(h);
+    return 0;
+}
+
+static void TestBaum(const wchar_t *ordner)
+{
+    wchar_t ziel[MAX_PATH], kanarie[MAX_PATH], baum[MAX_PATH], p[MAX_PATH], tief[MAX_PATH], bleibt[MAX_PATH];
+    char f[256];
+    unsigned long long belegt = 0;
+    int i;
+    swprintf(ziel, MAX_PATH, L"%ls\\ziel", ordner);
+    swprintf(kanarie, MAX_PATH, L"%ls\\ziel\\kanarie.txt", ordner);
+    swprintf(baum, MAX_PATH, L"%ls\\baum", ordner);
+    PRUEFE(CreateDirectoryW(ziel, NULL));
+    PRUEFE(Schreiben(kanarie, "kanarie"));
+    PRUEFE(CreateDirectoryW(baum, NULL));
+    /* Junction, Ordner-Symlink, Datei-Symlink, harter Link, ADS, schreibgeschuetzte Datei, tiefe Ordner */
+    swprintf(p, MAX_PATH, L"%ls\\junction", baum);
+    PRUEFE(Junction(p, ziel) == 0);
+    swprintf(p, MAX_PATH, L"%ls\\symlink_ordner", baum);
+    if (!CreateSymbolicLinkW(p, ziel, SYMBOLIC_LINK_FLAG_DIRECTORY | 0x2)) {
+        printf("W-07 Ordner-Symlink NICHT AUSGEFUEHRT - Fehler %lu\n", (unsigned long)GetLastError());
+    }
+    swprintf(p, MAX_PATH, L"%ls\\symlink_datei.txt", baum);
+    if (!CreateSymbolicLinkW(p, kanarie, 0x2)) {
+        printf("W-07 Datei-Symlink NICHT AUSGEFUEHRT - Fehler %lu\n", (unsigned long)GetLastError());
+    }
+    swprintf(p, MAX_PATH, L"%ls\\hardlink.txt", baum);
+    PRUEFE(CreateHardLinkW(p, kanarie, NULL));
+    swprintf(p, MAX_PATH, L"%ls\\ads.txt", baum);
+    PRUEFE(Schreiben(p, "a"));
+    swprintf(p, MAX_PATH, L"%ls\\ads.txt:strom", baum);
+    PRUEFE(Schreiben(p, "versteckt"));
+    swprintf(p, MAX_PATH, L"%ls\\nurlesen.txt", baum);
+    PRUEFE(Schreiben(p, "r"));
+    PRUEFE(SetFileAttributesW(p, FILE_ATTRIBUTE_READONLY));
+    wcscpy(tief, baum);
+    for (i = 0; i < 10; ++i) {
+        wcscat(tief, L"\\t");
+        PRUEFE(CreateDirectoryW(tief, NULL));
+    }
+    swprintf(p, MAX_PATH, L"%ls\\junction_tief", tief);
+    PRUEFE(Junction(p, ziel) == 0);
+    swprintf(bleibt, MAX_PATH, L"%ls\\bleibt", baum);
+    PRUEFE(CreateDirectoryW(bleibt, NULL));
+    swprintf(p, MAX_PATH, L"%ls\\bleibt\\b.txt", baum);
+    PRUEFE(Schreiben(p, "b"));
+
+    /* Belegung: Links nicht verfolgt; Kanarie (7 Bytes) wird nur ueber den harten Link gezaehlt */
+    PRUEFE(sb_belegung(baum, &belegt) == 1);
+    printf("W-07 Belegung %llu Bytes\n", belegt);
+    PRUEFE(belegt == 7 + 1 + 1 + 1);   /* hardlink.txt, ads.txt (Hauptstrom), nurlesen.txt, bleibt\b.txt */
+
+    /* Leeren mit Ausnahme */
+    PRUEFE(sb_baum_leeren(baum, L"bleibt", 0, f, sizeof f) == 1);
+    if (f[0] != '\0') {
+        printf("W-07 Meldung: %s\n", f);
+    }
+    PRUEFE(Existiert(bleibt));
+    swprintf(p, MAX_PATH, L"%ls\\junction", baum);
+    PRUEFE(!Existiert(p));
+    swprintf(p, MAX_PATH, L"%ls\\t", baum);
+    PRUEFE(!Existiert(p));
+    /* Ziel unberuehrt */
+    PRUEFE(Existiert(kanarie));
+    {
+        HANDLE h = CreateFileW(kanarie, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        char inhalt[16];
+        DWORD n = 0;
+        BY_HANDLE_FILE_INFORMATION bi;
+        PRUEFE(h != INVALID_HANDLE_VALUE);
+        if (h != INVALID_HANDLE_VALUE) {
+            PRUEFE(ReadFile(h, inhalt, sizeof inhalt, &n, NULL) && n == 7 && memcmp(inhalt, "kanarie", 7) == 0);
+            PRUEFE(GetFileInformationByHandle(h, &bi) && bi.nNumberOfLinks == 1);
+            CloseHandle(h);
+        }
+    }
+    /* ganzer Baum samt Ordner; ein Ordner, der selbst eine Junction ist, wird nicht betreten */
+    swprintf(p, MAX_PATH, L"%ls\\wurzel_link", ordner);
+    PRUEFE(Junction(p, ziel) == 0);
+    PRUEFE(sb_baum_leeren(p, NULL, 0, f, sizeof f) == 0);   /* nicht leeren durch die Junction */
+    PRUEFE(Existiert(kanarie));
+    PRUEFE(sb_baum_leeren(p, NULL, 1, f, sizeof f) == 1);   /* nur der Link selbst */
+    PRUEFE(!Existiert(p) && Existiert(kanarie));
+    PRUEFE(sb_baum_leeren(baum, NULL, 1, f, sizeof f) == 1);
+    PRUEFE(!Existiert(baum));
+    PRUEFE(sb_baum_leeren(ziel, NULL, 1, f, sizeof f) == 1);
+    PRUEFE(!Existiert(ziel));
+}
+
 static void TestEltern(void)
 {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0), h;
@@ -351,6 +487,7 @@ int main(void)
     if (Arbeitsordner(ordner)) {
         TestProgramm(ordner);
         TestJournal(ordner);
+        TestBaum(ordner);
         PRUEFE(RemoveDirectoryW(ordner));
     } else {
         printf("W-04/W-05 NICHT AUSGEFUEHRT - Temp-Ordner nicht nutzbar\n");
