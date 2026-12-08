@@ -284,67 +284,7 @@ impl TaskManager {
         input: TransitionInput,
         by: &Principal,
     ) -> Result<Task> {
-        let task = self.get(id)?;
-        let from = task.state;
-        if !from.can_transition_to(to) {
-            return Err(TaskError::TransitionNotAllowed { from, to });
-        }
-        check_evidence(to, &input)?;
-        if to == TaskState::Running {
-            for dep in &task.depends_on {
-                let d = self.get(dep)?;
-                if !d.state.is_successful() {
-                    return Err(TaskError::GuardFailed {
-                        to,
-                        reason: format!("dependency {dep} is {}", d.state),
-                    });
-                }
-            }
-        }
-        // Every way into READY (also from BLOCKED, NEEDS_REVIEW and
-        // RECOVERY_REQUIRED) needs a fresh granted approval, so a detour cannot
-        // bypass the approval step.
-        let approval = if to == TaskState::Ready {
-            let aid = input.approval_id.ok_or_else(|| TaskError::GuardFailed {
-                to,
-                reason: "a granted approval is required".into(),
-            })?;
-            let a = self.approval(aid)?;
-            if a.task_id != id {
-                return Err(TaskError::GuardFailed {
-                    to,
-                    reason: format!("approval {aid} belongs to task {}", a.task_id),
-                });
-            }
-            if a.status != ApprovalStatus::Granted {
-                return Err(TaskError::ApprovalState {
-                    id: aid,
-                    status: a.status.as_str().into(),
-                    expected: "GRANTED".into(),
-                });
-            }
-            Some(aid)
-        } else {
-            None
-        };
-        self.store.transaction(|tx| {
-            if let Some(aid) = approval {
-                tx.append(NewEvent::new(
-                    Some(id),
-                    "approval.consumed",
-                    json!({ "approval_id": aid, "by": by }),
-                ))?;
-                set_approval(tx, aid, ApprovalStatus::Consumed, None)?;
-            }
-            let ev = tx.append(NewEvent::new(
-                Some(id),
-                "task.transition",
-                json!({ "from": from.as_str(), "to": to.as_str(), "input": input, "by": by }),
-            ))?;
-            set_state(tx, id, to, ev.seq)?;
-            Ok(())
-        })?;
-        self.get(id)
+        self.atomic(|t| t.transition(id, to, input, by))
     }
 
     /// Requests an approval for a task in a non-final state.
@@ -354,28 +294,14 @@ impl TaskManager {
         subject: &str,
         by: &Principal,
     ) -> Result<Approval> {
-        let task = self.get(task_id)?;
-        if task.state.is_final() {
-            return Err(TaskError::GuardFailed {
-                to: task.state,
-                reason: "task is in a final state".into(),
-            });
-        }
-        let id = self.store.transaction(|tx| {
-            let next: i64 =
-                tx.sql()
-                    .query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM approvals", [], |r| {
-                        r.get(0)
-                    })?;
-            tx.append(NewEvent::new(
-                Some(task_id),
-                "approval.requested",
-                json!({ "approval_id": next, "subject": subject, "by": by }),
-            ))?;
-            insert_approval(tx, next, task_id, subject)?;
-            Ok(next)
-        })?;
-        self.approval(id)
+        self.atomic(|t| t.request_approval(task_id, subject, by))
+    }
+
+    /// Runs `f` in one event-store transaction: every event, approval consumption and state
+    /// change made through the [`TaskTx`] is committed together or not at all (AP 3, S3-1:
+    /// the sandbox harness anchors broker journal positions together with its own events).
+    pub fn atomic<T>(&mut self, f: impl FnOnce(&mut TaskTx<'_, '_>) -> Result<T>) -> Result<T> {
+        self.store.transaction_with(|tx| f(&mut TaskTx { tx }))
     }
 
     /// Grants or denies a pending approval. Only human users may decide.
@@ -432,36 +358,11 @@ impl TaskManager {
 
     /// Reads an approval.
     pub fn approval(&self, id: i64) -> Result<Approval> {
-        self.store
-            .conn()
-            .query_row(
-                "SELECT id, task_id, subject, status, decided_by FROM approvals WHERE id = ?1",
-                [id],
-                |r| {
-                    Ok((
-                        r.get::<_, i64>(0)?,
-                        r.get::<_, String>(1)?,
-                        r.get::<_, String>(2)?,
-                        r.get::<_, String>(3)?,
-                        r.get::<_, Option<String>>(4)?,
-                    ))
-                },
-            )
-            .optional()?
-            .map(|(id, task_id, subject, status, decided_by)| Approval {
-                id,
-                task_id,
-                subject,
-                status: ApprovalStatus::parse(&status).unwrap_or(ApprovalStatus::Cancelled),
-                decided_by,
-            })
-            .ok_or(TaskError::ApprovalNotFound(id))
+        load_approval(self.store.conn(), id)?.ok_or(TaskError::ApprovalNotFound(id))
     }
 
-    /// Appends a sandbox event (`sandbox.*`) to a task that is not final.
-    ///
-    /// Sandbox events document a run (request, start, end, loss of the broker, recovery). They do
-    /// not change the projection; state changes still go through [`TaskManager::transition`].
+    /// Appends a sandbox event (`sandbox.*`) to a task that is not final. Only
+    /// [`Principal::System`] may record sandbox events (AP 3: agents cannot forge run history).
     pub fn record(
         &mut self,
         task_id: &str,
@@ -469,37 +370,12 @@ impl TaskManager {
         payload: serde_json::Value,
         by: &Principal,
     ) -> Result<proxy_store::Event> {
-        let valid_kind = kind.len() > "sandbox.".len()
-            && kind.len() <= 64
-            && kind.starts_with("sandbox.")
-            && kind
-                .bytes()
-                .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'.');
-        if !valid_kind {
-            return Err(TaskError::GuardFailed {
-                to: TaskState::RecoveryRequired,
-                reason: format!("event kind {kind:?} is not a sandbox event"),
-            });
-        }
-        let serde_json::Value::Object(mut map) = payload else {
-            return Err(TaskError::GuardFailed {
-                to: TaskState::RecoveryRequired,
-                reason: "sandbox event payload must be an object".into(),
-            });
-        };
-        let task = self.get(task_id)?;
-        if task.state.is_final() {
-            return Err(TaskError::GuardFailed {
-                to: task.state,
-                reason: "task is in a final state".into(),
-            });
-        }
-        map.insert("by".into(), json!(by));
-        Ok(self.store.append(NewEvent::new(
-            Some(task_id),
-            kind,
-            serde_json::Value::Object(map),
-        ))?)
+        self.atomic(|t| t.record(task_id, kind, payload, by))
+    }
+
+    /// Runs the projection migrations of another component (for example `proxy-sandbox`).
+    pub fn migrate_component(&mut self, component: &str, migrations: &[&str]) -> Result<i64> {
+        Ok(self.store.migrate_component(component, migrations)?)
     }
 
     /// The approval consumed by the latest transition into `READY`, if the task is `READY` now.
@@ -540,6 +416,279 @@ impl TaskManager {
         let current = snapshot(self.store.conn())?;
         Ok(rebuilt == current)
     }
+}
+
+/// Operations inside one event-store transaction (see [`TaskManager::atomic`]).
+pub struct TaskTx<'a, 'b> {
+    tx: &'a mut StoreTx<'b>,
+}
+
+fn sandbox_kind(kind: &str) -> bool {
+    kind.len() > "sandbox.".len()
+        && kind.len() <= 64
+        && kind.starts_with("sandbox.")
+        && kind
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'.')
+}
+
+impl TaskTx<'_, '_> {
+    /// Reads a task inside the transaction.
+    pub fn get(&self, id: &str) -> Result<Task> {
+        load_task(self.tx.sql(), id)?.ok_or_else(|| TaskError::NotFound(id.to_owned()))
+    }
+
+    /// Reads a task if it exists.
+    pub fn find(&self, id: &str) -> Result<Option<Task>> {
+        Ok(load_task(self.tx.sql(), id)?)
+    }
+
+    /// Reads an approval inside the transaction.
+    pub fn approval(&self, id: i64) -> Result<Approval> {
+        load_approval(self.tx.sql(), id)?.ok_or(TaskError::ApprovalNotFound(id))
+    }
+
+    /// Current time of the store clock.
+    pub fn now_ms(&self) -> i64 {
+        self.tx.now_ms()
+    }
+
+    /// Read access for projections of other components (events, own tables).
+    pub fn sql(&self) -> &rusqlite::Transaction<'_> {
+        self.tx.sql()
+    }
+
+    /// Creates a task in state `CREATED` (no parent, no dependencies).
+    pub fn create(&mut self, id: &str, title: &str, by: &Principal) -> Result<Task> {
+        if !valid_id(id) {
+            return Err(TaskError::InvalidId(id.to_owned()));
+        }
+        if self.find(id)?.is_some() {
+            return Err(TaskError::Exists(id.to_owned()));
+        }
+        let ev = self.tx.append(NewEvent::new(
+            Some(id),
+            "task.created",
+            json!({ "title": title, "parent_id": null, "depends_on": [], "by": by }),
+        ))?;
+        apply_created(self.tx, id, title, None, &[], ev.seq)?;
+        self.get(id)
+    }
+
+    /// See [`TaskManager::transition`].
+    pub fn transition(
+        &mut self,
+        id: &str,
+        to: TaskState,
+        input: TransitionInput,
+        by: &Principal,
+    ) -> Result<Task> {
+        let task = self.get(id)?;
+        let from = task.state;
+        if !from.can_transition_to(to) {
+            return Err(TaskError::TransitionNotAllowed { from, to });
+        }
+        check_evidence(to, &input)?;
+        if to == TaskState::Running {
+            for dep in &task.depends_on {
+                let d = self.get(dep)?;
+                if !d.state.is_successful() {
+                    return Err(TaskError::GuardFailed {
+                        to,
+                        reason: format!("dependency {dep} is {}", d.state),
+                    });
+                }
+            }
+        }
+        // Every way into READY (also from BLOCKED, NEEDS_REVIEW and
+        // RECOVERY_REQUIRED) needs a fresh granted approval, so a detour cannot
+        // bypass the approval step.
+        if to == TaskState::Ready {
+            let aid = input.approval_id.ok_or_else(|| TaskError::GuardFailed {
+                to,
+                reason: "a granted approval is required".into(),
+            })?;
+            let a = self.approval(aid)?;
+            if a.task_id != id {
+                return Err(TaskError::GuardFailed {
+                    to,
+                    reason: format!("approval {aid} belongs to task {}", a.task_id),
+                });
+            }
+            if a.status != ApprovalStatus::Granted {
+                return Err(TaskError::ApprovalState {
+                    id: aid,
+                    status: a.status.as_str().into(),
+                    expected: "GRANTED".into(),
+                });
+            }
+            self.tx.append(NewEvent::new(
+                Some(id),
+                "approval.consumed",
+                json!({ "approval_id": aid, "by": by }),
+            ))?;
+            set_approval(self.tx, aid, ApprovalStatus::Consumed, None)?;
+        }
+        let ev = self.tx.append(NewEvent::new(
+            Some(id),
+            "task.transition",
+            json!({ "from": from.as_str(), "to": to.as_str(), "input": input, "by": by }),
+        ))?;
+        set_state(self.tx, id, to, ev.seq)?;
+        self.get(id)
+    }
+
+    /// See [`TaskManager::request_approval`].
+    pub fn request_approval(
+        &mut self,
+        task_id: &str,
+        subject: &str,
+        by: &Principal,
+    ) -> Result<Approval> {
+        let task = self.get(task_id)?;
+        if task.state.is_final() {
+            return Err(TaskError::GuardFailed {
+                to: task.state,
+                reason: "task is in a final state".into(),
+            });
+        }
+        let next: i64 =
+            self.tx
+                .sql()
+                .query_row("SELECT COALESCE(MAX(id), 0) + 1 FROM approvals", [], |r| {
+                    r.get(0)
+                })?;
+        self.tx.append(NewEvent::new(
+            Some(task_id),
+            "approval.requested",
+            json!({ "approval_id": next, "subject": subject, "by": by }),
+        ))?;
+        insert_approval(self.tx, next, task_id, subject)?;
+        self.approval(next)
+    }
+
+    /// Consumes a granted approval of `task_id` without a state change (approvals that
+    /// authorise an action instead of a transition, for example a broker recovery). Only
+    /// [`Principal::System`] consumes; a second use fails because the approval is no longer
+    /// `GRANTED`.
+    pub fn consume_approval(
+        &mut self,
+        approval_id: i64,
+        task_id: &str,
+        by: &Principal,
+    ) -> Result<Approval> {
+        if *by != Principal::System {
+            return Err(TaskError::NotAuthorized(by.label()));
+        }
+        let a = self.approval(approval_id)?;
+        if a.task_id != task_id {
+            return Err(TaskError::GuardFailed {
+                to: TaskState::Ready,
+                reason: format!("approval {approval_id} belongs to task {}", a.task_id),
+            });
+        }
+        if a.status != ApprovalStatus::Granted {
+            return Err(TaskError::ApprovalState {
+                id: approval_id,
+                status: a.status.as_str().into(),
+                expected: "GRANTED".into(),
+            });
+        }
+        self.tx.append(NewEvent::new(
+            Some(task_id),
+            "approval.consumed",
+            json!({ "approval_id": approval_id, "by": by }),
+        ))?;
+        set_approval(self.tx, approval_id, ApprovalStatus::Consumed, None)?;
+        self.approval(approval_id)
+    }
+
+    /// See [`TaskManager::record`].
+    pub fn record(
+        &mut self,
+        task_id: &str,
+        kind: &str,
+        payload: serde_json::Value,
+        by: &Principal,
+    ) -> Result<proxy_store::Event> {
+        let mut map = sandbox_payload(kind, payload, by)?;
+        let task = self.get(task_id)?;
+        if task.state.is_final() {
+            return Err(TaskError::GuardFailed {
+                to: task.state,
+                reason: "task is in a final state".into(),
+            });
+        }
+        map.insert("by".into(), json!(by));
+        Ok(self.tx.append(NewEvent::new(
+            Some(task_id),
+            kind,
+            serde_json::Value::Object(map),
+        ))?)
+    }
+
+    /// Appends a sandbox event that belongs to no task (broker journal anchor, genesis,
+    /// integrity). Only [`Principal::System`].
+    pub fn record_system(
+        &mut self,
+        kind: &str,
+        payload: serde_json::Value,
+        by: &Principal,
+    ) -> Result<proxy_store::Event> {
+        let mut map = sandbox_payload(kind, payload, by)?;
+        map.insert("by".into(), json!(by));
+        Ok(self
+            .tx
+            .append(NewEvent::new(None, kind, serde_json::Value::Object(map)))?)
+    }
+}
+
+fn sandbox_payload(
+    kind: &str,
+    payload: serde_json::Value,
+    by: &Principal,
+) -> Result<serde_json::Map<String, serde_json::Value>> {
+    if *by != Principal::System {
+        return Err(TaskError::NotAuthorized(by.label()));
+    }
+    if !sandbox_kind(kind) {
+        return Err(TaskError::GuardFailed {
+            to: TaskState::RecoveryRequired,
+            reason: format!("event kind {kind:?} is not a sandbox event"),
+        });
+    }
+    let serde_json::Value::Object(map) = payload else {
+        return Err(TaskError::GuardFailed {
+            to: TaskState::RecoveryRequired,
+            reason: "sandbox event payload must be an object".into(),
+        });
+    };
+    Ok(map)
+}
+
+fn load_approval(conn: &rusqlite::Connection, id: i64) -> rusqlite::Result<Option<Approval>> {
+    Ok(conn
+        .query_row(
+            "SELECT id, task_id, subject, status, decided_by FROM approvals WHERE id = ?1",
+            [id],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, String>(2)?,
+                    r.get::<_, String>(3)?,
+                    r.get::<_, Option<String>>(4)?,
+                ))
+            },
+        )
+        .optional()?
+        .map(|(id, task_id, subject, status, decided_by)| Approval {
+            id,
+            task_id,
+            subject,
+            status: ApprovalStatus::parse(&status).unwrap_or(ApprovalStatus::Cancelled),
+            decided_by,
+        }))
 }
 
 fn map_create_err(e: StoreError) -> TaskError {

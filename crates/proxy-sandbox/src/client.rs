@@ -1,8 +1,8 @@
-//! Client fuer psb/1: Rahmen, id-Folge, Antworten pruefen.
+//! Client fuer psb/2: Rahmen, id-Folge, Antworten und Journal-Positionen pruefen.
 //!
 //! Der Client ist vom Transport getrennt, damit er ohne Windows getestet werden kann. Er haelt
 //! sich an die Regel "eine Anfrage, eine Antwort": die naechste Anfrage geht erst nach der Antwort
-//! auf die vorige hinaus. Jede Verletzung von psb/1 durch den Broker beendet die Verbindung im
+//! auf die vorige hinaus. Jede Verletzung von psb/2 durch den Broker beendet die Verbindung im
 //! Client (danach nur noch [`SandboxFehler::Getrennt`]).
 
 use std::time::Duration;
@@ -10,10 +10,11 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 use crate::protokoll::{
-    self, antwort_lesen, base64_lesen, BrokerFehler, FehlerCode, HelloArgs, HelloErgebnis, JobArgs,
-    JobId, OutputArgs, OutputErgebnis, ProtokollFehler, Pruefen, RecoverArgs, RecoverErgebnis,
-    Sha256Hex, StartAuftrag, WaitArgs, ZustandErgebnis, MAX_NACHRICHT, MAX_STUECK, MAX_WARTEN_MS,
-    MIN_NACHRICHT,
+    self, antwort_lesen_pos, approval_id_gueltig, base64_lesen, AbgleichEndeArgs, Anker, Bindung,
+    BrokerFehler, FehlerCode, HelloArgs, HelloErgebnis, IntegritaetMeldenArgs, JobArgs, JobId,
+    JournalLesenArgs, JournalPos, ModusErgebnis, OutputArgs, OutputErgebnis, ProtokollFehler,
+    Pruefen, RecoverArgs, RecoverErgebnis, Sha256Hex, StartAuftrag, WaitArgs, ZeilenErgebnis,
+    ZustandErgebnis, MAX_NACHRICHT, MAX_STUECK, MAX_WARTEN_MS, MIN_NACHRICHT,
 };
 
 /// Fehler eines Transports.
@@ -39,7 +40,7 @@ pub enum SandboxFehler {
     /// Der Broker hat die Anfrage mit einem Fehlercode abgelehnt.
     #[error("Broker: {} ({}, win32 {})", code_text(.0.code), .0.detail, .0.win32)]
     Broker(BrokerFehler),
-    /// Der Broker hat gegen psb/1 verstossen (Verbindung beendet).
+    /// Der Broker hat gegen psb/2 verstossen (Verbindung beendet).
     #[error(transparent)]
     Protokoll(#[from] ProtokollFehler),
     /// Keine Antwort in der Frist (Verbindung beendet).
@@ -73,6 +74,9 @@ fn code_text(c: FehlerCode) -> &'static str {
         FehlerCode::Recovery => "E_RECOVERY",
         FehlerCode::Setup => "E_SETUP",
         FehlerCode::Internal => "E_INTERNAL",
+        FehlerCode::Modus => "E_MODUS",
+        FehlerCode::Integritaet => "E_INTEGRITAET",
+        FehlerCode::Freigabe => "E_FREIGABE",
     }
 }
 
@@ -97,10 +101,11 @@ pub struct Ausgabe {
     pub sha256: Sha256Hex,
 }
 
-/// psb/1-Client ueber einem Transport.
+/// psb/2-Client ueber einem Transport.
 pub struct Client<T: Transport> {
     transport: Option<T>,
     naechste_id: u64,
+    position: Option<JournalPos>,
 }
 
 impl<T: Transport> Client<T> {
@@ -109,7 +114,13 @@ impl<T: Transport> Client<T> {
         Self {
             transport: Some(transport),
             naechste_id: 1,
+            position: None,
         }
+    }
+
+    /// Journal-Position aus der letzten Antwort des Brokers.
+    pub fn position(&self) -> Option<&JournalPos> {
+        self.position.as_ref()
     }
 
     /// Ist die Verbindung noch nutzbar?
@@ -126,6 +137,17 @@ impl<T: Transport> Client<T> {
         inhalt: Result<Vec<u8>, ProtokollFehler>,
         id: u64,
         frist: Duration,
+    ) -> Result<R, SandboxFehler> {
+        self.austausch_mit(inhalt, id, frist, false)
+    }
+
+    /// `neues_journal`: nur `journal_anlegen` darf die Position zuruecksetzen (Genesis).
+    fn austausch_mit<R: DeserializeOwned + Pruefen>(
+        &mut self,
+        inhalt: Result<Vec<u8>, ProtokollFehler>,
+        id: u64,
+        frist: Duration,
+        neues_journal: bool,
     ) -> Result<R, SandboxFehler> {
         let inhalt = inhalt?;
         let Some(t) = self.transport.as_mut() else {
@@ -160,17 +182,30 @@ impl<T: Transport> Client<T> {
                 return Err(SandboxFehler::BrokerVerloren(g));
             }
         };
-        match antwort_lesen::<R>(&daten, id) {
-            Ok(Ok(r)) => Ok(r),
-            Ok(Err(b)) => {
+        let antwort = match antwort_lesen_pos::<R>(&daten, id) {
+            Ok(a) => a,
+            Err(p) => {
+                self.trennen();
+                return Err(p.into());
+            }
+        };
+        // Innerhalb einer Verbindung waechst das Journal nur (ausser bei einer Genesis).
+        let rueckwaerts = self.position.as_ref().is_some_and(|alt| {
+            antwort.journal.n < alt.n
+                || (antwort.journal.n == alt.n && antwort.journal.sha256 != alt.sha256)
+        });
+        if rueckwaerts && !(neues_journal && antwort.inhalt.is_ok()) {
+            self.trennen();
+            return Err(ProtokollFehler("Journal-Position laeuft rueckwaerts".into()).into());
+        }
+        self.position = Some(antwort.journal);
+        match antwort.inhalt {
+            Ok(r) => Ok(r),
+            Err(b) => {
                 if b.code.trennt() {
                     self.trennen();
                 }
                 Err(SandboxFehler::Broker(b))
-            }
-            Err(p) => {
-                self.trennen();
-                Err(p.into())
             }
         }
     }
@@ -181,8 +216,12 @@ impl<T: Transport> Client<T> {
         id
     }
 
-    /// Begruessung mit dem Token aus dem Start des Brokers.
-    pub fn hello(&mut self, token_hex: &str) -> Result<HelloErgebnis, SandboxFehler> {
+    /// Begruessung mit dem Token aus dem Start des Brokers und dem Anker des Harness.
+    pub fn hello(
+        &mut self,
+        token_hex: &str,
+        anker: Option<&Anker>,
+    ) -> Result<HelloErgebnis, SandboxFehler> {
         let id = self.id();
         let a = protokoll::anfrage(
             id,
@@ -192,9 +231,107 @@ impl<T: Transport> Client<T> {
                 proto_max: protokoll::VERSION,
                 client: concat!("proxy-sandbox/", env!("CARGO_PKG_VERSION")),
                 token: token_hex,
+                anker,
             },
         );
         self.austausch(a, id, ANTWORT_FRIST)
+    }
+
+    /// Ein Stueck des Journals ab Zeile `ab`.
+    pub fn journal_lesen(&mut self, ab: u64) -> Result<ZeilenErgebnis, SandboxFehler> {
+        let id = self.id();
+        let r: ZeilenErgebnis = self.austausch(
+            protokoll::anfrage(id, "journal_lesen", JournalLesenArgs { ab }),
+            id,
+            ANTWORT_FRIST,
+        )?;
+        if r.ab != ab {
+            self.trennen();
+            return Err(ProtokollFehler("journal_lesen: falscher Anfang".into()).into());
+        }
+        Ok(r)
+    }
+
+    /// Alle Zeilen `ab..=bis` (in Stuecken).
+    pub fn journal_zeilen(&mut self, ab: u64, bis: u64) -> Result<Vec<String>, SandboxFehler> {
+        let mut zeilen = Vec::new();
+        let mut naechste = ab;
+        while naechste <= bis {
+            let r = self.journal_lesen(naechste)?;
+            if r.zeilen.is_empty() {
+                self.trennen();
+                return Err(ProtokollFehler("journal_lesen: Zeilen fehlen".into()).into());
+            }
+            naechste += r.zeilen.len() as u64;
+            zeilen.extend(r.zeilen);
+        }
+        zeilen.truncate(usize::try_from(bis + 1 - ab.min(bis + 1)).unwrap_or(usize::MAX));
+        Ok(zeilen)
+    }
+
+    /// Abgleich beenden: `ziel` ist das Ende des Journals, wie das Harness es verankert hat.
+    pub fn abgleich_ende(&mut self, ziel: &JournalPos) -> Result<ModusErgebnis, SandboxFehler> {
+        let id = self.id();
+        self.austausch(
+            protokoll::anfrage(
+                id,
+                "abgleich_ende",
+                AbgleichEndeArgs {
+                    n: ziel.n,
+                    sha256: &ziel.sha256,
+                },
+            ),
+            id,
+            ANTWORT_FRIST,
+        )
+    }
+
+    /// Das Harness meldet einen Befund, den es nicht abgleichen kann: Integritaetsmodus.
+    pub fn integritaet_melden(
+        &mut self,
+        befund_sha256: &Sha256Hex,
+    ) -> Result<ModusErgebnis, SandboxFehler> {
+        let id = self.id();
+        self.austausch(
+            protokoll::anfrage(
+                id,
+                "integritaet_melden",
+                IntegritaetMeldenArgs { befund_sha256 },
+            ),
+            id,
+            ANTWORT_FRIST,
+        )
+    }
+
+    fn bindung_pruefen(b: &Bindung) -> Result<(), SandboxFehler> {
+        if approval_id_gueltig(&b.approval_id) {
+            Ok(())
+        } else {
+            Err(SandboxFehler::Lokal("approval_id ungueltig".into()))
+        }
+    }
+
+    /// Genesis mit gebundener Freigabe (neues Journal; ein vorhandenes wird archiviert).
+    pub fn journal_anlegen(&mut self, b: &Bindung) -> Result<ModusErgebnis, SandboxFehler> {
+        Self::bindung_pruefen(b)?;
+        let id = self.id();
+        self.austausch_mit(
+            protokoll::anfrage(id, "journal_anlegen", b),
+            id,
+            ANTWORT_FRIST,
+            true,
+        )
+    }
+
+    /// Integritaetsmodus mit gebundener Freigabe aufheben (aktuellen Stand uebernehmen).
+    pub fn integritaet_aufheben(&mut self, b: &Bindung) -> Result<ModusErgebnis, SandboxFehler> {
+        Self::bindung_pruefen(b)?;
+        let id = self.id();
+        self.austausch(
+            protokoll::anfrage(id, "integritaet_aufheben", b),
+            id,
+            ANTWORT_FRIST,
+        )
     }
 
     pub fn start(&mut self, auftrag: &StartAuftrag) -> Result<ZustandErgebnis, SandboxFehler> {
@@ -302,7 +439,13 @@ impl<T: Transport> Client<T> {
         })
     }
 
-    pub fn recover(&mut self, job: &JobId, grund: &str) -> Result<RecoverErgebnis, SandboxFehler> {
+    pub fn recover(
+        &mut self,
+        job: &JobId,
+        grund: &str,
+        b: &Bindung,
+    ) -> Result<RecoverErgebnis, SandboxFehler> {
+        Self::bindung_pruefen(b)?;
         if grund.is_empty()
             || grund.len() > 256
             || grund.chars().any(|c| (c as u32) < 0x20 || c == '\u{7f}')
@@ -313,7 +456,17 @@ impl<T: Transport> Client<T> {
         }
         let id = self.id();
         let r: RecoverErgebnis = self.austausch(
-            protokoll::anfrage(id, "recover", RecoverArgs { job_id: job, grund }),
+            protokoll::anfrage(
+                id,
+                "recover",
+                RecoverArgs {
+                    job_id: job,
+                    grund,
+                    approval_id: &b.approval_id,
+                    nonce: &b.nonce,
+                    befund_sha256: &b.befund_sha256,
+                },
+            ),
             id,
             ANTWORT_FRIST,
         )?;
@@ -367,7 +520,23 @@ pub(crate) mod tests {
     }
 
     const JOB: &str = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f";
-    const HELLO: &str = r#"{"v":1,"id":1,"ok":true,"result":{"proto":1,"broker":"0.3.0","konfig_sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855","modus":"bereit","programme":["hallo"]}}"#;
+    const J7: &str = r#""journal":{"n":7,"sha256":"753692ec36adb4c794c973945eb2a99c1649703ea6f76bf259abb4fb838e013e"}"#;
+    const J8: &str = r#""journal":{"n":8,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}"#;
+
+    fn hello_text() -> String {
+        String::from_utf8(
+            std::fs::read(
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../broker/protocol/beispiele/antworten/gueltig/hello__bereit.json"),
+            )
+            .expect("Beispiel"),
+        )
+        .expect("utf8")
+    }
+
+    fn ok(id: u64, j: &str, result: &str) -> String {
+        format!(r#"{{"v":2,"id":{id},"ok":true,{j},"result":{result}}}"#)
+    }
 
     fn auftrag() -> StartAuftrag {
         StartAuftrag {
@@ -383,31 +552,47 @@ pub(crate) mod tests {
     #[test]
     fn ablauf_mit_ausgabe_in_stuecken() {
         let t = Attrappe::neu(&[
-            HELLO,
-            &format!(
-                r#"{{"v":1,"id":2,"ok":true,"result":{{"job_id":"{JOB}","zustand":"laeuft"}}}}"#
+            &hello_text(),
+            &ok(
+                2,
+                J8,
+                &format!(r#"{{"job_id":"{JOB}","zustand":"laeuft"}}"#),
             ),
-            &format!(
-                r#"{{"v":1,"id":3,"ok":true,"result":{{"job_id":"{JOB}","offset":0,"daten_b64":"SGFs","gespeichert":5,"gekuerzt":false,"sha256":"753692ec36adb4c794c973945eb2a99c1649703ea6f76bf259abb4fb838e013e"}}}}"#
+            &ok(
+                3,
+                J8,
+                &format!(
+                    r#"{{"job_id":"{JOB}","offset":0,"daten_b64":"SGFs","gespeichert":5,"gekuerzt":false,"sha256":"753692ec36adb4c794c973945eb2a99c1649703ea6f76bf259abb4fb838e013e"}}"#
+                ),
             ),
-            &format!(
-                r#"{{"v":1,"id":4,"ok":true,"result":{{"job_id":"{JOB}","offset":3,"daten_b64":"bG8=","gespeichert":5,"gekuerzt":false,"sha256":"753692ec36adb4c794c973945eb2a99c1649703ea6f76bf259abb4fb838e013e"}}}}"#
+            &ok(
+                4,
+                J8,
+                &format!(
+                    r#"{{"job_id":"{JOB}","offset":3,"daten_b64":"bG8=","gespeichert":5,"gekuerzt":false,"sha256":"753692ec36adb4c794c973945eb2a99c1649703ea6f76bf259abb4fb838e013e"}}"#
+                ),
             ),
         ]);
         let mut c = Client::neu(t);
-        let h = c.hello("00").expect("hello");
-        assert_eq!(h.programme.len(), 1);
+        let h = c.hello("00", None).expect("hello");
+        assert_eq!(c.position().map(|p| p.n), Some(7));
+        assert_eq!(h.programme.len(), 2);
         let r = c.start(&auftrag()).expect("start");
         assert_eq!(r.zustand, Zustand::Laeuft);
         let a = c.ausgabe(&r.job_id).expect("ausgabe");
         assert_eq!(a.daten, b"Hallo");
+        assert_eq!(c.position().map(|p| p.n), Some(8));
         assert!(c.verbunden());
     }
 
     #[test]
     fn falsche_sha_trennt() {
-        let t = Attrappe::neu(&[&format!(
-            r#"{{"v":1,"id":1,"ok":true,"result":{{"job_id":"{JOB}","offset":0,"daten_b64":"SGFsbG8=","gespeichert":5,"gekuerzt":false,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}}}"#
+        let t = Attrappe::neu(&[&ok(
+            1,
+            J7,
+            &format!(
+                r#"{{"job_id":"{JOB}","offset":0,"daten_b64":"SGFsbG8=","gespeichert":5,"gekuerzt":false,"sha256":"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"}}"#
+            ),
         )]);
         let mut c = Client::neu(t);
         let job = JobId::neu(JOB).expect("ok");
@@ -419,8 +604,12 @@ pub(crate) mod tests {
     #[test]
     fn busy_trennt_nicht_schema_schon() {
         let t = Attrappe::neu(&[
-            r#"{"v":1,"id":1,"ok":false,"error":{"code":"BUSY","detail":"Slot belegt","win32":0}}"#,
-            r#"{"v":1,"id":0,"ok":false,"error":{"code":"E_SCHEMA","detail":"x","win32":0}}"#,
+            &format!(
+                r#"{{"v":2,"id":1,"ok":false,{J7},"error":{{"code":"BUSY","detail":"Slot belegt","win32":0}}}}"#
+            ),
+            &format!(
+                r#"{{"v":2,"id":0,"ok":false,{J7},"error":{{"code":"E_SCHEMA","detail":"x","win32":0}}}}"#
+            ),
         ]);
         let mut c = Client::neu(t);
         let e = c.start(&auftrag()).expect_err("busy");
@@ -433,9 +622,11 @@ pub(crate) mod tests {
 
     #[test]
     fn anderer_job_in_antwort_trennt() {
-        let t = Attrappe::neu(&[
-            r#"{"v":1,"id":1,"ok":true,"result":{"job_id":"11111111-2222-4333-8444-555555555555","zustand":"laeuft"}}"#,
-        ]);
+        let t = Attrappe::neu(&[&ok(
+            1,
+            J7,
+            r#"{"job_id":"11111111-2222-4333-8444-555555555555","zustand":"laeuft"}"#,
+        )]);
         let mut c = Client::neu(t);
         assert!(matches!(
             c.start(&auftrag()),
@@ -446,27 +637,70 @@ pub(crate) mod tests {
 
     #[test]
     fn keine_antwort_ist_frist() {
-        let mut t = Attrappe::neu(&[HELLO]);
-        t.antworten.clear();
+        let mut t = Attrappe::neu(&[]);
         t.antworten.push_back(Vec::new());
         let mut c = Client::neu(t);
         // leere Antwort: Rahmenlaenge 0
-        assert!(matches!(c.hello("00"), Err(SandboxFehler::Protokoll(_))));
+        assert!(matches!(
+            c.hello("00", None),
+            Err(SandboxFehler::Protokoll(_))
+        ));
     }
 
     #[test]
     fn ids_laufen_lueckenlos() {
         let t = Attrappe::neu(&[
-            HELLO,
-            &format!(
-                r#"{{"v":1,"id":2,"ok":true,"result":{{"job_id":"{JOB}","zustand":"laeuft"}}}}"#
+            &hello_text(),
+            &ok(
+                2,
+                J7,
+                &format!(r#"{{"job_id":"{JOB}","zustand":"laeuft"}}"#),
             ),
         ]);
         let mut c = Client::neu(t);
-        c.hello("00").expect("hello");
+        c.hello("00", None).expect("hello");
         c.status(&JobId::neu(JOB).expect("ok")).expect("status");
         let t = c.transport.as_ref().expect("verbunden");
-        assert!(t.gesendet[0].starts_with(br#"{"v":1,"id":1,"op":"hello""#));
-        assert!(t.gesendet[1].starts_with(br#"{"v":1,"id":2,"op":"status""#));
+        assert!(t.gesendet[0].starts_with(br#"{"v":2,"id":1,"op":"hello""#));
+        assert!(t.gesendet[1].starts_with(br#"{"v":2,"id":2,"op":"status""#));
+    }
+
+    #[test]
+    fn position_laeuft_nicht_rueckwaerts() {
+        let t = Attrappe::neu(&[
+            &ok(
+                1,
+                J8,
+                &format!(r#"{{"job_id":"{JOB}","zustand":"laeuft"}}"#),
+            ),
+            &ok(
+                2,
+                J7,
+                &format!(r#"{{"job_id":"{JOB}","zustand":"laeuft"}}"#),
+            ),
+        ]);
+        let mut c = Client::neu(t);
+        let job = JobId::neu(JOB).expect("ok");
+        c.status(&job).expect("status");
+        assert!(matches!(c.status(&job), Err(SandboxFehler::Protokoll(_))));
+        assert!(!c.verbunden());
+    }
+
+    #[test]
+    fn journal_zeilen_in_stuecken() {
+        let t = Attrappe::neu(&[
+            &ok(1, J8, r#"{"ab":7,"zeilen":["{\"n\":7}"]}"#),
+            &ok(2, J8, r#"{"ab":8,"zeilen":["{\"n\":8}","{\"n\":9}"]}"#),
+            &ok(3, J8, r#"{"ab":5,"zeilen":["x"]}"#),
+        ]);
+        let mut c = Client::neu(t);
+        let z = c.journal_zeilen(7, 8).expect("zeilen");
+        assert_eq!(z, vec![r#"{"n":7}"#.to_string(), r#"{"n":8}"#.to_string()]);
+        // falscher Anfang trennt
+        assert!(matches!(
+            c.journal_lesen(9),
+            Err(SandboxFehler::Protokoll(_))
+        ));
+        assert!(!c.verbunden());
     }
 }

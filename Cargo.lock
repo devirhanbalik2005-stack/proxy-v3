@@ -245,6 +245,7 @@ dependencies = [
  "getrandom",
  "proxy-store",
  "proxy-tasks",
+ "rusqlite",
  "serde",
  "serde_json",
  "sha2",

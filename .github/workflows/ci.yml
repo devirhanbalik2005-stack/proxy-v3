@@ -178,14 +178,18 @@ jobs:
           Get-Content $konfig
           "PSB_E2E_BROKER=$((Resolve-Path "$rel\proxy-sandbox-broker.exe").Path)" >> $env:GITHUB_ENV
           "PSB_E2E_KONFIG=$konfig" >> $env:GITHUB_ENV
+          "PSB_E2E_ZUSTAND=$zustand" >> $env:GITHUB_ENV
       - name: E2E-Tests
         run: |
           cargo test -p proxy-sandbox --test e2e --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not ($aus | Select-String 'E2E-11 ok')) { throw "E2E nicht vollstaendig ausgefuehrt" }
+          if (-not ($aus | Select-String 'E2E-13 ok')) { throw "E2E nicht vollstaendig ausgefuehrt" }
       - name: Journal anzeigen
         if: always()
-        run: Get-Content (Join-Path $env:RUNNER_TEMP "psb-zustand\jobs.log") -ErrorAction SilentlyContinue
+        run: |
+          $z = Join-Path $env:RUNNER_TEMP "psb-zustand"
+          Get-ChildItem $z -ErrorAction SilentlyContinue | Format-Table Name, Length
+          Get-Content (Join-Path $z "jobs.log") -ErrorAction SilentlyContinue
       - name: Aufraeumen
         if: always()
         run: |

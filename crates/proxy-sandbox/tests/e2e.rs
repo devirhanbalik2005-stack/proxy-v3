@@ -1,4 +1,5 @@
-//! End-to-End-Tests: Rust-Harness <-> echter Broker <-> AppContainer (AP 3, Paket 3, Schritt 3.7).
+//! End-to-End-Tests: Rust-Harness <-> echter Broker (psb/2) <-> AppContainer (AP 3, Schritt 3.7,
+//! S3-1).
 //!
 //! Laufen NUR in der Windows-CI (Job `broker-e2e`) mit einem Wegwerf-AppContainer-Profil:
 //!
@@ -9,36 +10,48 @@
 //! Umgebung:
 //! * `PSB_E2E_BROKER`: Pfad von `proxy-sandbox-broker.exe`
 //! * `PSB_E2E_KONFIG`: Broker-Konfiguration mit `programm.testprog` (psb_testprog.exe)
+//! * `PSB_E2E_ZUSTAND`: `zustand_basis` der Konfiguration (Journal, Archive; Wegwerf-Ordner)
 //! * `PSB_ERHOEHT_ERLAUBT=ci`: der CI-Runner laeuft erhoeht
 //!
 //! Fehlt `PSB_E2E_BROKER`, meldet jeder Test "NICHT AUSGEFUEHRT" und endet ohne Pruefung; die CI
-//! prueft deshalb ausdruecklich, dass die Variable gesetzt ist. Alle Faelle laufen nacheinander in
-//! einem Test, weil sich alle Broker dasselbe Journal teilen (ein Broker zur Zeit).
+//! prueft deshalb ausdruecklich, dass die letzte Kennung ausgegeben wurde. Alle Faelle laufen
+//! nacheinander in einem Test, weil sich alle Broker dasselbe Journal teilen.
+//!
+//! Die Journal-Manipulationen (E2E-00 psb/1-Journal, E2E-12 gekuerztes Journal) arbeiten nur auf
+//! dem Wegwerf-Zustandsordner der CI, nie auf einem produktiven Journal.
 #![cfg(windows)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use proxy_sandbox::client::SandboxFehler;
-use proxy_sandbox::harness::{im_sandbox_ausfuehren, BrokerInfo, Lauf};
-use proxy_sandbox::launcher::{Broker, BrokerStart};
+use proxy_sandbox::abgleich::{
+    anker_lesen, freigabe_anfordern, integritaet_aufheben, journal_anlegen, recover, verbinden,
+    FreigabeArt, Lage,
+};
+use proxy_sandbox::client::{Client, SandboxFehler};
+use proxy_sandbox::harness::{im_sandbox_ausfuehren, BrokerInfo, HarnessFehler, Lauf};
+use proxy_sandbox::launcher::{Broker, BrokerStart, PipeTransport};
 use proxy_sandbox::protokoll::{
-    Abbruch, Ende, FehlerCode, Grenzen, JobId, Modus, OffenerZustand, Programmname, StartAuftrag,
-    Warten, Zustand, ZustandErgebnis,
+    Abbruch, Befund, Ende, FehlerCode, Grenzen, JobId, Modus, Programmname, Sha256Hex,
+    StartAuftrag, Warten, Zustand, ZustandErgebnis,
 };
 use proxy_store::Store;
 use proxy_tasks::{Principal, TaskManager, TaskState, TransitionInput};
 
-fn umgebung() -> Option<BrokerStart> {
+fn umgebung() -> Option<(BrokerStart, PathBuf)> {
     let exe = std::env::var_os("PSB_E2E_BROKER")?;
     let konfig = std::env::var_os("PSB_E2E_KONFIG").expect("PSB_E2E_KONFIG fehlt");
-    Some(BrokerStart {
-        exe: PathBuf::from(exe),
-        konfig: PathBuf::from(konfig),
-        erhoeht_erlaubt_ci: std::env::var("PSB_ERHOEHT_ERLAUBT").as_deref() == Ok("ci"),
-        start_frist: Duration::from_secs(20),
-    })
+    let zustand = std::env::var_os("PSB_E2E_ZUSTAND").expect("PSB_E2E_ZUSTAND fehlt");
+    Some((
+        BrokerStart {
+            exe: PathBuf::from(exe),
+            konfig: PathBuf::from(konfig),
+            erhoeht_erlaubt_ci: std::env::var("PSB_ERHOEHT_ERLAUBT").as_deref() == Ok("ci"),
+            start_frist: Duration::from_secs(20),
+        },
+        PathBuf::from(zustand),
+    ))
 }
 
 fn prog() -> Programmname {
@@ -60,12 +73,32 @@ fn code(e: &SandboxFehler) -> Option<FehlerCode> {
     e.broker_code()
 }
 
+fn mensch() -> Principal {
+    Principal::User("ci".into())
+}
+
+/// Freigabe anfordern und durch einen Menschen (hier: die CI als Benutzer) erteilen.
+fn erteilen(tm: &mut TaskManager, befund: &Befund, sha: &Sha256Hex, art: FreigabeArt) -> i64 {
+    let a = freigabe_anfordern(tm, befund, sha, art, Duration::from_secs(600)).expect("anfordern");
+    tm.decide(a.id, true, &mensch()).expect("erteilen");
+    a.id
+}
+
+/// Neuer Client mit `hello` und dem aktuellen Anker des Event Store.
+fn roh(broker: &Broker, tm: &TaskManager) -> Client<PipeTransport> {
+    let anker = anker_lesen(tm).expect("anker").map(|a| a.anker());
+    let (c, hello) = broker.verbinden(anker.as_ref()).expect("verbinden");
+    assert_eq!(hello.proto, 2);
+    assert!(
+        matches!(hello.modus, Modus::Bereit | Modus::Recovery),
+        "{:?}",
+        hello.modus
+    );
+    c
+}
+
 /// Wartet bis `beendet` (hoechstens `sekunden`).
-fn bis_beendet<T: proxy_sandbox::client::Transport>(
-    c: &mut proxy_sandbox::client::Client<T>,
-    job: &JobId,
-    sekunden: u32,
-) -> ZustandErgebnis {
+fn bis_beendet(c: &mut Client<PipeTransport>, job: &JobId, sekunden: u32) -> ZustandErgebnis {
     for _ in 0..sekunden.div_ceil(5) {
         let z = c.wait(job, 5000).expect("wait");
         if z.zustand == Zustand::Beendet {
@@ -77,7 +110,7 @@ fn bis_beendet<T: proxy_sandbox::client::Transport>(
 
 /// Startet, wartet, liest die Ausgabe und gibt frei.
 fn lauf_text(
-    c: &mut proxy_sandbox::client::Client<proxy_sandbox::launcher::PipeTransport>,
+    c: &mut Client<PipeTransport>,
     a: &StartAuftrag,
 ) -> (proxy_sandbox::protokoll::Ergebnis, String) {
     let z = c.start(a).expect("start");
@@ -90,21 +123,114 @@ fn lauf_text(
     (erg, String::from_utf8(aus.daten).expect("utf-8"))
 }
 
+fn archive(zustand: &Path) -> Vec<PathBuf> {
+    let mut v: Vec<PathBuf> = std::fs::read_dir(zustand)
+        .expect("Zustandsordner")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("jobs.archiv.") && n.ends_with(".log"))
+        })
+        .collect();
+    v.sort();
+    v
+}
+
+fn harness_lauf(argv: &[&str], max: Duration) -> Lauf {
+    Lauf {
+        job_id: JobId::zufaellig().expect("zufall"),
+        programm: prog(),
+        argv: argv.iter().map(|s| (*s).to_string()).collect(),
+        grenzen: None,
+        warten: Warten::Job,
+        max_dauer: max,
+    }
+}
+
+fn info() -> BrokerInfo {
+    BrokerInfo {
+        version: "e2e".into(),
+        konfig_sha256: "-".into(),
+    }
+}
+
 #[test]
 #[ignore = "nur Windows-CI mit Wegwerf-AppContainer (Job broker-e2e)"]
 fn broker_e2e() {
-    let Some(start) = umgebung() else {
+    let Some((start, zustand)) = umgebung() else {
         println!("NICHT AUSGEFUEHRT - PSB_E2E_BROKER nicht gesetzt");
         return;
     };
+    let d = tempfile::tempdir().expect("tempdir");
+    let mut tm = TaskManager::new(Store::open(&d.path().join("t.db")).expect("store")).expect("tm");
+    let journal = zustand.join("jobs.log");
 
-    // --- E2E-01: Start, hello, Allowlist ----------------------------------------------------
+    // --- E2E-00: psb/1-Journal (Testdaten) -> Integritaet journal_v1 -> Migration mit Freigabe --
+    let v1 = "{\"n\":1,\"vor\":\"0000000000000000000000000000000000000000000000000000000000000000\",\"zeit\":\"2026-12-01T10:00:00.000Z\",\"art\":\"oeffnen\",\"konfig_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"broker\":\"0.3.0\"}\n";
+    std::fs::write(&journal, v1).expect("psb/1-Testjournal");
     let broker = Broker::starten(&start).expect("Broker startet");
-    let (mut c, hello) = broker.verbinden().expect("verbinden");
-    assert_eq!(hello.proto, 1);
-    assert_eq!(hello.modus, Modus::Bereit, "Journal ist sauber");
+    let mut c = broker.verbinden_ohne_hello().expect("verbinden");
+    let l = verbinden(&mut tm, &mut c, broker.token()).expect("Abgleich");
+    let Lage::Integritaet {
+        grund,
+        befund,
+        befund_sha256,
+    } = l
+    else {
+        panic!("Integritaet erwartet: {l:?}");
+    };
+    assert_eq!(grund, "journal_v1");
+    let e = c
+        .start(&auftrag(&["echo", "x"], None, Warten::Hauptprozess))
+        .expect_err("kein Start im Integritaetsmodus");
+    assert_eq!(code(&e), Some(FehlerCode::Integritaet), "{e}");
+    let aid = erteilen(
+        &mut tm,
+        &befund,
+        &befund_sha256,
+        FreigabeArt::JournalGenesis,
+    );
+    assert_eq!(
+        journal_anlegen(&mut tm, &mut c, aid).expect("Migration"),
+        Lage::Bereit
+    );
+    let a = archive(&zustand);
+    assert_eq!(a.len(), 1, "altes Journal archiviert");
+    assert_eq!(
+        std::fs::read_to_string(&a[0]).expect("Archiv"),
+        v1,
+        "Archiv unveraendert"
+    );
+    let neu = std::fs::read_to_string(&journal).expect("Journal");
+    assert!(neu
+        .lines()
+        .next()
+        .is_some_and(|z| z.contains("\"art\":\"genesis\"")));
+    assert!(neu.contains("\"vorgaenger_n\":1"));
+    // dieselbe Freigabe ein zweites Mal: abgelehnt
+    assert!(matches!(
+        journal_anlegen(&mut tm, &mut c, aid),
+        Err(HarnessFehler::Freigabe(_))
+    ));
+    println!("E2E-00 ok: psb/1-Journal migriert (archiviert, Genesis mit Freigabe)");
+
+    // --- E2E-01: hello mit Anker, Allowlist ----------------------------------------------------
+    drop(c);
+    let anker = anker_lesen(&tm)
+        .expect("anker")
+        .expect("Anker nach Genesis");
+    let (mut c, hello) = broker.verbinden(Some(&anker.anker())).expect("verbinden");
+    assert_eq!(hello.proto, 2);
+    assert_eq!(hello.modus, Modus::Bereit);
     assert_eq!(hello.programme, vec![prog()]);
-    println!("E2E-01 ok: hello, broker {}", hello.broker);
+    assert_eq!(hello.broker_id, anker.broker_id.as_str());
+    assert_eq!(
+        hello.befund.sha256(),
+        hello.befund_sha256,
+        "Befund-Text wie im Broker"
+    );
+    println!("E2E-01 ok: hello psb/2, broker {}", hello.broker);
 
     // --- E2E-02: echo und Quoting der Argumente --------------------------------------------
     let (erg, text) = lauf_text(
@@ -205,8 +331,7 @@ fn broker_e2e() {
     let a = auftrag(&["schlafen", "20000"], None, Warten::Hauptprozess);
     c.start(&a).expect("start");
     drop(c);
-    let (mut c, hello) = broker.verbinden().expect("neu verbinden");
-    assert_eq!(hello.modus, Modus::Bereit);
+    let mut c = roh(&broker, &tm);
     let z = bis_beendet(&mut c, &a.job_id, 30);
     let erg = z.ergebnis.expect("ergebnis");
     assert_eq!(
@@ -224,53 +349,46 @@ fn broker_e2e() {
     assert!(status.success(), "Broker endet mit 0: {status:?}");
     println!("E2E-08 ok: geordnetes Ende");
 
-    // --- E2E-09: Absturz waehrend eines Auftrags -> recovery, keine Wiederholung ---------------
+    // --- E2E-09: Zeilen ohne Absicht im Event Store -> Integritaet; neu beginnen -------------
+    // E2E-02..07 liefen am Harness vorbei (roher Client): ihre start-Zeilen haben keine Absicht.
     let broker = Broker::starten(&start).expect("Broker startet");
-    let (mut c, hello) = broker.verbinden().expect("verbinden");
-    assert_eq!(hello.modus, Modus::Bereit);
-    let offen = auftrag(&["schlafen", "20000"], None, Warten::Hauptprozess);
-    c.start(&offen).expect("start");
-    drop(c);
-    broker.hart_beenden().expect("hart beenden");
-    let broker = Broker::starten(&start).expect("Broker startet nach Absturz");
-    let (mut c, hello) = broker.verbinden().expect("verbinden");
-    assert_eq!(hello.modus, Modus::Recovery);
-    assert_eq!(hello.offener_job.as_ref(), Some(&offen.job_id));
-    assert_eq!(hello.offener_zustand, Some(OffenerZustand::Gestartet));
-    let e = c
-        .start(&auftrag(&["echo", "x"], None, Warten::Hauptprozess))
-        .expect_err("kein Start in recovery");
-    assert_eq!(code(&e), Some(FehlerCode::Recovery), "{e}");
-    let r = c
-        .recover(&offen.job_id, "E2E: Absturz absichtlich ausgeloest")
-        .expect("recover");
-    assert_eq!(r.modus, Modus::Bereit);
-    let e = c.start(&offen).expect_err("offene job_id bleibt gesperrt");
-    assert_eq!(code(&e), Some(FehlerCode::Duplicate), "{e}");
-    println!("E2E-09 ok: recovery, keine automatische Wiederholung");
+    let mut c = broker.verbinden_ohne_hello().expect("verbinden");
+    let l = verbinden(&mut tm, &mut c, broker.token()).expect("Abgleich");
+    let Lage::Integritaet {
+        grund,
+        befund,
+        befund_sha256,
+    } = l
+    else {
+        panic!("Integritaet erwartet: {l:?}");
+    };
+    assert!(grund.contains("ohne Absicht"), "{grund}");
+    let aid = erteilen(
+        &mut tm,
+        &befund,
+        &befund_sha256,
+        FreigabeArt::JournalGenesis,
+    );
+    assert_eq!(
+        journal_anlegen(&mut tm, &mut c, aid).expect("neu beginnen"),
+        Lage::Bereit
+    );
+    assert_eq!(
+        archive(&zustand).len(),
+        2,
+        "zweites Archiv, nichts geloescht"
+    );
+    println!("E2E-09 ok: fremde Zeilen erkannt, neu begonnen mit Freigabe");
 
-    // --- E2E-10: Harness-Lauf ueber den Task-Manager -----------------------------------------
-    let d = tempfile::tempdir().expect("tempdir");
-    let mut tm = TaskManager::new(Store::open(&d.path().join("t.db")).expect("store")).expect("tm");
+    // --- E2E-10: Harness-Lauf ueber den Task-Manager ----------------------------------------
     bis_ready(&mut tm, "e2e-1");
-    let lauf = Lauf {
-        job_id: JobId::zufaellig().expect("zufall"),
-        programm: prog(),
-        argv: vec!["echo".into(), "harness".into()],
-        grenzen: None,
-        warten: Warten::Job,
-        max_dauer: Duration::from_secs(60),
-    };
-    let info = BrokerInfo {
-        version: hello.broker.clone(),
-        konfig_sha256: hello.konfig_sha256.as_str().to_string(),
-    };
+    let lauf = harness_lauf(&["echo", "harness"], Duration::from_secs(60));
     let bericht = im_sandbox_ausfuehren(
         &mut tm,
         "e2e-1",
         &mut c,
         &lauf,
-        &info,
+        &info(),
         &AtomicBool::new(false),
     )
     .expect("Lauf");
@@ -280,13 +398,137 @@ fn broker_e2e() {
         String::from_utf8_lossy(&bericht.ausgabe.daten).trim_end(),
         "harness"
     );
-    assert_eq!(tm.get("e2e-1").expect("task").state, TaskState::Validating);
-    println!("E2E-10 ok: Harness-Lauf -> VALIDATING");
+    assert_eq!(
+        anker_lesen(&tm).expect("anker").map(|a| a.position()),
+        c.position().cloned(),
+        "Anker = Ende des Journals"
+    );
+    println!("E2E-10 ok: Harness-Lauf -> VALIDATING, verankert");
 
-    // --- E2E-11: falsches Token -> E_AUTH, Broker endet -----------------------------------------
+    // --- E2E-11: Absturz waehrend eines Harness-Laufs -> RECOVERY_REQUIRED, recover mit Freigabe
+    bis_ready(&mut tm, "e2e-2");
+    let lauf = harness_lauf(&["schlafen", "30000"], Duration::from_secs(120));
+    let ergebnis = std::thread::scope(|s| {
+        let h = s.spawn(|| {
+            im_sandbox_ausfuehren(
+                &mut tm,
+                "e2e-2",
+                &mut c,
+                &lauf,
+                &info(),
+                &AtomicBool::new(false),
+            )
+        });
+        std::thread::sleep(Duration::from_secs(3));
+        broker.hart_beenden().expect("hart beenden");
+        h.join().expect("Thread")
+    });
+    assert!(
+        matches!(ergebnis, Err(HarnessFehler::BrokerVerloren(_))),
+        "{ergebnis:?}"
+    );
+    assert_eq!(
+        tm.get("e2e-2").expect("task").state,
+        TaskState::RecoveryRequired
+    );
+    let broker = Broker::starten(&start).expect("Broker startet nach Absturz");
+    let mut c = broker.verbinden_ohne_hello().expect("verbinden");
+    let l = verbinden(&mut tm, &mut c, broker.token()).expect("Abgleich");
+    let Lage::Recovery {
+        job_id,
+        befund,
+        befund_sha256,
+    } = l
+    else {
+        panic!("Recovery erwartet: {l:?}");
+    };
+    assert_eq!(job_id, lauf.job_id);
+    let e = c
+        .start(&auftrag(&["echo", "x"], None, Warten::Hauptprozess))
+        .expect_err("kein Start in recovery");
+    assert_eq!(code(&e), Some(FehlerCode::Recovery), "{e}");
+    // ohne gueltige Bindung kein recover (falscher Befund)
+    let falsch = Sha256Hex::von_bytes(b"anderer Befund");
+    let mut b2 = befund.clone();
+    b2.journal_n += 1;
+    assert!(freigabe_anfordern(
+        &mut tm,
+        &b2,
+        &falsch,
+        FreigabeArt::Recover(job_id.clone()),
+        Duration::from_secs(60)
+    )
+    .is_err());
+    let aid = erteilen(
+        &mut tm,
+        &befund,
+        &befund_sha256,
+        FreigabeArt::Recover(job_id.clone()),
+    );
+    assert_eq!(
+        recover(&mut tm, &mut c, aid, "E2E: Absturz absichtlich ausgeloest").expect("recover"),
+        Lage::Bereit
+    );
+    assert!(
+        recover(&mut tm, &mut c, aid, "Replay").is_err(),
+        "Freigabe nur einmal"
+    );
+    println!(
+        "E2E-11 ok: Absturz -> RECOVERY_REQUIRED, recover nur mit Freigabe, keine Wiederholung"
+    );
+
+    // --- E2E-12: gekuerztes Journal -> Integritaet; uebernehmen mit Freigabe --------------------
     drop(c);
-    let mut roh = broker.verbinden_ohne_hello().expect("verbinden");
-    let e = roh.hello(&"0".repeat(64)).expect_err("falsches Token");
+    broker
+        .beenden(Duration::from_secs(10))
+        .expect("geordnetes Ende");
+    let text = std::fs::read_to_string(&journal).expect("Journal");
+    let mut zeilen: Vec<&str> = text.lines().collect();
+    zeilen.pop();
+    std::fs::write(&journal, zeilen.join("\n") + "\n").expect("kuerzen");
+    let broker = Broker::starten(&start).expect("Broker startet");
+    let mut c = broker.verbinden_ohne_hello().expect("verbinden");
+    let l = verbinden(&mut tm, &mut c, broker.token()).expect("Abgleich");
+    let Lage::Integritaet {
+        grund,
+        befund,
+        befund_sha256,
+    } = l
+    else {
+        panic!("Integritaet erwartet: {l:?}");
+    };
+    assert_eq!(grund, "journal_kuerzer_als_anker");
+    let aid = erteilen(
+        &mut tm,
+        &befund,
+        &befund_sha256,
+        FreigabeArt::IntegritaetAufheben,
+    );
+    assert_eq!(
+        integritaet_aufheben(&mut tm, &mut c, aid).expect("uebernehmen"),
+        Lage::Bereit
+    );
+    bis_ready(&mut tm, "e2e-3");
+    let bericht = im_sandbox_ausfuehren(
+        &mut tm,
+        "e2e-3",
+        &mut c,
+        &harness_lauf(&["echo", "weiter"], Duration::from_secs(60)),
+        &info(),
+        &AtomicBool::new(false),
+    )
+    .expect("Lauf nach Aufheben");
+    assert_eq!(bericht.endzustand, TaskState::Validating);
+    assert!(tm.projection_matches_events().expect("rebuild"));
+    assert!(tm.store().verify_chain().is_ok());
+    println!("E2E-12 ok: Kuerzung erkannt, uebernommen mit Freigabe, Betrieb geht weiter");
+
+    // --- E2E-13: falsches Token -> E_AUTH, Broker endet -----------------------------------------
+    drop(c);
+    let mut roh_c = broker.verbinden_ohne_hello().expect("verbinden");
+    let e = roh_c
+        .hello(&"0".repeat(64), None)
+        .expect_err("falsches Token");
     assert_eq!(code(&e), Some(FehlerCode::Auth), "{e}");
     for _ in 0..100 {
         if !broker.laeuft() {
@@ -295,7 +537,7 @@ fn broker_e2e() {
         std::thread::sleep(Duration::from_millis(50));
     }
     assert!(!broker.laeuft(), "Broker beendet sich nach E_AUTH");
-    println!("E2E-11 ok: E_AUTH beendet den Broker");
+    println!("E2E-13 ok: E_AUTH beendet den Broker");
 }
 
 fn bis_ready(m: &mut TaskManager, id: &str) {
@@ -318,8 +560,7 @@ fn bis_ready(m: &mut TaskManager, id: &str) {
         .expect("transition");
     }
     let a = m.request_approval(id, "e2e", &sys).expect("request");
-    m.decide(a.id, true, &Principal::User("ci".into()))
-        .expect("grant");
+    m.decide(a.id, true, &mensch()).expect("grant");
     m.transition(
         id,
         TaskState::Ready,

@@ -1,4 +1,8 @@
-//! psb/1: Nachrichten zwischen Harness und Sandbox-Broker.
+//! psb/2: Nachrichten zwischen Harness und Sandbox-Broker.
+//!
+//! psb/2 ersetzt psb/1 vollstaendig (kein Downgrade): jede Antwort traegt die Journal-Position
+//! `journal {n, sha256}`, `hello` kann den Anker des Harness mitgeben, und Genesis, Recovery und
+//! das Aufheben des Integritaetsmodus brauchen eine an den Befund gebundene Freigabe (AP 3, S3-1).
 //!
 //! Verbindlich ist `broker/protocol/PROTOCOL.md`; die Tests pruefen gegen die gemeinsamen
 //! Beispieldateien unter `broker/protocol/beispiele/`.
@@ -11,7 +15,13 @@ use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Protokollversion.
-pub const VERSION: u32 = 1;
+pub const VERSION: u32 = 2;
+/// Laengste Journalzeile (wie im Broker).
+pub const MAX_JOURNAL_ZEILE: usize = 4096;
+/// Hoechstens so viele Zeilen je `journal_lesen`.
+pub const MAX_ZEILEN_JE_LESEN: usize = 256;
+/// SHA-256 aus Nullen: Position eines leeren Journals.
+pub const NULL_SHA: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 /// Kleinste und groesste Laenge eines Rahmeninhalts.
 pub const MIN_NACHRICHT: usize = 2;
 pub const MAX_NACHRICHT: usize = 65536;
@@ -24,9 +34,9 @@ pub const MAX_AUSGABE: u32 = 65536;
 /// Laengste Wartezeit je `wait`.
 pub const MAX_WARTEN_MS: u32 = 30000;
 
-/// Fehler beim Lesen einer Antwort: der Broker verhaelt sich nicht nach psb/1.
+/// Fehler beim Lesen einer Antwort: der Broker verhaelt sich nicht nach psb/2.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
-#[error("psb/1 verletzt: {0}")]
+#[error("psb/2 verletzt: {0}")]
 pub struct ProtokollFehler(pub String);
 
 fn fehler(s: impl Into<String>) -> ProtokollFehler {
@@ -101,6 +111,16 @@ impl std::fmt::Display for JobId {
 pub struct Sha256Hex(String);
 
 impl Sha256Hex {
+    pub fn neu(s: &str) -> Result<Self, ProtokollFehler> {
+        if s.len() == 64 && hex_klein(s) {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(fehler("kein SHA-256 in Hex"))
+        }
+    }
+    pub fn null() -> Self {
+        Self(NULL_SHA.to_owned())
+    }
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -147,6 +167,144 @@ impl<'de> Deserialize<'de> for Programmname {
     fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
         let s = String::deserialize(d)?;
         Programmname::neu(&s).map_err(D::Error::custom)
+    }
+}
+
+impl std::fmt::Display for Sha256Hex {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Kennung eines Brokers bzw. Nonce: 32 Hex-Zeichen (128 Bit, klein).
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize)]
+#[serde(transparent)]
+pub struct Hex32(String);
+
+impl Hex32 {
+    pub fn neu(s: &str) -> Result<Self, ProtokollFehler> {
+        if s.len() == 32 && hex_klein(s) {
+            Ok(Self(s.to_owned()))
+        } else {
+            Err(fehler("keine 32 Hex-Zeichen"))
+        }
+    }
+    /// 128 Bit aus dem Zufallsgenerator des Betriebssystems.
+    pub fn zufaellig() -> Result<Self, getrandom::Error> {
+        let mut b = [0u8; 16];
+        getrandom::fill(&mut b)?;
+        Ok(Self(hex(&b)))
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl<'de> Deserialize<'de> for Hex32 {
+    fn deserialize<D: Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        let s = String::deserialize(d)?;
+        Hex32::neu(&s).map_err(D::Error::custom)
+    }
+}
+
+impl std::fmt::Display for Hex32 {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Position im Journal des Brokers: Zeilenzahl und SHA-256 der letzten Zeile (Nullen bei n = 0).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct JournalPos {
+    pub n: u64,
+    pub sha256: Sha256Hex,
+}
+
+impl JournalPos {
+    pub fn leer() -> Self {
+        Self {
+            n: 0,
+            sha256: Sha256Hex::null(),
+        }
+    }
+    fn pruefen(&self) -> Result<(), ProtokollFehler> {
+        if (self.n == 0) != (self.sha256.as_str() == NULL_SHA) {
+            return Err(fehler("journal: n = 0 genau dann, wenn sha256 aus Nullen"));
+        }
+        Ok(())
+    }
+}
+
+/// Befund des Brokers (S3-1 F). `befund_sha256` ist der SHA-256 von [`Befund::text`]; eine
+/// Freigabe bindet sich an genau diesen Wert.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct Befund {
+    pub zustand: String,
+    pub grund: String,
+    pub konfig_sha256: Sha256Hex,
+    pub ort: String,
+    pub broker_id: String,
+    pub journal_n: u64,
+    pub journal_sha256: Sha256Hex,
+    pub anker_broker_id: String,
+    pub anker_n: u64,
+    pub anker_sha256: String,
+    pub offener_job: String,
+}
+
+impl Befund {
+    /// Kanonischer Text (identisch mit `psb_befund_text` im Broker).
+    pub fn text(&self) -> String {
+        format!(
+            "psb-befund/2\nzustand={}\ngrund={}\nkonfig_sha256={}\nort={}\nbroker_id={}\njournal_n={}\n\
+             journal_sha256={}\nanker_broker_id={}\nanker_n={}\nanker_sha256={}\noffener_job={}\n",
+            self.zustand,
+            self.grund,
+            self.konfig_sha256,
+            self.ort,
+            self.broker_id,
+            self.journal_n,
+            self.journal_sha256,
+            self.anker_broker_id,
+            self.anker_n,
+            self.anker_sha256,
+            self.offener_job
+        )
+    }
+
+    pub fn sha256(&self) -> Sha256Hex {
+        Sha256Hex::von_bytes(self.text().as_bytes())
+    }
+
+    fn pruefen(&self) -> Result<(), ProtokollFehler> {
+        let strich_oder = |s: &str, ok: fn(&str) -> bool| s == "-" || ok(s);
+        let id_ok = |s: &str| Hex32::neu(s).is_ok();
+        let sha_ok = |s: &str| Sha256Hex::neu(s).is_ok();
+        let job_ok = |s: &str| JobId::neu(s).is_ok();
+        let grund_ok = |s: &str| {
+            !s.is_empty()
+                && s.len() <= 40
+                && s.bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        };
+        let ok = Modus::aus_text(&self.zustand).is_some()
+            && strich_oder(&self.grund, grund_ok)
+            && !self.ort.is_empty()
+            && druckbar(&self.ort, 80)
+            && strich_oder(&self.broker_id, id_ok)
+            && strich_oder(&self.anker_broker_id, id_ok)
+            && strich_oder(&self.anker_sha256, sha_ok)
+            && strich_oder(&self.offener_job, job_ok)
+            && (self.journal_n == 0) == (self.journal_sha256.as_str() == NULL_SHA)
+            && ((self.anker_broker_id == "-") == (self.anker_sha256 == "-"))
+            && (self.anker_broker_id != "-" || self.anker_n == 0);
+        if ok {
+            Ok(())
+        } else {
+            Err(fehler("befund ungueltig"))
+        }
     }
 }
 
@@ -244,6 +402,40 @@ pub(crate) struct HelloArgs<'a> {
     pub proto_max: u32,
     pub client: &'a str,
     pub token: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anker: Option<&'a Anker>,
+}
+
+/// Anker des Harness: letzte Journalzeile, die das Harness im Event Store festgehalten hat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Anker {
+    pub broker_id: Hex32,
+    pub n: u64,
+    pub sha256: Sha256Hex,
+}
+
+/// Bindung einer Freigabe an den Befund (S3-1 F).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Bindung {
+    pub approval_id: String,
+    pub nonce: Hex32,
+    pub befund_sha256: Sha256Hex,
+}
+
+#[derive(Serialize)]
+pub(crate) struct JournalLesenArgs {
+    pub ab: u64,
+}
+
+#[derive(Serialize)]
+pub(crate) struct AbgleichEndeArgs<'a> {
+    pub n: u64,
+    pub sha256: &'a Sha256Hex,
+}
+
+#[derive(Serialize)]
+pub(crate) struct IntegritaetMeldenArgs<'a> {
+    pub befund_sha256: &'a Sha256Hex,
 }
 
 #[derive(Serialize)]
@@ -279,6 +471,17 @@ pub(crate) struct OutputArgs<'a> {
 pub(crate) struct RecoverArgs<'a> {
     pub job_id: &'a JobId,
     pub grund: &'a str,
+    pub approval_id: &'a str,
+    pub nonce: &'a Hex32,
+    pub befund_sha256: &'a Sha256Hex,
+}
+
+/// Prueft eine approval_id wie der Broker (`[A-Za-z0-9._:-]`, 1..64).
+pub fn approval_id_gueltig(a: &str) -> bool {
+    !a.is_empty()
+        && a.len() <= 64
+        && a.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
 }
 
 /// Baut den Inhalt eines Anfragerahmens.
@@ -310,12 +513,7 @@ pub(crate) fn start_anfrage(id: u64, a: &StartAuftrag) -> Result<Vec<u8>, Protok
     {
         return Err(fehler("Argument zu lang oder mit Nullzeichen"));
     }
-    let ok_approval = !a.approval_id.is_empty()
-        && a.approval_id.len() <= 64
-        && a.approval_id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'));
-    if !ok_approval {
+    if !approval_id_gueltig(&a.approval_id) {
         return Err(fehler("approval_id ungueltig"));
     }
     if let Some(g) = &a.grenzen {
@@ -371,6 +569,12 @@ pub enum FehlerCode {
     Setup,
     #[serde(rename = "E_INTERNAL")]
     Internal,
+    #[serde(rename = "E_MODUS")]
+    Modus,
+    #[serde(rename = "E_INTEGRITAET")]
+    Integritaet,
+    #[serde(rename = "E_FREIGABE")]
+    Freigabe,
 }
 
 impl FehlerCode {
@@ -397,11 +601,40 @@ pub struct BrokerFehler {
     pub win32: u32,
 }
 
+/// Modus des Brokers (S3-1, Abschnitt 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Modus {
+    /// Kein Journal: nur Genesis mit Freigabe.
+    OhneJournal,
+    /// Journal geprueft, Abgleich mit dem Harness steht aus; der Broker schreibt nichts.
+    Abgleich,
+    /// Journal und Anker passen nicht zusammen; nur Aufheben oder Neubeginn mit Freigabe.
+    Integritaet,
     Bereit,
     Recovery,
+}
+
+impl Modus {
+    pub fn aus_text(s: &str) -> Option<Self> {
+        Some(match s {
+            "ohne_journal" => Modus::OhneJournal,
+            "abgleich" => Modus::Abgleich,
+            "integritaet" => Modus::Integritaet,
+            "bereit" => Modus::Bereit,
+            "recovery" => Modus::Recovery,
+            _ => return None,
+        })
+    }
+    pub fn als_text(self) -> &'static str {
+        match self {
+            Modus::OhneJournal => "ohne_journal",
+            Modus::Abgleich => "abgleich",
+            Modus::Integritaet => "integritaet",
+            Modus::Bereit => "bereit",
+            Modus::Recovery => "recovery",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
@@ -419,11 +652,58 @@ pub struct HelloErgebnis {
     pub broker: String,
     pub konfig_sha256: Sha256Hex,
     pub modus: Modus,
+    /// 32 Hex-Zeichen oder "-" (kein Journal).
+    pub broker_id: String,
     #[serde(default, deserialize_with = "ohne_null")]
     pub offener_job: Option<JobId>,
     #[serde(default, deserialize_with = "ohne_null")]
     pub offener_zustand: Option<OffenerZustand>,
+    pub befund: Befund,
+    pub befund_sha256: Sha256Hex,
     pub programme: Vec<Programmname>,
+}
+
+impl HelloErgebnis {
+    /// Modus-Teil der Antwort (gleich gebaut wie die Antworten der Journal-Operationen).
+    pub fn modus_ergebnis(&self) -> ModusErgebnis {
+        ModusErgebnis {
+            modus: self.modus,
+            broker_id: self.broker_id.clone(),
+            offener_job: self.offener_job.clone(),
+            offener_zustand: self.offener_zustand,
+            befund: self.befund.clone(),
+            befund_sha256: self.befund_sha256.clone(),
+        }
+    }
+}
+
+/// Antwort auf `abgleich_ende`, `integritaet_melden`, `journal_anlegen`, `integritaet_aufheben`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ModusErgebnis {
+    pub modus: Modus,
+    pub broker_id: String,
+    #[serde(default, deserialize_with = "ohne_null")]
+    pub offener_job: Option<JobId>,
+    #[serde(default, deserialize_with = "ohne_null")]
+    pub offener_zustand: Option<OffenerZustand>,
+    pub befund: Befund,
+    pub befund_sha256: Sha256Hex,
+}
+
+impl ModusErgebnis {
+    /// Broker-ID, falls der Broker ein Journal hat.
+    pub fn broker_id(&self) -> Option<Hex32> {
+        Hex32::neu(&self.broker_id).ok()
+    }
+}
+
+/// Antwort auf `journal_lesen`: Zeilen ab Nummer `ab` (ohne Zeilenende).
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ZeilenErgebnis {
+    pub ab: u64,
+    pub zeilen: Vec<String>,
 }
 
 /// Zustand des Slots aus Sicht eines Auftrags.
@@ -514,11 +794,56 @@ pub trait Pruefen {
     fn pruefen(&self) -> Result<(), ProtokollFehler>;
 }
 
+impl Pruefen for ModusErgebnis {
+    fn pruefen(&self) -> Result<(), ProtokollFehler> {
+        self.befund.pruefen()?;
+        let id_ok = self.broker_id == "-" || Hex32::neu(&self.broker_id).is_ok();
+        if !id_ok || self.befund.broker_id != self.broker_id {
+            return Err(fehler("broker_id ungueltig oder anders als im Befund"));
+        }
+        if self.befund.zustand != self.modus.als_text() {
+            return Err(fehler("befund.zustand passt nicht zum modus"));
+        }
+        let recovery_felder = self.offener_job.is_some() && self.offener_zustand.is_some();
+        let keine_felder = self.offener_job.is_none() && self.offener_zustand.is_none();
+        let job_text = self.offener_job.as_ref().map_or("-", JobId::as_str);
+        match self.modus {
+            Modus::Recovery if !recovery_felder => Err(fehler("recovery ohne offenen Auftrag")),
+            Modus::Recovery if self.befund.offener_job != job_text => {
+                Err(fehler("befund.offener_job passt nicht"))
+            }
+            Modus::Recovery => Ok(()),
+            _ if !keine_felder => Err(fehler("offener Auftrag ausserhalb von recovery")),
+            _ => Ok(()),
+        }
+    }
+}
+
+impl Pruefen for ZeilenErgebnis {
+    fn pruefen(&self) -> Result<(), ProtokollFehler> {
+        if self.ab == 0 || self.zeilen.len() > MAX_ZEILEN_JE_LESEN {
+            return Err(fehler("journal_lesen: ab oder Anzahl ungueltig"));
+        }
+        if self
+            .zeilen
+            .iter()
+            .any(|z| z.is_empty() || z.len() > MAX_JOURNAL_ZEILE || !druckbar(z, MAX_JOURNAL_ZEILE))
+        {
+            return Err(fehler("journal_lesen: Zeile ungueltig"));
+        }
+        Ok(())
+    }
+}
+
 impl Pruefen for HelloErgebnis {
     fn pruefen(&self) -> Result<(), ProtokollFehler> {
         if self.proto != VERSION {
-            return Err(fehler("hello.proto ist nicht 1"));
+            return Err(fehler("hello.proto ist nicht 2"));
         }
+        if self.befund.konfig_sha256 != self.konfig_sha256 {
+            return Err(fehler("befund.konfig_sha256 passt nicht"));
+        }
+        self.modus_ergebnis().pruefen()?;
         let version_ok = !self.broker.is_empty()
             && self.broker.len() <= 31
             && self.broker.bytes().all(|b| {
@@ -530,13 +855,7 @@ impl Pruefen for HelloErgebnis {
         if self.programme.len() > 16 {
             return Err(fehler("hello.programme: mehr als 16"));
         }
-        let recovery_felder = self.offener_job.is_some() && self.offener_zustand.is_some();
-        let keine_felder = self.offener_job.is_none() && self.offener_zustand.is_none();
-        match self.modus {
-            Modus::Recovery if !recovery_felder => Err(fehler("recovery ohne offenen Auftrag")),
-            Modus::Bereit if !keine_felder => Err(fehler("bereit mit offenem Auftrag")),
-            _ => Ok(()),
-        }
+        Ok(())
     }
 }
 
@@ -600,22 +919,29 @@ struct Huelle<T> {
     v: u32,
     id: u64,
     ok: bool,
+    journal: JournalPos,
     #[serde(default, deserialize_with = "ohne_null")]
     result: Option<T>,
     #[serde(default, deserialize_with = "ohne_null")]
     error: Option<BrokerFehler>,
 }
 
-/// Liest eine Antwort. Ergebnis: `Ok(Ok(T))` bei Erfolg, `Ok(Err(BrokerFehler))` bei einer
-/// gueltigen Fehlerantwort, `Err` wenn die Antwort psb/1 verletzt.
-pub fn antwort_lesen<T: DeserializeOwned + Pruefen>(
+/// Eine gelesene Antwort: Journal-Position und Ergebnis oder Fehler des Brokers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Antwort<T> {
+    pub journal: JournalPos,
+    pub inhalt: Result<T, BrokerFehler>,
+}
+
+/// Liest eine Antwort samt Journal-Position. `Err`, wenn die Antwort psb/2 verletzt.
+pub fn antwort_lesen_pos<T: DeserializeOwned + Pruefen>(
     daten: &[u8],
     erwartete_id: u64,
-) -> Result<Result<T, BrokerFehler>, ProtokollFehler> {
+) -> Result<Antwort<T>, ProtokollFehler> {
     if daten.len() < MIN_NACHRICHT || daten.len() > MAX_NACHRICHT {
         return Err(fehler("Antwortlaenge ausserhalb 2..65536"));
     }
-    // serde_json duldet Leerraum vor und nach dem Wert; psb/1 nicht.
+    // serde_json duldet Leerraum vor und nach dem Wert; psb/2 nicht.
     if daten.first() != Some(&b'{') || daten.last() != Some(&b'}') {
         return Err(fehler(
             "Antwort beginnt nicht mit '{' oder endet nicht mit '}'",
@@ -626,23 +952,36 @@ pub fn antwort_lesen<T: DeserializeOwned + Pruefen>(
     if h.v != VERSION {
         return Err(fehler("Antwort hat eine andere Version"));
     }
-    match (h.ok, h.result, h.error) {
+    h.journal.pruefen()?;
+    let inhalt = match (h.ok, h.result, h.error) {
         (true, Some(r), None) => {
             if h.id != erwartete_id {
                 return Err(fehler("Antwort-id passt nicht zur Anfrage"));
             }
             r.pruefen()?;
-            Ok(Ok(r))
+            Ok(r)
         }
         (false, None, Some(e)) => {
             e.pruefen()?;
             if h.id != erwartete_id && !(h.id == 0 && e.code.trennt()) {
                 return Err(fehler("Fehlerantwort-id passt nicht zur Anfrage"));
             }
-            Ok(Err(e))
+            Err(e)
         }
-        _ => Err(fehler("ok, result und error passen nicht zusammen")),
-    }
+        _ => return Err(fehler("ok, result und error passen nicht zusammen")),
+    };
+    Ok(Antwort {
+        journal: h.journal,
+        inhalt,
+    })
+}
+
+/// Wie [`antwort_lesen_pos`], ohne Journal-Position.
+pub fn antwort_lesen<T: DeserializeOwned + Pruefen>(
+    daten: &[u8],
+    erwartete_id: u64,
+) -> Result<Result<T, BrokerFehler>, ProtokollFehler> {
+    antwort_lesen_pos(daten, erwartete_id).map(|a| a.inhalt)
 }
 
 /// Strenges Base64 (RFC 4648, mit `=`, keine Zeilenumbrueche, kanonische Fuellbits).
@@ -711,6 +1050,9 @@ mod tests {
 
     const JOB: &str = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f";
     const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+    const BROKER_ID: &str = "0123456789abcdef0123456789abcdef";
+    const NONCE: &str = "fedcba9876543210fedcba9876543210";
+    const SHA_HALLO: &str = "753692ec36adb4c794c973945eb2a99c1649703ea6f76bf259abb4fb838e013e";
 
     fn job() -> JobId {
         JobId::neu(JOB).expect("gueltig")
@@ -722,12 +1064,58 @@ mod tests {
         let j = job();
         let mut erzeugt = std::collections::BTreeMap::new();
         let hello = HelloArgs {
-            proto_min: 1,
-            proto_max: 1,
-            client: "proxy-sandbox/0.1.0",
+            proto_min: 2,
+            proto_max: 2,
+            client: "proxy-sandbox/0.2.0",
             token: TOKEN,
+            anker: None,
         };
         erzeugt.insert("hello.json", anfrage(1, "hello", hello));
+        let anker = Anker {
+            broker_id: Hex32::neu(BROKER_ID).expect("id"),
+            n: 7,
+            sha256: Sha256Hex::neu(SHA_HALLO).expect("sha"),
+        };
+        let hello_anker = HelloArgs {
+            proto_min: 2,
+            proto_max: 2,
+            client: "proxy-sandbox/0.2.0",
+            token: TOKEN,
+            anker: Some(&anker),
+        };
+        erzeugt.insert("hello_anker.json", anfrage(1, "hello", hello_anker));
+        let bindung = Bindung {
+            approval_id: "9".into(),
+            nonce: Hex32::neu(NONCE).expect("nonce"),
+            befund_sha256: Sha256Hex::neu(SHA_HALLO).expect("sha"),
+        };
+        erzeugt.insert(
+            "journal_anlegen.json",
+            anfrage(2, "journal_anlegen", &bindung),
+        );
+        erzeugt.insert(
+            "integritaet_aufheben.json",
+            anfrage(2, "integritaet_aufheben", &bindung),
+        );
+        erzeugt.insert(
+            "journal_lesen.json",
+            anfrage(2, "journal_lesen", JournalLesenArgs { ab: 1 }),
+        );
+        let sha = Sha256Hex::neu(SHA_HALLO).expect("sha");
+        erzeugt.insert(
+            "abgleich_ende.json",
+            anfrage(2, "abgleich_ende", AbgleichEndeArgs { n: 7, sha256: &sha }),
+        );
+        erzeugt.insert(
+            "integritaet_melden.json",
+            anfrage(
+                2,
+                "integritaet_melden",
+                IntegritaetMeldenArgs {
+                    befund_sha256: &sha,
+                },
+            ),
+        );
         let mut s = StartAuftrag {
             job_id: j.clone(),
             approval_id: "17".into(),
@@ -806,6 +1194,9 @@ mod tests {
                 RecoverArgs {
                     job_id: &j,
                     grund: "nach Absturz gepr\u{fc}ft",
+                    approval_id: &bindung.approval_id,
+                    nonce: &bindung.nonce,
+                    befund_sha256: &bindung.befund_sha256,
                 },
             ),
         );
@@ -841,6 +1232,10 @@ mod tests {
             "output" => antwort_lesen::<OutputErgebnis>(d, id(6)).map(|_| ()),
             "release" => antwort_lesen::<ZustandErgebnis>(d, id(7)).map(|_| ()),
             "recover" => antwort_lesen::<RecoverErgebnis>(d, id(2)).map(|_| ()),
+            "abgleich_ende" | "integritaet_melden" => {
+                antwort_lesen::<ModusErgebnis>(d, id(3)).map(|_| ())
+            }
+            "journal_lesen" => antwort_lesen::<ZeilenErgebnis>(d, id(2)).map(|_| ()),
             "fehler" => {
                 // Fehlerantworten mit beliebigem Ergebnistyp; id 0 nur bei trennenden Codes
                 let r = antwort_lesen::<ZustandErgebnis>(d, 2)
@@ -888,10 +1283,9 @@ mod tests {
         // falsche id
         assert!(antwort_lesen::<ZustandErgebnis>(&d, 4).is_err());
         // id 0 nur bei trennenden Codes
-        let busy0 = br#"{"v":1,"id":0,"ok":false,"error":{"code":"BUSY","detail":"","win32":0}}"#;
+        let busy0 = br#"{"v":2,"id":0,"ok":false,"journal":{"n":0,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"},"error":{"code":"BUSY","detail":"","win32":0}}"#;
         assert!(antwort_lesen::<ZustandErgebnis>(busy0, 2).is_err());
-        let schema0 =
-            br#"{"v":1,"id":0,"ok":false,"error":{"code":"E_SCHEMA","detail":"","win32":0}}"#;
+        let schema0 = br#"{"v":2,"id":0,"ok":false,"journal":{"n":0,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"},"error":{"code":"E_SCHEMA","detail":"","win32":0}}"#;
         assert!(matches!(
             antwort_lesen::<ZustandErgebnis>(schema0, 2),
             Ok(Err(BrokerFehler {
@@ -904,9 +1298,28 @@ mod tests {
         mit_leer.push(b' ');
         assert!(antwort_lesen::<ZustandErgebnis>(&mit_leer, 3).is_err());
         // \u0000 in einem Text
-        let nul =
-            br#"{"v":1,"id":2,"ok":false,"error":{"code":"BUSY","detail":"a\u0000","win32":0}}"#;
+        let nul = br#"{"v":2,"id":2,"ok":false,"journal":{"n":0,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"},"error":{"code":"BUSY","detail":"a\u0000","win32":0}}"#;
         assert!(antwort_lesen::<ZustandErgebnis>(nul, 2).is_err());
+    }
+
+    #[test]
+    fn befund_text_und_position() {
+        let d =
+            std::fs::read(beispiele().join("antworten/gueltig/hello__bereit.json")).expect("Datei");
+        let a = antwort_lesen_pos::<HelloErgebnis>(&d, 1).expect("gueltig");
+        let h = a.inhalt.expect("ok");
+        assert_eq!(a.journal.n, 7);
+        let t = h.befund.text();
+        assert!(t.starts_with("psb-befund/2\nzustand=bereit\ngrund=-\n"));
+        assert!(t.ends_with("anker_n=6\nanker_sha256=e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\noffener_job=-\n"));
+        assert_eq!(t.lines().count(), 12);
+        // n = 0 nur mit Null-Hash und umgekehrt
+        let falsch = String::from_utf8(d).expect("utf8").replacen(
+            "\"journal\":{\"n\":7",
+            "\"journal\":{\"n\":0",
+            1,
+        );
+        assert!(antwort_lesen_pos::<HelloErgebnis>(falsch.as_bytes(), 1).is_err());
     }
 
     #[test]

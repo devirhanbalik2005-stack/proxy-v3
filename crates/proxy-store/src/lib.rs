@@ -260,6 +260,26 @@ impl Store {
         Ok(out)
     }
 
+    /// Like [`transaction`](Self::transaction), for callers with their own error type (for
+    /// example the task manager, whose guards fail inside the transaction). Any error rolls
+    /// the whole transaction back.
+    pub fn transaction_with<T, E: From<StoreError>>(
+        &mut self,
+        f: impl FnOnce(&mut StoreTx<'_>) -> std::result::Result<T, E>,
+    ) -> std::result::Result<T, E> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(StoreError::from)?;
+        let mut stx = StoreTx {
+            tx,
+            clock: self.clock.as_ref(),
+        };
+        let out = f(&mut stx)?;
+        stx.tx.commit().map_err(StoreError::from)?;
+        Ok(out)
+    }
+
     /// Read access to the underlying connection (queries on projections).
     pub fn conn(&self) -> &Connection {
         &self.conn
@@ -448,6 +468,11 @@ impl StoreTx<'_> {
             prev_hash,
             hash,
         })
+    }
+
+    /// Current time of the store's clock (the same clock that stamps events).
+    pub fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
     }
 
     /// The transaction, for projection reads and writes.

@@ -1,0 +1,640 @@
+//! Modell des Brokers fuer Tests des Harness ohne Windows (nur `cfg(test)`).
+//!
+//! Bildet die psb/2-Regeln von `psb_broker.c` nach (Modi, Anker-Pruefung, Befund, gebundene
+//! Freigaben, Journalzeilen mit Hash-Kette). Es ist **kein** Nachweis fuer den echten Broker; den
+//! liefern `test_psb` (C) und die Windows-E2E-Tests. Ein Absturz wird simuliert, indem ein neuer
+//! `TestBroker` aus den Zeilen des alten entsteht.
+
+use serde_json::{json, Value};
+
+use crate::client::{Ausgabe, SandboxFehler};
+use crate::harness::SandboxDienst;
+use crate::journal::tests::zeile;
+use crate::journal::{zeile_lesen, Zeile};
+use crate::protokoll::{
+    Abbruch, Anker, Befund, Bindung, BrokerFehler, Ende, Ergebnis, FehlerCode, HelloErgebnis,
+    Hex32, JobId, JournalPos, Modus, ModusErgebnis, OffenerZustand, Programmname, RecoverErgebnis,
+    Sha256Hex, StartAuftrag, Warten, Zustand, ZustandErgebnis,
+};
+
+pub(crate) const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+pub(crate) const KONFIG: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum M {
+    OhneJournal,
+    Abgleich,
+    Integritaet,
+    Betrieb,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Slot {
+    Frei,
+    Laeuft(JobId),
+    Beendet(JobId),
+    Recovery(JobId, bool),
+}
+
+pub(crate) struct TestBroker {
+    pub zeilen: Vec<String>,
+    hashes: Vec<Sha256Hex>,
+    pub archiv: Vec<Vec<String>>,
+    broker_id: Option<Hex32>,
+    modus: M,
+    grund: String,
+    anker: Option<Anker>,
+    slot: Slot,
+    abbruch: bool,
+    nonces: Vec<String>,
+    jobs: Vec<String>,
+    pos: Option<JournalPos>,
+    /// So viele `wait` bis zum Ende eines Auftrags.
+    pub waits_bis_ende: u32,
+    waits: u32,
+    /// Start scheitert mit E_START (Zeilen start, ende startfehler, release).
+    pub start_scheitert: bool,
+    /// Ab hier antwortet der Broker nicht mehr (Verbindungsverlust nach dem Schreiben).
+    pub verloren_nach: Option<&'static str>,
+}
+
+fn fehl(code: FehlerCode, detail: &str) -> SandboxFehler {
+    SandboxFehler::Broker(BrokerFehler {
+        code,
+        detail: detail.into(),
+        win32: 0,
+    })
+}
+
+fn modus_text(m: M, slot: &Slot) -> &'static str {
+    match m {
+        M::OhneJournal => "ohne_journal",
+        M::Abgleich => "abgleich",
+        M::Integritaet => "integritaet",
+        M::Betrieb if matches!(slot, Slot::Recovery(..)) => "recovery",
+        M::Betrieb => "bereit",
+    }
+}
+
+impl TestBroker {
+    /// Start mit Journal (`Some`, auch leer) oder ohne (`None`).
+    pub(crate) fn neu(journal: Option<Vec<String>>) -> Self {
+        let mut b = Self {
+            zeilen: Vec::new(),
+            hashes: Vec::new(),
+            archiv: Vec::new(),
+            broker_id: None,
+            modus: M::OhneJournal,
+            grund: "-".into(),
+            anker: None,
+            slot: Slot::Frei,
+            abbruch: false,
+            nonces: Vec::new(),
+            jobs: Vec::new(),
+            pos: None,
+            waits_bis_ende: 1,
+            waits: 0,
+            start_scheitert: false,
+            verloren_nach: None,
+        };
+        let Some(zeilen) = journal else {
+            return b;
+        };
+        if zeilen.is_empty() {
+            b.modus = M::Integritaet;
+            b.grund = "journal_leer".into();
+            return b;
+        }
+        let v2 = zeilen[0].contains("\"art\":\"genesis\"");
+        let mut vor = Sha256Hex::null();
+        for (i, t) in zeilen.iter().enumerate() {
+            let h = Sha256Hex::von_bytes(t.as_bytes());
+            if v2 {
+                let z = zeile_lesen(t, i as u64 + 1, &vor).expect("Testjournal gueltig");
+                match z.zeile {
+                    Zeile::Genesis {
+                        broker_id, nonce, ..
+                    } => {
+                        b.broker_id = Some(broker_id);
+                        b.nonces.push(nonce.to_string());
+                    }
+                    Zeile::Start { job_id, .. } => {
+                        b.jobs.push(job_id.to_string());
+                        b.slot = Slot::Recovery(job_id, false);
+                    }
+                    Zeile::Ende { job_id, .. } => b.slot = Slot::Recovery(job_id, true),
+                    Zeile::Release { .. } => b.slot = Slot::Frei,
+                    Zeile::Recover { nonce, .. } => {
+                        b.nonces.push(nonce.to_string());
+                        b.slot = Slot::Frei;
+                    }
+                    Zeile::IntegritaetAufgehoben { nonce, .. } => b.nonces.push(nonce.to_string()),
+                    Zeile::Oeffnen { .. } => {}
+                }
+            }
+            vor = h.clone();
+            b.hashes.push(h);
+            b.zeilen.push(t.clone());
+        }
+        if v2 {
+            b.modus = M::Abgleich;
+        } else {
+            b.modus = M::Integritaet;
+            b.grund = "journal_v1".into();
+        }
+        b
+    }
+
+    fn jpos(&self) -> JournalPos {
+        match self.hashes.last() {
+            Some(h) => JournalPos {
+                n: self.hashes.len() as u64,
+                sha256: h.clone(),
+            },
+            None => JournalPos::leer(),
+        }
+    }
+
+    fn antwort<T>(&mut self, r: Result<T, SandboxFehler>) -> Result<T, SandboxFehler> {
+        self.pos = Some(self.jpos());
+        r
+    }
+
+    fn schreiben(&mut self, art: &str, felder: &[(&str, Value)]) {
+        let p = self.jpos();
+        let t = zeile(p.n + 1, &p.sha256, art, felder);
+        self.hashes.push(Sha256Hex::von_bytes(t.as_bytes()));
+        self.zeilen.push(t);
+    }
+
+    fn verlust(&self, op: &str) -> Result<(), SandboxFehler> {
+        if self.verloren_nach == Some(op) {
+            return Err(SandboxFehler::BrokerVerloren("Testbroker: Pipe zu".into()));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn befund(&self) -> Befund {
+        let p = self.jpos();
+        let (abid, an, ash) = match &self.anker {
+            Some(a) => (a.broker_id.to_string(), a.n, a.sha256.to_string()),
+            None => ("-".into(), 0, "-".into()),
+        };
+        Befund {
+            zustand: modus_text(self.modus, &self.slot).into(),
+            grund: if self.modus == M::Integritaet {
+                self.grund.clone()
+            } else {
+                "-".into()
+            },
+            konfig_sha256: Sha256Hex::neu(KONFIG).expect("sha"),
+            ort: "vol:000000000000002a:id:000000000000000000000000000000ff".into(),
+            broker_id: self
+                .broker_id
+                .as_ref()
+                .map_or("-".into(), |b| b.to_string()),
+            journal_n: p.n,
+            journal_sha256: p.sha256,
+            anker_broker_id: abid,
+            anker_n: an,
+            anker_sha256: ash,
+            offener_job: match &self.slot {
+                Slot::Recovery(j, _) => j.to_string(),
+                _ => "-".into(),
+            },
+        }
+    }
+
+    fn modus_ergebnis(&self) -> ModusErgebnis {
+        let befund = self.befund();
+        let (oj, oz) = match (&self.slot, self.modus) {
+            (Slot::Recovery(j, b), M::Betrieb) => (
+                Some(j.clone()),
+                Some(if *b {
+                    OffenerZustand::Beendet
+                } else {
+                    OffenerZustand::Gestartet
+                }),
+            ),
+            _ => (None, None),
+        };
+        ModusErgebnis {
+            modus: Modus::aus_text(&befund.zustand).expect("modus"),
+            broker_id: befund.broker_id.clone(),
+            offener_job: oj,
+            offener_zustand: oz,
+            befund_sha256: befund.sha256(),
+            befund,
+        }
+    }
+
+    fn modus_fehler(&self) -> SandboxFehler {
+        match self.modus {
+            M::Integritaet => fehl(FehlerCode::Integritaet, "Integritaetsmodus"),
+            M::OhneJournal | M::Abgleich => fehl(FehlerCode::Modus, "Modus"),
+            M::Betrieb => fehl(FehlerCode::State, "Zustand"),
+        }
+    }
+
+    fn bindung(&self, b: &Bindung) -> Result<(), SandboxFehler> {
+        if self.befund().sha256() != b.befund_sha256 {
+            return Err(fehl(FehlerCode::Freigabe, "befund_sha256 passt nicht"));
+        }
+        if self.nonces.contains(&b.nonce.to_string()) {
+            return Err(fehl(FehlerCode::Freigabe, "nonce bereits verwendet"));
+        }
+        Ok(())
+    }
+
+    fn integritaet(&mut self, grund: &str) {
+        self.modus = M::Integritaet;
+        self.grund = grund.into();
+    }
+
+    fn zustand(&self, job: &JobId) -> ZustandErgebnis {
+        let (z, e) = match &self.slot {
+            Slot::Laeuft(_) if self.abbruch => (Zustand::BrichtAb, None),
+            Slot::Laeuft(_) => (Zustand::Laeuft, None),
+            Slot::Beendet(_) => (Zustand::Beendet, Some(self.ergebnis())),
+            _ => (Zustand::Freigegeben, None),
+        };
+        ZustandErgebnis {
+            job_id: job.clone(),
+            zustand: z,
+            ergebnis: e,
+        }
+    }
+
+    fn ergebnis(&self) -> Ergebnis {
+        Ergebnis {
+            ende: if self.abbruch {
+                Ende::Abbruch
+            } else {
+                Ende::Normal
+            },
+            abbruch: if self.abbruch {
+                Abbruch::Auftrag
+            } else {
+                Abbruch::Keiner
+            },
+            exit_code: 0,
+            wall_ms: 1,
+            user_ms: 0,
+            kernel_ms: 0,
+            prozesse_gesamt: 1,
+            cpu_grenze: false,
+            prozess_grenze: false,
+            speicher_grenze: false,
+            abnormale_enden: 0,
+            restprozesse_beendet: false,
+            alle_beendet: true,
+            wartefehler: 0,
+            ausgabe_erzeugt: 5,
+            ausgabe_gespeichert: 5,
+            ausgabe_gekuerzt: false,
+            ausgabe_sha256: Sha256Hex::von_bytes(b"Hallo"),
+        }
+    }
+
+    fn slot_job(&self, job: &JobId) -> Result<(), SandboxFehler> {
+        match &self.slot {
+            Slot::Laeuft(j) | Slot::Beendet(j) if j == job => Ok(()),
+            _ => Err(fehl(FehlerCode::UnknownJob, "anderer Auftrag")),
+        }
+    }
+
+    fn betrieb(&self) -> Result<(), SandboxFehler> {
+        if self.modus != M::Betrieb {
+            return Err(self.modus_fehler());
+        }
+        if matches!(self.slot, Slot::Recovery(..)) {
+            return Err(fehl(FehlerCode::Recovery, "recovery"));
+        }
+        Ok(())
+    }
+}
+
+impl SandboxDienst for TestBroker {
+    fn hello(
+        &mut self,
+        token: &str,
+        anker: Option<&Anker>,
+    ) -> Result<HelloErgebnis, SandboxFehler> {
+        if token != TOKEN {
+            return Err(fehl(FehlerCode::Auth, "Token falsch"));
+        }
+        self.anker = anker.cloned();
+        if self.modus != M::Integritaet {
+            match (self.modus, anker) {
+                (M::OhneJournal, Some(_)) => self.integritaet("journal_fehlt"),
+                (M::OhneJournal, None) => {}
+                (M::Betrieb, None) => self.integritaet("anker_fehlt"),
+                (_, None) => {}
+                (_, Some(a)) => {
+                    if self.broker_id.as_ref() != Some(&a.broker_id) {
+                        self.integritaet("broker_id_abweichend");
+                    } else if a.n > self.hashes.len() as u64 {
+                        self.integritaet("journal_kuerzer_als_anker");
+                    } else if a.n == 0 || self.hashes[a.n as usize - 1] != a.sha256 {
+                        self.integritaet("hash_abweichend");
+                    }
+                }
+            }
+        }
+        let m = self.modus_ergebnis();
+        let h = HelloErgebnis {
+            proto: 2,
+            broker: "0.4.0".into(),
+            konfig_sha256: Sha256Hex::neu(KONFIG).expect("sha"),
+            modus: m.modus,
+            broker_id: m.broker_id,
+            offener_job: m.offener_job,
+            offener_zustand: m.offener_zustand,
+            befund: m.befund,
+            befund_sha256: m.befund_sha256,
+            programme: vec![Programmname::neu("hallo").expect("name")],
+        };
+        self.antwort(Ok(h))
+    }
+
+    fn position(&self) -> Option<JournalPos> {
+        self.pos.clone()
+    }
+
+    fn journal_zeilen(&mut self, ab: u64, bis: u64) -> Result<Vec<String>, SandboxFehler> {
+        let r = if self.zeilen.is_empty() || ab == 0 || bis > self.zeilen.len() as u64 {
+            Err(fehl(FehlerCode::Limit, "ausserhalb"))
+        } else {
+            Ok(self.zeilen[(ab - 1) as usize..bis as usize].to_vec())
+        };
+        self.antwort(r)
+    }
+
+    fn abgleich_ende(&mut self, ziel: &JournalPos) -> Result<ModusErgebnis, SandboxFehler> {
+        if self.modus != M::Abgleich {
+            let e = self.modus_fehler();
+            return self.antwort(Err(e));
+        }
+        if *ziel != self.jpos() {
+            return self.antwort(Err(fehl(FehlerCode::Freigabe, "nicht das Ende")));
+        }
+        self.anker = Some(Anker {
+            broker_id: self.broker_id.clone().expect("id"),
+            n: ziel.n,
+            sha256: ziel.sha256.clone(),
+        });
+        self.modus = M::Betrieb;
+        self.schreiben(
+            "oeffnen",
+            &[("konfig_sha256", KONFIG.into()), ("broker", "0.4.0".into())],
+        );
+        let m = self.modus_ergebnis();
+        self.antwort(Ok(m))
+    }
+
+    fn integritaet_melden(&mut self, befund: &Sha256Hex) -> Result<ModusErgebnis, SandboxFehler> {
+        if self.modus != M::Abgleich {
+            let e = self.modus_fehler();
+            return self.antwort(Err(e));
+        }
+        if self.befund().sha256() != *befund {
+            return self.antwort(Err(fehl(FehlerCode::Freigabe, "Befund")));
+        }
+        self.integritaet("harness_befund");
+        let m = self.modus_ergebnis();
+        self.antwort(Ok(m))
+    }
+
+    fn journal_anlegen(&mut self, b: &Bindung) -> Result<ModusErgebnis, SandboxFehler> {
+        if !(self.modus == M::Integritaet || (self.modus == M::OhneJournal && self.anker.is_none()))
+        {
+            return self.antwort(Err(fehl(
+                FehlerCode::State,
+                "journal_anlegen nicht erlaubt",
+            )));
+        }
+        if let Err(e) = self.bindung(b) {
+            return self.antwort(Err(e));
+        }
+        let vor = self.jpos();
+        if !self.zeilen.is_empty() {
+            self.archiv.push(std::mem::take(&mut self.zeilen));
+        }
+        self.hashes.clear();
+        let id = Hex32::zufaellig().expect("zufall");
+        self.schreiben(
+            "genesis",
+            &[
+                ("proto", 2.into()),
+                ("broker_id", id.as_str().into()),
+                ("approval_id", b.approval_id.as_str().into()),
+                ("nonce", b.nonce.as_str().into()),
+                ("befund_sha256", b.befund_sha256.as_str().into()),
+                ("konfig_sha256", KONFIG.into()),
+                ("broker", "0.4.0".into()),
+                ("vorgaenger_n", vor.n.into()),
+                ("vorgaenger_sha256", vor.sha256.as_str().into()),
+            ],
+        );
+        self.nonces.push(b.nonce.to_string());
+        self.broker_id = Some(id);
+        self.anker = None;
+        self.slot = Slot::Frei;
+        self.grund = "-".into();
+        self.modus = M::Abgleich;
+        self.verlust("journal_anlegen")?;
+        let m = self.modus_ergebnis();
+        self.antwort(Ok(m))
+    }
+
+    fn integritaet_aufheben(&mut self, b: &Bindung) -> Result<ModusErgebnis, SandboxFehler> {
+        if self.modus != M::Integritaet || self.broker_id.is_none() {
+            return self.antwort(Err(fehl(FehlerCode::State, "nicht im Integritaetsmodus")));
+        }
+        if let Err(e) = self.bindung(b) {
+            return self.antwort(Err(e));
+        }
+        let (an, ash) = match &self.anker {
+            Some(a) => (a.n, a.sha256.to_string()),
+            None => (0, Sha256Hex::null().to_string()),
+        };
+        self.schreiben(
+            "integritaet_aufgehoben",
+            &[
+                ("approval_id", b.approval_id.as_str().into()),
+                ("nonce", b.nonce.as_str().into()),
+                ("befund_sha256", b.befund_sha256.as_str().into()),
+                ("anker_n", an.into()),
+                ("anker_sha256", ash.into()),
+            ],
+        );
+        self.nonces.push(b.nonce.to_string());
+        self.anker = None;
+        self.grund = "-".into();
+        self.modus = M::Abgleich;
+        let m = self.modus_ergebnis();
+        self.antwort(Ok(m))
+    }
+
+    fn recover(
+        &mut self,
+        job: &JobId,
+        grund: &str,
+        b: &Bindung,
+    ) -> Result<RecoverErgebnis, SandboxFehler> {
+        if self.modus != M::Betrieb {
+            let e = self.modus_fehler();
+            return self.antwort(Err(e));
+        }
+        match &self.slot {
+            Slot::Recovery(j, _) if j == job => {}
+            Slot::Recovery(..) => return self.antwort(Err(fehl(FehlerCode::UnknownJob, "job"))),
+            _ => return self.antwort(Err(fehl(FehlerCode::State, "nicht recovery"))),
+        }
+        if let Err(e) = self.bindung(b) {
+            return self.antwort(Err(e));
+        }
+        self.schreiben(
+            "recover",
+            &[
+                ("job_id", job.as_str().into()),
+                ("grund", grund.into()),
+                ("approval_id", b.approval_id.as_str().into()),
+                ("nonce", b.nonce.as_str().into()),
+                ("befund_sha256", b.befund_sha256.as_str().into()),
+            ],
+        );
+        self.nonces.push(b.nonce.to_string());
+        self.slot = Slot::Frei;
+        self.verlust("recover")?;
+        self.antwort(Ok(RecoverErgebnis {
+            job_id: job.clone(),
+            modus: Modus::Bereit,
+        }))
+    }
+
+    fn start(&mut self, a: &StartAuftrag) -> Result<ZustandErgebnis, SandboxFehler> {
+        if let Err(e) = self.betrieb() {
+            return self.antwort(Err(e));
+        }
+        if self.slot != Slot::Frei {
+            return self.antwort(Err(fehl(FehlerCode::Busy, "Slot belegt")));
+        }
+        if self.jobs.contains(&a.job_id.to_string()) {
+            return self.antwort(Err(fehl(FehlerCode::Duplicate, "job_id")));
+        }
+        if a.programm.as_str() != "hallo" {
+            return self.antwort(Err(fehl(FehlerCode::Path, "Allowlist")));
+        }
+        self.schreiben(
+            "start",
+            &[
+                ("job_id", a.job_id.as_str().into()),
+                ("approval_id", a.approval_id.as_str().into()),
+                ("programm", a.programm.as_str().into()),
+                (
+                    "warten",
+                    match a.warten {
+                        Warten::Job => "job",
+                        Warten::Hauptprozess => "hauptprozess",
+                    }
+                    .into(),
+                ),
+            ],
+        );
+        self.jobs.push(a.job_id.to_string());
+        if self.start_scheitert {
+            self.schreiben(
+                "ende",
+                &[
+                    ("job_id", a.job_id.as_str().into()),
+                    ("ende", "startfehler".into()),
+                    ("abbruch", "keiner".into()),
+                    ("exit_code", 0.into()),
+                    ("ausgabe_sha256", Sha256Hex::von_bytes(b"").as_str().into()),
+                ],
+            );
+            self.schreiben("release", &[("job_id", a.job_id.as_str().into())]);
+            return self.antwort(Err(fehl(FehlerCode::Start, "Start gescheitert (Modell)")));
+        }
+        self.slot = Slot::Laeuft(a.job_id.clone());
+        self.abbruch = false;
+        self.waits = 0;
+        self.verlust("start")?;
+        let z = self.zustand(&a.job_id);
+        self.antwort(Ok(z))
+    }
+
+    fn wait(&mut self, job: &JobId, _timeout_ms: u32) -> Result<ZustandErgebnis, SandboxFehler> {
+        if let Err(e) = self.betrieb().and_then(|()| self.slot_job(job)) {
+            return self.antwort(Err(e));
+        }
+        if matches!(self.slot, Slot::Laeuft(_)) {
+            self.waits += 1;
+            if self.abbruch || self.waits >= self.waits_bis_ende {
+                let e = self.ergebnis();
+                self.schreiben(
+                    "ende",
+                    &[
+                        ("job_id", job.as_str().into()),
+                        (
+                            "ende",
+                            if self.abbruch { "abbruch" } else { "normal" }.into(),
+                        ),
+                        (
+                            "abbruch",
+                            if self.abbruch { "auftrag" } else { "keiner" }.into(),
+                        ),
+                        ("exit_code", json!(e.exit_code)),
+                        ("ausgabe_sha256", e.ausgabe_sha256.as_str().into()),
+                    ],
+                );
+                self.slot = Slot::Beendet(job.clone());
+            }
+        }
+        self.verlust("wait")?;
+        let z = self.zustand(job);
+        self.antwort(Ok(z))
+    }
+
+    fn cancel(&mut self, job: &JobId) -> Result<ZustandErgebnis, SandboxFehler> {
+        if let Err(e) = self.betrieb().and_then(|()| self.slot_job(job)) {
+            return self.antwort(Err(e));
+        }
+        if matches!(self.slot, Slot::Beendet(_)) {
+            return self.antwort(Err(fehl(FehlerCode::State, "beendet")));
+        }
+        self.abbruch = true;
+        let z = self.zustand(job);
+        self.antwort(Ok(z))
+    }
+
+    fn ausgabe(&mut self, job: &JobId) -> Result<Ausgabe, SandboxFehler> {
+        if let Err(e) = self.betrieb().and_then(|()| self.slot_job(job)) {
+            return self.antwort(Err(e));
+        }
+        self.verlust("output")?;
+        self.antwort(Ok(Ausgabe {
+            daten: b"Hallo".to_vec(),
+            gekuerzt: false,
+            sha256: Sha256Hex::von_bytes(b"Hallo"),
+        }))
+    }
+
+    fn release(&mut self, job: &JobId) -> Result<ZustandErgebnis, SandboxFehler> {
+        if let Err(e) = self.betrieb().and_then(|()| self.slot_job(job)) {
+            return self.antwort(Err(e));
+        }
+        if !matches!(self.slot, Slot::Beendet(_)) {
+            return self.antwort(Err(fehl(FehlerCode::State, "laeuft")));
+        }
+        self.schreiben("release", &[("job_id", job.as_str().into())]);
+        self.slot = Slot::Frei;
+        self.verlust("release")?;
+        self.antwort(Ok(ZustandErgebnis {
+            job_id: job.clone(),
+            zustand: Zustand::Freigegeben,
+            ergebnis: None,
+        }))
+    }
+}

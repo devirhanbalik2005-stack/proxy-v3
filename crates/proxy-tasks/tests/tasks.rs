@@ -700,3 +700,116 @@ fn ready_approval_is_only_the_latest_one() {
     .expect("running");
     assert_eq!(m.ready_approval("t2").expect("lookup"), None);
 }
+
+#[test]
+fn sandbox_events_only_by_system() {
+    let (_d, mut m) = manager();
+    bis_ready(&mut m, "s1");
+    for p in [user(), Principal::Agent("coder".into())] {
+        assert!(matches!(
+            m.record("s1", "sandbox.angefordert", serde_json::json!({}), &p),
+            Err(TaskError::NotAuthorized(_))
+        ));
+        assert!(matches!(
+            m.atomic(|t| t.record_system("sandbox.anker", serde_json::json!({}), &p)),
+            Err(TaskError::NotAuthorized(_))
+        ));
+    }
+    let n = m.store().len().expect("len");
+    m.atomic(|t| {
+        t.record_system(
+            "sandbox.anker",
+            serde_json::json!({"n": 1}),
+            &Principal::System,
+        )
+    })
+    .expect("system event");
+    assert_eq!(m.store().len().expect("len"), n + 1);
+    let last = m.store().events().expect("events").pop().expect("event");
+    assert_eq!(last.task_id, None);
+    assert!(m.projection_matches_events().expect("rebuild"));
+}
+
+#[test]
+fn atomic_commits_everything_or_nothing() {
+    let (_d, mut m) = manager();
+    let sys = Principal::System;
+    bis_ready(&mut m, "a1");
+    let vorher = m.store().len().expect("len");
+    // the second step fails: the event and the transition of the first step are rolled back
+    let r = m.atomic(|t| {
+        t.record(
+            "a1",
+            "sandbox.angefordert",
+            serde_json::json!({"job_id": "j"}),
+            &sys,
+        )?;
+        t.transition(
+            "a1",
+            TaskState::Running,
+            valid_input(TaskState::Running),
+            &sys,
+        )?;
+        t.transition("a1", TaskState::Ready, valid_input(TaskState::Ready), &sys)
+    });
+    assert!(r.is_err());
+    assert_eq!(m.store().len().expect("len"), vorher);
+    assert_eq!(m.get("a1").expect("task").state, TaskState::Ready);
+    // both steps succeed together
+    m.atomic(|t| {
+        t.record(
+            "a1",
+            "sandbox.angefordert",
+            serde_json::json!({"job_id": "j"}),
+            &sys,
+        )?;
+        t.transition(
+            "a1",
+            TaskState::Running,
+            valid_input(TaskState::Running),
+            &sys,
+        )
+    })
+    .expect("atomic");
+    assert_eq!(m.get("a1").expect("task").state, TaskState::Running);
+    assert_eq!(m.store().len().expect("len"), vorher + 2);
+    assert!(m.projection_matches_events().expect("rebuild"));
+    assert!(m.store().verify_chain().is_ok());
+}
+
+#[test]
+fn approvals_consumed_without_transition_only_once_and_only_by_system() {
+    let (_d, mut m) = manager();
+    let sys = Principal::System;
+    m.atomic(|t| t.create("sandbox-broker", "broker", &sys))
+        .expect("create");
+    let a = m
+        .request_approval("sandbox-broker", "{\"art\":\"recover\"}", &sys)
+        .expect("request");
+    // not granted yet
+    assert!(m
+        .atomic(|t| t.consume_approval(a.id, "sandbox-broker", &sys))
+        .is_err());
+    m.decide(a.id, true, &user()).expect("grant");
+    // wrong task, wrong principal
+    m.create("other", "x", None, &[], &sys).expect("create");
+    assert!(m
+        .atomic(|t| t.consume_approval(a.id, "other", &sys))
+        .is_err());
+    assert!(matches!(
+        m.atomic(|t| t.consume_approval(a.id, "sandbox-broker", &Principal::Agent("x".into()))),
+        Err(TaskError::NotAuthorized(_))
+    ));
+    let c = m
+        .atomic(|t| t.consume_approval(a.id, "sandbox-broker", &sys))
+        .expect("consume");
+    assert_eq!(c.status, ApprovalStatus::Consumed);
+    assert!(m
+        .atomic(|t| t.consume_approval(a.id, "sandbox-broker", &sys))
+        .is_err());
+    assert_eq!(
+        m.get("sandbox-broker").expect("task").state,
+        TaskState::Created
+    );
+    assert!(m.projection_matches_events().expect("rebuild"));
+}

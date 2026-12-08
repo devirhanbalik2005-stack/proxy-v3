@@ -29,7 +29,7 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use crate::client::{Client, SandboxFehler, Transport, TransportFehler};
-use crate::protokoll::{hex, HelloErgebnis};
+use crate::protokoll::{hex, Anker, HelloErgebnis};
 use crate::win::{pipe_server_pid, JobObjekt};
 
 /// `SECURITY_IDENTIFICATION` aus winbase.h (`SecurityIdentification << 16`). Die Standardbibliothek
@@ -189,16 +189,25 @@ impl Broker {
             .unwrap_or(false)
     }
 
-    /// Verbindet sich, prueft den Server-Prozess und begruesst den Broker.
-    pub fn verbinden(&self) -> Result<(Client<PipeTransport>, HelloErgebnis), SandboxFehler> {
+    /// Verbindet sich, prueft den Server-Prozess und begruesst den Broker mit dem Anker des
+    /// Harness. Fuer den Betrieb: [`crate::abgleich::verbinden`] mit [`Broker::verbinden_ohne_hello`]
+    /// und [`Broker::token`] (Abgleich der Journalzeilen gegen den Event Store).
+    pub fn verbinden(
+        &self,
+        anker: Option<&Anker>,
+    ) -> Result<(Client<PipeTransport>, HelloErgebnis), SandboxFehler> {
         let mut client = self.verbinden_ohne_hello()?;
-        let hello = client.hello(&self.token_hex)?;
+        let hello = client.hello(&self.token_hex, anker)?;
         Ok((client, hello))
     }
 
-    /// Wie [`Broker::verbinden`], aber ohne `hello`. Nur fuer Tests der Authentisierung
-    /// (falsches Token muss `E_AUTH` ergeben und den Broker beenden).
-    #[doc(hidden)]
+    /// Token fuer `hello` (nur im Speicher von Harness und Broker).
+    pub fn token(&self) -> &str {
+        &self.token_hex
+    }
+
+    /// Wie [`Broker::verbinden`], aber ohne `hello` (fuer [`crate::abgleich::verbinden`] und fuer
+    /// Tests der Authentisierung: falsches Token muss `E_AUTH` ergeben und den Broker beenden).
     pub fn verbinden_ohne_hello(&self) -> Result<Client<PipeTransport>, SandboxFehler> {
         let bis = Instant::now() + Duration::from_secs(5);
         let pipe = loop {
