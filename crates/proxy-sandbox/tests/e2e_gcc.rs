@@ -524,7 +524,9 @@ fn gcc_einzelschritte_e2e() {
 
     // --- G-08 (P-8): Ordnerpruefung vor dem Kettenschritt im echten Broker ----------------------
     // Eine DLL, die nicht ueber die Schnittstelle kommt (hier: vom Testprozess direkt in den
-    // Kettenordner gelegt), verhindert jeden weiteren Start mit E_SETUP, ohne Journalzeile start.
+    // Kettenordner gelegt), verhindert jeden weiteren Start mit E_SETUP. Das Journal folgt der
+    // Regel "zuerst das Journal" (psb_broker.c OpStart): start, ende startfehler, release; kein
+    // Prozess laeuft.
     let arbeit = std::env::var_os("PSB_GCC_ARBEIT").map(PathBuf::from);
     if let Some(arbeit) = arbeit {
         let k = JobId::zufaellig().expect("zufall");
@@ -535,9 +537,9 @@ fn gcc_einzelschritte_e2e() {
             .join(format!("kette_{}", k.as_str()))
             .join("zlib1.dll");
         std::fs::write(&fremd, b"MZ keine echte DLL").expect("DLL in den Kettenordner legen");
-        let journal_vorher = starts_im_journal(&u.zustand);
+        let job08 = JobId::zufaellig().expect("zufall");
         let r = c.start(&StartAuftrag {
-            job_id: JobId::zufaellig().expect("zufall"),
+            job_id: job08.clone(),
             approval_id: "e2e-g08".into(),
             programm: Programmname::neu("cc1").expect("n"),
             argv: vec![s("a.c"), s("-o"), s("a.s")],
@@ -553,11 +555,16 @@ fn gcc_einzelschritte_e2e() {
             }
             other => panic!("G-08: E_SETUP erwartet, erhalten {other:?}"),
         }
-        assert_eq!(
-            starts_im_journal(&u.zustand),
-            journal_vorher,
-            "keine Journalzeile start"
-        );
+        let journal = std::fs::read_to_string(u.zustand.join("jobs.log")).expect("Journal");
+        let zeilen: Vec<&str> = journal
+            .lines()
+            .filter(|z| z.contains(job08.as_str()))
+            .collect();
+        println!("G-08 Journal: {zeilen:#?}");
+        assert_eq!(zeilen.len(), 3, "start, ende, release");
+        assert!(zeilen[0].contains("\"art\":\"start\""));
+        assert!(zeilen[1].contains("\"ende\":\"startfehler\""));
+        assert!(zeilen[2].contains("\"art\":\"release\""));
         std::fs::remove_file(&fremd).expect("aufraeumen");
         let _ = c.kette_schliessen(&k);
         println!("G-08 ok: unzulaessige Datei im Kettenordner verhindert den Start (E_SETUP)");
