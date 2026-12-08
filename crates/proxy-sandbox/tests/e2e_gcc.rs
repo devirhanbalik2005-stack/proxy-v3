@@ -454,6 +454,42 @@ fn gcc_einzelschritte_e2e() {
     assert_eq!(starts_im_journal(&u.zustand), vorher);
     println!("G-05 ok: verbotene Optionen abgelehnt, nichts gestartet, Aufgabe READY");
 
+    // --- G-07 (Diagnose, Abschlusspruefung AP 3): DLL im Kettenordner -----------------------
+    // cc1.exe liegt nicht in bin\; seine DLLs findet es ueber PATH. Das aktuelle Verzeichnis (der
+    // Kettenordner) kommt in der Suchreihenfolge vor PATH. Ungueltige DLL-Dateien als Eingabe zeigen,
+    // ob cc1 sie laedt (Start scheitert) oder nicht (Kette gelingt). Nur Ausgabe, keine Bewertung.
+    bis_ready(&mut tm, "g7");
+    let mut mit_dll = dateien(&p1);
+    for n in [
+        "libgmp-10.dll",
+        "libmpfr-6.dll",
+        "libmpc-3.dll",
+        "libisl-23.dll",
+        "zlib1.dll",
+        "libzstd.dll",
+        "libiconv-2.dll",
+        "libintl-8.dll",
+        "libwinpthread-1.dll",
+    ] {
+        mit_dll.push((s(n), b"keine echte DLL".to_vec()));
+    }
+    let r = gcc_kette_ausfuehren(
+        &mut tm,
+        "g7",
+        &mut c,
+        &auftrag(Sprache::C, mit_dll, &["b.c"], &["-O1"], &[], Ziel::Objekte),
+        &programme,
+        &info(),
+        &abbruch,
+    );
+    match &r {
+        Ok(b) => println!(
+            "G-07 DIAGNOSE: Kette gelungen trotz DLL-Dateien ({} Schritte) -> cwd nicht genutzt",
+            b.schritte.len()
+        ),
+        Err(e) => println!("G-07 DIAGNOSE: Kette gescheitert: {e}"),
+    }
+
     // --- G-06: Gegenprobe Kind-Richtlinie: der GCC-Treiber selbst kann cc1 nicht starten -------
     // Roher Client (am Harness vorbei, deshalb zuletzt): gcc -c im Container muss scheitern.
     let k = JobId::zufaellig().expect("zufall");
