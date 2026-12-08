@@ -10,6 +10,8 @@
  *   P-06 Journal: Kette, Wiederherstellung nach Absturz, Sperre der job_id, Manipulation, Abriss
  *   P-07 Journal nicht schreibbar: Broker beendet sich (fail closed)
  *   P-08 Zufallseingaben (Mutationen der gueltigen Vektoren) fuehren nie zu Absturz oder Annahme
+ *   P-09 psb/2 (S3-1): Genesis nur mit Freigabe, Anker und Integritaet (X1-X4), Abgleich, gebundene
+ *        Freigaben (Befund, Nonce, kein Replay), psb/1-Journal nur ueber neu beginnen, Downgrade
  *        einer Nachricht, die nicht dem Schema entspricht
  *
  * Aufruf: test_psb <Ordner broker/protocol/beispiele>
@@ -43,6 +45,8 @@ static const char JOB2[] = "11111111-2222-4333-8444-555555555555";
 static const char TOKEN[] = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 static const char SHA_LEER[] = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 static const char SHA_HALLO[] = "753692ec36adb4c794c973945eb2a99c1649703ea6f76bf259abb4fb838e013e";
+static const char NULL64[] = "0000000000000000000000000000000000000000000000000000000000000000";
+static const char BROKER_ID[] = "0123456789abcdef0123456789abcdef";
 
 /* ------------------------------------------------------------------------------------------ */
 /* Dateien                                                                                    */
@@ -219,28 +223,76 @@ static void AntwortGueltig(const char *ordner, const char *name)
     unsigned char *soll = Lesen(ordner, name, &n), *ist = NULL;
     psb_ergebnis e = ErgebnisBeispiel();
     psb_hello_info hi;
+    psb_befund bf;
+    psb_jpos jp, *j = &jp;
     const char *zwei[] = {"hallo", "gcc_15-2"}, *eins[] = {"hallo"};
+    const char *zeilen[] = {"{\"n\":7}", "{\"n\":8,\"x\":\"a\\\"b\"}"};
+    size_t laengen[] = {7, 0};
     int ok = -1;
+    laengen[1] = strlen(zeilen[1]);
+    jp.n = 7;
+    memcpy(jp.sha256, SHA_HALLO, 65);
+    memset(&bf, 0, sizeof bf);
+    strcpy(bf.zustand, "bereit");
+    strcpy(bf.grund, "-");
+    strcpy(bf.konfig_sha256, SHA_LEER);
+    strcpy(bf.ort, "vol:0000002a:id:000000000000000000000000000000ff");
+    strcpy(bf.broker_id, BROKER_ID);
+    bf.journal_n = 7;
+    strcpy(bf.journal_sha256, SHA_HALLO);
+    strcpy(bf.anker_broker_id, BROKER_ID);
+    bf.anker_n = 6;
+    strcpy(bf.anker_sha256, SHA_LEER);
+    strcpy(bf.offener_job, "-");
     memset(&hi, 0, sizeof hi);
     hi.konfig_sha256 = SHA_LEER;
+    hi.modus = "bereit";
+    hi.broker_id = BROKER_ID;
+    hi.befund = &bf;
+    hi.befund_sha256 = SHA_LEER;
     if (strcmp(name, "hello__bereit.json") == 0) {
         hi.programme_n = 2;
         hi.programme = zwei;
-        ok = psb_antwort_hello(1, &hi, &ist, &m);
+        ok = psb_antwort_hello(1, j, &hi, &ist, &m);
     } else if (strcmp(name, "hello__recovery.json") == 0) {
-        hi.recovery = 1;
+        hi.modus = "recovery";
+        strcpy(bf.zustand, "recovery");
+        strcpy(bf.offener_job, JOB);
         hi.offener_job = JOB;
         hi.programme_n = 1;
         hi.programme = eins;
-        ok = psb_antwort_hello(1, &hi, &ist, &m);
+        ok = psb_antwort_hello(1, j, &hi, &ist, &m);
+    } else if (strcmp(name, "hello__ohne_journal.json") == 0) {
+        hi.modus = "ohne_journal";
+        hi.broker_id = "";
+        strcpy(bf.zustand, "ohne_journal");
+        strcpy(bf.broker_id, "-");
+        bf.journal_n = 0;
+        strcpy(bf.journal_sha256, NULL64);
+        strcpy(bf.anker_broker_id, "-");
+        bf.anker_n = 0;
+        strcpy(bf.anker_sha256, "-");
+        hi.programme_n = 1;
+        hi.programme = eins;
+        jp.n = 0;
+        ok = psb_antwort_hello(1, j, &hi, &ist, &m);
+    } else if (strcmp(name, "abgleich_ende__bereit.json") == 0) {
+        ok = psb_antwort_modus(3, j, &hi, &ist, &m);
+    } else if (strcmp(name, "integritaet_melden__integritaet.json") == 0) {
+        hi.modus = "integritaet";
+        strcpy(bf.zustand, "integritaet");
+        strcpy(bf.grund, "harness_befund");
+        ok = psb_antwort_modus(3, j, &hi, &ist, &m);
+    } else if (strcmp(name, "journal_lesen__zeilen.json") == 0) {
+        ok = psb_antwort_zeilen(2, j, 7, zeilen, laengen, 2, &ist, &m);
     } else if (strcmp(name, "start__laeuft.json") == 0) {
-        ok = psb_antwort_zustand(2, JOB, "laeuft", NULL, &ist, &m);
+        ok = psb_antwort_zustand(2, j, JOB, "laeuft", NULL, &ist, &m);
     } else if (strcmp(name, "status__laeuft.json") == 0) {
-        ok = psb_antwort_zustand(3, JOB, "laeuft", NULL, &ist, &m);
+        ok = psb_antwort_zustand(3, j, JOB, "laeuft", NULL, &ist, &m);
     } else if (strcmp(name, "status__beendet.json") == 0) {
-        ok = psb_antwort_zustand(3, JOB, "beendet", &e, &ist, &m);
+        ok = psb_antwort_zustand(3, j, JOB, "beendet", &e, &ist, &m);
     } else if (strcmp(name, "wait__bricht_ab.json") == 0) {
-        ok = psb_antwort_zustand(4, JOB, "bricht_ab", NULL, &ist, &m);
+        ok = psb_antwort_zustand(4, j, JOB, "bricht_ab", NULL, &ist, &m);
     } else if (strcmp(name, "wait__beendet_abbruch.json") == 0) {
         e.ende = PSB_ENDE_ABBRUCH;
         e.abbruch = PSB_ABBRUCH_VERBINDUNG;
@@ -249,23 +301,23 @@ static void AntwortGueltig(const char *ordner, const char *name)
         e.ausgabe_gespeichert = 65536;
         e.ausgabe_gekuerzt = 1;
         memcpy(e.ausgabe_sha256, SHA_LEER, 65);
-        ok = psb_antwort_zustand(4, JOB, "beendet", &e, &ist, &m);
+        ok = psb_antwort_zustand(4, j, JOB, "beendet", &e, &ist, &m);
     } else if (strcmp(name, "cancel__bricht_ab.json") == 0) {
-        ok = psb_antwort_zustand(5, JOB, "bricht_ab", NULL, &ist, &m);
+        ok = psb_antwort_zustand(5, j, JOB, "bricht_ab", NULL, &ist, &m);
     } else if (strcmp(name, "output__teil.json") == 0) {
-        ok = psb_antwort_output(6, JOB, 0, (const unsigned char *)"Hallo", 5, 5, 0, SHA_HALLO, &ist, &m);
+        ok = psb_antwort_output(6, j, JOB, 0, (const unsigned char *)"Hallo", 5, 5, 0, SHA_HALLO, &ist, &m);
     } else if (strcmp(name, "output__leer.json") == 0) {
-        ok = psb_antwort_output(6, JOB, 5, (const unsigned char *)"", 0, 5, 0, SHA_HALLO, &ist, &m);
+        ok = psb_antwort_output(6, j, JOB, 5, (const unsigned char *)"", 0, 5, 0, SHA_HALLO, &ist, &m);
     } else if (strcmp(name, "release__freigegeben.json") == 0) {
-        ok = psb_antwort_zustand(7, JOB, "freigegeben", NULL, &ist, &m);
+        ok = psb_antwort_zustand(7, j, JOB, "freigegeben", NULL, &ist, &m);
     } else if (strcmp(name, "recover__bereit.json") == 0) {
-        ok = psb_antwort_recover(2, JOB, &ist, &m);
+        ok = psb_antwort_recover(2, j, JOB, &ist, &m);
     } else if (strcmp(name, "fehler__busy.json") == 0) {
-        ok = psb_antwort_fehler(2, PSB_BUSY, "Slot belegt", 0, &ist, &m);
+        ok = psb_antwort_fehler(2, j, PSB_BUSY, "Slot belegt", 0, &ist, &m);
     } else if (strcmp(name, "fehler__schema_id0.json") == 0) {
-        ok = psb_antwort_fehler(0, PSB_E_SCHEMA, "args.job_id: ungueltig", 0, &ist, &m);
+        ok = psb_antwort_fehler(0, j, PSB_E_SCHEMA, "args.job_id: ungueltig", 0, &ist, &m);
     } else if (strcmp(name, "fehler__start_win32.json") == 0) {
-        ok = psb_antwort_fehler(2, PSB_E_START, "CreateProcessW", 5, &ist, &m);
+        ok = psb_antwort_fehler(2, j, PSB_E_START, "CreateProcessW", 5, &ist, &m);
     }
     if (ok == -1) {
         fprintf(stderr, "  %s: kein Erzeuger im Test\n", name);
@@ -294,7 +346,49 @@ typedef struct {
     psb_ende ende;
     psb_start_auftrag letzter;
     int letzte_argc;
+    char archiv[1 << 16];           /* journal_anlegen mit archivieren: altes Journal */
+    size_t archiv_n;
+    int angelegt, archiviert;
+    int anlegen_kaputt;
+    unsigned zufall;
 } Attrappe;
+
+static int A_Anlegen(void *ctx, int archivieren, const char *zeile, size_t n)
+{
+    Attrappe *a = (Attrappe *)ctx;
+    if (a->anlegen_kaputt || n + 1 > sizeof a->journal) {
+        return 0;
+    }
+    if (archivieren) {
+        memcpy(a->archiv, a->journal, a->journal_n);
+        a->archiv_n = a->journal_n;
+        ++a->archiviert;
+    } else if (a->journal_n != 0) {
+        return 0;   /* nie ueberschreiben */
+    }
+    memcpy(a->journal, zeile, n);
+    a->journal[n] = '\n';
+    a->journal_n = n + 1;
+    ++a->angelegt;
+    return 1;
+}
+
+static void A_Ort(void *ctx, char aus[PSB_ORT_ZEICHEN + 1])
+{
+    (void)ctx;
+    strcpy(aus, "vol:0000002a:id:000000000000000000000000000000ff");
+}
+
+static int A_Zufall(void *ctx, unsigned char *aus, size_t n)
+{
+    Attrappe *a = (Attrappe *)ctx;
+    size_t i;
+    ++a->zufall;
+    for (i = 0; i < n; ++i) {
+        aus[i] = (unsigned char)(a->zufall * 31u + i);
+    }
+    return 1;
+}
 
 static int A_Journal(void *ctx, const char *zeile, size_t n)
 {
@@ -385,6 +479,9 @@ static psb_backend Backend(Attrappe *a)
     psb_backend b;
     b.ctx = a;
     b.journal_anhaengen = A_Journal;
+    b.journal_anlegen = A_Anlegen;
+    b.ort = A_Ort;
+    b.zufall = A_Zufall;
     b.sha256 = A_Sha;
     b.zeit = A_Zeit;
     b.starten = A_Starten;
@@ -431,19 +528,76 @@ static int Senden(psb_broker *br, const char *anfrage, char *antwort, size_t an)
 
 static char g_anfrage[4096];
 
+static char g_anker[512];   /* "" oder ,"anker":{...} fuer Hello */
+
 static const char *Hello(int id, const char *token)
 {
     snprintf(g_anfrage, sizeof g_anfrage,
-             "{\"v\":1,\"id\":%d,\"op\":\"hello\",\"args\":{\"proto_min\":1,\"proto_max\":1,\"client\":\"t\","
-             "\"token\":\"%s\"}}",
-             id, token);
+             "{\"v\":2,\"id\":%d,\"op\":\"hello\",\"args\":{\"proto_min\":2,\"proto_max\":2,\"client\":\"t\","
+             "\"token\":\"%s\"%s}}",
+             id, token, g_anker);
     return g_anfrage;
+}
+
+/* Wert eines Textfelds "name":"..." aus einer Antwort (erstes Vorkommen). */
+static const char *Wert(const char *ant, const char *name, char *ziel, size_t n)
+{
+    char muster[64];
+    const char *p, *e;
+    snprintf(muster, sizeof muster, "\"%s\":\"", name);
+    p = strstr(ant, muster);
+    ziel[0] = '\0';
+    if (p == NULL) {
+        return ziel;
+    }
+    p += strlen(muster);
+    e = strchr(p, '"');
+    if (e == NULL || (size_t)(e - p) >= n) {
+        return ziel;
+    }
+    memcpy(ziel, p, (size_t)(e - p));
+    ziel[e - p] = '\0';
+    return ziel;
+}
+
+/* Anfrage mit Freigabe-Bindung */
+static const char *Bindung(int id, const char *op, const char *nonce, const char *befund, const char *extra)
+{
+    snprintf(g_anfrage, sizeof g_anfrage,
+             "{\"v\":2,\"id\":%d,\"op\":\"%s\",\"args\":{\"approval_id\":\"9\",\"nonce\":\"%s\","
+             "\"befund_sha256\":\"%s\"%s}}",
+             id, op, nonce, befund, extra);
+    return g_anfrage;
+}
+
+static const char *AbgleichEnde(int id, unsigned long long n, const char *sha)
+{
+    snprintf(g_anfrage, sizeof g_anfrage,
+             "{\"v\":2,\"id\":%d,\"op\":\"abgleich_ende\",\"args\":{\"n\":%llu,\"sha256\":\"%s\"}}", id, n, sha);
+    return g_anfrage;
+}
+
+/* Journalposition aus der Huelle einer Antwort */
+static unsigned long long JN(const char *ant, char sha[65])
+{
+    const char *p = strstr(ant, "\"journal\":{\"n\":");
+    unsigned long long n = 0;
+    char w[65];
+    if (p == NULL) {
+        return 0;
+    }
+    n = strtoull(p + 15, NULL, 10);
+    if (sha != NULL) {
+        Wert(p, "sha256", w, sizeof w);
+        memcpy(sha, w, 65);
+    }
+    return n;
 }
 
 static const char *Start(int id, const char *job, const char *programm, const char *extra)
 {
     snprintf(g_anfrage, sizeof g_anfrage,
-             "{\"v\":1,\"id\":%d,\"op\":\"start\",\"args\":{\"job_id\":\"%s\",\"approval_id\":\"17\","
+             "{\"v\":2,\"id\":%d,\"op\":\"start\",\"args\":{\"job_id\":\"%s\",\"approval_id\":\"17\","
              "\"programm\":\"%s\",\"argv\":[\"a\",\"b c\"]%s,\"warten\":\"hauptprozess\"}}",
              id, job, programm, extra);
     return g_anfrage;
@@ -451,7 +605,7 @@ static const char *Start(int id, const char *job, const char *programm, const ch
 
 static const char *Op(int id, const char *op, const char *job, const char *extra)
 {
-    snprintf(g_anfrage, sizeof g_anfrage, "{\"v\":1,\"id\":%d,\"op\":\"%s\",\"args\":{\"job_id\":\"%s\"%s}}", id, op,
+    snprintf(g_anfrage, sizeof g_anfrage, "{\"v\":2,\"id\":%d,\"op\":\"%s\",\"args\":{\"job_id\":\"%s\"%s}}", id, op,
              job, extra);
     return g_anfrage;
 }
@@ -461,12 +615,92 @@ static int Enthaelt(const char *s, const char *teil)
     return strstr(s, teil) != NULL;
 }
 
-static psb_broker *Neu(Attrappe *a, const char *journal, size_t n, char *fehler, size_t fn)
+static psb_broker *NeuV(Attrappe *a, int vorhanden, const char *journal, size_t n, char *fehler, size_t fn)
 {
     psb_broker_konfig k = Konfig();
     psb_backend b = Backend(a);
-    a->br = psb_broker_neu(&k, &b, journal, n, fehler, fn);
+    if (journal != NULL && journal != a->journal) {
+        memcpy(a->journal, journal, n);
+        a->journal_n = n;
+    }
+    a->br = psb_broker_neu(&k, &b, vorhanden, journal, n, fehler, fn);
     return a->br;
+}
+
+/* Broker mit vorhandenem Journal (n > 0) */
+static psb_broker *Neu(Attrappe *a, const char *journal, size_t n, char *fehler, size_t fn)
+{
+    return NeuV(a, 1, journal, n, fehler, fn);
+}
+
+static unsigned g_nonce = 0;
+static const char *Nonce(char ziel[33])
+{
+    snprintf(ziel, 33, "%032x", ++g_nonce);
+    return ziel;
+}
+
+/* Neuer Broker ohne Journal bis zum Betrieb: hello, journal_anlegen (Genesis mit Freigabe), abgleich_ende.
+ * *id ist danach die naechste Anfrage-id. */
+static psb_broker *Betrieb(Attrappe *a, int *id)
+{
+    char f[256], ant[8192], befund[65], sha[65], non[33];
+    unsigned long long n;
+    psb_broker *br = NeuV(a, 0, NULL, 0, f, sizeof f);
+    PRUEFE(br != NULL && strcmp(f, "ohne_journal") == 0);
+    if (br == NULL) {
+        return NULL;
+    }
+    g_anker[0] = '\0';
+    *id = 1;
+    PRUEFE(Senden(br, Hello((*id)++, TOKEN), ant, sizeof ant) == 0 && Enthaelt(ant, "\"modus\":\"ohne_journal\""));
+    Wert(ant, "befund_sha256", befund, sizeof befund);
+    PRUEFE(Senden(br, Bindung((*id)++, "journal_anlegen", Nonce(non), befund, ""), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "\"modus\":\"abgleich\""));
+    n = JN(ant, sha);
+    PRUEFE(n == 1);
+    PRUEFE(Senden(br, AbgleichEnde((*id)++, n, sha), ant, sizeof ant) == 0 && Enthaelt(ant, "\"modus\":\"bereit\""));
+    return br;
+}
+
+/* Anker = Ende des Journals der Attrappe (so wie das Harness es nach der letzten Antwort kennt). */
+static void AnkerAusJournal(const Attrappe *a, unsigned long long bis)
+{
+    unsigned char h[32];
+    char hex[65], id[65];
+    const char *p = a->journal, *letzte = a->journal;
+    unsigned long long nr = 0;
+    size_t len = 0;
+    while (p < a->journal + a->journal_n && nr < bis) {
+        const char *nl = memchr(p, '\n', (size_t)(a->journal + a->journal_n - p));
+        letzte = p;
+        len = (size_t)(nl - p);
+        p = nl + 1;
+        ++nr;
+    }
+    A_Sha(NULL, letzte, len, h);
+    psb_hex(h, 32, hex);
+    Wert(a->journal, "broker_id", id, sizeof id);
+    snprintf(g_anker, sizeof g_anker, ",\"anker\":{\"broker_id\":\"%s\",\"n\":%llu,\"sha256\":\"%s\"}", id, nr, hex);
+}
+
+/* Neustart mit dem Journal der Attrappe src: hello mit Anker (Ende), abgleich_ende. */
+static psb_broker *Neustart(Attrappe *src, Attrappe *a, int *id, char *ant, size_t an)
+{
+    char f[256], sha[65];
+    unsigned long long n;
+    psb_broker *br = Neu(a, src->journal, src->journal_n, f, sizeof f);
+    PRUEFE(br != NULL && strcmp(f, "abgleich") == 0);
+    if (br == NULL) {
+        return NULL;
+    }
+    AnkerAusJournal(a, ~0ULL);
+    *id = 1;
+    PRUEFE(Senden(br, Hello((*id)++, TOKEN), ant, an) == 0 && Enthaelt(ant, "\"modus\":\"abgleich\""));
+    n = JN(ant, sha);
+    PRUEFE(Senden(br, AbgleichEnde((*id)++, n, sha), ant, an) == 0);
+    g_anker[0] = '\0';
+    return br;
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -522,6 +756,15 @@ static void TestGrundlagen(void)
 /* ------------------------------------------------------------------------------------------ */
 /* P-03 Sitzung                                                                               */
 /* ------------------------------------------------------------------------------------------ */
+static const char *RecoverAnfrage(int id, const char *job, const char *nonce, const char *befund)
+{
+    snprintf(g_anfrage, sizeof g_anfrage,
+             "{\"v\":2,\"id\":%d,\"op\":\"recover\",\"args\":{\"job_id\":\"%s\",\"grund\":\"geprueft\","
+             "\"approval_id\":\"9\",\"nonce\":\"%s\",\"befund_sha256\":\"%s\"}}",
+             id, job, nonce, befund);
+    return g_anfrage;
+}
+
 static void TestSitzung(void)
 {
     static Attrappe a;
@@ -529,7 +772,8 @@ static void TestSitzung(void)
     char falsch[65];
     psb_broker *br;
     memset(&a, 0, sizeof a);
-    br = Neu(&a, NULL, 0, f, sizeof f);
+    g_anker[0] = '\0';
+    br = NeuV(&a, 0, NULL, 0, f, sizeof f);
     PRUEFE(br != NULL);
     if (br == NULL) {
         return;
@@ -541,11 +785,11 @@ static void TestSitzung(void)
     psb_sitzung_neu(br);
     PRUEFE(Senden(br, Hello(2, TOKEN), ant, sizeof ant) == PSB_F_TRENNEN);
     PRUEFE(Enthaelt(ant, "E_SEQUENCE"));
-    /* richtig */
+    /* richtig; jede Antwort traegt die Journalposition */
     psb_sitzung_neu(br);
     PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0);
-    PRUEFE(Enthaelt(ant, "\"ok\":true") && Enthaelt(ant, "\"modus\":\"bereit\"") &&
-           Enthaelt(ant, "\"programme\":[\"hallo\",\"gcc\"]"));
+    PRUEFE(Enthaelt(ant, "\"ok\":true") && Enthaelt(ant, "\"modus\":\"ohne_journal\"") &&
+           Enthaelt(ant, "\"programme\":[\"hallo\",\"gcc\"]") && Enthaelt(ant, "\"journal\":{\"n\":0,"));
     PRUEFE(!Enthaelt(ant, TOKEN));
     /* hello doppelt */
     PRUEFE(Senden(br, Hello(2, TOKEN), ant, sizeof ant) == PSB_F_TRENNEN && Enthaelt(ant, "E_SEQUENCE"));
@@ -558,11 +802,18 @@ static void TestSitzung(void)
     PRUEFE(Senden(br, Op(1, "status", JOB, ""), ant, sizeof ant) == PSB_F_TRENNEN && Enthaelt(ant, "E_SEQUENCE"));
     /* Schemafehler: id 0, trennen */
     psb_sitzung_neu(br);
-    PRUEFE(Senden(br, "{\"v\":1,\"id\":1,\"op\":\"hello\",\"args\":{}}", ant, sizeof ant) == PSB_F_TRENNEN);
-    PRUEFE(Enthaelt(ant, "\"id\":0") && Enthaelt(ant, "E_SCHEMA"));
-    /* Version */
-    psb_sitzung_neu(br);
     PRUEFE(Senden(br, "{\"v\":2,\"id\":1,\"op\":\"hello\",\"args\":{}}", ant, sizeof ant) == PSB_F_TRENNEN);
+    PRUEFE(Enthaelt(ant, "\"id\":0") && Enthaelt(ant, "E_SCHEMA"));
+    /* Downgrade: psb/1 wird abgelehnt (Huelle und Protokollbereich) */
+    psb_sitzung_neu(br);
+    PRUEFE(Senden(br, "{\"v\":1,\"id\":1,\"op\":\"hello\",\"args\":{\"proto_min\":1,\"proto_max\":1,\"client\":\"t\","
+                      "\"token\":\"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\"}}",
+                  ant, sizeof ant) == PSB_F_TRENNEN);
+    PRUEFE(Enthaelt(ant, "E_VERSION"));
+    psb_sitzung_neu(br);
+    PRUEFE(Senden(br, "{\"v\":2,\"id\":1,\"op\":\"hello\",\"args\":{\"proto_min\":1,\"proto_max\":1,\"client\":\"t\","
+                      "\"token\":\"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\"}}",
+                  ant, sizeof ant) == PSB_F_TRENNEN);
     PRUEFE(Enthaelt(ant, "E_VERSION"));
     /* Rahmenfehler */
     {
@@ -587,16 +838,15 @@ static void TestSitzung(void)
 static void TestSlot(void)
 {
     static Attrappe a;
-    char f[256], ant[8192];
+    char ant[8192], non[33];
     psb_broker *br;
     int id = 1;
     memset(&a, 0, sizeof a);
-    br = Neu(&a, NULL, 0, f, sizeof f);
+    br = Betrieb(&a, &id);
     PRUEFE(br != NULL);
     if (br == NULL) {
         return;
     }
-    PRUEFE(Senden(br, Hello(id++, TOKEN), ant, sizeof ant) == 0);
     /* E_PATH, E_LIMIT vor jedem Journal-Eintrag */
     PRUEFE(Senden(br, Start(id++, JOB, "cmd", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
     PRUEFE(Senden(br, Start(id++, JOB, "hallo", ",\"grenzen\":{\"prozesse\":9}"), ant, sizeof ant) == 0 &&
@@ -604,12 +854,13 @@ static void TestSlot(void)
     PRUEFE(Senden(br, Start(id++, JOB, "hallo", ",\"grenzen\":{\"speicher_job_mb\":100,\"speicher_prozess_mb\":200}"),
                   ant, sizeof ant) == 0 &&
            Enthaelt(ant, "E_LIMIT"));
-    PRUEFE(a.zeilen == 1);   /* nur "oeffnen" */
+    PRUEFE(a.zeilen == 1);   /* nur "oeffnen" (Genesis kommt ueber journal_anlegen) */
+    PRUEFE(JN(ant, NULL) == 2);
     /* unbekannter Auftrag */
     PRUEFE(Senden(br, Op(id++, "status", JOB, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_UNKNOWN_JOB"));
     /* Start: wirksame Grenzen = Obergrenzen, ausser den gesetzten */
     PRUEFE(Senden(br, Start(id++, JOB, "hallo", ",\"grenzen\":{\"prozesse\":2}"), ant, sizeof ant) == 0);
-    PRUEFE(Enthaelt(ant, "\"zustand\":\"laeuft\""));
+    PRUEFE(Enthaelt(ant, "\"zustand\":\"laeuft\"") && JN(ant, NULL) == 3);
     PRUEFE(a.gestartet == 1 && a.letzter.prozesse == 2 && a.letzter.wandzeit_ms == 60000 && a.letzte_argc == 2);
     PRUEFE(a.zeilen == 2 && Enthaelt(a.journal, "\"art\":\"start\""));
     /* zweiter Start: BUSY, nie parallel */
@@ -627,7 +878,7 @@ static void TestSlot(void)
     a.ende = PSB_ENDE_NORMAL;
     PRUEFE(Senden(br, Op(id++, "wait", JOB, ",\"timeout_ms\":10"), ant, sizeof ant) == 0);
     PRUEFE(Enthaelt(ant, "\"zustand\":\"beendet\"") && Enthaelt(ant, "\"ende\":\"normal\"") &&
-           Enthaelt(ant, "\"ausgabe_gespeichert\":5"));
+           Enthaelt(ant, "\"ausgabe_gespeichert\":5") && JN(ant, NULL) == 4);
     PRUEFE(Enthaelt(a.journal, "\"art\":\"ende\""));
     /* cancel nach Ende: E_STATE */
     PRUEFE(Senden(br, Op(id++, "cancel", JOB, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
@@ -642,12 +893,16 @@ static void TestSlot(void)
            Enthaelt(ant, "E_LIMIT"));
     /* release */
     PRUEFE(Senden(br, Op(id++, "release", JOB, ""), ant, sizeof ant) == 0 &&
-           Enthaelt(ant, "\"zustand\":\"freigegeben\""));
+           Enthaelt(ant, "\"zustand\":\"freigegeben\"") && JN(ant, NULL) == 5);
     PRUEFE(psb_broker_slot(br) == PSB_SLOT_FREI);
     /* dieselbe job_id nie wieder */
     PRUEFE(Senden(br, Start(id++, JOB, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_DUPLICATE"));
     /* recover ausserhalb recovery */
-    PRUEFE(Senden(br, Op(id++, "recover", JOB, ",\"grund\":\"x\""), ant, sizeof ant) == 0 &&
+    PRUEFE(Senden(br, RecoverAnfrage(id++, JOB, Nonce(non), SHA_LEER), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "E_STATE"));
+    /* Operationen des Abgleichs und der Genesis sind im Betrieb nicht erlaubt */
+    PRUEFE(Senden(br, AbgleichEnde(id++, 5, SHA_LEER), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE(Senden(br, Bindung(id++, "journal_anlegen", Nonce(non), SHA_LEER, ""), ant, sizeof ant) == 0 &&
            Enthaelt(ant, "E_STATE"));
 
     /* P-05 Abbruch durch Auftrag */
@@ -666,16 +921,25 @@ static void TestSlot(void)
         const char *job3 = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
         a.abgebrochen = 0;
         PRUEFE(Senden(br, Start(id++, job3, "hallo", ""), ant, sizeof ant) == 0);
+        AnkerAusJournal(&a, ~0ULL);   /* Anker des Harness: nach start */
         psb_broker_abbrechen(br, PSB_ABBRUCH_VERBINDUNG);
         PRUEFE(a.abgebrochen == 1 && psb_broker_slot(br) == PSB_SLOT_BRICHT_AB);
         A_Warten(&a, 10);
         PRUEFE(psb_broker_slot(br) == PSB_SLOT_BEENDET);
         psb_sitzung_neu(br);
         id = 1;
-        PRUEFE(Senden(br, Hello(id++, TOKEN), ant, sizeof ant) == 0);
+        /* Anker hinter dem Journalende (ende wurde ohne Verbindung geschrieben) ist in Ordnung */
+        PRUEFE(Senden(br, Hello(id++, TOKEN), ant, sizeof ant) == 0 && Enthaelt(ant, "\"modus\":\"bereit\""));
         PRUEFE(Senden(br, Op(id++, "status", job3, ""), ant, sizeof ant) == 0 &&
                Enthaelt(ant, "\"abbruch\":\"verbindung\""));
         PRUEFE(Enthaelt(a.journal, "\"abbruch\":\"verbindung\""));
+        /* Neue Sitzung ohne Anker im Betrieb: Integritaet */
+        psb_sitzung_neu(br);
+        g_anker[0] = '\0';
+        id = 1;
+        PRUEFE(Senden(br, Hello(id++, TOKEN), ant, sizeof ant) == 0 && Enthaelt(ant, "\"modus\":\"integritaet\"") &&
+               Enthaelt(ant, "\"grund\":\"anker_fehlt\""));
+        PRUEFE(Senden(br, Op(id++, "status", job3, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_INTEGRITAET"));
     }
     psb_broker_frei(br);
 }
@@ -686,56 +950,68 @@ static void TestSlot(void)
 static void TestJournal(void)
 {
     static Attrappe a, b, c;
-    char f[256], ant[8192];
+    char f[256], ant[8192], befund[65], non[33];
     psb_broker *br;
     char *kopie;
     size_t n;
+    int id = 1;
     memset(&a, 0, sizeof a);
-    br = Neu(&a, NULL, 0, f, sizeof f);
+    br = Betrieb(&a, &id);
     PRUEFE(br != NULL);
     if (br == NULL) {
         return;
     }
-    PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0);
-    PRUEFE(Senden(br, Start(2, JOB, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
+    PRUEFE(Senden(br, Start(id++, JOB, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
     /* "Absturz": der Broker verschwindet ohne ende/release */
     psb_broker_frei(br);
 
-    /* Neustart mit demselben Journal: recovery */
+    /* Neustart mit demselben Journal: zuerst Abgleich (nichts wird geschrieben), dann recovery */
     memset(&b, 0, sizeof b);
-    memcpy(b.journal, a.journal, a.journal_n);
-    b.journal_n = a.journal_n;
     br = Neu(&b, a.journal, a.journal_n, f, sizeof f);
-    PRUEFE(br != NULL && strcmp(f, "recovery") == 0);
+    PRUEFE(br != NULL && strcmp(f, "abgleich") == 0 && psb_broker_slot(br) == PSB_SLOT_RECOVERY);
     if (br == NULL) {
         return;
     }
-    PRUEFE(psb_broker_slot(br) == PSB_SLOT_RECOVERY);
-    PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0);
+    PRUEFE(b.zeilen == 0);
+    AnkerAusJournal(&b, ~0ULL);
+    id = 1;
+    PRUEFE(Senden(br, Hello(id++, TOKEN), ant, sizeof ant) == 0 && Enthaelt(ant, "\"modus\":\"abgleich\""));
+    PRUEFE(Senden(br, Start(id++, JOB2, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_MODUS"));
+    {
+        char sha[65];
+        unsigned long long jn = JN(ant, sha);
+        PRUEFE(Senden(br, AbgleichEnde(id++, jn, SHA_LEER), ant, sizeof ant) == 0 && Enthaelt(ant, "E_FREIGABE"));
+        PRUEFE(Senden(br, AbgleichEnde(id++, jn, sha), ant, sizeof ant) == 0);
+    }
     PRUEFE(Enthaelt(ant, "\"modus\":\"recovery\"") && Enthaelt(ant, "\"offener_job\":\"3f2b8c1e") &&
-           Enthaelt(ant, "\"offener_zustand\":\"gestartet\""));
+           Enthaelt(ant, "\"offener_zustand\":\"gestartet\"") && b.zeilen == 1);
+    Wert(ant, "befund_sha256", befund, sizeof befund);
     /* nichts ausser recover, und nie automatisch wiederholen */
-    PRUEFE(Senden(br, Start(2, JOB2, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_RECOVERY"));
-    PRUEFE(Senden(br, Op(3, "status", JOB, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_RECOVERY"));
+    PRUEFE(Senden(br, Start(id++, JOB2, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_RECOVERY"));
+    PRUEFE(Senden(br, Op(id++, "status", JOB, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_RECOVERY"));
     PRUEFE(b.gestartet == 0);
-    PRUEFE(Senden(br, Op(4, "recover", JOB2, ",\"grund\":\"x\""), ant, sizeof ant) == 0 &&
+    PRUEFE(Senden(br, RecoverAnfrage(id++, JOB2, Nonce(non), befund), ant, sizeof ant) == 0 &&
            Enthaelt(ant, "E_UNKNOWN_JOB"));
-    PRUEFE(Senden(br, Op(5, "recover", JOB, ",\"grund\":\"geprueft\""), ant, sizeof ant) == 0 &&
+    /* recover nur mit passendem Befund */
+    PRUEFE(Senden(br, RecoverAnfrage(id++, JOB, Nonce(non), SHA_LEER), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "E_FREIGABE"));
+    PRUEFE(Senden(br, RecoverAnfrage(id++, JOB, Nonce(non), befund), ant, sizeof ant) == 0 &&
            Enthaelt(ant, "\"modus\":\"bereit\""));
+    PRUEFE(Enthaelt(b.journal, non) && Enthaelt(b.journal, befund));
     PRUEFE(psb_broker_slot(br) == PSB_SLOT_FREI);
-    PRUEFE(Senden(br, Start(6, JOB, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_DUPLICATE"));
-    PRUEFE(Senden(br, Start(7, JOB2, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
+    PRUEFE(Senden(br, Start(id++, JOB, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_DUPLICATE"));
+    PRUEFE(Senden(br, Start(id++, JOB2, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
     PRUEFE(b.gestartet == 1);
     b.fertig_bei_warten = 1;
-    PRUEFE(Senden(br, Op(8, "wait", JOB2, ",\"timeout_ms\":5"), ant, sizeof ant) == 0 && Enthaelt(ant, "beendet"));
+    PRUEFE(Senden(br, Op(id++, "wait", JOB2, ",\"timeout_ms\":5"), ant, sizeof ant) == 0 && Enthaelt(ant, "beendet"));
     psb_broker_frei(br);   /* Absturz nach ende, vor release */
 
     /* Neustart: recovery mit offener_zustand beendet; die Kette ueber alle Zeilen ist gueltig */
     memset(&c, 0, sizeof c);
-    br = Neu(&c, b.journal, b.journal_n, f, sizeof f);
+    br = Neustart(&b, &c, &id, ant, sizeof ant);
     PRUEFE(br != NULL);
     if (br != NULL) {
-        PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0 && Enthaelt(ant, "\"offener_zustand\":\"beendet\""));
+        PRUEFE(Enthaelt(ant, "\"offener_zustand\":\"beendet\""));
         psb_broker_frei(br);
     }
 
@@ -766,6 +1042,12 @@ static void TestJournal(void)
         PRUEFE(Neu(&c, ohne, l1 + rest, f, sizeof f) == NULL);
         free(ohne);
     }
+    /* Genesis nicht in Zeile 1: erste Zeile entfernt und Kette neu: abgelehnt (Nummer/Kette) */
+    {
+        char *zweite = strchr(kopie, '\n') + 1;
+        memset(&c, 0, sizeof c);
+        PRUEFE(Neu(&c, zweite, n - (size_t)(zweite - kopie), f, sizeof f) == NULL);
+    }
     /* unvollstaendige letzte Zeile (Absturz beim Schreiben) */
     memset(&c, 0, sizeof c);
     PRUEFE(Neu(&c, kopie, n - 1, f, sizeof f) == NULL && Enthaelt(f, "unvollstaendig"));
@@ -785,13 +1067,13 @@ static void TestJournal(void)
         memset(&c, 0, sizeof c);
         PRUEFE(Neu(&c, z, strlen(z), f, sizeof f) == NULL);
     }
-    /* gueltige erste Zeile wird angenommen (Gegenprobe zu den beiden vorigen) */
+    /* gueltige psb/1-Zeile wird gelesen, fuehrt aber in den Integritaetsmodus (Migration noetig) */
     {
         const char *z = "{\"n\":1,\"vor\":\"0000000000000000000000000000000000000000000000000000000000000000\","
                         "\"zeit\":\"2026-12-08T00:00:00.000Z\",\"art\":\"oeffnen\",\"konfig_sha256\":\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"broker\":\"0.3.0\"}\n";
         memset(&c, 0, sizeof c);
         br = Neu(&c, z, strlen(z), f, sizeof f);
-        PRUEFE(br != NULL);
+        PRUEFE(br != NULL && strcmp(f, "integritaet") == 0);
         psb_broker_frei(br);
     }
     free(kopie);
@@ -803,53 +1085,246 @@ static void TestJournal(void)
 static void TestJournalKaputt(void)
 {
     static Attrappe a;
-    char f[256], ant[8192];
+    char f[256], ant[8192], befund[65], non[33], sha[65];
     psb_broker *br;
-    /* "oeffnen" scheitert: kein Broker */
+    int id;
+    /* Genesis scheitert: E_INTERNAL, beenden */
     memset(&a, 0, sizeof a);
-    a.journal_kaputt_ab = 1;
-    PRUEFE(Neu(&a, NULL, 0, f, sizeof f) == NULL);
-    /* "start" scheitert: E_INTERNAL, beenden, kein Prozess */
-    memset(&a, 0, sizeof a);
-    a.journal_kaputt_ab = 2;
-    br = Neu(&a, NULL, 0, f, sizeof f);
+    a.anlegen_kaputt = 1;
+    g_anker[0] = '\0';
+    br = NeuV(&a, 0, NULL, 0, f, sizeof f);
     PRUEFE(br != NULL);
     if (br != NULL) {
         PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0);
-        PRUEFE(Senden(br, Start(2, JOB, "hallo", ""), ant, sizeof ant) == (PSB_F_TRENNEN | PSB_F_BEENDEN));
+        Wert(ant, "befund_sha256", befund, sizeof befund);
+        PRUEFE(Senden(br, Bindung(2, "journal_anlegen", Nonce(non), befund, ""), ant, sizeof ant) ==
+               (PSB_F_TRENNEN | PSB_F_BEENDEN));
+        PRUEFE(Enthaelt(ant, "E_INTERNAL") && psb_broker_kaputt(br));
+        psb_broker_frei(br);
+    }
+    /* "oeffnen" nach dem Abgleich scheitert: E_INTERNAL, beenden */
+    memset(&a, 0, sizeof a);
+    a.journal_kaputt_ab = 1;
+    br = NeuV(&a, 0, NULL, 0, f, sizeof f);
+    PRUEFE(br != NULL);
+    if (br != NULL) {
+        PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0);
+        Wert(ant, "befund_sha256", befund, sizeof befund);
+        PRUEFE(Senden(br, Bindung(2, "journal_anlegen", Nonce(non), befund, ""), ant, sizeof ant) == 0);
+        PRUEFE(Senden(br, AbgleichEnde(3, JN(ant, sha), sha), ant, sizeof ant) == (PSB_F_TRENNEN | PSB_F_BEENDEN));
+        PRUEFE(Enthaelt(ant, "E_INTERNAL") && psb_broker_kaputt(br));
+        psb_broker_frei(br);
+    }
+    /* "start" scheitert: E_INTERNAL, beenden, kein Prozess */
+    memset(&a, 0, sizeof a);
+    a.journal_kaputt_ab = 2;
+    br = Betrieb(&a, &id);
+    PRUEFE(br != NULL);
+    if (br != NULL) {
+        PRUEFE(Senden(br, Start(id++, JOB, "hallo", ""), ant, sizeof ant) == (PSB_F_TRENNEN | PSB_F_BEENDEN));
         PRUEFE(Enthaelt(ant, "E_INTERNAL") && a.gestartet == 0 && psb_broker_kaputt(br));
         psb_broker_frei(br);
     }
     /* "ende" scheitert: Broker kaputt, wait meldet E_INTERNAL und beendet */
     memset(&a, 0, sizeof a);
     a.journal_kaputt_ab = 3;
-    br = Neu(&a, NULL, 0, f, sizeof f);
+    br = Betrieb(&a, &id);
     PRUEFE(br != NULL);
     if (br != NULL) {
-        PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0);
-        PRUEFE(Senden(br, Start(2, JOB, "hallo", ""), ant, sizeof ant) == 0 && a.gestartet == 1);
+        PRUEFE(Senden(br, Start(id++, JOB, "hallo", ""), ant, sizeof ant) == 0 && a.gestartet == 1);
         a.fertig_bei_warten = 1;
-        PRUEFE(Senden(br, Op(3, "wait", JOB, ",\"timeout_ms\":5"), ant, sizeof ant) == (PSB_F_TRENNEN | PSB_F_BEENDEN));
+        PRUEFE(Senden(br, Op(id++, "wait", JOB, ",\"timeout_ms\":5"), ant, sizeof ant) == (PSB_F_TRENNEN | PSB_F_BEENDEN));
         PRUEFE(Enthaelt(ant, "E_INTERNAL"));
-        PRUEFE(Senden(br, Op(4, "status", JOB, ""), ant, sizeof ant) == (PSB_F_TRENNEN | PSB_F_BEENDEN));
+        PRUEFE(Senden(br, Op(id++, "status", JOB, ""), ant, sizeof ant) == (PSB_F_TRENNEN | PSB_F_BEENDEN));
         psb_broker_frei(br);
     }
     /* Start scheitert im Backend: Journal ende(startfehler)+release, Slot frei, job_id gesperrt */
     memset(&a, 0, sizeof a);
     a.start_code = PSB_E_START;
-    br = Neu(&a, NULL, 0, f, sizeof f);
+    br = Betrieb(&a, &id);
     PRUEFE(br != NULL);
     if (br != NULL) {
-        PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0);
-        PRUEFE(Senden(br, Start(2, JOB, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "\"code\":\"E_START\"") &&
-               Enthaelt(ant, "\"win32\":5"));
+        PRUEFE(Senden(br, Start(id++, JOB, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "\"code\":\"E_START\"") &&
+               Enthaelt(ant, "\"win32\":5") && JN(ant, NULL) == 5);
         PRUEFE(psb_broker_slot(br) == PSB_SLOT_FREI && Enthaelt(a.journal, "startfehler") &&
                Enthaelt(a.journal, "\"art\":\"release\""));
         a.start_code = PSB_E_PATH;
-        PRUEFE(Senden(br, Start(3, JOB, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_DUPLICATE"));
-        PRUEFE(Senden(br, Start(4, JOB2, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "\"code\":\"E_PATH\""));
+        PRUEFE(Senden(br, Start(id++, JOB, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_DUPLICATE"));
+        PRUEFE(Senden(br, Start(id++, JOB2, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "\"code\":\"E_PATH\""));
         psb_broker_frei(br);
     }
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* P-09 psb/2: Genesis, Anker, Integritaet, gebundene Freigaben (S3-1 A-F, X1-X4)             */
+/* ------------------------------------------------------------------------------------------ */
+static void TestIntegritaet(void)
+{
+    static Attrappe a, b, c;
+    char f[256], ant[8192], befund[65], befund2[65], non[33], non2[33], sha[65], id_alt[65];
+    psb_broker *br;
+    int id;
+    unsigned long long n;
+
+    /* A: ohne Journal wird nichts angelegt; Betrieb erst nach Genesis mit Freigabe */
+    memset(&a, 0, sizeof a);
+    g_anker[0] = '\0';
+    br = NeuV(&a, 0, NULL, 0, f, sizeof f);
+    PRUEFE(br != NULL && a.journal_n == 0);
+    if (br == NULL) {
+        return;
+    }
+    id = 1;
+    PRUEFE(Senden(br, Hello(id++, TOKEN), ant, sizeof ant) == 0 && Enthaelt(ant, "\"modus\":\"ohne_journal\"") &&
+           Enthaelt(ant, "\"broker_id\":\"-\"") && Enthaelt(ant, "\"ort\":\"vol:0000002a"));
+    Wert(ant, "befund_sha256", befund, sizeof befund);
+    PRUEFE(Senden(br, Start(id++, JOB, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_MODUS"));
+    PRUEFE(Senden(br, Op(id++, "journal_lesen", JOB, ""), ant, sizeof ant) == PSB_F_TRENNEN);   /* Schema */
+    psb_sitzung_neu(br);
+    id = 1;
+    PRUEFE(Senden(br, Hello(id++, TOKEN), ant, sizeof ant) == 0);
+    PRUEFE(Senden(br, Bindung(id++, "journal_anlegen", Nonce(non), SHA_LEER, ""), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "E_FREIGABE") && a.angelegt == 0);
+    PRUEFE(Senden(br, Bindung(id++, "journal_anlegen", Nonce(non), befund, ""), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "\"modus\":\"abgleich\"") && a.angelegt == 1 && a.archiviert == 0);
+    PRUEFE(Enthaelt(a.journal, "\"art\":\"genesis\"") && Enthaelt(a.journal, non) && Enthaelt(a.journal, befund) &&
+           Enthaelt(a.journal, "\"proto\":2") && Enthaelt(a.journal, "\"vorgaenger_n\":0"));
+    /* Replay derselben Freigabe: im Abgleich nicht erlaubt */
+    PRUEFE(Senden(br, Bindung(id++, "journal_anlegen", non, befund, ""), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "E_STATE") && a.angelegt == 1);
+    /* journal_lesen liefert die Genesis-Zeile roh */
+    snprintf(g_anfrage, sizeof g_anfrage, "{\"v\":2,\"id\":%d,\"op\":\"journal_lesen\",\"args\":{\"ab\":1}}", id++);
+    PRUEFE(Senden(br, g_anfrage, ant, sizeof ant) == 0 && Enthaelt(ant, "\"ab\":1,\"zeilen\":[\"{\\\"n\\\":1,"));
+    snprintf(g_anfrage, sizeof g_anfrage, "{\"v\":2,\"id\":%d,\"op\":\"journal_lesen\",\"args\":{\"ab\":3}}", id++);
+    PRUEFE(Senden(br, g_anfrage, ant, sizeof ant) == 0 && Enthaelt(ant, "E_LIMIT"));
+    n = JN(ant, sha);
+    PRUEFE(n == 1);
+    PRUEFE(Senden(br, AbgleichEnde(id++, n, sha), ant, sizeof ant) == 0 && Enthaelt(ant, "\"modus\":\"bereit\""));
+    psb_broker_frei(br);
+
+    /* G2: Genesis geschrieben, Anker fehlt noch: Neustart ohne Anker -> abgleich (Harness prueft Freigabe) */
+    memset(&b, 0, sizeof b);
+    br = Neu(&b, a.journal, a.journal_n, f, sizeof f);
+    PRUEFE(br != NULL);
+    if (br != NULL) {
+        g_anker[0] = '\0';
+        PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0 && Enthaelt(ant, "\"modus\":\"abgleich\""));
+        Wert(ant, "befund_sha256", befund, sizeof befund);
+        /* integritaet_melden: nur mit dem aktuellen Befund */
+        snprintf(g_anfrage, sizeof g_anfrage,
+                 "{\"v\":2,\"id\":2,\"op\":\"integritaet_melden\",\"args\":{\"befund_sha256\":\"%s\"}}", SHA_LEER);
+        PRUEFE(Senden(br, g_anfrage, ant, sizeof ant) == 0 && Enthaelt(ant, "E_FREIGABE"));
+        snprintf(g_anfrage, sizeof g_anfrage,
+                 "{\"v\":2,\"id\":3,\"op\":\"integritaet_melden\",\"args\":{\"befund_sha256\":\"%s\"}}", befund);
+        PRUEFE(Senden(br, g_anfrage, ant, sizeof ant) == 0 && Enthaelt(ant, "\"modus\":\"integritaet\"") &&
+               Enthaelt(ant, "\"grund\":\"harness_befund\""));
+        psb_broker_frei(br);
+    }
+
+    /* X2: Anker hinter dem Journalende (gekuerzt) */
+    memset(&b, 0, sizeof b);
+    br = Neu(&b, a.journal, a.journal_n, f, sizeof f);
+    if (br != NULL) {
+        AnkerAusJournal(&b, ~0ULL);
+        {
+            char *p = strstr(g_anker, "\"n\":");
+            if (p != NULL) {
+                p[4] = '9';
+            }
+        }
+        PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0 && Enthaelt(ant, "\"modus\":\"integritaet\"") &&
+               Enthaelt(ant, "\"grund\":\"journal_kuerzer_als_anker\""));
+        PRUEFE(Senden(br, Start(2, JOB, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_INTEGRITAET"));
+        PRUEFE(Senden(br, RecoverAnfrage(3, JOB, Nonce(non), SHA_LEER), ant, sizeof ant) == 0 &&
+               Enthaelt(ant, "E_INTEGRITAET"));
+        PRUEFE(Senden(br, AbgleichEnde(4, 2, SHA_LEER), ant, sizeof ant) == 0 && Enthaelt(ant, "E_INTEGRITAET"));
+        psb_broker_frei(br);
+    }
+    /* X3: Hash an der Ankerstelle falsch; fremde broker_id */
+    memset(&b, 0, sizeof b);
+    br = Neu(&b, a.journal, a.journal_n, f, sizeof f);
+    if (br != NULL) {
+        AnkerAusJournal(&b, 1);
+        {
+            char *p = strstr(g_anker, "\"sha256\":\"");
+            if (p != NULL) {
+                p[10] = p[10] == '0' ? '1' : '0';
+            }
+        }
+        PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0 && Enthaelt(ant, "\"grund\":\"hash_abweichend\""));
+        psb_broker_frei(br);
+    }
+    memset(&b, 0, sizeof b);
+    br = Neu(&b, a.journal, a.journal_n, f, sizeof f);
+    if (br != NULL) {
+        AnkerAusJournal(&b, ~0ULL);
+        Wert(g_anker, "broker_id", id_alt, sizeof id_alt);
+        {
+            char *p = strstr(g_anker, id_alt);
+            if (p != NULL) {
+                p[0] = p[0] == 'a' ? 'b' : 'a';
+            }
+        }
+        PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0 && Enthaelt(ant, "\"grund\":\"broker_id_abweichend\""));
+        Wert(ant, "befund_sha256", befund, sizeof befund);
+        /* Aufheben (uebernehmen): nur mit dem Befund; danach Abgleich, Replay unmoeglich */
+        PRUEFE(Senden(br, Bindung(2, "integritaet_aufheben", Nonce(non), SHA_LEER, ""), ant, sizeof ant) == 0 &&
+               Enthaelt(ant, "E_FREIGABE"));
+        PRUEFE(Senden(br, Bindung(3, "integritaet_aufheben", non, befund, ""), ant, sizeof ant) == 0 &&
+               Enthaelt(ant, "\"modus\":\"abgleich\"") && Enthaelt(b.journal, "integritaet_aufgehoben"));
+        PRUEFE(Senden(br, Bindung(4, "integritaet_aufheben", non, befund, ""), ant, sizeof ant) == 0 &&
+               Enthaelt(ant, "E_STATE"));
+        n = JN(ant, sha);
+        PRUEFE(n == 3);
+        PRUEFE(Senden(br, AbgleichEnde(5, n, sha), ant, sizeof ant) == 0 && Enthaelt(ant, "\"modus\":\"bereit\""));
+        psb_broker_frei(br);
+        /* Das Journal nach der Aufhebung ist gueltig und wird wieder gelesen */
+        memset(&c, 0, sizeof c);
+        br = Neu(&c, b.journal, b.journal_n, f, sizeof f);
+        PRUEFE(br != NULL && strcmp(f, "abgleich") == 0);
+        psb_broker_frei(br);
+    }
+    /* X1: Anker vorhanden, Journal fehlt -> Integritaet; neu beginnen nur mit Freigabe */
+    memset(&b, 0, sizeof b);
+    br = NeuV(&b, 0, NULL, 0, f, sizeof f);
+    if (br != NULL) {
+        AnkerAusJournal(&a, ~0ULL);
+        PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0 && Enthaelt(ant, "\"grund\":\"journal_fehlt\""));
+        Wert(ant, "befund_sha256", befund, sizeof befund);
+        PRUEFE(Senden(br, Bindung(2, "integritaet_aufheben", Nonce(non), befund, ""), ant, sizeof ant) == 0 &&
+               Enthaelt(ant, "E_STATE"));
+        PRUEFE(Senden(br, Bindung(3, "journal_anlegen", Nonce(non), befund, ""), ant, sizeof ant) == 0 &&
+               Enthaelt(ant, "\"modus\":\"abgleich\"") && b.angelegt == 1 && b.archiviert == 0);
+        psb_broker_frei(br);
+    }
+    /* psb/1-Journal: Integritaet journal_v1; nur neu beginnen (archivieren, nie loeschen) */
+    {
+        static const char v1[] =
+            "{\"n\":1,\"vor\":\"0000000000000000000000000000000000000000000000000000000000000000\","
+            "\"zeit\":\"2026-12-08T00:00:00.000Z\",\"art\":\"oeffnen\",\"konfig_sha256\":"
+            "\"e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\",\"broker\":\"0.3.0\"}\n";
+        memset(&b, 0, sizeof b);
+        br = Neu(&b, v1, strlen(v1), f, sizeof f);
+        PRUEFE(br != NULL && strcmp(f, "integritaet") == 0);
+        if (br != NULL) {
+            g_anker[0] = '\0';
+            PRUEFE(Senden(br, Hello(1, TOKEN), ant, sizeof ant) == 0 && Enthaelt(ant, "\"grund\":\"journal_v1\""));
+            Wert(ant, "befund_sha256", befund2, sizeof befund2);
+            PRUEFE(Senden(br, Bindung(2, "integritaet_aufheben", Nonce(non2), befund2, ""), ant, sizeof ant) == 0 &&
+                   Enthaelt(ant, "E_STATE"));
+            PRUEFE(Senden(br, Bindung(3, "journal_anlegen", Nonce(non2), befund2, ""), ant, sizeof ant) == 0 &&
+                   Enthaelt(ant, "\"modus\":\"abgleich\""));
+            PRUEFE(b.archiviert == 1 && b.archiv_n == strlen(v1) && memcmp(b.archiv, v1, b.archiv_n) == 0);
+            PRUEFE(Enthaelt(b.journal, "\"vorgaenger_n\":1") && Enthaelt(b.journal, "\"art\":\"genesis\""));
+            psb_broker_frei(br);
+        }
+    }
+    /* leere Datei: Integritaet journal_leer */
+    memset(&b, 0, sizeof b);
+    br = NeuV(&b, 1, "", 0, f, sizeof f);
+    PRUEFE(br != NULL && strcmp(f, "integritaet") == 0);
+    psb_broker_frei(br);
+    g_anker[0] = '\0';
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -915,8 +1390,8 @@ static void TestMutationen(long runden)
              * muessen dann alle Regeln erfuellen. */
             ++angenommen;
             PRUEFE(a.id >= 1 && a.id <= PSB_MAX_ID);
-            PRUEFE(a.op >= PSB_OP_HELLO && a.op <= PSB_OP_RECOVER);
-            PRUEFE(a.op == PSB_OP_HELLO || psb_job_id_gueltig(a.job_id, strlen(a.job_id)));
+            PRUEFE(a.op >= PSB_OP_HELLO && a.op <= PSB_OP_INTEGRITAET_AUFHEBEN);
+            PRUEFE(a.op == PSB_OP_HELLO || a.op > PSB_OP_RECOVER || psb_job_id_gueltig(a.job_id, strlen(a.job_id)));
             PRUEFE(a.argc >= 0 && a.argc <= PSB_MAX_ARGV);
             psb_anfrage_frei(&a);
         }
@@ -952,6 +1427,7 @@ int main(int argc, char **argv)
     TestSlot();
     TestJournal();
     TestJournalKaputt();
+    TestIntegritaet();
     TestMutationen(200000);
 
     printf("%d Pruefungen, %d Fehler\n", g_geprueft, g_fehler);

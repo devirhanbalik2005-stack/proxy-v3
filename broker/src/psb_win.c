@@ -276,7 +276,8 @@ int psb_win_programm_oeffnen(const wchar_t *pfad, const wchar_t *acordner, HANDL
 /* ------------------------------------------------------------------------------------------ */
 /* Journal                                                                                    */
 /* ------------------------------------------------------------------------------------------ */
-int psb_win_journal_oeffnen(const wchar_t *zustand_basis, HANDLE *aus, char **text, size_t *n, char *f, size_t fn)
+int psb_win_journal_oeffnen(const wchar_t *zustand_basis, HANDLE *aus, char **text, size_t *n, int *vorhanden,
+                            char *f, size_t fn)
 {
     wchar_t pfad[MAX_PATH], kanon[MAX_PATH];
     HANDLE h;
@@ -288,16 +289,23 @@ int psb_win_journal_oeffnen(const wchar_t *zustand_basis, HANDLE *aus, char **te
     *aus = INVALID_HANDLE_VALUE;
     *text = NULL;
     *n = 0;
+    *vorhanden = 0;
     if (swprintf(pfad, MAX_PATH, L"%ls\\%ls", zustand_basis, PSB_JOURNAL_NAME) < 0) {
         Meldung(f, fn, "Journalpfad zu lang");
         return 0;
     }
     /* FILE_APPEND_DATA ohne FILE_WRITE_DATA: jeder Schreibvorgang geht ans Ende, Vorhandenes kann
-     * ueber diesen Handle nicht ueberschrieben werden. Andere duerfen nur lesen. */
+     * ueber diesen Handle nicht ueberschrieben werden. Andere duerfen nur lesen.
+     * psb/2 (S3-1 A): OPEN_EXISTING. Ein fehlendes Journal wird nie still neu angelegt; der Broker startet
+     * dann im Modus ohne_journal, und nur journal_anlegen mit Freigabe legt es an. */
     h = CreateFileW(pfad, FILE_READ_DATA | FILE_READ_ATTRIBUTES | FILE_APPEND_DATA | SYNCHRONIZE | READ_CONTROL,
-                    FILE_SHARE_READ, NULL, OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+                    FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
     if (h == INVALID_HANDLE_VALUE) {
-        Meldung(f, fn, "Journal nicht oeffenbar (Fehler %lu; laeuft schon ein Broker?)", (unsigned long)GetLastError());
+        DWORD e = GetLastError();
+        if (e == ERROR_FILE_NOT_FOUND) {
+            return 1;   /* fehlt: *vorhanden = 0 */
+        }
+        Meldung(f, fn, "Journal nicht oeffenbar (Fehler %lu; laeuft schon ein Broker?)", (unsigned long)e);
         return 0;
     }
     if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||
@@ -337,11 +345,125 @@ int psb_win_journal_oeffnen(const wchar_t *zustand_basis, HANDLE *aus, char **te
     *aus = h;
     *text = puffer;
     *n = gelesen;
+    *vorhanden = 1;
     return 1;
 fehler:
     free(puffer);
     CloseHandle(h);
     return 0;
+}
+
+int psb_win_journal_anlegen(const wchar_t *zustand_basis, HANDLE *journal, int archivieren, const char *zeile,
+                            size_t n, char *f, size_t fn)
+{
+    wchar_t pfad[MAX_PATH], neu[MAX_PATH], archiv[MAX_PATH];
+    SYSTEMTIME st;
+    HANDLE h;
+    char *p, *text = NULL;
+    DWORD geschrieben = 0;
+    size_t tn = 0;
+    int ok, da = 0;
+    if (n == 0 || n > PSB_JOURNAL_MAX_ZEILE || memchr(zeile, '\n', n) != NULL ||
+        swprintf(pfad, MAX_PATH, L"%ls\\%ls", zustand_basis, PSB_JOURNAL_NAME) < 0 ||
+        swprintf(neu, MAX_PATH, L"%ls\\%ls", zustand_basis, PSB_JOURNAL_NEU) < 0) {
+        Meldung(f, fn, "Journalpfad zu lang oder Zeile ungueltig");
+        return 0;
+    }
+    if (archivieren) {
+        /* Altes Journal umbenennen, nie loeschen; vorhandene Archive werden nie ueberschrieben. */
+        GetSystemTime(&st);
+        if (swprintf(archiv, MAX_PATH, L"%ls\\jobs.archiv.%04u%02u%02uT%02u%02u%02u%03u.log", zustand_basis,
+                     st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond, st.wMilliseconds) < 0) {
+            Meldung(f, fn, "Archivpfad zu lang");
+            return 0;
+        }
+        if (*journal != INVALID_HANDLE_VALUE && *journal != NULL) {
+            CloseHandle(*journal);
+            *journal = INVALID_HANDLE_VALUE;
+        }
+        if (!MoveFileExW(pfad, archiv, MOVEFILE_WRITE_THROUGH)) {
+            Meldung(f, fn, "Journal nicht archivierbar (Fehler %lu)", (unsigned long)GetLastError());
+            return 0;
+        }
+    }
+    /* Reste eines abgebrochenen Versuchs: die Datei .neu ist nie massgeblich */
+    if (!DeleteFileW(neu) && GetLastError() != ERROR_FILE_NOT_FOUND) {
+        Meldung(f, fn, "alte Genesis-Datei nicht entfernbar (Fehler %lu)", (unsigned long)GetLastError());
+        return 0;
+    }
+    h = CreateFileW(neu, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        Meldung(f, fn, "Genesis-Datei nicht anlegbar (Fehler %lu)", (unsigned long)GetLastError());
+        return 0;
+    }
+    p = (char *)malloc(n + 1);
+    ok = p != NULL;
+    if (ok) {
+        memcpy(p, zeile, n);
+        p[n] = '\n';
+        ok = WriteFile(h, p, (DWORD)(n + 1), &geschrieben, NULL) && geschrieben == (DWORD)(n + 1) &&
+             FlushFileBuffers(h);
+    }
+    free(p);
+    CloseHandle(h);
+    /* Erst die vollstaendige, dauerhafte Datei kommt an ihren Platz; ein vorhandenes Journal bleibt
+     * unangetastet (MoveFileEx ohne REPLACE_EXISTING scheitert dann). */
+    if (!ok || !MoveFileExW(neu, pfad, MOVEFILE_WRITE_THROUGH)) {
+        Meldung(f, fn, "Genesis nicht an ihren Platz gebracht (Fehler %lu)", (unsigned long)GetLastError());
+        DeleteFileW(neu);
+        return 0;
+    }
+    if (!psb_win_journal_oeffnen(zustand_basis, journal, &text, &tn, &da, f, fn)) {
+        return 0;
+    }
+    ok = da && tn == n + 1 && text != NULL && memcmp(text, zeile, n) == 0;
+    free(text);
+    if (!ok) {
+        Meldung(f, fn, "Journal nach der Genesis weicht ab");
+        CloseHandle(*journal);
+        *journal = INVALID_HANDLE_VALUE;
+    }
+    return ok;
+}
+
+HANDLE psb_win_sperre(const wchar_t *zustand_basis, char *f, size_t fn)
+{
+    wchar_t pfad[MAX_PATH];
+    HANDLE h;
+    if (swprintf(pfad, MAX_PATH, L"%ls\\%ls", zustand_basis, PSB_SPERRE_NAME) < 0) {
+        Meldung(f, fn, "Sperrpfad zu lang");
+        return INVALID_HANDLE_VALUE;
+    }
+    /* Ohne Freigabe fuer andere und mit Loeschen beim Schliessen: solange ein Broker laeuft, scheitert jeder
+     * zweite mit ERROR_SHARING_VIOLATION, auch im Modus ohne_journal (dann gibt es keinen Journal-Handle). */
+    h = CreateFileW(pfad, GENERIC_READ | GENERIC_WRITE | DELETE, 0, NULL, OPEN_ALWAYS,
+                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        Meldung(f, fn, "Broker-Sperre nicht erhalten (Fehler %lu; laeuft schon ein Broker?)",
+                (unsigned long)GetLastError());
+    }
+    return h;
+}
+
+int psb_win_ort(const wchar_t *zustand_basis, char aus[PSB_ORT_ZEICHEN + 1])
+{
+    HANDLE h = CreateFileW(zustand_basis, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                           NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    FILE_ID_INFO id;
+    char hex[33];
+    int ok;
+    aus[0] = '\0';
+    if (h == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    ok = GetFileInformationByHandleEx(h, FileIdInfo, &id, sizeof id);
+    CloseHandle(h);
+    if (!ok) {
+        return 0;
+    }
+    psb_hex(id.FileId.Identifier, sizeof id.FileId.Identifier, hex);
+    snprintf(aus, PSB_ORT_ZEICHEN + 1, "vol:%016llx:id:%s", (unsigned long long)id.VolumeSerialNumber, hex);
+    return 1;
 }
 
 int psb_win_journal_anhaengen(HANDLE h, const char *zeile, size_t n)
@@ -382,7 +504,36 @@ struct psb_win {
 static int B_Journal(void *ctx, const char *zeile, size_t n)
 {
     psb_win *w = (psb_win *)ctx;
+    if (w->journal == INVALID_HANDLE_VALUE || w->journal == NULL) {
+        return 0;
+    }
     return psb_win_journal_anhaengen(w->journal, zeile, n);
+}
+
+static int B_Anlegen(void *ctx, int archivieren, const char *zeile, size_t n)
+{
+    psb_win *w = (psb_win *)ctx;
+    char f[256];
+    if (!psb_win_journal_anlegen(w->k->zustand_basis, &w->journal, archivieren, zeile, n, f, sizeof f)) {
+        fprintf(stderr, "psb: Genesis: %s\n", f);
+        fflush(stderr);
+        return 0;
+    }
+    return 1;
+}
+
+static void B_Ort(void *ctx, char aus[PSB_ORT_ZEICHEN + 1])
+{
+    psb_win *w = (psb_win *)ctx;
+    if (!psb_win_ort(w->k->zustand_basis, aus)) {
+        aus[0] = '\0';
+    }
+}
+
+static int B_Zufall(void *ctx, unsigned char *aus, size_t n)
+{
+    (void)ctx;
+    return n <= 0xFFFFFFFFu && BCryptGenRandom(NULL, aus, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) == STATUS_SUCCESS;
 }
 
 static void B_Sha(void *ctx, const void *d, size_t n, unsigned char aus[32])
@@ -664,6 +815,10 @@ void psb_win_frei(psb_win *w)
         sb_ergebnis_frei(&w->erg);
     }
     CloseHandle(w->fertig);
+    /* Das Journal gehoert ab psb_win_neu dem Backend, weil journal_anlegen den Handle ersetzt. */
+    if (w->journal != INVALID_HANDLE_VALUE && w->journal != NULL) {
+        CloseHandle(w->journal);
+    }
     free(w);
 }
 
@@ -672,6 +827,9 @@ psb_backend psb_win_backend(psb_win *w)
     psb_backend b;
     b.ctx = w;
     b.journal_anhaengen = B_Journal;
+    b.journal_anlegen = B_Anlegen;
+    b.ort = B_Ort;
+    b.zufall = B_Zufall;
     b.sha256 = B_Sha;
     b.zeit = B_Zeit;
     b.starten = B_Starten;

@@ -1,1 +1,1 @@
-{"v":1,"id":2,"ok":false,"error":{"code":"BUSY","detail":"Slot belegt","win32":0}}
+{"v":2,"id":2,"ok":false,"journal":{"n":7,"sha256":"753692ec36adb4c794c973945eb2a99c1649703ea6f76bf259abb4fb838e013e"},"error":{"code":"BUSY","detail":"Slot belegt","win32":0}}

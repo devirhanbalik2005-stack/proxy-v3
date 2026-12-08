@@ -380,7 +380,8 @@ int wmain(int argc, wchar_t **argv)
     psb_backend backend;
     const wchar_t *konfig_pfad = NULL, *pipe_name = NULL;
     DWORD eltern_pid = 0;
-    HANDLE eltern = NULL, journal = INVALID_HANDLE_VALUE, aus, ende_ereignis = NULL;
+    HANDLE eltern = NULL, journal = INVALID_HANDLE_VALUE, aus, ende_ereignis = NULL, sperre = INVALID_HANDLE_VALUE;
+    int journal_da = 0;
     char fehler[512], *inhalt = NULL, *jtext = NULL;
     size_t inhalt_n = 0, jn = 0;
     unsigned char hash[32];
@@ -485,7 +486,13 @@ int wmain(int argc, wchar_t **argv)
     bk.max_prozesse = k.prozesse;
     bk.max_speicher_prozess_mb = (uint32_t)(k.speicher_prozess / SB_MB);
     bk.max_speicher_job_mb = (uint32_t)(k.speicher_job / SB_MB);
-    if (!psb_win_journal_oeffnen(k.zustand_basis, &journal, &jtext, &jn, fehler, sizeof fehler)) {
+    sperre = psb_win_sperre(k.zustand_basis, fehler, sizeof fehler);
+    if (sperre == INVALID_HANDLE_VALUE) {
+        Log("%s", fehler);
+        code = 7;
+        goto ende;
+    }
+    if (!psb_win_journal_oeffnen(k.zustand_basis, &journal, &jtext, &jn, &journal_da, fehler, sizeof fehler)) {
         Log("Journal: %s", fehler);
         code = 7;
         goto ende;
@@ -496,7 +503,7 @@ int wmain(int argc, wchar_t **argv)
         goto ende;
     }
     backend = psb_win_backend(w);
-    br = psb_broker_neu(&bk, &backend, jtext, jn, fehler, sizeof fehler);
+    br = psb_broker_neu(&bk, &backend, journal_da, jtext, jn, fehler, sizeof fehler);
     SecureZeroMemory(bk.token, sizeof bk.token);
     free(jtext);
     jtext = NULL;
@@ -506,9 +513,8 @@ int wmain(int argc, wchar_t **argv)
         goto ende;
     }
     psb_win_broker_setzen(w, br);
-    if (psb_broker_slot(br) == PSB_SLOT_RECOVERY) {
-        Log("Journal enthaelt einen offenen Auftrag: Modus recovery, nur recover moeglich");
-    }
+    Log("Modus %s%s", psb_broker_modus(br),
+        psb_broker_slot(br) == PSB_SLOT_RECOVERY ? " (Journal enthaelt einen offenen Auftrag)" : "");
     /* 5. Pipe */
     l.pipe = psb_win_pipe_anlegen(pipe_name, fehler, sizeof fehler);
     if (l.pipe == INVALID_HANDLE_VALUE) {
@@ -574,7 +580,8 @@ ende:
     psb_win_frei(w);
     if (l.pipe != NULL && l.pipe != INVALID_HANDLE_VALUE) CloseHandle(l.pipe);
     if (l.io != NULL) CloseHandle(l.io);
-    if (journal != INVALID_HANDLE_VALUE) CloseHandle(journal);
+    if (w == NULL && journal != INVALID_HANDLE_VALUE) CloseHandle(journal);
+    if (sperre != INVALID_HANDLE_VALUE) CloseHandle(sperre);
     if (eltern != NULL) CloseHandle(eltern);
     free(inhalt);
     free(jtext);

@@ -1,5 +1,9 @@
 /*
- * psb.h - Protokoll psb/1 zwischen Rust-Harness und Sandbox-Broker (AP 3, Paket 3).
+ * psb.h - Protokoll psb/2 zwischen Rust-Harness und Sandbox-Broker (AP 3, S3-1).
+ *
+ * psb/2 ersetzt psb/1 vollstaendig (kein Parallelbetrieb, kein Rueckfall: Downgrade-Schutz). Neu:
+ * Journal-Genesis nur mit Freigabe, Broker-Identitaet, Anker des Harness, Abgleich, Integritaetsmodus,
+ * an Befund und Nonce gebundene Freigaben, Journalposition in jeder Antwort.
  *
  * Verbindliche Beschreibung: broker/protocol/PROTOCOL.md. Dieser Teil ist bewusst ohne Windows-
  * Abhaengigkeit (laesst sich auch unter Linux mit Sanitizern pruefen):
@@ -19,8 +23,8 @@
 extern "C" {
 #endif
 
-#define PSB_VERSION            1
-#define PSB_BROKER_VERSION     "0.3.0"
+#define PSB_VERSION            2
+#define PSB_BROKER_VERSION     "0.4.0"
 #define PSB_MIN_NACHRICHT      2u
 #define PSB_MAX_NACHRICHT      65536u
 #define PSB_MAX_ARGV           24
@@ -38,6 +42,10 @@ extern "C" {
 #define PSB_DETAIL_ZEICHEN     200
 #define PSB_JOURNAL_MAX_BYTES  ((size_t)16 * 1024 * 1024)
 #define PSB_JOURNAL_MAX_ZEILE  4096u
+#define PSB_ID_ZEICHEN         32      /* broker_id und nonce: 128 Bit, 32 Hex klein */
+#define PSB_ORT_ZEICHEN        80
+#define PSB_GRUND_CODE_ZEICHEN 40
+#define PSB_LESEN_MAX_BYTES    24000u  /* Rohbytes je journal_lesen-Antwort (escaped hoechstens doppelt) */
 
 typedef enum {
     PSB_OP_HELLO = 1,
@@ -47,7 +55,12 @@ typedef enum {
     PSB_OP_CANCEL,
     PSB_OP_OUTPUT,
     PSB_OP_RELEASE,
-    PSB_OP_RECOVER
+    PSB_OP_RECOVER,
+    PSB_OP_JOURNAL_LESEN,
+    PSB_OP_ABGLEICH_ENDE,
+    PSB_OP_INTEGRITAET_MELDEN,
+    PSB_OP_JOURNAL_ANLEGEN,
+    PSB_OP_INTEGRITAET_AUFHEBEN
 } psb_op;
 
 typedef enum {
@@ -66,7 +79,10 @@ typedef enum {
     PSB_E_START,
     PSB_E_RECOVERY,
     PSB_E_SETUP,
-    PSB_E_INTERNAL
+    PSB_E_INTERNAL,
+    PSB_E_MODUS,        /* Operation im Modus ohne_journal oder abgleich nicht erlaubt */
+    PSB_E_INTEGRITAET,  /* Broker im Integritaetsmodus */
+    PSB_E_FREIGABE      /* Befund, Nonce oder Anker passt nicht (Freigabe gilt nicht) */
 } psb_code;
 
 /* Name wie im Protokoll ("E_SCHEMA" ...); 1 = Verbindung wird nach der Antwort getrennt. */
@@ -105,6 +121,18 @@ typedef struct {
     uint32_t offset, laenge;
     /* recover */
     char grund[PSB_GRUND_BYTES + 1];
+    /* psb/2: hello.anker (optional) */
+    int anker_gesetzt;
+    char anker_broker_id[PSB_ID_ZEICHEN + 1];
+    uint64_t anker_n;
+    char anker_sha256[64 + 1];
+    /* psb/2: gebundene Freigabe (recover, journal_anlegen, integritaet_aufheben) */
+    char nonce[PSB_ID_ZEICHEN + 1];
+    char befund_sha256[64 + 1];
+    /* psb/2: journal_lesen.ab, abgleich_ende.n/sha256 */
+    uint64_t ab;
+    uint64_t ziel_n;
+    char ziel_sha256[64 + 1];
 } psb_anfrage;
 
 /* Liest eine Anfrage (Inhalt eines Rahmens). PSB_OK oder PSB_E_SCHEMA / PSB_E_VERSION; dann steht in
@@ -143,26 +171,59 @@ const char *psb_abbruch_name(psb_abbruch a);
 
 /* ------------------------------------------------------------------------------------------ */
 /* Antworten. Alle liefern 1 und einen mit malloc angelegten Puffer (*aus, *aus_n) oder 0.     */
-/* Kompaktes JSON, nur ASCII; hoechstens PSB_MAX_NACHRICHT Bytes.                              */
+/* Kompaktes JSON, nur ASCII; hoechstens PSB_MAX_NACHRICHT Bytes. Jede Antwort traegt in der   */
+/* Huelle die Journalposition nach der Operation ("journal":{"n":..,"sha256":..}).             */
 /* ------------------------------------------------------------------------------------------ */
 typedef struct {
+    uint64_t n;                       /* Nummer der letzten Zeile, 0 = kein Journal */
+    char sha256[65];                  /* SHA-256 der letzten Zeile, 64 Nullen bei n = 0 */
+} psb_jpos;
+
+/* Befund (Zustand, den eine Freigabe bindet). Kanonische Form und Hash: psb_befund_text. */
+typedef struct {
+    char zustand[16];                 /* ohne_journal, abgleich, integritaet, bereit, recovery */
+    char grund[PSB_GRUND_CODE_ZEICHEN + 1];
+    char konfig_sha256[65];
+    char ort[PSB_ORT_ZEICHEN + 1];
+    char broker_id[PSB_ID_ZEICHEN + 1];
+    uint64_t journal_n;
+    char journal_sha256[65];
+    char anker_broker_id[PSB_ID_ZEICHEN + 1];
+    uint64_t anker_n;
+    char anker_sha256[65];
+    char offener_job[PSB_JOB_ID_ZEICHEN + 1];
+} psb_befund;
+
+/* Kanonischer Text des Befunds (siehe PROTOCOL.md 6.9). Liefert die Laenge (< n) oder 0. */
+size_t psb_befund_text(const psb_befund *b, char *ziel, size_t n);
+
+typedef struct {
     const char *konfig_sha256;
-    int recovery;                     /* 0 = bereit */
+    const char *modus;                /* ohne_journal, abgleich, integritaet, bereit, recovery */
+    const char *broker_id;            /* "" = keiner */
     const char *offener_job;          /* nur bei recovery */
     int offener_beendet;              /* nur bei recovery: 0 = gestartet, 1 = beendet */
     int programme_n;
     const char *const *programme;
+    const psb_befund *befund;
+    const char *befund_sha256;
 } psb_hello_info;
 
-int psb_antwort_hello(uint64_t id, const psb_hello_info *h, unsigned char **aus, size_t *aus_n);
+int psb_antwort_hello(uint64_t id, const psb_jpos *j, const psb_hello_info *h, unsigned char **aus, size_t *aus_n);
 /* zustand: "laeuft", "bricht_ab", "beendet" (dann ergebnis != NULL) oder "freigegeben" */
-int psb_antwort_zustand(uint64_t id, const char *job_id, const char *zustand, const psb_ergebnis *ergebnis,
-                        unsigned char **aus, size_t *aus_n);
-int psb_antwort_output(uint64_t id, const char *job_id, uint32_t offset, const unsigned char *daten, size_t n,
-                       uint32_t gespeichert, int gekuerzt, const char *sha256, unsigned char **aus, size_t *aus_n);
-int psb_antwort_recover(uint64_t id, const char *job_id, unsigned char **aus, size_t *aus_n);
-int psb_antwort_fehler(uint64_t id, psb_code code, const char *detail, uint32_t win32, unsigned char **aus,
-                       size_t *aus_n);
+int psb_antwort_zustand(uint64_t id, const psb_jpos *j, const char *job_id, const char *zustand,
+                        const psb_ergebnis *ergebnis, unsigned char **aus, size_t *aus_n);
+int psb_antwort_output(uint64_t id, const psb_jpos *j, const char *job_id, uint32_t offset,
+                       const unsigned char *daten, size_t n, uint32_t gespeichert, int gekuerzt, const char *sha256,
+                       unsigned char **aus, size_t *aus_n);
+int psb_antwort_recover(uint64_t id, const psb_jpos *j, const char *job_id, unsigned char **aus, size_t *aus_n);
+int psb_antwort_fehler(uint64_t id, const psb_jpos *j, psb_code code, const char *detail, uint32_t win32,
+                       unsigned char **aus, size_t *aus_n);
+/* Modus und Befund (abgleich_ende, integritaet_melden, journal_anlegen, integritaet_aufheben) */
+int psb_antwort_modus(uint64_t id, const psb_jpos *j, const psb_hello_info *h, unsigned char **aus, size_t *aus_n);
+/* journal_lesen: zeilen[i] (ohne '\n') ab Nummer ab */
+int psb_antwort_zeilen(uint64_t id, const psb_jpos *j, uint64_t ab, const char *const *zeilen, const size_t *laengen,
+                       size_t anzahl, unsigned char **aus, size_t *aus_n);
 
 /* Base64 (RFC 4648, mit '='). Liefert die Laenge ohne Nullzeichen; ziel braucht 4*((n+2)/3)+1. */
 size_t psb_base64(const unsigned char *d, size_t n, char *ziel);
@@ -173,6 +234,7 @@ int psb_job_id_gueltig(const char *s, size_t n);
 int psb_approval_id_gueltig(const char *s, size_t n);
 int psb_programmname_gueltig(const char *s, size_t n);
 int psb_hex64_gueltig(const char *s, size_t n);
+int psb_hex32_gueltig(const char *s, size_t n);   /* broker_id, nonce */
 
 /* ------------------------------------------------------------------------------------------ */
 /* Broker: Sitzung, Slot, Journal                                                             */
@@ -192,6 +254,14 @@ typedef struct {
     void *ctx;
     /* Haengt eine Zeile (ohne '\n') an das Journal und bringt sie auf die Platte. 1 = geschrieben. */
     int (*journal_anhaengen)(void *ctx, const char *zeile, size_t n);
+    /* Genesis: legt das Journal mit genau dieser ersten Zeile an (vorher dauerhaft geschrieben, dann
+     * atomar an seinen Platz gebracht; ein vorhandenes Journal wird nie ueberschrieben). archivieren = 1:
+     * das vorhandene Journal wird vorher umbenannt (nie geloescht). 1 = angelegt und zum Anhaengen offen. */
+    int (*journal_anlegen)(void *ctx, int archivieren, const char *zeile, size_t n);
+    /* Kennung des Zustandsordners (Volume-Seriennummer und Datei-ID), hoechstens PSB_ORT_ZEICHEN ASCII. */
+    void (*ort)(void *ctx, char aus[PSB_ORT_ZEICHEN + 1]);
+    /* Kryptografischer Zufall. 1 = gefuellt. */
+    int (*zufall)(void *ctx, unsigned char *aus, size_t n);
     void (*sha256)(void *ctx, const void *d, size_t n, unsigned char aus[32]);
     void (*zeit)(void *ctx, char aus[32]);   /* "2026-12-08T00:00:00.000Z" */
     /* Startet den Auftrag. PSB_OK, PSB_E_PATH, PSB_E_LIMIT, PSB_E_SETUP oder PSB_E_START. */
@@ -219,10 +289,13 @@ typedef enum {
     PSB_SLOT_RECOVERY
 } psb_slot;
 
-/* Legt den Broker an und prueft das Journal (Text der ganzen Datei). Danach steht die Zeile
- * "oeffnen" im Journal. NULL bei Fehler (Meldung in fehler). */
-psb_broker *psb_broker_neu(const psb_broker_konfig *k, const psb_backend *b, const char *journal, size_t n,
-                           char *fehler, size_t fehler_n);
+/* Legt den Broker an und prueft das Journal (Text der ganzen Datei; vorhanden = 0: die Datei fehlt).
+ * Es wird nichts geschrieben: der Broker startet im Modus ohne_journal, abgleich oder integritaet.
+ * NULL bei Fehler (Kette, Schema, unvollstaendige Zeile; Meldung in fehler). */
+psb_broker *psb_broker_neu(const psb_broker_konfig *k, const psb_backend *b, int vorhanden, const char *journal,
+                           size_t n, char *fehler, size_t fehler_n);
+/* Modus als Text (ohne_journal, abgleich, integritaet, bereit, recovery) */
+const char *psb_broker_modus(const psb_broker *br);
 void psb_broker_frei(psb_broker *br);
 
 /* Neue Verbindung: erwartet hello mit id 1. */

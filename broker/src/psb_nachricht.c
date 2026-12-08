@@ -46,6 +46,9 @@ const char *psb_code_name(psb_code c)
     case PSB_E_RECOVERY: return "E_RECOVERY";
     case PSB_E_SETUP: return "E_SETUP";
     case PSB_E_INTERNAL: return "E_INTERNAL";
+    case PSB_E_MODUS: return "E_MODUS";
+    case PSB_E_INTEGRITAET: return "E_INTEGRITAET";
+    case PSB_E_FREIGABE: return "E_FREIGABE";
     }
     return "E_INTERNAL";
 }
@@ -148,6 +151,20 @@ int psb_programmname_gueltig(const char *s, size_t n)
     for (i = 0; i < n; ++i) {
         char c = s[i];
         if (!((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-')) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int psb_hex32_gueltig(const char *s, size_t n)
+{
+    size_t i;
+    if (s == NULL || n != PSB_ID_ZEICHEN) {
+        return 0;
+    }
+    for (i = 0; i < n; ++i) {
+        if (!IstHexKlein(s[i])) {
             return 0;
         }
     }
@@ -331,12 +348,66 @@ static int JobId(json_t *o, psb_anfrage *a, char *d, size_t dn)
     return 1;
 }
 
-static int ArgsHello(json_t *o, psb_anfrage *a, char *d, size_t dn, psb_code *code)
+static int Hex64(json_t *o, const char *name, char *ziel, const char *wo, char *d, size_t dn)
 {
-    static const Feld f[] = {{"proto_min", 1}, {"proto_max", 1}, {"client", 1}, {"token", 1}};
     const char *s = NULL;
     size_t n = 0;
-    if (!FelderPruefen(o, f, 4, "args", d, dn) || !U32(o, "proto_min", 1, 65535, &a->proto_min, "args", d, dn) ||
+    if (!Text(o, name, &s, &n, wo, d, dn)) {
+        return 0;
+    }
+    if (!psb_hex64_gueltig(s, n)) {
+        Detail(d, dn, "%s.%s: keine 64 Hex-Zeichen (klein)", wo, name);
+        return 0;
+    }
+    memcpy(ziel, s, n + 1);
+    return 1;
+}
+
+static int Hex32(json_t *o, const char *name, char *ziel, const char *wo, char *d, size_t dn)
+{
+    const char *s = NULL;
+    size_t n = 0;
+    if (!Text(o, name, &s, &n, wo, d, dn)) {
+        return 0;
+    }
+    if (!psb_hex32_gueltig(s, n)) {
+        Detail(d, dn, "%s.%s: keine 32 Hex-Zeichen (klein)", wo, name);
+        return 0;
+    }
+    memcpy(ziel, s, n + 1);
+    return 1;
+}
+
+static int ApprovalId(json_t *o, psb_anfrage *a, char *d, size_t dn)
+{
+    const char *s = NULL;
+    size_t n = 0;
+    if (!Text(o, "approval_id", &s, &n, "args", d, dn)) {
+        return 0;
+    }
+    if (!psb_approval_id_gueltig(s, n)) {
+        Detail(d, dn, "args.approval_id: ungueltig");
+        return 0;
+    }
+    memcpy(a->approval_id, s, n + 1);
+    return 1;
+}
+
+/* Freigabe-Bindung: approval_id, nonce, befund_sha256 */
+static int Bindung(json_t *o, psb_anfrage *a, char *d, size_t dn)
+{
+    return ApprovalId(o, a, d, dn) && Hex32(o, "nonce", a->nonce, "args", d, dn) &&
+           Hex64(o, "befund_sha256", a->befund_sha256, "args", d, dn);
+}
+
+static int ArgsHello(json_t *o, psb_anfrage *a, char *d, size_t dn, psb_code *code)
+{
+    static const Feld f[] = {{"proto_min", 1}, {"proto_max", 1}, {"client", 1}, {"token", 1}, {"anker", 0}};
+    static const Feld fa[] = {{"broker_id", 1}, {"n", 1}, {"sha256", 1}};
+    const char *s = NULL;
+    size_t n = 0;
+    json_t *anker;
+    if (!FelderPruefen(o, f, 5, "args", d, dn) || !U32(o, "proto_min", 1, 65535, &a->proto_min, "args", d, dn) ||
         !U32(o, "proto_max", 1, 65535, &a->proto_max, "args", d, dn)) {
         return 0;
     }
@@ -360,6 +431,18 @@ static int ArgsHello(json_t *o, psb_anfrage *a, char *d, size_t dn, psb_code *co
         return 0;
     }
     memcpy(a->token, s, n + 1);
+    anker = json_object_get(o, "anker");
+    if (anker != NULL) {
+        unsigned long long an = 0;
+        if (!FelderPruefen(anker, fa, 3, "args.anker", d, dn) ||
+            !Hex32(anker, "broker_id", a->anker_broker_id, "args.anker", d, dn) ||
+            !Ganzzahl(anker, "n", 1, PSB_MAX_ID, &an, "args.anker", d, dn) ||
+            !Hex64(anker, "sha256", a->anker_sha256, "args.anker", d, dn)) {
+            return 0;
+        }
+        a->anker_n = an;
+        a->anker_gesetzt = 1;
+    }
     if (a->proto_min > PSB_VERSION || a->proto_max < PSB_VERSION) {
         Detail(d, dn, "Protokollbereich %u..%u enthaelt %d nicht", (unsigned)a->proto_min, (unsigned)a->proto_max,
                PSB_VERSION);
@@ -477,10 +560,11 @@ static int ArgsOutput(json_t *o, psb_anfrage *a, char *d, size_t dn)
 
 static int ArgsRecover(json_t *o, psb_anfrage *a, char *d, size_t dn)
 {
-    static const Feld f[] = {{"job_id", 1}, {"grund", 1}};
+    static const Feld f[] = {{"job_id", 1}, {"grund", 1}, {"approval_id", 1}, {"nonce", 1}, {"befund_sha256", 1}};
     const char *s = NULL;
     size_t n = 0;
-    if (!FelderPruefen(o, f, 2, "args", d, dn) || !JobId(o, a, d, dn) || !Text(o, "grund", &s, &n, "args", d, dn)) {
+    if (!FelderPruefen(o, f, 5, "args", d, dn) || !JobId(o, a, d, dn) || !Bindung(o, a, d, dn) ||
+        !Text(o, "grund", &s, &n, "args", d, dn)) {
         return 0;
     }
     if (n == 0 || n > PSB_GRUND_BYTES || !OhneSteuerzeichen(s, n)) {
@@ -489,6 +573,41 @@ static int ArgsRecover(json_t *o, psb_anfrage *a, char *d, size_t dn)
     }
     memcpy(a->grund, s, n + 1);
     return 1;
+}
+
+static int ArgsJournalLesen(json_t *o, psb_anfrage *a, char *d, size_t dn)
+{
+    static const Feld f[] = {{"ab", 1}};
+    unsigned long long ab = 0;
+    if (!FelderPruefen(o, f, 1, "args", d, dn) || !Ganzzahl(o, "ab", 1, PSB_MAX_ID, &ab, "args", d, dn)) {
+        return 0;
+    }
+    a->ab = ab;
+    return 1;
+}
+
+static int ArgsAbgleichEnde(json_t *o, psb_anfrage *a, char *d, size_t dn)
+{
+    static const Feld f[] = {{"n", 1}, {"sha256", 1}};
+    unsigned long long n = 0;
+    if (!FelderPruefen(o, f, 2, "args", d, dn) || !Ganzzahl(o, "n", 1, PSB_MAX_ID, &n, "args", d, dn) ||
+        !Hex64(o, "sha256", a->ziel_sha256, "args", d, dn)) {
+        return 0;
+    }
+    a->ziel_n = n;
+    return 1;
+}
+
+static int ArgsIntegritaetMelden(json_t *o, psb_anfrage *a, char *d, size_t dn)
+{
+    static const Feld f[] = {{"befund_sha256", 1}};
+    return FelderPruefen(o, f, 1, "args", d, dn) && Hex64(o, "befund_sha256", a->befund_sha256, "args", d, dn);
+}
+
+static int ArgsBindung(json_t *o, psb_anfrage *a, char *d, size_t dn)
+{
+    static const Feld f[] = {{"approval_id", 1}, {"nonce", 1}, {"befund_sha256", 1}};
+    return FelderPruefen(o, f, 3, "args", d, dn) && Bindung(o, a, d, dn);
 }
 
 void psb_anfrage_frei(psb_anfrage *a)
@@ -511,7 +630,10 @@ psb_code psb_anfrage_lesen(const unsigned char *daten, size_t n, psb_anfrage *a,
         psb_op op;
     } ops[] = {{"hello", PSB_OP_HELLO},   {"start", PSB_OP_START},   {"status", PSB_OP_STATUS},
                {"wait", PSB_OP_WAIT},     {"cancel", PSB_OP_CANCEL}, {"output", PSB_OP_OUTPUT},
-               {"release", PSB_OP_RELEASE}, {"recover", PSB_OP_RECOVER}};
+               {"release", PSB_OP_RELEASE}, {"recover", PSB_OP_RECOVER},
+               {"journal_lesen", PSB_OP_JOURNAL_LESEN}, {"abgleich_ende", PSB_OP_ABGLEICH_ENDE},
+               {"integritaet_melden", PSB_OP_INTEGRITAET_MELDEN}, {"journal_anlegen", PSB_OP_JOURNAL_ANLEGEN},
+               {"integritaet_aufheben", PSB_OP_INTEGRITAET_AUFHEBEN}};
     json_error_t fehler;
     json_t *wurzel, *v, *args;
     psb_code code = PSB_E_SCHEMA;
@@ -581,6 +703,11 @@ psb_code psb_anfrage_lesen(const unsigned char *daten, size_t n, psb_anfrage *a,
     case PSB_OP_WAIT: ok = ArgsWait(args, a, d, dn); break;
     case PSB_OP_OUTPUT: ok = ArgsOutput(args, a, d, dn); break;
     case PSB_OP_RECOVER: ok = ArgsRecover(args, a, d, dn); break;
+    case PSB_OP_JOURNAL_LESEN: ok = ArgsJournalLesen(args, a, d, dn); break;
+    case PSB_OP_ABGLEICH_ENDE: ok = ArgsAbgleichEnde(args, a, d, dn); break;
+    case PSB_OP_INTEGRITAET_MELDEN: ok = ArgsIntegritaetMelden(args, a, d, dn); break;
+    case PSB_OP_JOURNAL_ANLEGEN:
+    case PSB_OP_INTEGRITAET_AUFHEBEN: ok = ArgsBindung(args, a, d, dn); break;
     }
 ende:
     json_decref(wurzel);
@@ -633,18 +760,27 @@ static int Ausgeben(json_t *huelle, unsigned char **aus, size_t *aus_n)
     return 1;
 }
 
-static json_t *Huelle(uint64_t id, int ok)
+static const char NULL_HASH64[] = "0000000000000000000000000000000000000000000000000000000000000000";
+
+static json_t *Huelle(uint64_t id, const psb_jpos *j, int ok)
 {
-    json_t *h = json_object();
-    if (h == NULL || !Setze(h, "v", json_integer(PSB_VERSION)) || !Setze(h, "id", json_integer((json_int_t)id)) ||
-        !Setze(h, "ok", json_boolean(ok))) {
+    json_t *h = json_object(), *jo = json_object();
+    if (h == NULL || jo == NULL || !Setze(h, "v", json_integer(PSB_VERSION)) ||
+        !Setze(h, "id", json_integer((json_int_t)id)) || !Setze(h, "ok", json_boolean(ok)) ||
+        !Setze(jo, "n", json_integer((json_int_t)(j != NULL ? j->n : 0))) ||
+        !Setze(jo, "sha256", json_string(j != NULL && j->n > 0 ? j->sha256 : NULL_HASH64))) {
+        json_decref(h);
+        json_decref(jo);
+        return NULL;
+    }
+    if (!Setze(h, "journal", jo)) {
         json_decref(h);
         return NULL;
     }
     return h;
 }
 
-static int AntwortOk(uint64_t id, json_t *result, unsigned char **aus, size_t *aus_n)
+static int AntwortOk(uint64_t id, const psb_jpos *j, json_t *result, unsigned char **aus, size_t *aus_n)
 {
     json_t *h;
     if (result == NULL) {
@@ -652,7 +788,7 @@ static int AntwortOk(uint64_t id, json_t *result, unsigned char **aus, size_t *a
         *aus_n = 0;
         return 0;
     }
-    h = Huelle(id, 1);
+    h = Huelle(id, j, 1);
     if (h == NULL || !Setze(h, "result", result)) {
         if (h == NULL) {
             json_decref(result);
@@ -665,8 +801,8 @@ static int AntwortOk(uint64_t id, json_t *result, unsigned char **aus, size_t *a
     return Ausgeben(h, aus, aus_n);
 }
 
-int psb_antwort_fehler(uint64_t id, psb_code code, const char *detail, uint32_t win32, unsigned char **aus,
-                       size_t *aus_n)
+int psb_antwort_fehler(uint64_t id, const psb_jpos *j, psb_code code, const char *detail, uint32_t win32,
+                       unsigned char **aus, size_t *aus_n)
 {
     char sauber[PSB_DETAIL_ZEICHEN + 1];
     size_t i = 0;
@@ -678,7 +814,7 @@ int psb_antwort_fehler(uint64_t id, psb_code code, const char *detail, uint32_t 
         }
     }
     sauber[i] = '\0';
-    h = Huelle(id, 0);
+    h = Huelle(id, j, 0);
     e = json_object();
     if (h == NULL || e == NULL || !Setze(e, "code", json_string(psb_code_name(code))) ||
         !Setze(e, "detail", json_string(sauber)) || !Setze(e, "win32", json_integer((json_int_t)win32)) ||
@@ -691,18 +827,57 @@ int psb_antwort_fehler(uint64_t id, psb_code code, const char *detail, uint32_t 
     return Ausgeben(h, aus, aus_n);
 }
 
-int psb_antwort_hello(uint64_t id, const psb_hello_info *hi, unsigned char **aus, size_t *aus_n)
+size_t psb_befund_text(const psb_befund *b, char *ziel, size_t n)
+{
+    int r = snprintf(ziel, n,
+                     "psb-befund/2\nzustand=%s\ngrund=%s\nkonfig_sha256=%s\nort=%s\nbroker_id=%s\njournal_n=%llu\n"
+                     "journal_sha256=%s\nanker_broker_id=%s\nanker_n=%llu\nanker_sha256=%s\noffener_job=%s\n",
+                     b->zustand, b->grund, b->konfig_sha256, b->ort, b->broker_id, (unsigned long long)b->journal_n,
+                     b->journal_sha256, b->anker_broker_id, (unsigned long long)b->anker_n, b->anker_sha256,
+                     b->offener_job);
+    return (r > 0 && (size_t)r < n) ? (size_t)r : 0;
+}
+
+static json_t *BefundJson(const psb_befund *b)
+{
+    json_t *o = json_object();
+    if (o == NULL || !Setze(o, "zustand", json_string(b->zustand)) || !Setze(o, "grund", json_string(b->grund)) ||
+        !Setze(o, "konfig_sha256", json_string(b->konfig_sha256)) || !Setze(o, "ort", json_string(b->ort)) ||
+        !Setze(o, "broker_id", json_string(b->broker_id)) ||
+        !Setze(o, "journal_n", json_integer((json_int_t)b->journal_n)) ||
+        !Setze(o, "journal_sha256", json_string(b->journal_sha256)) ||
+        !Setze(o, "anker_broker_id", json_string(b->anker_broker_id)) ||
+        !Setze(o, "anker_n", json_integer((json_int_t)b->anker_n)) ||
+        !Setze(o, "anker_sha256", json_string(b->anker_sha256)) ||
+        !Setze(o, "offener_job", json_string(b->offener_job))) {
+        json_decref(o);
+        return NULL;
+    }
+    return o;
+}
+
+/* Gemeinsamer Teil von hello und Modus-Antworten: modus, broker_id, offener Auftrag, Befund. */
+static int ModusFelder(json_t *r, const psb_hello_info *hi)
+{
+    int recovery = strcmp(hi->modus, "recovery") == 0;
+    if (!Setze(r, "modus", json_string(hi->modus)) ||
+        !Setze(r, "broker_id", json_string(hi->broker_id[0] != '\0' ? hi->broker_id : "-"))) {
+        return 0;
+    }
+    if (recovery && (!Setze(r, "offener_job", json_string(hi->offener_job)) ||
+                     !Setze(r, "offener_zustand", json_string(hi->offener_beendet ? "beendet" : "gestartet")))) {
+        return 0;
+    }
+    return Setze(r, "befund", BefundJson(hi->befund)) && Setze(r, "befund_sha256", json_string(hi->befund_sha256));
+}
+
+int psb_antwort_hello(uint64_t id, const psb_jpos *j, const psb_hello_info *hi, unsigned char **aus, size_t *aus_n)
 {
     json_t *r = json_object(), *liste = json_array();
     int i, ok;
     ok = r != NULL && liste != NULL && Setze(r, "proto", json_integer(PSB_VERSION)) &&
          Setze(r, "broker", json_string(PSB_BROKER_VERSION)) &&
-         Setze(r, "konfig_sha256", json_string(hi->konfig_sha256)) &&
-         Setze(r, "modus", json_string(hi->recovery ? "recovery" : "bereit"));
-    if (ok && hi->recovery) {
-        ok = Setze(r, "offener_job", json_string(hi->offener_job)) &&
-             Setze(r, "offener_zustand", json_string(hi->offener_beendet ? "beendet" : "gestartet"));
-    }
+         Setze(r, "konfig_sha256", json_string(hi->konfig_sha256)) && ModusFelder(r, hi);
     for (i = 0; ok && i < hi->programme_n; ++i) {
         ok = json_array_append_new(liste, json_string(hi->programme[i])) == 0;
     }
@@ -715,7 +890,40 @@ int psb_antwort_hello(uint64_t id, const psb_hello_info *hi, unsigned char **aus
         *aus_n = 0;
         return 0;
     }
-    return AntwortOk(id, r, aus, aus_n);
+    return AntwortOk(id, j, r, aus, aus_n);
+}
+
+int psb_antwort_modus(uint64_t id, const psb_jpos *j, const psb_hello_info *hi, unsigned char **aus, size_t *aus_n)
+{
+    json_t *r = json_object();
+    if (r == NULL || !ModusFelder(r, hi)) {
+        json_decref(r);
+        *aus = NULL;
+        *aus_n = 0;
+        return 0;
+    }
+    return AntwortOk(id, j, r, aus, aus_n);
+}
+
+int psb_antwort_zeilen(uint64_t id, const psb_jpos *j, uint64_t ab, const char *const *zeilen, const size_t *laengen,
+                       size_t anzahl, unsigned char **aus, size_t *aus_n)
+{
+    json_t *r = json_object(), *liste = json_array();
+    size_t i;
+    int ok = r != NULL && liste != NULL && Setze(r, "ab", json_integer((json_int_t)ab));
+    for (i = 0; ok && i < anzahl; ++i) {
+        ok = json_array_append_new(liste, json_stringn(zeilen[i], laengen[i])) == 0;
+    }
+    if (!ok || !Setze(r, "zeilen", liste)) {
+        if (!ok) {
+            json_decref(liste);
+        }
+        json_decref(r);
+        *aus = NULL;
+        *aus_n = 0;
+        return 0;
+    }
+    return AntwortOk(id, j, r, aus, aus_n);
 }
 
 static json_t *Ergebnis(const psb_ergebnis *e)
@@ -745,8 +953,8 @@ static json_t *Ergebnis(const psb_ergebnis *e)
     return o;
 }
 
-int psb_antwort_zustand(uint64_t id, const char *job_id, const char *zustand, const psb_ergebnis *ergebnis,
-                        unsigned char **aus, size_t *aus_n)
+int psb_antwort_zustand(uint64_t id, const psb_jpos *j, const char *job_id, const char *zustand,
+                        const psb_ergebnis *ergebnis, unsigned char **aus, size_t *aus_n)
 {
     json_t *r = json_object();
     if (r == NULL || !Setze(r, "job_id", json_string(job_id)) || !Setze(r, "zustand", json_string(zustand)) ||
@@ -756,11 +964,12 @@ int psb_antwort_zustand(uint64_t id, const char *job_id, const char *zustand, co
         *aus_n = 0;
         return 0;
     }
-    return AntwortOk(id, r, aus, aus_n);
+    return AntwortOk(id, j, r, aus, aus_n);
 }
 
-int psb_antwort_output(uint64_t id, const char *job_id, uint32_t offset, const unsigned char *daten, size_t n,
-                       uint32_t gespeichert, int gekuerzt, const char *sha256, unsigned char **aus, size_t *aus_n)
+int psb_antwort_output(uint64_t id, const psb_jpos *j, const char *job_id, uint32_t offset,
+                       const unsigned char *daten, size_t n, uint32_t gespeichert, int gekuerzt, const char *sha256,
+                       unsigned char **aus, size_t *aus_n)
 {
     char *b64;
     json_t *r;
@@ -783,10 +992,10 @@ int psb_antwort_output(uint64_t id, const char *job_id, uint32_t offset, const u
         return 0;
     }
     free(b64);
-    return AntwortOk(id, r, aus, aus_n);
+    return AntwortOk(id, j, r, aus, aus_n);
 }
 
-int psb_antwort_recover(uint64_t id, const char *job_id, unsigned char **aus, size_t *aus_n)
+int psb_antwort_recover(uint64_t id, const psb_jpos *j, const char *job_id, unsigned char **aus, size_t *aus_n)
 {
     json_t *r = json_object();
     if (r == NULL || !Setze(r, "job_id", json_string(job_id)) || !Setze(r, "modus", json_string("bereit"))) {
@@ -795,5 +1004,5 @@ int psb_antwort_recover(uint64_t id, const char *job_id, unsigned char **aus, si
         *aus_n = 0;
         return 0;
     }
-    return AntwortOk(id, r, aus, aus_n);
+    return AntwortOk(id, j, r, aus, aus_n);
 }

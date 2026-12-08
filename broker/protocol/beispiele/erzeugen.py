@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Erzeugt die gemeinsamen Testvektoren von psb/1 (Broker-Tests und Rust-Tests lesen dieselben Dateien).
+"""Erzeugt die gemeinsamen Testvektoren von psb/2 (Broker-Tests und Rust-Tests lesen dieselben Dateien).
 
 Aufruf:  python3 -I erzeugen.py   (schreibt neben diese Datei; vorhandene Vektoren werden ueberschrieben)
 
@@ -17,6 +17,11 @@ JOB = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f"
 TOKEN = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 SHA_LEER = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 SHA_HALLO = "753692ec36adb4c794c973945eb2a99c1649703ea6f76bf259abb4fb838e013e"  # "Hallo"
+NULL64 = "0" * 64
+BROKER_ID = "0123456789abcdef0123456789abcdef"
+NONCE = "fedcba9876543210fedcba9876543210"
+ORT = "vol:0000002a:id:000000000000000000000000000000ff"
+BINDUNG = {"approval_id": "9", "nonce": NONCE, "befund_sha256": SHA_HALLO}
 
 
 def kompakt(obj):
@@ -30,7 +35,7 @@ def schreiben(ordner, name, daten):
 
 
 def anfrage(op, args, id_=2):
-    return {"v": 1, "id": id_, "op": op, "args": args}
+    return {"v": 2, "id": id_, "op": op, "args": args}
 
 
 ERGEBNIS = {
@@ -50,8 +55,16 @@ def main():
 
     # ---------------- gueltige Anfragen ----------------
     g = "anfragen/gueltig"
-    schreiben(g, "hello", anfrage("hello", {"proto_min": 1, "proto_max": 1, "client": "proxy-sandbox/0.1.0",
+    schreiben(g, "hello", anfrage("hello", {"proto_min": 2, "proto_max": 2, "client": "proxy-sandbox/0.2.0",
                                              "token": TOKEN}, 1))
+    schreiben(g, "hello_anker", anfrage("hello", {"proto_min": 2, "proto_max": 2, "client": "proxy-sandbox/0.2.0",
+                                                   "token": TOKEN, "anker": {"broker_id": BROKER_ID, "n": 7,
+                                                                             "sha256": SHA_HALLO}}, 1))
+    schreiben(g, "journal_lesen", anfrage("journal_lesen", {"ab": 1}))
+    schreiben(g, "abgleich_ende", anfrage("abgleich_ende", {"n": 7, "sha256": SHA_HALLO}))
+    schreiben(g, "integritaet_melden", anfrage("integritaet_melden", {"befund_sha256": SHA_HALLO}))
+    schreiben(g, "journal_anlegen", anfrage("journal_anlegen", BINDUNG))
+    schreiben(g, "integritaet_aufheben", anfrage("integritaet_aufheben", BINDUNG))
     schreiben(g, "start_minimal", anfrage("start", {"job_id": JOB, "approval_id": "17", "programm": "hallo",
                                                     "argv": [], "warten": "hauptprozess"}))
     schreiben(g, "start_voll", anfrage("start", {
@@ -68,39 +81,42 @@ def main():
     schreiben(g, "cancel", anfrage("cancel", {"job_id": JOB}))
     schreiben(g, "output", anfrage("output", {"job_id": JOB, "offset": 0, "laenge": 32768}))
     schreiben(g, "release", anfrage("release", {"job_id": JOB}))
-    schreiben(g, "recover", anfrage("recover", {"job_id": JOB, "grund": "nach Absturz gepr\u00fcft"}))
+    schreiben(g, "recover", anfrage("recover", dict({"job_id": JOB, "grund": "nach Absturz gepr\u00fcft"}, **BINDUNG)))
 
     # ---------------- ungueltige Anfragen ----------------
     u = "anfragen/ungueltig"
-    hello_ok = kompakt(anfrage("hello", {"proto_min": 1, "proto_max": 1, "client": "c", "token": TOKEN}, 1))
+    hello_ok = kompakt(anfrage("hello", {"proto_min": 2, "proto_max": 2, "client": "c", "token": TOKEN}, 1))
+    hello = lambda **kw: kompakt(anfrage("hello", dict({"proto_min": 2, "proto_max": 2, "client": "c",  # noqa: E731
+                                                         "token": TOKEN}, **kw), 1))
+    bindung = lambda op, **kw: kompakt(anfrage(op, dict(BINDUNG, **kw)))  # noqa: E731
     status = lambda args: kompakt(anfrage("status", args))  # noqa: E731
     start = lambda **kw: kompakt(anfrage("start", dict({"job_id": JOB, "approval_id": "17",  # noqa: E731
                                                          "programm": "hallo", "argv": [],
                                                          "warten": "hauptprozess"}, **kw)))
     faelle = {
-        "E_SCHEMA__doppelter_schluessel_huelle": b'{"v":1,"id":2,"id":3,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
-        "E_SCHEMA__doppelter_schluessel_args": b'{"v":1,"id":2,"op":"status","args":{"job_id":"' + JOB.encode() + b'","job_id":"' + JOB.encode() + b'"}}',
+        "E_SCHEMA__doppelter_schluessel_huelle": b'{"v":2,"id":2,"id":3,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
+        "E_SCHEMA__doppelter_schluessel_args": b'{"v":2,"id":2,"op":"status","args":{"job_id":"' + JOB.encode() + b'","job_id":"' + JOB.encode() + b'"}}',
         "E_SCHEMA__doppelter_schluessel_grenzen": start(grenzen={"prozesse": 1}).replace(b'{"prozesse":1}', b'{"prozesse":1,"prozesse":2}'),
         "E_SCHEMA__unbekannter_schluessel_huelle": kompakt(dict(anfrage("status", {"job_id": JOB}), extra=1)),
         "E_SCHEMA__unbekannter_schluessel_args": status({"job_id": JOB, "x": 1}),
         "E_SCHEMA__unbekannter_schluessel_grenzen": start(grenzen={"netz": 1}),
-        "E_SCHEMA__fehlender_schluessel_args": kompakt({"v": 1, "id": 2, "op": "status"}),
+        "E_SCHEMA__fehlender_schluessel_args": kompakt({"v": 2, "id": 2, "op": "status"}),
         "E_SCHEMA__fehlender_schluessel_start": kompakt(anfrage("start", {"job_id": JOB, "approval_id": "17",
                                                                           "programm": "hallo", "argv": []})),
         "E_SCHEMA__null_wert": start(approval_id=None),
         "E_SCHEMA__null_grenzen": start(grenzen=None),
-        "E_SCHEMA__id_bruchteil": b'{"v":1,"id":2.0,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
-        "E_SCHEMA__timeout_exponent": b'{"v":1,"id":2,"op":"wait","args":{"job_id":"' + JOB.encode() + b'","timeout_ms":1e3}}',
+        "E_SCHEMA__id_bruchteil": b'{"v":2,"id":2.0,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
+        "E_SCHEMA__timeout_exponent": b'{"v":2,"id":2,"op":"wait","args":{"job_id":"' + JOB.encode() + b'","timeout_ms":1e3}}',
         "E_SCHEMA__id_null": kompakt(anfrage("status", {"job_id": JOB}, 0)),
         "E_SCHEMA__id_negativ": kompakt(anfrage("status", {"job_id": JOB}, -1)),
-        "E_SCHEMA__id_minus_null": b'{"v":1,"id":-0,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
+        "E_SCHEMA__id_minus_null": b'{"v":2,"id":-0,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
         "E_SCHEMA__id_zu_gross": kompakt(anfrage("status", {"job_id": JOB}, 9007199254740992)),
-        "E_SCHEMA__id_riesig": b'{"v":1,"id":99999999999999999999,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
+        "E_SCHEMA__id_riesig": b'{"v":2,"id":99999999999999999999,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
         "E_SCHEMA__id_text": kompakt(anfrage("status", {"job_id": JOB}, "2")),
         "E_SCHEMA__v_text": b'{"v":"1","id":2,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
         "E_SCHEMA__op_unbekannt": kompakt(anfrage("exec", {"job_id": JOB})),
         "E_SCHEMA__op_grossbuchstaben": kompakt(anfrage("STATUS", {"job_id": JOB})),
-        "E_SCHEMA__args_kein_objekt": kompakt({"v": 1, "id": 2, "op": "status", "args": [JOB]}),
+        "E_SCHEMA__args_kein_objekt": kompakt({"v": 2, "id": 2, "op": "status", "args": [JOB]}),
         "E_SCHEMA__oberste_ebene_array": b'[1,2]',
         "E_SCHEMA__oberste_ebene_text": b'"x"',
         "E_SCHEMA__text_nach_json": hello_ok + b' {}',
@@ -112,7 +128,7 @@ def main():
         "E_SCHEMA__utf8_ueberlang": start(argv=["x"]).replace(b'"x"', b'"\xc0\xaf"'),
         "E_SCHEMA__utf8_surrogat_roh": start(argv=["x"]).replace(b'"x"', b'"\xed\xa0\x80"'),
         "E_SCHEMA__abgeschnitten": hello_ok[:-3],
-        "E_SCHEMA__tief_verschachtelt": b'{"v":1,"id":2,"op":"status","args":{"job_id":"' + JOB.encode() + b'","x":' + b'[' * 3000 + b']' * 3000 + b'}}',
+        "E_SCHEMA__tief_verschachtelt": b'{"v":2,"id":2,"op":"status","args":{"job_id":"' + JOB.encode() + b'","x":' + b'[' * 3000 + b']' * 3000 + b'}}',
         "E_SCHEMA__job_id_grossbuchstaben": status({"job_id": JOB.upper()}),
         "E_SCHEMA__job_id_kurz": status({"job_id": JOB[:-1]}),
         "E_SCHEMA__job_id_ohne_striche": status({"job_id": JOB.replace("-", "")}),
@@ -140,26 +156,39 @@ def main():
         "E_SCHEMA__laenge_null": kompakt(anfrage("output", {"job_id": JOB, "offset": 0, "laenge": 0})),
         "E_SCHEMA__laenge_zu_gross": kompakt(anfrage("output", {"job_id": JOB, "offset": 0, "laenge": 32769})),
         "E_SCHEMA__offset_zu_gross": kompakt(anfrage("output", {"job_id": JOB, "offset": 65537, "laenge": 1})),
-        "E_SCHEMA__grund_leer": kompakt(anfrage("recover", {"job_id": JOB, "grund": ""})),
-        "E_SCHEMA__grund_steuerzeichen": kompakt(anfrage("recover", {"job_id": JOB, "grund": "a\nb"})),
-        "E_SCHEMA__grund_zu_lang": kompakt(anfrage("recover", {"job_id": JOB, "grund": "a" * 257})),
-        "E_SCHEMA__client_steuerzeichen": kompakt(anfrage("hello", {"proto_min": 1, "proto_max": 1, "client": "c\u001b",
-                                                                   "token": TOKEN}, 1)),
-        "E_SCHEMA__client_nicht_ascii": kompakt(anfrage("hello", {"proto_min": 1, "proto_max": 1, "client": "\u00e4",
-                                                                 "token": TOKEN}, 1)),
-        "E_SCHEMA__token_grossbuchstaben": kompakt(anfrage("hello", {"proto_min": 1, "proto_max": 1, "client": "c",
-                                                                    "token": TOKEN.upper()}, 1)),
-        "E_SCHEMA__token_kurz": kompakt(anfrage("hello", {"proto_min": 1, "proto_max": 1, "client": "c",
-                                                         "token": TOKEN[:-2]}, 1)),
-        "E_SCHEMA__proto_min_groesser_max": kompakt(anfrage("hello", {"proto_min": 2, "proto_max": 1, "client": "c",
-                                                                     "token": TOKEN}, 1)),
-        "E_SCHEMA__proto_null": kompakt(anfrage("hello", {"proto_min": 0, "proto_max": 1, "client": "c",
-                                                         "token": TOKEN}, 1)),
-        "E_VERSION__v_2": kompakt({"v": 2, "id": 2, "op": "status", "args": {"job_id": JOB}}),
+        "E_SCHEMA__grund_leer": bindung("recover", job_id=JOB, grund=""),
+        "E_SCHEMA__grund_steuerzeichen": bindung("recover", job_id=JOB, grund="a\nb"),
+        "E_SCHEMA__grund_zu_lang": bindung("recover", job_id=JOB, grund="a" * 257),
+        "E_SCHEMA__recover_ohne_bindung": kompakt(anfrage("recover", {"job_id": JOB, "grund": "x"})),
+        "E_SCHEMA__nonce_kurz": kompakt(anfrage("journal_anlegen", dict(BINDUNG, nonce=NONCE[:-1]))),
+        "E_SCHEMA__nonce_gross": kompakt(anfrage("journal_anlegen", dict(BINDUNG, nonce=NONCE.upper()))),
+        "E_SCHEMA__befund_kurz": kompakt(anfrage("integritaet_aufheben", dict(BINDUNG, befund_sha256="ab"))),
+        "E_SCHEMA__bindung_extra": kompakt(anfrage("journal_anlegen", dict(BINDUNG, broker_id=BROKER_ID))),
+        "E_SCHEMA__bindung_ohne_approval": kompakt(anfrage("integritaet_aufheben",
+                                                           {"nonce": NONCE, "befund_sha256": SHA_HALLO})),
+        "E_SCHEMA__anker_n_null": hello(anker={"broker_id": BROKER_ID, "n": 0, "sha256": SHA_HALLO}),
+        "E_SCHEMA__anker_unvollstaendig": hello(anker={"broker_id": BROKER_ID, "n": 1}),
+        "E_SCHEMA__anker_null": hello(anker=None),
+        "E_SCHEMA__anker_extra": hello(anker={"broker_id": BROKER_ID, "n": 1, "sha256": SHA_HALLO, "x": 1}),
+        "E_SCHEMA__anker_id_kurz": hello(anker={"broker_id": BROKER_ID[:-2], "n": 1, "sha256": SHA_HALLO}),
+        "E_SCHEMA__journal_lesen_null": kompakt(anfrage("journal_lesen", {"ab": 0})),
+        "E_SCHEMA__journal_lesen_extra": kompakt(anfrage("journal_lesen", {"ab": 1, "bis": 2})),
+        "E_SCHEMA__abgleich_ende_sha_fehlt": kompakt(anfrage("abgleich_ende", {"n": 1})),
+        "E_SCHEMA__integritaet_melden_leer": kompakt(anfrage("integritaet_melden", {})),
+        "E_SCHEMA__client_steuerzeichen": hello(client="c\u001b"),
+        "E_SCHEMA__client_nicht_ascii": hello(client="\u00e4"),
+        "E_SCHEMA__token_grossbuchstaben": hello(token=TOKEN.upper()),
+        "E_SCHEMA__token_kurz": hello(token=TOKEN[:-2]),
+        "E_SCHEMA__proto_min_groesser_max": hello(proto_min=3, proto_max=2),
+        "E_SCHEMA__proto_null": hello(proto_min=0),
+        # Downgrade-Schutz: psb/1 wird nie gesprochen (Huelle und Protokollbereich)
+        "E_VERSION__v_1": kompakt({"v": 1, "id": 2, "op": "status", "args": {"job_id": JOB}}),
+        "E_VERSION__v_1_hello": kompakt({"v": 1, "id": 1, "op": "hello", "args": {"proto_min": 1, "proto_max": 1,
+                                                                                  "client": "c", "token": TOKEN}}),
         "E_VERSION__v_0": kompakt({"v": 0, "id": 2, "op": "status", "args": {"job_id": JOB}}),
-        "E_VERSION__v_2_andere_huelle": kompakt({"v": 2, "id": 2, "neu": True}),
-        "E_VERSION__proto_ohne_1": kompakt(anfrage("hello", {"proto_min": 2, "proto_max": 3, "client": "c",
-                                                            "token": TOKEN}, 1)),
+        "E_VERSION__v_3_andere_huelle": kompakt({"v": 3, "id": 2, "neu": True}),
+        "E_VERSION__proto_nur_1": hello(proto_min=1, proto_max=1),
+        "E_VERSION__proto_ohne_2": hello(proto_min=3, proto_max=4),
     }
     for name, daten in faelle.items():
         schreiben(u, name, daten)
@@ -167,17 +196,41 @@ def main():
     # ---------------- gueltige Antworten (Broker erzeugt genau diese Bytes) ----------------
     a = "antworten/gueltig"
 
-    def ok(id_, result):
-        return {"v": 1, "id": id_, "ok": True, "result": result}
+    def ok(id_, result, n=7, sha=SHA_HALLO):
+        return {"v": 2, "id": id_, "ok": True, "journal": {"n": n, "sha256": sha}, "result": result}
 
     def fehler(id_, code, detail, win32=0):
-        return {"v": 1, "id": id_, "ok": False, "error": {"code": code, "detail": detail, "win32": win32}}
+        return {"v": 2, "id": id_, "ok": False, "journal": {"n": 7, "sha256": SHA_HALLO},
+                "error": {"code": code, "detail": detail, "win32": win32}}
 
-    schreiben(a, "hello__bereit", ok(1, {"proto": 1, "broker": "0.3.0", "konfig_sha256": SHA_LEER, "modus": "bereit",
-                                         "programme": ["hallo", "gcc_15-2"]}))
-    schreiben(a, "hello__recovery", ok(1, {"proto": 1, "broker": "0.3.0", "konfig_sha256": SHA_LEER,
-                                           "modus": "recovery", "offener_job": JOB, "offener_zustand": "gestartet",
-                                           "programme": ["hallo"]}))
+    def befund(**kw):
+        b = {"zustand": "bereit", "grund": "-", "konfig_sha256": SHA_LEER, "ort": ORT, "broker_id": BROKER_ID,
+             "journal_n": 7, "journal_sha256": SHA_HALLO, "anker_broker_id": BROKER_ID, "anker_n": 6,
+             "anker_sha256": SHA_LEER, "offener_job": "-"}
+        b.update(kw)
+        return b
+
+    def modus(m, **kw):
+        r = {"modus": m, "broker_id": kw.get("broker_id", BROKER_ID)}
+        if m == "recovery":
+            r.update({"offener_job": JOB, "offener_zustand": "gestartet"})
+        r.update({"befund": befund(zustand=m, **kw), "befund_sha256": SHA_LEER})
+        return r
+
+    def hello_r(m, programme, **kw):
+        r = {"proto": 2, "broker": "0.4.0", "konfig_sha256": SHA_LEER}
+        r.update(modus(m, **kw))
+        r["programme"] = programme
+        return r
+
+    schreiben(a, "hello__bereit", ok(1, hello_r("bereit", ["hallo", "gcc_15-2"])))
+    schreiben(a, "hello__recovery", ok(1, hello_r("recovery", ["hallo"], offener_job=JOB)))
+    schreiben(a, "hello__ohne_journal", ok(1, hello_r("ohne_journal", ["hallo"], broker_id="-", journal_n=0,
+                                                      journal_sha256=NULL64, anker_broker_id="-", anker_n=0,
+                                                      anker_sha256="-"), n=0, sha=NULL64))
+    schreiben(a, "abgleich_ende__bereit", ok(3, modus("bereit")))
+    schreiben(a, "integritaet_melden__integritaet", ok(3, modus("integritaet", grund="harness_befund")))
+    schreiben(a, "journal_lesen__zeilen", ok(2, {"ab": 7, "zeilen": ['{"n":7}', '{"n":8,"x":"a\\"b"}']}))
     schreiben(a, "start__laeuft", ok(2, {"job_id": JOB, "zustand": "laeuft"}))
     schreiben(a, "status__laeuft", ok(3, {"job_id": JOB, "zustand": "laeuft"}))
     schreiben(a, "status__beendet", ok(3, {"job_id": JOB, "zustand": "beendet", "ergebnis": ERGEBNIS}))
@@ -213,13 +266,18 @@ def main():
                                                      "ergebnis": dict(ERGEBNIS, exit_code=4294967296)})),
         "status__exit_code_bruchteil": roh.replace(b'"exit_code":0', b'"exit_code":0.0'),
         "status__bool_als_zahl": roh.replace(b'"alle_beendet":true', b'"alle_beendet":1'),
-        "status__ok_ohne_result": kompakt({"v": 1, "id": 3, "ok": True}),
-        "status__ok_mit_error": kompakt({"v": 1, "id": 3, "ok": True, "result": {"job_id": JOB, "zustand": "laeuft"},
+        "status__ok_ohne_result": kompakt({"v": 2, "id": 3, "ok": True, "journal": st["journal"]}),
+        "status__ok_mit_error": kompakt({"v": 2, "id": 3, "ok": True, "journal": st["journal"],
+                                         "result": {"job_id": JOB, "zustand": "laeuft"},
                                          "error": {"code": "BUSY", "detail": "", "win32": 0}}),
-        "status__fehler_ohne_error": kompakt({"v": 1, "id": 3, "ok": False}),
-        "status__fehler_mit_result": kompakt({"v": 1, "id": 3, "ok": False, "result": {"job_id": JOB, "zustand": "laeuft"},
+        "status__fehler_ohne_error": kompakt({"v": 2, "id": 3, "ok": False, "journal": st["journal"]}),
+        "status__fehler_mit_result": kompakt({"v": 2, "id": 3, "ok": False, "journal": st["journal"],
+                                              "result": {"job_id": JOB, "zustand": "laeuft"},
                                               "error": {"code": "BUSY", "detail": "", "win32": 0}}),
-        "status__v2": kompakt(dict(st, v=2)),
+        "status__v1": kompakt(dict(st, v=1)),
+        "status__ohne_journal": kompakt({k: v for k, v in st.items() if k != "journal"}),
+        "status__journal_sha_kurz": kompakt(dict(st, journal={"n": 7, "sha256": "ab"})),
+        "status__journal_n_negativ": kompakt(dict(st, journal={"n": -1, "sha256": SHA_HALLO})),
         "status__zustand_unbekannt": kompakt(ok(3, {"job_id": JOB, "zustand": "fertig"})),
         "status__beendet_ohne_ergebnis": kompakt(ok(3, {"job_id": JOB, "zustand": "beendet"})),
         "status__laeuft_mit_ergebnis": kompakt(ok(3, {"job_id": JOB, "zustand": "laeuft", "ergebnis": ERGEBNIS})),
@@ -232,15 +290,19 @@ def main():
                                                        "ergebnis": dict(ERGEBNIS, ausgabe_gespeichert=65537)})),
         "status__text_nach_json": roh + b"x",
         "status__utf8_ungueltig": roh.replace(b'"laeuft"', b'"\xff"') if b'"laeuft"' in roh else roh.replace(b'"normal"', b'"\xff"'),
-        "hello__unbekanntes_feld": kompakt(ok(1, {"proto": 1, "broker": "0.3.0", "konfig_sha256": SHA_LEER,
-                                                  "modus": "bereit", "programme": [], "token": TOKEN})),
-        "hello__proto_2": kompakt(ok(1, {"proto": 2, "broker": "0.3.0", "konfig_sha256": SHA_LEER,
-                                         "modus": "bereit", "programme": []})),
-        "hello__recovery_ohne_job": kompakt(ok(1, {"proto": 1, "broker": "0.3.0", "konfig_sha256": SHA_LEER,
-                                                   "modus": "recovery", "programme": []})),
-        "hello__bereit_mit_job": kompakt(ok(1, {"proto": 1, "broker": "0.3.0", "konfig_sha256": SHA_LEER,
-                                                "modus": "bereit", "offener_job": JOB, "offener_zustand": "gestartet",
-                                                "programme": []})),
+        "hello__unbekanntes_feld": kompakt(ok(1, dict(hello_r("bereit", []), token=TOKEN))),
+        "hello__proto_1": kompakt(ok(1, dict(hello_r("bereit", []), proto=1))),
+        "hello__recovery_ohne_job": kompakt(ok(1, {k: v for k, v in hello_r("recovery", []).items()
+                                                   if k not in ("offener_job", "offener_zustand")})),
+        "hello__bereit_mit_job": kompakt(ok(1, dict(hello_r("bereit", []), offener_job=JOB,
+                                                    offener_zustand="gestartet"))),
+        "hello__modus_unbekannt": kompakt(ok(1, hello_r("kaputt", []))),
+        "hello__ohne_befund": kompakt(ok(1, {k: v for k, v in hello_r("bereit", []).items() if k != "befund"})),
+        "hello__befund_extra": kompakt(ok(1, dict(hello_r("bereit", []), befund=dict(befund(), x=1)))),
+        "hello__befund_n_text": kompakt(ok(1, dict(hello_r("bereit", []), befund=befund(journal_n="7")))),
+        "hello__broker_id_kurz": kompakt(ok(1, dict(hello_r("bereit", []), broker_id="abc"))),
+        "journal_lesen__zeile_kein_text": kompakt(ok(2, {"ab": 7, "zeilen": [7]})),
+        "journal_lesen__ab_null": kompakt(ok(2, {"ab": 0, "zeilen": []})),
         "output__b64_ungueltig": kompakt(ok(6, {"job_id": JOB, "offset": 0, "daten_b64": "SGFsbG8", "gespeichert": 5,
                                                 "gekuerzt": False, "sha256": SHA_HALLO})),
         "output__b64_zeichen": kompakt(ok(6, {"job_id": JOB, "offset": 0, "daten_b64": "SGFs*G8=", "gespeichert": 5,
@@ -248,6 +310,7 @@ def main():
         "output__ueber_gespeichert": kompakt(ok(6, {"job_id": JOB, "offset": 4, "daten_b64": "SGFsbG8=", "gespeichert": 5,
                                                     "gekuerzt": False, "sha256": SHA_HALLO})),
         "fehler__code_unbekannt": kompakt(fehler(3, "E_NEU", "")),
+        "fehler__ohne_journal": kompakt({k: v for k, v in fehler(3, "BUSY", "").items() if k != "journal"}),
         "fehler__detail_steuerzeichen": kompakt(fehler(3, "BUSY", "a\nb")),
         "fehler__win32_negativ": kompakt(fehler(3, "E_START", "", -5)),
     }

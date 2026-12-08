@@ -18,6 +18,8 @@ extern "C" {
 #endif
 
 #define PSB_JOURNAL_NAME     L"jobs.log"
+#define PSB_JOURNAL_NEU      L"jobs.log.neu"     /* Genesis wird hier geschrieben, dann umbenannt */
+#define PSB_SPERRE_NAME      L"broker.lock"
 #define PSB_LAUF_PRAEFIX     L"lauf_"
 #define PSB_PIPE_PRAEFIX     L"\\\\.\\pipe\\proxy-psb-"
 
@@ -51,11 +53,23 @@ int psb_win_arbeit_pruefen(const wchar_t *arbeit_basis, char *fehler, size_t feh
 int psb_win_programm_oeffnen(const wchar_t *pfad, const wchar_t *acordner, HANDLE *h, char *fehler,
                              size_t fehler_n);
 
-/* Journal (PE-5) oeffnen oder anlegen und ganz lesen. Nur Anhaengen (FILE_APPEND_DATA ohne
+/* Journal (PE-5) oeffnen (nie anlegen, psb/2) und ganz lesen. Nur Anhaengen (FILE_APPEND_DATA ohne
  * FILE_WRITE_DATA), andere duerfen nur lesen. Abgelehnt: Reparse Point, harte Links, ueber 16 MiB.
- * 1 = in Ordnung, *text (malloc, darf NULL sein bei leerer Datei) und *n gesetzt. */
-int psb_win_journal_oeffnen(const wchar_t *zustand_basis, HANDLE *h, char **text, size_t *n, char *fehler,
-                            size_t fehler_n);
+ * 1 = in Ordnung: *vorhanden = 0 (Datei fehlt, *h ungueltig) oder 1 (*text (malloc, NULL bei leerer
+ * Datei), *n und *h gesetzt). */
+int psb_win_journal_oeffnen(const wchar_t *zustand_basis, HANDLE *h, char **text, size_t *n, int *vorhanden,
+                            char *fehler, size_t fehler_n);
+/* Genesis (psb/2): schreibt zeile + '\n' in <zustand_basis>\jobs.log.neu (CREATE_NEW, Flush) und benennt sie
+ * in jobs.log um (ohne Ersetzen). archivieren = 1: vorher *journal schliessen und jobs.log in
+ * jobs.archiv.<Zeit>.log umbenennen (nie loeschen). Danach ist *journal das neue Journal (zum Anhaengen).
+ * 1 = angelegt. */
+int psb_win_journal_anlegen(const wchar_t *zustand_basis, HANDLE *journal, int archivieren, const char *zeile,
+                            size_t n, char *fehler, size_t fehler_n);
+/* Broker-Sperre <zustand_basis>\broker.lock (ohne Freigabe, beim Schliessen geloescht). Ungueltiger Handle:
+ * ein anderer Broker haelt sie. */
+HANDLE psb_win_sperre(const wchar_t *zustand_basis, char *fehler, size_t fehler_n);
+/* Kennung des Zustandsordners: "vol:<16 Hex>:id:<32 Hex>" (Volume-Seriennummer, Datei-ID). 1 = ermittelt. */
+int psb_win_ort(const wchar_t *zustand_basis, char aus[PSB_ORT_ZEICHEN + 1]);
 /* Haengt zeile + '\n' in einem Schreibvorgang an und bringt sie auf die Platte. 1 = geschrieben. */
 int psb_win_journal_anhaengen(HANDLE h, const char *zeile, size_t n);
 

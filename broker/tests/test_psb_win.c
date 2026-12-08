@@ -197,46 +197,105 @@ static void TestProgramm(const wchar_t *ordner)
     PRUEFE(DeleteFileW(prog));
 }
 
+static int ArchivZaehlen(const wchar_t *ordner, int loeschen)
+{
+    wchar_t muster[MAX_PATH], datei[MAX_PATH];
+    WIN32_FIND_DATAW fd;
+    HANDLE s;
+    int anzahl = 0;
+    swprintf(muster, MAX_PATH, L"%ls\\jobs.archiv.*.log", ordner);
+    s = FindFirstFileW(muster, &fd);
+    if (s == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    do {
+        anzahl++;
+        if (loeschen) {
+            swprintf(datei, MAX_PATH, L"%ls\\%ls", ordner, fd.cFileName);
+            DeleteFileW(datei);
+        }
+    } while (FindNextFileW(s, &fd));
+    FindClose(s);
+    return anzahl;
+}
+
 static void TestJournal(const wchar_t *ordner)
 {
-    wchar_t pfad[MAX_PATH], link[MAX_PATH];
-    HANDLE h = INVALID_HANDLE_VALUE, h2 = INVALID_HANDLE_VALUE;
-    char *text = NULL, f[256];
+    wchar_t pfad[MAX_PATH], link[MAX_PATH], neu[MAX_PATH];
+    HANDLE h = INVALID_HANDLE_VALUE, h2 = INVALID_HANDLE_VALUE, sp, sp2;
+    char *text = NULL, f[256], ort[PSB_ORT_ZEICHEN + 1], ort2[PSB_ORT_ZEICHEN + 1];
     size_t n = 99;
+    int da = 7;
     LARGE_INTEGER null;
     DWORD w = 0;
     swprintf(pfad, MAX_PATH, L"%ls\\%ls", ordner, PSB_JOURNAL_NAME);
+    swprintf(neu, MAX_PATH, L"%ls\\%ls", ordner, PSB_JOURNAL_NEU);
     swprintf(link, MAX_PATH, L"%ls\\zweitname.log", ordner);
-    if (!psb_win_journal_oeffnen(ordner, &h, &text, &n, f, sizeof f)) {
+    DeleteFileW(pfad);
+    ArchivZaehlen(ordner, 1);
+    /* psb/2: Oeffnen legt nie an */
+    if (!psb_win_journal_oeffnen(ordner, &h, &text, &n, &da, f, sizeof f)) {
         printf("W-05 NICHT AUSGEFUEHRT - %s (Temp-Ordner mit AppContainer-Rechten?)\n", f);
         return;
     }
-    PRUEFE(n == 0 && text == NULL);
+    PRUEFE(da == 0 && h == INVALID_HANDLE_VALUE && text == NULL);
+    PRUEFE(GetFileAttributesW(pfad) == INVALID_FILE_ATTRIBUTES);
+    /* Genesis */
+    PRUEFE(psb_win_journal_anlegen(ordner, &h, 0, "{\"g\":1}", 7, f, sizeof f) == 1);
+    PRUEFE(h != INVALID_HANDLE_VALUE);
+    PRUEFE(GetFileAttributesW(neu) == INVALID_FILE_ATTRIBUTES);
+    /* zweite Genesis ohne Archivieren: jobs.log besteht, kein Ersetzen */
+    h2 = INVALID_HANDLE_VALUE;
+    PRUEFE(psb_win_journal_anlegen(ordner, &h2, 0, "{\"g\":2}", 7, f, sizeof f) == 0);
+    PRUEFE(GetFileAttributesW(neu) == INVALID_FILE_ATTRIBUTES);
     PRUEFE(psb_win_journal_anhaengen(h, "{\"a\":1}", 7) == 1);
-    PRUEFE(psb_win_journal_anhaengen(h, "{\"b\":2}", 7) == 1);
     PRUEFE(psb_win_journal_anhaengen(h, "x\ny", 3) == 0);       /* Zeilenumbruch in der Zeile */
     PRUEFE(psb_win_journal_anhaengen(h, "", 0) == 0);
     /* zweiter Oeffner (z. B. zweiter Broker) scheitert */
-    PRUEFE(psb_win_journal_oeffnen(ordner, &h2, &text, &n, f, sizeof f) == 0);
+    PRUEFE(psb_win_journal_oeffnen(ordner, &h2, &text, &n, &da, f, sizeof f) == 0);
     /* nur Anhaengen: der Dateizeiger wird ignoriert */
     null.QuadPart = 0;
     PRUEFE(SetFilePointerEx(h, null, NULL, FILE_BEGIN));
     PRUEFE(WriteFile(h, "Z\n", 2, &w, NULL) && w == 2);
     CloseHandle(h);
     h = INVALID_HANDLE_VALUE;
-    PRUEFE(psb_win_journal_oeffnen(ordner, &h, &text, &n, f, sizeof f) == 1);
-    PRUEFE(n == 18 && text != NULL && memcmp(text, "{\"a\":1}\n{\"b\":2}\nZ\n", 18) == 0);
+    PRUEFE(psb_win_journal_oeffnen(ordner, &h, &text, &n, &da, f, sizeof f) == 1);
+    PRUEFE(da == 1 && n == 18 && text != NULL && memcmp(text, "{\"g\":1}\n{\"a\":1}\nZ\n", 18) == 0);
+    free(text);
+    text = NULL;
+    /* Genesis mit Archivieren: alte Datei bleibt als jobs.archiv.*.log erhalten */
+    PRUEFE(psb_win_journal_anlegen(ordner, &h, 1, "{\"g\":3}", 7, f, sizeof f) == 1);
+    PRUEFE(ArchivZaehlen(ordner, 0) == 1);
+    if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    h = INVALID_HANDLE_VALUE;
+    PRUEFE(psb_win_journal_oeffnen(ordner, &h, &text, &n, &da, f, sizeof f) == 1);
+    PRUEFE(da == 1 && n == 8 && text != NULL && memcmp(text, "{\"g\":3}\n", 8) == 0);
     free(text);
     text = NULL;
     if (h != INVALID_HANDLE_VALUE) CloseHandle(h);
+    h = INVALID_HANDLE_VALUE;
     /* harter Link: abgelehnt */
     if (CreateHardLinkW(link, pfad, NULL)) {
-        PRUEFE(psb_win_journal_oeffnen(ordner, &h, &text, &n, f, sizeof f) == 0);
+        PRUEFE(psb_win_journal_oeffnen(ordner, &h, &text, &n, &da, f, sizeof f) == 0);
         PRUEFE(DeleteFileW(link));
     } else {
         printf("W-05 Hardlink NICHT AUSGEFUEHRT - Fehler %lu\n", (unsigned long)GetLastError());
     }
     PRUEFE(DeleteFileW(pfad));
+    PRUEFE(ArchivZaehlen(ordner, 1) == 1);
+    /* Broker-Sperre: exklusiv, beim Schliessen entfernt */
+    sp = psb_win_sperre(ordner, f, sizeof f);
+    PRUEFE(sp != INVALID_HANDLE_VALUE);
+    sp2 = psb_win_sperre(ordner, f, sizeof f);
+    PRUEFE(sp2 == INVALID_HANDLE_VALUE);
+    if (sp2 != INVALID_HANDLE_VALUE) CloseHandle(sp2);
+    if (sp != INVALID_HANDLE_VALUE) CloseHandle(sp);
+    sp = psb_win_sperre(ordner, f, sizeof f);
+    PRUEFE(sp != INVALID_HANDLE_VALUE);
+    if (sp != INVALID_HANDLE_VALUE) CloseHandle(sp);
+    /* Ort: stabil und im Format vol:<16>:id:<32> */
+    PRUEFE(psb_win_ort(ordner, ort) == 1 && psb_win_ort(ordner, ort2) == 1);
+    PRUEFE(strlen(ort) == 4 + 16 + 4 + 32 && strncmp(ort, "vol:", 4) == 0 && strcmp(ort, ort2) == 0);
     /* Zustandsordner: Datei statt Ordner, fehlend */
     PRUEFE(psb_win_zustand_pruefen(L"E:\\gibt\\es\\nicht\\psb", f, sizeof f) == 0);
     {
