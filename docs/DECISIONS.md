@@ -154,8 +154,8 @@ nicht anders angegeben.
   laeuft unter der Richtlinie nicht. GCC ist nur noch als **Einzelschritte** moeglich: `gcc -###` liefert
   die Schritte, jeder Schritt (`cc1`/`cc1plus`, `as`, `ld` statt `collect2`, ohne `-plugin`) ist ein
   eigener Broker-Auftrag. Die Schrittsteuerung (Allowlist-Eintraege, Zerlegung, Pruefung der Argumente)
-  ist **nicht umgesetzt** und Voraussetzung fuer AP 4. LTO und `-pipe` sind nicht moeglich (brauchen
-  Kinder). Bis dahin baut der Broker kein GCC-Projekt.
+  war nach AP 3 nicht umgesetzt; umgesetzt in AP 4 (ADR-015, Broker 0.5.0). LTO und `-pipe` sind
+  nicht moeglich (brauchen Kinder).
 - **Belege:**
   - [CI, M0] Start eines Kindes unter der Richtlinie scheitert mit 367 (`ERROR_CHILD_PROCESS_BLOCKED`);
     mit Konsole scheitert schon der Hauptprozess (0xC0000142), deshalb ohne Konsole.
@@ -229,3 +229,39 @@ nicht anders angegeben.
   0 bis 2600 ms), Modelltests G1-G3, S1-S4, E1, R1, V1, X1-X4.
 - **Grenze:** Ein externer Killer trifft die Stelle "Zeile auf der Platte, Antwort nicht gesendet" nur
   zufaellig. Diese Stelle ist nur im Modell nachgewiesen [Code], nicht am echten Broker.
+
+## ADR-015: GCC als Kette von Einzelschritten ueber den Broker (AP 4)
+
+- **Entscheidung (AP 4, 08.12.2026):** GCC laeuft unter ADR-012 als **Kette**: das Harness
+  (`proxy-sandbox::gcc`) zerlegt einen Bauauftrag mit Sonden `gcc -###` (je Phase `-S`, `-c`, Link)
+  und startet jeden Compiler-, Assembler- und Linker-Aufruf als **eigenen Broker-Auftrag** (eigene
+  `job_id`, Journalzeile `start`, AppContainer, Job Object, Kind-Richtlinie). Die Sonde ist selbst ein
+  Broker-Auftrag. `collect2` wird durch `ld` ersetzt, `-plugin`/`-plugin-opt*` entfallen.
+- **Broker 0.5.0 (psb/2, additiv):** `kette_oeffnen`, `datei_schreiben` (nur vor dem ersten Schritt),
+  `datei_lesen` (Reparse Points, harte Links und Pfade ausserhalb des Kettenordners abgelehnt, SHA-256
+  doppelt geprueft), `kette_schliessen`; `start` mit optionaler `kette_id` (Kettenordner als `cwd`);
+  `argv` bis 128. Die Kette schreibt keine Journalzeile (Journalformat unveraendert, keine Migration).
+  Nach einer neuen Verbindung ist eine Kette verwaist und wird verworfen.
+- **Fehlerregel:** Kein automatischer Neuversuch. Jeder Fehler beendet die Kette (`FAILED`,
+  `BLOCKED`, `CANCELLED` oder `RECOVERY_REQUIRED`); eine Freigabe gilt fuer genau eine Kette. Eine
+  nach einem Neustart des Harness offene Kette wird nie fortgesetzt (`sandbox.kette_abgebrochen`,
+  `RECOVERY_REQUIRED`, Luecke S7).
+- **Pruefung:** Optionen nur aus einer Allowlist (`-fplugin`, `-wrapper`, `-B`, `@datei`, `-flto`,
+  `-save-temps`, `-Wl,` u. a. abgelehnt); Sondenausgabe fail closed (Version, Programm je Phase,
+  Anzahl Schritte, genau ein erwartetes `-o`, keine Temp-Pfade, kein Plugin/Wrapper/LTO).
+- **Belege:**
+  - [CI, Lauf 48093033403 zu b5ca139, Job `gcc-einzelschritte`] GCC 15.2.0-14 (MSYS2 UCRT64,
+    binutils 2.47) im Wegwerf-AppContainer: G-01 C mit 3 Dateien in 10 Auftraegen, G-02 C++17 in 8
+    Auftraegen, Ausgabe jeweils gleich dem Referenzbau ausserhalb; G-03 Objekte; G-04
+    Uebersetzungsfehler -> `FAILED` nach 3 Starts, kein Neuversuch; G-05 verbotene Optionen, nichts
+    gestartet; G-06 Gegenprobe: `gcc -c` im Container scheitert (`cannot execute ... cc1.exe:
+    CreateProcess`), `prozesse_gesamt` 1.
+  - [CI, gleicher Lauf] `test_psb` 18.927 Pruefungen (P-10 Kette), `test_psb_win` mit W-08 (169
+    MSVC / 168 MinGW), E2E-00..14 und SB1-7 unveraendert bestanden.
+  - [Modell] 13 Tests in `gcc.rs` (u. a. manipulierte Sonde, Broker-Verlust beim 3. Start, Abbruch,
+    Absturz des Harness zwischen zwei Schritten).
+- **Verworfen:** Harness liest/schreibt direkt im Arbeitsordner (folgt Links des Containers); Treiber
+  mit erlaubten Kindern (ADR-012); `TEMP` auf den Arbeitsordner und Aufraeumen aus (schwaecht SB-7).
+- **Keine Schutzwirkung behauptet fuer:** Code in Plugins/DLLs der Toolchain selbst (laeuft im
+  jeweiligen Schritt mit, ohne Kinder); die Toolchain gilt als vertrauenswuerdig und liegt ausserhalb
+  des Schreibbereichs des Containers. Das gebaute Programm fuehrt nur die CI ausserhalb aus.

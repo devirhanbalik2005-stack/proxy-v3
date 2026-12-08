@@ -1,5 +1,24 @@
 # Changelog
 
+## [Unveröffentlicht] – AP 4, GCC-Einzelschritt-Controller
+
+### Hinzugefügt
+- Broker 0.5.0 (psb/2, additiv): Operationen `kette_oeffnen`, `datei_schreiben`, `datei_lesen`,
+  `kette_schliessen`; `start` mit optionaler `kette_id`; `argv` bis 128 Einträge,
+  Befehlszeile bis 32.767 Zeichen (`broker/protocol/PROTOCOL.md` Abschnitt 8a).
+- `proxy-sandbox::gcc`: GCC als Kette von Einzelschritten (Sonde `gcc -###` je Phase, jeder
+  `cc1`/`cc1plus`/`as`/`ld`-Aufruf ein eigener Broker-Auftrag, Allowlist für Optionen).
+- Ereignisse `sandbox.kette_begonnen`, `kette_bereitgestellt`, `kette_beendet`, `kette_ausgabe`,
+  `kette_abgebrochen`, `kette_schliessen_fehler`.
+- Tests: `test_psb` P-10, `test_psb_win` W-08, 13 Modelltests in `gcc.rs`, E2E `e2e_gcc.rs`
+  (G-00 bis G-06) und CI-Job `gcc-einzelschritte` mit GCC 15.2.0.
+- `docs/GCC_EINZELSCHRITTE.md`, ADR-015.
+
+### Geändert
+- Abgleich nach einem Neustart des Harness: eine offene GCC-Kette führt zu
+  `sandbox.kette_abgebrochen` und `RECOVERY_REQUIRED` (Lücke S7), auch ohne offenen Auftrag.
+- Aufräumen des Brokers entfernt auch verwaiste `kette_*`-Ordner.
+
 ## [Unveröffentlicht] – AP 3, Abschluss (S-1, S3-1, SB-1 bis SB-7)
 
 ### Geändert (inkompatibel)

@@ -1,6 +1,7 @@
 # GCC-Einzelschritt-Controller (AP 4, Grundlage ADR-012)
 
-Stand: 08.12.2026, Branch `claude/gcc-einzelschritte`. Belegarten wie im Projekt: [Code], [CI],
+Stand: 08.12.2026, Branch `claude/gcc-einzelschritte`; umgesetzt und in der CI belegt (Lauf
+48093033403 zu b5ca139, ADR-015). Belegarten wie im Projekt: [Code], [CI],
 [Modell], [Annahme], [offen]. Nicht ausgefuehrte Tests sind als **NICHT AUSGEFUEHRT** markiert.
 
 ## 1. Ziel und Rahmen
@@ -141,7 +142,8 @@ start            wie bisher, zusaetzlich optional "kette_id":"..."
 ### 5.1 Auftrag und Vorpruefung (vor jedem Zustandswechsel)
 
 `GccAuftrag { sprache: C | Cxx, dateien: [(name, bytes)], quellen: [name], optionen: [..],
-ziel: Objekte | Programm(name), grenzen }`.
+link_optionen: [..], ziel: Objekte | Programm(name), grenzen, max_dauer_schritt, gcc_version }`.
+`Programm(name)` muss auf `.exe` enden; `gcc_version` (z. B. `15.2.0`) wird gegen die Sonde geprueft.
 
 * Quellen: `.c` (C) bzw. `.cpp`/`.cc`/`.cxx` (C++); Stammnamen eindeutig (Ausgaben `stamm.s`,
   `stamm.o` im Kettenordner); Namen nach 4.2.
@@ -203,9 +205,9 @@ Endzustand). Jeder neue Versuch braucht `READY` und damit eine neue menschliche 
 | Ebene | Test | Ort |
 |---|---|---|
 | C, Linux/Windows | P-10 Kette: Zustaende, Namen, Anhaengen, BUSY, verwaist, argv 128 | `broker/tests/test_psb.c` |
-| C, Windows | W-K: sicheres Schreiben/Lesen, Junction, harter Link, Aufraeumen | `broker/tests/test_psb_win.c` |
-| Rust, Modell | Zerlegung, Optionen, Sonden-Pruefung, Ablauf, Fehlerpfade, Neustart in der Kette | `crates/proxy-sandbox/src/gcc.rs` |
-| E2E, CI | GCC 15.2.0 (MSYS2 UCRT64): C mehrere Dateien, C++ Ausnahmen/Threads, Fehler, verbotene Option | `crates/proxy-sandbox/tests/e2e.rs` (G-*) |
+| C, Windows | W-08 Kette: sicheres Schreiben/Lesen, Junction, harter Link, Symlink, Umbenennen gesperrt, Aufraeumen mit `behalten` | `broker/tests/test_psb_win.c` |
+| Rust, Modell | 13 Tests: Zerlegung, Optionen, Auftragspruefung, Sonden-Pruefung, C-Programm (8 Auftraege), C++-Objekte, Uebersetzungsfehler, verbotene Option, manipulierte Sonde, Broker verloren, Abbruch, abgelehnter Start, Absturz des Harness zwischen zwei Schritten | `crates/proxy-sandbox/src/gcc.rs` |
+| E2E, CI | G-00 Genesis/Allowlist, G-01 C (3 Dateien, `-lm`, 10 Auftraege, Ausgabe = Referenzbau ausserhalb), G-02 C++17 statisch (8 Auftraege, Ausgabe = Referenz), G-03 nur Objekte, G-04 Uebersetzungsfehler (keine weiteren Starts, kein Neuversuch), G-05 verbotene Optionen (nichts startet), G-06 Gegenprobe: Treiber `gcc -c` im Container scheitert, `prozesse_gesamt` 1 | `crates/proxy-sandbox/tests/e2e_gcc.rs`, CI-Job `gcc-einzelschritte` |
 
 Bestehende Tests (E2E-00..14, SB1-7, P-01..09, Rust-Modelltests) muessen unveraendert bestehen.
 
