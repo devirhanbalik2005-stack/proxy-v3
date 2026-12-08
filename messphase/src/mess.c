@@ -69,6 +69,13 @@ static struct {
     int erlaubt_n;
     int debug_zeit_ueberschritten; /* DebugSchleife endete durch Zeitablauf, nicht durch Ende aller Prozesse */
     DWORD waechter_ms;
+    /* M2-F (AP 3): Abgleich Job-Prozessliste gegen Torwache. Ein Prozess, der laenger als abgleich_ms in der
+     * Liste steht, ohne dass die Torwache ihn gesehen hat, beendet den ganzen Job (nachtraeglich, fail-closed). */
+    int abgleich_ms;
+    volatile LONG abgleich_ausgeloest;
+    DWORD abgleich_pid;
+    LONGLONG t_abgleich;
+    const char *debug_ende; /* Grund des Endes der Debug-Schleife */
 } G;
 
 static LONGLONG Qpc(void)
@@ -76,6 +83,17 @@ static LONGLONG Qpc(void)
     LARGE_INTEGER t;
     QueryPerformanceCounter(&t);
     return t.QuadPart;
+}
+
+static LONGLONG G_qpc_frequenz(void)
+{
+    static LONGLONG f = 0;
+    if (f == 0) {
+        LARGE_INTEGER x;
+        QueryPerformanceFrequency(&x);
+        f = x.QuadPart;
+    }
+    return f;
 }
 
 static int CiErlaubt(void)
@@ -282,11 +300,21 @@ static DWORD WINAPI AbfrageThread(LPVOID p)
                 DWORD pid = (DWORD)liste.l.ProcessIdList[i];
                 Proz *e;
                 int neu;
+                int ungesehen = 0;
                 EnterCriticalSection(&G.cs);
                 e = Eintrag(pid);
                 neu = e != NULL && e->t_poll == 0;
                 if (neu) e->t_poll = t;
+                if (G.gate && G.abgleich_ms > 0 && e != NULL && e->t_debug == 0 && e->t_poll != 0 &&
+                    (t - e->t_poll) * 1000 > (LONGLONG)G.abgleich_ms * G_qpc_frequenz())
+                    ungesehen = 1;
                 LeaveCriticalSection(&G.cs);
+                if (ungesehen && InterlockedCompareExchange(&G.abgleich_ausgeloest, 1, 0) == 0) {
+                    /* Prozess im Job, den die Torwache nie gesehen hat: ganzen Job beenden */
+                    TerminateJobObject(G.job, 0xDEAD0009);
+                    G.t_abgleich = Qpc();
+                    G.abgleich_pid = pid;
+                }
                 if (neu && G.kill_poll) {
                     ProzessPruefen(pid, 1);
                 } else if (neu && !G.kill_msg && !G.gate) {
@@ -593,12 +621,16 @@ static void Bericht(const wchar_t *datei, DWORD root_pid, DWORD root_exit, LONGL
                "\"start_fehler\":%lu,\"total_processes\":%lu,\"total_terminated\":%lu,\"active\":%lu,"
                "\"meldungen_new\":%ld,\"meldungen_exit\":%ld,\"meldungen_zero\":%ld,\"meldungen_limit\":%ld,"
                "\"liste_max_zugeordnet\":%lu,\"liste_max_in_liste\":%lu,\"debug_prozesse\":%d,\"geprueft\":%d,"
-               "\"rest_beendet\":%d,\"poll_ms\":%d,\"debug_zeit_ueberschritten\":%d,\"verlauf\":[",
+               "\"rest_beendet\":%d,\"poll_ms\":%d,\"debug_zeit_ueberschritten\":%d,\"debug_ende\":\"%s\","
+               "\"abgleich_ms\":%d,\"abgleich_ausgeloest\":%ld,\"abgleich_pid\":%lu,\"t_abgleich\":%lld,"
+               "\"waechter_ms\":%lu,\"verlauf\":[",
             fr.QuadPart, t0, t1, (unsigned long)root_pid, (unsigned long)root_exit, (unsigned long)start_fehler,
             (unsigned long)acc.TotalProcesses, (unsigned long)acc.TotalTerminatedProcesses,
             (unsigned long)acc.ActiveProcesses, G.meldungen_new, G.meldungen_exit, G.meldungen_zero,
             G.meldungen_limit, (unsigned long)G.liste_max_zugeordnet, (unsigned long)G.liste_max_in_liste,
-            debug_prozesse, geprueft, rest_beendet, G.poll_ms, G.debug_zeit_ueberschritten);
+            debug_prozesse, geprueft, rest_beendet, G.poll_ms, G.debug_zeit_ueberschritten,
+            G.debug_ende != NULL ? G.debug_ende : "", G.abgleich_ms, G.abgleich_ausgeloest,
+            (unsigned long)G.abgleich_pid, G.t_abgleich, (unsigned long)G.waechter_ms);
     for (i = 0; i < G.verlauf_n; ++i) {
         fprintf(f, "%s[%lu,%lld]", i ? "," : "", (unsigned long)G.verlauf_total[i], G.verlauf_t[i]);
     }
@@ -626,15 +658,31 @@ static int JobLeer(void)
            acc.ActiveProcesses == 0;
 }
 
+/* AP 3, M2-K: Ende der Schleife. Lauf 48035638250 (M2): alle 50 Laeufe bis zum Zeitlimit von 60 s, weil
+ * root_weg nur nach einem Debug-Ereignis gesetzt wurde. Ist das EXIT-Ereignis der Wurzel das letzte Ereignis
+ * (Wurzel ohne Konsole, kein conhost), ist die Wurzel beim Pruefen direkt nach ContinueDebugEvent oft noch nicht
+ * signalisiert; danach kam kein Ereignis mehr, der Zeitablauf-Zweig pruefte die Wurzel nicht neu.
+ * Jetzt: Zustand der Wurzel und des Jobs wird in jedem Durchlauf, auch nach Zeitablauf, neu ermittelt. */
+static int DebugFertig(HANDLE root, int aktiv, int *root_weg)
+{
+    if (!*root_weg && WaitForSingleObject(root, 0) == WAIT_OBJECT_0) *root_weg = 1;
+    if (!*root_weg) return 0;
+    if (aktiv <= 0) { G.debug_ende = "wurzel_und_zaehler"; return 1; }
+    if (JobLeer()) { G.debug_ende = "wurzel_und_job_leer"; return 1; }
+    return 0;
+}
+
 static int DebugSchleife(HANDLE root, DWORD timeout_ms, int *debug_prozesse)
 {
     DEBUG_EVENT ev;
     ULONGLONG bis = GetTickCount64() + timeout_ms;
+    DWORD root_pid = GetProcessId(root);
     int aktiv = 0, root_weg = 0;
     while (GetTickCount64() < bis) {
         DWORD weiter = DBG_CONTINUE;
-        if (!WaitForDebugEvent(&ev, 200)) {
-            if (root_weg && (aktiv <= 0 || JobLeer())) break;
+        if (!WaitForDebugEvent(&ev, 50)) {
+            if (DebugFertig(root, aktiv, &root_weg)) return 1;
+            if (G.abgleich_ausgeloest && JobLeer()) { G.debug_ende = "abgleich_job_beendet"; return 1; }
             continue;
         }
         switch (ev.dwDebugEventCode) {
@@ -690,16 +738,16 @@ static int DebugSchleife(HANDLE root, DWORD timeout_ms, int *debug_prozesse)
             break;
         case EXIT_PROCESS_DEBUG_EVENT:
             --aktiv;
-            if (WaitForSingleObject(root, 0) == WAIT_OBJECT_0) root_weg = 1;
+            if (ev.dwProcessId == root_pid) root_weg = 1;   /* EXIT der Wurzel selbst */
             break;
         default:
             break;
         }
         ContinueDebugEvent(ev.dwProcessId, ev.dwThreadId, weiter);
-        if (WaitForSingleObject(root, 0) == WAIT_OBJECT_0) root_weg = 1;
-        if (root_weg && (aktiv <= 0 || JobLeer())) break;
+        if (DebugFertig(root, aktiv, &root_weg)) return 1;
     }
-    return root_weg && (aktiv <= 0 || JobLeer());
+    G.debug_ende = "zeitlimit";
+    return DebugFertig(root, aktiv, &root_weg);
 }
 
 static int Run(int argc, wchar_t **argv)
@@ -707,7 +755,9 @@ static int Run(int argc, wchar_t **argv)
     const wchar_t *ac = NULL, *cwd = NULL, *aus = NULL, *toolchain = NULL, *temp = NULL, *bericht = NULL;
     const wchar_t *allow = NULL;
     wchar_t *extra[32];
-    int extra_n = 0, restricted = 0, acg = 0, detached = 0, i, start = -1, debug_prozesse = 0, rest = 0;
+    int extra_n = 0, restricted = 0, acg = 0, detached = 0, rt = 0, i, start = -1, debug_prozesse = 0, rest = 0;
+    HANDLE rt_token = NULL;
+    BOOL gestartet;
     DWORD timeout = 600000, limit = 64, root_exit = 0xFFFFFFFF, start_fehler = 0;
     PSID sid = NULL;
     SECURITY_CAPABILITIES sc;
@@ -732,12 +782,14 @@ static int Run(int argc, wchar_t **argv)
         else if (wcscmp(a, L"--restricted") == 0) restricted = 1;
         else if (wcscmp(a, L"--acg") == 0) acg = 1;
         else if (wcscmp(a, L"--detached") == 0) detached = 1;
+        else if (wcscmp(a, L"--rt") == 0) rt = 1;
         else if (w == NULL) return 2;
         else if (wcscmp(a, L"--ac") == 0) { ac = w; ++i; }
         else if (wcscmp(a, L"--debug") == 0) { G.debug = 1; G.gate = wcscmp(w, L"gate") == 0; ++i; }
         else if (wcscmp(a, L"--kill") == 0) { G.kill_msg = wcscmp(w, L"msg") == 0; G.kill_poll = wcscmp(w, L"poll") == 0; ++i; }
         else if (wcscmp(a, L"--allow") == 0) { allow = w; ++i; }
         else if (wcscmp(a, L"--poll") == 0) { G.poll_ms = _wtoi(w); ++i; }
+        else if (wcscmp(a, L"--abgleich") == 0) { G.abgleich_ms = _wtoi(w); ++i; }
         else if (wcscmp(a, L"--cwd") == 0) { cwd = w; ++i; }
         else if (wcscmp(a, L"--stdout") == 0) { aus = w; ++i; }
         else if (wcscmp(a, L"--toolchain") == 0) { toolchain = w; ++i; }
@@ -767,7 +819,7 @@ static int Run(int argc, wchar_t **argv)
         fprintf(stderr, "job %lu\n", (unsigned long)GetLastError());
         return 3;
     }
-    G.waechter_ms = timeout + 60000;
+    G.waechter_ms = timeout + 30000;   /* AP 3: 120 s je Start, Waechter bei 150 s */
     CloseHandle(CreateThread(NULL, 0, Waechter, NULL, 0, NULL));
     threads[0] = CreateThread(NULL, 0, MeldungsThread, NULL, 0, NULL);
     threads[1] = G.poll_ms >= 0 ? CreateThread(NULL, 0, AbfrageThread, NULL, 0, NULL) : NULL;
@@ -824,8 +876,36 @@ static int Run(int argc, wchar_t **argv)
     flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT |
             (detached ? DETACHED_PROCESS : CREATE_NO_WINDOW) |
             (G.debug ? DEBUG_PROCESS : 0);
+    /* --rt (M7b-RT): Restricted Token aus dem eigenen Token, Administratoren nur noch Deny-only, keine
+     * Privilegien ausser SeChangeNotify (DISABLE_MAX_PRIVILEGE), LUA_TOKEN. Nur Messung, ob die Kombination mit
+     * AppContainer startet; keine Aussage ueber die Schutzwirkung. */
+    if (rt) {
+        HANDLE eigen = NULL;
+        SID_AND_ATTRIBUTES aus_sids[1];
+        BYTE admin[SECURITY_MAX_SID_SIZE];
+        DWORD admin_n = sizeof admin;
+        if (!OpenProcessToken(GetCurrentProcess(), TOKEN_DUPLICATE | TOKEN_ASSIGN_PRIMARY | TOKEN_QUERY, &eigen) ||
+            !CreateWellKnownSid(WinBuiltinAdministratorsSid, NULL, admin, &admin_n)) {
+            fprintf(stderr, "rt vorbereiten %lu\n", (unsigned long)GetLastError());
+            return 3;
+        }
+        aus_sids[0].Sid = admin;
+        aus_sids[0].Attributes = 0;
+        if (!CreateRestrictedToken(eigen, DISABLE_MAX_PRIVILEGE | LUA_TOKEN, 1, aus_sids, 0, NULL, 0, NULL,
+                                   &rt_token)) {
+            fprintf(stderr, "CreateRestrictedToken %lu\n", (unsigned long)GetLastError());
+            CloseHandle(eigen);
+            return 3;
+        }
+        CloseHandle(eigen);
+    }
     t0 = Qpc();
-    if (!CreateProcessW(argv[start], zeile, NULL, NULL, TRUE, flags, umgebung, cwd, &si.StartupInfo, &pi)) {
+    gestartet = rt_token != NULL
+                    ? CreateProcessAsUserW(rt_token, argv[start], zeile, NULL, NULL, TRUE, flags, umgebung, cwd,
+                                           &si.StartupInfo, &pi)
+                    : CreateProcessW(argv[start], zeile, NULL, NULL, TRUE, flags, umgebung, cwd, &si.StartupInfo,
+                                     &pi);
+    if (!gestartet) {
         start_fehler = GetLastError();
         t1 = Qpc();
         if (bericht != NULL) Bericht(bericht, 0, root_exit, t0, t1, 0, 0, start_fehler);

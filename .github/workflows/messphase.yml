@@ -22,9 +22,19 @@ jobs:
         run: python3 messphase/s3/crashmodell.py
 
   s1-messung:
-    name: S-1 Messungen (windows-2025, GCC 15.2 MSYS2 UCRT64)
+    # AP 3 (S-1-Abschluss): Lauf A = M2-K, M2-F, M7b; Lauf B = M7a. Getrennte Runner, gleicher Commit.
+    # 120 s je Prozessstart, Waechter 150 s, Python-Grenze 180 s, Gesamtlimit je Messung (messung.py).
+    name: S-1 Lauf ${{ matrix.lauf }} (windows-2025, GCC 15.2 MSYS2 UCRT64)
     runs-on: windows-2025
-    timeout-minutes: 240
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lauf: A
+            nur: "M0,M2K,M2F,M7b"
+          - lauf: B
+            nur: "M0,M7a"
     env:
       MESS_CI: "1"
     steps:
@@ -93,20 +103,24 @@ jobs:
           ) | ForEach-Object { $_ >> $env:GITHUB_ENV }
       - name: Messungen
         shell: pwsh
-        # Lauf 5: nur M7a/M7b parallel zu Lauf 4 (dort M0, M2, M4, M6); M1, M3, M5, M8a liegen aus
-        # Lauf 48010155566 vor. Leer lassen fuer alle Messungen.
+        # Leer lassen fuer alle Messungen.
         env:
-          MESS_NUR: "M7a,M7b"
+          MESS_NUR: ${{ matrix.nur }}
         run: python -u messphase/messung.py
       - name: Zusammenfassung
         if: always()
         shell: pwsh
-        run: Get-Content "$env:RUNNER_TEMP\mess-ergebnisse\zusammenfassung.md" -ErrorAction SilentlyContinue
+        run: |
+          Get-Content "$env:RUNNER_TEMP\mess-ergebnisse\zusammenfassung.md" -ErrorAction SilentlyContinue
+          if (Test-Path "$env:RUNNER_TEMP\mess-ergebnisse\ergebnisse.json") {
+            "SHA256 ergebnisse.json: " + (Get-FileHash "$env:RUNNER_TEMP\mess-ergebnisse\ergebnisse.json").Hash
+            "SHA256 ergebnisse.jsonl: " + (Get-FileHash "$env:RUNNER_TEMP\mess-ergebnisse\ergebnisse.jsonl").Hash
+          }
       - name: Ergebnisse hochladen
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: messphase-ergebnisse
+          name: messphase-ergebnisse-lauf-${{ matrix.lauf }}
           path: ${{ runner.temp }}/mess-ergebnisse
           if-no-files-found: warn
       - name: Aufraeumen
