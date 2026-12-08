@@ -187,6 +187,8 @@ struct JobStand {
 struct Stand {
     anker: Option<AnkerStand>,
     jobs: BTreeMap<String, JobStand>,
+    /// AP 4: GCC-Ketten (kette_id -> Aufgabe, offen). Offen = `kette_begonnen` ohne `kette_beendet`.
+    ketten: BTreeMap<String, (String, bool)>,
 }
 
 fn wert_text(v: &Value) -> String {
@@ -247,6 +249,20 @@ fn stand_lesen(conn: &rusqlite::Connection) -> Result<Stand, TaskError> {
             "sandbox.beendet" | "sandbox.release_aus_journal" => phase(&mut st, Phase::Freigegeben),
             "sandbox.abgelehnt" | "sandbox.nicht_gestartet" => phase(&mut st, Phase::Abgelehnt),
             "sandbox.recover" => phase(&mut st, Phase::Erledigt),
+            "sandbox.kette_begonnen" => {
+                if let (Some(k), Some(t)) = (p.get("kette_id").and_then(Value::as_str), task) {
+                    st.ketten.insert(k.to_owned(), (t, true));
+                }
+            }
+            "sandbox.kette_beendet" | "sandbox.kette_abgebrochen" => {
+                if let Some(k) = p
+                    .get("kette_id")
+                    .and_then(Value::as_str)
+                    .and_then(|k| st.ketten.get_mut(k))
+                {
+                    k.1 = false;
+                }
+            }
             _ => {}
         }
     }
@@ -499,6 +515,30 @@ fn planen(
 /// Offene Auftraege nach einem Neustart des Harness: keiner laeuft mehr in diesem Prozess. Aufgaben
 /// in `RUNNING` gehen nach `RECOVERY_REQUIRED` (S1, S5, E3); nie automatisch weiter.
 fn aufraeumen(t: &TaskTx<'_, '_>, st: &Stand, eff: &mut Vec<Effekt>) -> Result<(), TaskError> {
+    // AP 4 (Luecke S7): eine GCC-Kette, die nach einem Neustart des Harness offen ist, wird nie
+    // fortgesetzt, auch wenn gerade kein Auftrag offen ist (Absturz zwischen zwei Schritten).
+    for (kette, (task_id, offen)) in &st.ketten {
+        if !*offen {
+            continue;
+        }
+        let Some(task) = t.find(task_id)? else {
+            continue;
+        };
+        if task.state.is_final() {
+            continue;
+        }
+        eff.push(Effekt::Ereignis {
+            task: task_id.clone(),
+            kind: "sandbox.kette_abgebrochen",
+            payload: json!({ "kette_id": kette, "grund": "Neustart des Harness" }),
+        });
+        eff.push(Effekt::Recovery {
+            task: task_id.clone(),
+            grund: format!(
+                "GCC-Kette {kette} offen nach Neustart des Harness; nicht fortsetzen, neuer Lauf braucht eine neue Freigabe"
+            ),
+        });
+    }
     for (job, js) in &st.jobs {
         let offen = matches!(
             js.phase,
@@ -1387,6 +1427,7 @@ mod tests {
             argv: vec![],
             grenzen: None,
             warten: crate::protokoll::Warten::Job,
+            kette_id: None,
         };
         crate::harness::SandboxDienst::start(&mut b0, &s).expect("start am Harness vorbei");
         let mut b = neustart(&b0);

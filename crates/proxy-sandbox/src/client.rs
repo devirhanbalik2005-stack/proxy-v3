@@ -10,11 +10,13 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 
 use crate::protokoll::{
-    self, antwort_lesen_pos, approval_id_gueltig, base64_lesen, AbgleichEndeArgs, Anker, Bindung,
-    BrokerFehler, FehlerCode, HelloArgs, HelloErgebnis, IntegritaetMeldenArgs, JobArgs, JobId,
-    JournalLesenArgs, JournalPos, ModusErgebnis, OutputArgs, OutputErgebnis, ProtokollFehler,
-    Pruefen, RecoverArgs, RecoverErgebnis, Sha256Hex, StartAuftrag, WaitArgs, ZeilenErgebnis,
-    ZustandErgebnis, MAX_NACHRICHT, MAX_STUECK, MAX_WARTEN_MS, MIN_NACHRICHT,
+    self, antwort_lesen_pos, approval_id_gueltig, base64_lesen, base64_schreiben,
+    dateiname_gueltig, AbgleichEndeArgs, Anker, Bindung, BrokerFehler, DateiErgebnis,
+    DateiLesenArgs, DateiSchreibenArgs, FehlerCode, GeschriebenErgebnis, HelloArgs, HelloErgebnis,
+    IntegritaetMeldenArgs, JobArgs, JobId, JournalLesenArgs, JournalPos, KetteArgs, KetteErgebnis,
+    KettenPhase, ModusErgebnis, OutputArgs, OutputErgebnis, ProtokollFehler, Pruefen, RecoverArgs,
+    RecoverErgebnis, Sha256Hex, StartAuftrag, WaitArgs, ZeilenErgebnis, ZustandErgebnis,
+    MAX_DATEI_BYTES, MAX_NACHRICHT, MAX_NAME_SEGMENTE, MAX_STUECK, MAX_WARTEN_MS, MIN_NACHRICHT,
 };
 
 /// Fehler eines Transports.
@@ -439,6 +441,146 @@ impl<T: Transport> Client<T> {
         })
     }
 
+    // ----- AP 4: Kette -----
+
+    fn gleiche_kette(&mut self, ist: &JobId, soll: &JobId) -> Result<(), SandboxFehler> {
+        if ist != soll {
+            self.trennen();
+            return Err(ProtokollFehler("Antwort nennt eine andere Kette".into()).into());
+        }
+        Ok(())
+    }
+
+    fn kette_op(
+        &mut self,
+        op: &str,
+        kette: &JobId,
+        phase: KettenPhase,
+    ) -> Result<KetteErgebnis, SandboxFehler> {
+        let id = self.id();
+        let r: KetteErgebnis = self.austausch(
+            protokoll::anfrage(id, op, KetteArgs { kette_id: kette }),
+            id,
+            ANTWORT_FRIST,
+        )?;
+        self.gleiche_kette(&r.kette_id, kette)?;
+        if r.phase != phase {
+            self.trennen();
+            return Err(ProtokollFehler(format!("{op}: Phase {:?}", r.phase)).into());
+        }
+        Ok(r)
+    }
+
+    /// Oeffnet eine Kette (Broker raeumt auf und legt den Ordner neu an).
+    pub fn kette_oeffnen(&mut self, kette: &JobId) -> Result<KetteErgebnis, SandboxFehler> {
+        self.kette_op("kette_oeffnen", kette, KettenPhase::Bereitstellen)
+    }
+
+    /// Schliesst die Kette (Broker loescht den Ordner).
+    pub fn kette_schliessen(&mut self, kette: &JobId) -> Result<KetteErgebnis, SandboxFehler> {
+        self.kette_op("kette_schliessen", kette, KettenPhase::Geschlossen)
+    }
+
+    /// Schreibt eine ganze Datei in Stuecken (nur vor dem ersten Schritt).
+    pub fn datei_schreiben(
+        &mut self,
+        kette: &JobId,
+        name: &str,
+        daten: &[u8],
+    ) -> Result<(), SandboxFehler> {
+        if !dateiname_gueltig(name, MAX_NAME_SEGMENTE)
+            || daten.is_empty()
+            || daten.len() as u64 > MAX_DATEI_BYTES
+        {
+            return Err(SandboxFehler::Lokal(format!(
+                "Datei {name}: Name ungueltig, leer oder zu gross"
+            )));
+        }
+        let mut offset = 0usize;
+        for stueck in daten.chunks(MAX_STUECK as usize) {
+            let b64 = base64_schreiben(stueck);
+            let id = self.id();
+            let r: GeschriebenErgebnis = self.austausch(
+                protokoll::anfrage(
+                    id,
+                    "datei_schreiben",
+                    DateiSchreibenArgs {
+                        kette_id: kette,
+                        name,
+                        offset: offset as u64,
+                        daten_b64: &b64,
+                    },
+                ),
+                id,
+                ANTWORT_FRIST,
+            )?;
+            self.gleiche_kette(&r.kette_id, kette)?;
+            offset += stueck.len();
+            if r.name != name || r.groesse != offset as u64 {
+                self.trennen();
+                return Err(ProtokollFehler("datei_schreiben: Antwort passt nicht".into()).into());
+            }
+        }
+        Ok(())
+    }
+
+    /// Liest eine ganze Datei der Kette und prueft Groesse und SHA-256.
+    pub fn datei_lesen(
+        &mut self,
+        kette: &JobId,
+        name: &str,
+    ) -> Result<(Vec<u8>, Sha256Hex), SandboxFehler> {
+        if !dateiname_gueltig(name, 1) {
+            return Err(SandboxFehler::Lokal(format!("Dateiname {name} ungueltig")));
+        }
+        let mut daten = Vec::new();
+        let mut kopf: Option<(u64, Sha256Hex)> = None;
+        loop {
+            let id = self.id();
+            let r: DateiErgebnis = self.austausch(
+                protokoll::anfrage(
+                    id,
+                    "datei_lesen",
+                    DateiLesenArgs {
+                        kette_id: kette,
+                        name,
+                        offset: daten.len() as u64,
+                        laenge: MAX_STUECK,
+                    },
+                ),
+                id,
+                ANTWORT_FRIST,
+            )?;
+            self.gleiche_kette(&r.kette_id, kette)?;
+            let stueck = base64_lesen(&r.daten_b64)?;
+            let k = (r.groesse, r.sha256.clone());
+            if r.name != name
+                || r.offset != daten.len() as u64
+                || kopf.as_ref().is_some_and(|alt| *alt != k)
+            {
+                self.trennen();
+                return Err(
+                    ProtokollFehler("datei_lesen: Stuecke passen nicht zusammen".into()).into(),
+                );
+            }
+            kopf = Some(k);
+            daten.extend_from_slice(&stueck);
+            if daten.len() as u64 >= r.groesse || stueck.is_empty() {
+                break;
+            }
+        }
+        let Some((groesse, sha256)) = kopf else {
+            return Err(SandboxFehler::Lokal("keine Datei gelesen".into()));
+        };
+        if daten.len() as u64 != groesse || Sha256Hex::von_bytes(&daten) != sha256 {
+            self.trennen();
+            return Err(
+                ProtokollFehler("datei_lesen: Groesse oder SHA-256 stimmt nicht".into()).into(),
+            );
+        }
+        Ok((daten, sha256))
+    }
+
     pub fn recover(
         &mut self,
         job: &JobId,
@@ -546,6 +688,7 @@ pub(crate) mod tests {
             argv: vec![],
             grenzen: None,
             warten: Warten::Hauptprozess,
+            kette_id: None,
         }
     }
 

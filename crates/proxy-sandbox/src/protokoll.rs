@@ -26,13 +26,21 @@ pub const NULL_SHA: &str = "0000000000000000000000000000000000000000000000000000
 pub const MIN_NACHRICHT: usize = 2;
 pub const MAX_NACHRICHT: usize = 65536;
 /// Hoechstens so viele Argumente und Bytes je Argument.
-pub const MAX_ARGV: usize = 24;
+pub const MAX_ARGV: usize = 128;
 pub const MAX_ARG_BYTES: usize = 4096;
 /// Groesstes Stueck bei `output`, groesste gespeicherte Ausgabe.
 pub const MAX_STUECK: u32 = 32768;
 pub const MAX_AUSGABE: u32 = 65536;
 /// Laengste Wartezeit je `wait`.
 pub const MAX_WARTEN_MS: u32 = 30000;
+/// AP 4: Dateiname in einer Kette (Bytes), Segmente, Bytes je Segment.
+pub const MAX_NAME: usize = 128;
+pub const MAX_NAME_SEGMENTE: usize = 4;
+pub const MAX_NAME_SEGMENT: usize = 64;
+/// AP 4: Grenzen einer Kette (Dateien, Bytes, Bytes je Datei).
+pub const MAX_KETTE_DATEIEN: usize = 256;
+pub const MAX_KETTE_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_DATEI_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Fehler beim Lesen einer Antwort: der Broker verhaelt sich nicht nach psb/2.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -386,6 +394,8 @@ pub struct StartAuftrag {
     pub argv: Vec<String>,
     pub grenzen: Option<Grenzen>,
     pub warten: Warten,
+    /// AP 4: Schritt der offenen Kette (Broker 0.5.0).
+    pub kette_id: Option<JobId>,
 }
 
 #[derive(Serialize)]
@@ -447,6 +457,8 @@ struct StartArgs<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     grenzen: Option<&'a Grenzen>,
     warten: Warten,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    kette_id: Option<&'a JobId>,
 }
 
 #[derive(Serialize)]
@@ -529,8 +541,65 @@ pub(crate) fn start_anfrage(id: u64, a: &StartAuftrag) -> Result<Vec<u8>, Protok
             argv: &a.argv,
             grenzen: a.grenzen.as_ref(),
             warten: a.warten,
+            kette_id: a.kette_id.as_ref(),
         },
     )
+}
+
+/// AP 4: Dateiname einer Kette wie im Broker (`psb_dateiname_gueltig`): 1..`segmente` Segmente
+/// `[A-Za-z0-9_][A-Za-z0-9._+-]{0,63}` mit `/`, bis 128 Bytes, kein Segment endet auf `.`, keine
+/// Geraetenamen von Windows.
+pub fn dateiname_gueltig(name: &str, segmente: usize) -> bool {
+    fn geraet(seg: &str) -> bool {
+        let stamm = seg
+            .split('.')
+            .next()
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        matches!(
+            stamm.as_str(),
+            "con" | "prn" | "aux" | "nul" | "conin$" | "conout$" | "clock$"
+        ) || (stamm.len() == 4
+            && (stamm.starts_with("com") || stamm.starts_with("lpt"))
+            && stamm.as_bytes()[3].is_ascii_digit())
+    }
+    if name.is_empty() || name.len() > MAX_NAME || !(1..=MAX_NAME_SEGMENTE).contains(&segmente) {
+        return false;
+    }
+    let teile: Vec<&str> = name.split('/').collect();
+    teile.len() <= segmente
+        && teile.iter().all(|seg| {
+            let b = seg.as_bytes();
+            !b.is_empty()
+                && b.len() <= MAX_NAME_SEGMENT
+                && (b[0].is_ascii_alphanumeric() || b[0] == b'_')
+                && b[1..]
+                    .iter()
+                    .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'+' | b'-'))
+                && b[b.len() - 1] != b'.'
+                && !geraet(seg)
+        })
+}
+
+#[derive(Serialize)]
+pub(crate) struct KetteArgs<'a> {
+    pub kette_id: &'a JobId,
+}
+
+#[derive(Serialize)]
+pub(crate) struct DateiSchreibenArgs<'a> {
+    pub kette_id: &'a JobId,
+    pub name: &'a str,
+    pub offset: u64,
+    pub daten_b64: &'a str,
+}
+
+#[derive(Serialize)]
+pub(crate) struct DateiLesenArgs<'a> {
+    pub kette_id: &'a JobId,
+    pub name: &'a str,
+    pub offset: u64,
+    pub laenge: u32,
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -783,6 +852,43 @@ pub struct OutputErgebnis {
     pub sha256: Sha256Hex,
 }
 
+/// Phase einer Kette in den Antworten (AP 4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KettenPhase {
+    Bereitstellen,
+    Geschlossen,
+}
+
+/// Antwort auf `kette_oeffnen` und `kette_schliessen`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KetteErgebnis {
+    pub kette_id: JobId,
+    pub phase: KettenPhase,
+}
+
+/// Antwort auf `datei_schreiben`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GeschriebenErgebnis {
+    pub kette_id: JobId,
+    pub name: String,
+    pub groesse: u64,
+}
+
+/// Antwort auf `datei_lesen`.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DateiErgebnis {
+    pub kette_id: JobId,
+    pub name: String,
+    pub offset: u64,
+    pub daten_b64: String,
+    pub groesse: u64,
+    pub sha256: Sha256Hex,
+}
+
 /// Antwort auf `recover`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -897,6 +1003,38 @@ impl Pruefen for OutputErgebnis {
     }
 }
 
+impl Pruefen for KetteErgebnis {
+    fn pruefen(&self) -> Result<(), ProtokollFehler> {
+        Ok(())
+    }
+}
+
+impl Pruefen for GeschriebenErgebnis {
+    fn pruefen(&self) -> Result<(), ProtokollFehler> {
+        if !dateiname_gueltig(&self.name, MAX_NAME_SEGMENTE)
+            || self.groesse == 0
+            || self.groesse > MAX_DATEI_BYTES
+        {
+            return Err(fehler("datei_schreiben: Name oder Groesse ungueltig"));
+        }
+        Ok(())
+    }
+}
+
+impl Pruefen for DateiErgebnis {
+    fn pruefen(&self) -> Result<(), ProtokollFehler> {
+        let daten = base64_lesen(&self.daten_b64)?;
+        if !dateiname_gueltig(&self.name, 1)
+            || self.groesse > MAX_DATEI_BYTES
+            || daten.len() > MAX_STUECK as usize
+            || self.offset + daten.len() as u64 > self.groesse
+        {
+            return Err(fehler("datei_lesen: Name oder Bereich ungueltig"));
+        }
+        Ok(())
+    }
+}
+
 impl Pruefen for RecoverErgebnis {
     fn pruefen(&self) -> Result<(), ProtokollFehler> {
         if self.modus != Modus::Bereit {
@@ -986,6 +1124,25 @@ pub fn antwort_lesen<T: DeserializeOwned + Pruefen>(
     antwort_lesen_pos(daten, erwartete_id).map(|a| a.inhalt)
 }
 
+/// Base64 nach RFC 4648 mit `=` (kanonisch, wie der Broker).
+pub fn base64_schreiben(d: &[u8]) -> String {
+    const ABC: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut aus = String::with_capacity(d.len().div_ceil(3) * 4);
+    for block in d.chunks(3) {
+        let w = (u32::from(block[0]) << 16)
+            | (u32::from(*block.get(1).unwrap_or(&0)) << 8)
+            | u32::from(*block.get(2).unwrap_or(&0));
+        for i in 0..4 {
+            if i <= block.len() {
+                aus.push(ABC[((w >> (18 - 6 * i)) & 63) as usize] as char);
+            } else {
+                aus.push('=');
+            }
+        }
+    }
+    aus
+}
+
 /// Strenges Base64 (RFC 4648, mit `=`, keine Zeilenumbrueche, kanonische Fuellbits).
 pub fn base64_lesen(s: &str) -> Result<Vec<u8>, ProtokollFehler> {
     fn wert(c: u8) -> Option<u32> {
@@ -1051,6 +1208,7 @@ mod tests {
     }
 
     const JOB: &str = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f";
+    const KETTE: &str = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
     const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
     const BROKER_ID: &str = "0123456789abcdef0123456789abcdef";
     const NONCE: &str = "fedcba9876543210fedcba9876543210";
@@ -1125,6 +1283,7 @@ mod tests {
             argv: vec![],
             grenzen: None,
             warten: Warten::Hauptprozess,
+            kette_id: None,
         };
         erzeugt.insert("start_minimal.json", start_anfrage(2, &s));
         s.argv = vec!["x".into()];
@@ -1157,6 +1316,7 @@ mod tests {
                 speicher_job_mb: Some(512),
             }),
             warten: Warten::Job,
+            kette_id: None,
         };
         erzeugt.insert("start_voll.json", start_anfrage(2, &voll));
         erzeugt.insert("status.json", anfrage(2, "status", JobArgs { job_id: &j }));
@@ -1202,6 +1362,55 @@ mod tests {
                 },
             ),
         );
+        // AP 4: Kette
+        let kette = JobId::neu(KETTE).expect("kette");
+        let schritt = StartAuftrag {
+            job_id: j.clone(),
+            approval_id: "17".into(),
+            programm: Programmname::neu("cc1").expect("ok"),
+            argv: ["-quiet", "a.c", "-o", "a.s"]
+                .iter()
+                .map(|x| x.to_string())
+                .collect(),
+            grenzen: None,
+            warten: Warten::Hauptprozess,
+            kette_id: Some(kette.clone()),
+        };
+        erzeugt.insert("start_kette.json", start_anfrage(2, &schritt));
+        erzeugt.insert(
+            "kette_oeffnen.json",
+            anfrage(2, "kette_oeffnen", KetteArgs { kette_id: &kette }),
+        );
+        erzeugt.insert(
+            "kette_schliessen.json",
+            anfrage(2, "kette_schliessen", KetteArgs { kette_id: &kette }),
+        );
+        erzeugt.insert(
+            "datei_schreiben.json",
+            anfrage(
+                2,
+                "datei_schreiben",
+                DateiSchreibenArgs {
+                    kette_id: &kette,
+                    name: "src/a.c",
+                    offset: 0,
+                    daten_b64: "SGFsbG8=",
+                },
+            ),
+        );
+        erzeugt.insert(
+            "datei_lesen.json",
+            anfrage(
+                2,
+                "datei_lesen",
+                DateiLesenArgs {
+                    kette_id: &kette,
+                    name: "a.o",
+                    offset: 0,
+                    laenge: 32768,
+                },
+            ),
+        );
         let dateien = dateien("anfragen/gueltig");
         assert_eq!(
             dateien.len(),
@@ -1238,6 +1447,11 @@ mod tests {
                 antwort_lesen::<ModusErgebnis>(d, id(3)).map(|_| ())
             }
             "journal_lesen" => antwort_lesen::<ZeilenErgebnis>(d, id(2)).map(|_| ()),
+            "kette_oeffnen" | "kette_schliessen" => {
+                antwort_lesen::<KetteErgebnis>(d, id(2)).map(|_| ())
+            }
+            "datei_schreiben" => antwort_lesen::<GeschriebenErgebnis>(d, id(2)).map(|_| ()),
+            "datei_lesen" => antwort_lesen::<DateiErgebnis>(d, id(2)).map(|_| ()),
             "fehler" => {
                 // Fehlerantworten mit beliebigem Ergebnistyp; id 0 nur bei trennenden Codes
                 let r = antwort_lesen::<ZustandErgebnis>(d, 2)
@@ -1357,11 +1571,14 @@ mod tests {
             job_id: job(),
             approval_id: "17".into(),
             programm: Programmname::neu("hallo").expect("ok"),
-            argv: vec!["a".into(); 25],
+            argv: vec!["a".into(); 129],
             grenzen: None,
             warten: Warten::Job,
+            kette_id: None,
         };
         assert!(start_anfrage(2, &s).is_err());
+        s.argv = vec!["a".into(); 128];
+        assert!(start_anfrage(2, &s).is_ok());
         s.argv = vec!["a\0b".into()];
         assert!(start_anfrage(2, &s).is_err());
         s.argv = vec![];
@@ -1378,5 +1595,61 @@ mod tests {
             ..Grenzen::default()
         });
         assert!(start_anfrage(2, &s).is_err());
+    }
+
+    #[test]
+    fn base64_hin_und_zurueck() {
+        for (ein, aus) in [
+            ("", ""),
+            ("f", "Zg=="),
+            ("fo", "Zm8="),
+            ("foo", "Zm9v"),
+            ("foob", "Zm9vYg=="),
+            ("fooba", "Zm9vYmE="),
+            ("foobar", "Zm9vYmFy"),
+        ] {
+            assert_eq!(base64_schreiben(ein.as_bytes()), aus);
+            assert_eq!(base64_lesen(aus).expect("gueltig"), ein.as_bytes());
+        }
+        let alle: Vec<u8> = (0..=255u8).collect();
+        assert_eq!(base64_lesen(&base64_schreiben(&alle)).expect("ok"), alle);
+    }
+
+    #[test]
+    fn dateinamen_wie_broker() {
+        for ok in [
+            "a.c",
+            "src/inc/x_y-1.h",
+            "console.c",
+            "a+b.cpp",
+            "_x",
+            "a/b/c/d",
+        ] {
+            assert!(dateiname_gueltig(ok, 4), "{ok}");
+        }
+        for nein in [
+            "",
+            "../a.c",
+            "a/../b",
+            ".a",
+            "a.",
+            "a//b",
+            "a/",
+            "/a",
+            "c:a",
+            "a\\b",
+            "NUL",
+            "con.txt",
+            "Com7.c",
+            "lpt1",
+            "a b",
+            "a.c:x",
+            "a/b/c/d/e",
+        ] {
+            assert!(!dateiname_gueltig(nein, 4), "{nein}");
+        }
+        assert!(!dateiname_gueltig("src/a.c", 1));
+        assert!(!dateiname_gueltig(&"a".repeat(65), 4));
+        assert!(dateiname_gueltig(&"a".repeat(64), 4));
     }
 }

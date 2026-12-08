@@ -56,6 +56,20 @@ pub trait SandboxDienst {
     fn cancel(&mut self, job: &JobId) -> Result<ZustandErgebnis, SandboxFehler>;
     fn ausgabe(&mut self, job: &JobId) -> Result<Ausgabe, SandboxFehler>;
     fn release(&mut self, job: &JobId) -> Result<ZustandErgebnis, SandboxFehler>;
+    /// AP 4: Kette (Broker 0.5.0).
+    fn kette_oeffnen(&mut self, kette: &JobId) -> Result<(), SandboxFehler>;
+    fn datei_schreiben(
+        &mut self,
+        kette: &JobId,
+        name: &str,
+        daten: &[u8],
+    ) -> Result<(), SandboxFehler>;
+    fn datei_lesen(
+        &mut self,
+        kette: &JobId,
+        name: &str,
+    ) -> Result<(Vec<u8>, Sha256Hex), SandboxFehler>;
+    fn kette_schliessen(&mut self, kette: &JobId) -> Result<(), SandboxFehler>;
 }
 
 impl<T: Transport> SandboxDienst for Client<T> {
@@ -106,6 +120,27 @@ impl<T: Transport> SandboxDienst for Client<T> {
     }
     fn release(&mut self, job: &JobId) -> Result<ZustandErgebnis, SandboxFehler> {
         Client::release(self, job)
+    }
+    fn kette_oeffnen(&mut self, kette: &JobId) -> Result<(), SandboxFehler> {
+        Client::kette_oeffnen(self, kette).map(|_| ())
+    }
+    fn datei_schreiben(
+        &mut self,
+        kette: &JobId,
+        name: &str,
+        daten: &[u8],
+    ) -> Result<(), SandboxFehler> {
+        Client::datei_schreiben(self, kette, name, daten)
+    }
+    fn datei_lesen(
+        &mut self,
+        kette: &JobId,
+        name: &str,
+    ) -> Result<(Vec<u8>, Sha256Hex), SandboxFehler> {
+        Client::datei_lesen(self, kette, name)
+    }
+    fn kette_schliessen(&mut self, kette: &JobId) -> Result<(), SandboxFehler> {
+        Client::kette_schliessen(self, kette).map(|_| ())
     }
 }
 
@@ -165,6 +200,13 @@ pub enum HarnessFehler {
     /// Freigabe fehlt, passt nicht oder ist abgelaufen.
     #[error("Freigabe: {0}")]
     Freigabe(String),
+    /// Eine GCC-Kette ist gescheitert (Schritt-, Datei- oder Sondenfehler); die Aufgabe steht
+    /// danach in `endzustand`. Eine neue Freigabe ist noetig, es gibt keinen automatischen Neuversuch.
+    #[error("GCC-Kette gescheitert ({endzustand:?}): {grund}")]
+    Kette {
+        grund: String,
+        endzustand: TaskState,
+    },
 }
 
 fn ende_text(e: Ende) -> &'static str {
@@ -185,6 +227,10 @@ fn abbruch_text(a: Abbruch) -> &'static str {
         Abbruch::Verbindung => "verbindung",
         Abbruch::Beenden => "beenden",
     }
+}
+
+pub(crate) fn grenzen_wert(g: &Option<Grenzen>) -> Value {
+    grenzen_json(g)
 }
 
 fn grenzen_json(g: &Option<Grenzen>) -> Value {
@@ -211,47 +257,58 @@ fn grund(reason: String) -> TransitionInput {
     }
 }
 
-struct Ablauf<'a> {
-    tm: &'a mut TaskManager,
-    task: &'a str,
-    job: &'a JobId,
-    anker: AnkerStand,
+/// Ereignisse (Art, Inhalt), die zusammen mit einem Anker in derselben Transaktion entstehen.
+pub(crate) type Zusatz = Vec<(&'static str, Value)>;
+
+/// Uebergang und Zusatzereignisse nach dem Ende eines Auftrags (in der Transaktion des Ankers).
+pub(crate) type Abschluss = (Option<(TaskState, String)>, Zusatz);
+
+pub(crate) struct Ablauf<'a> {
+    pub(crate) tm: &'a mut TaskManager,
+    pub(crate) task: &'a str,
+    pub(crate) job: JobId,
+    pub(crate) anker: AnkerStand,
 }
 
 impl Ablauf<'_> {
-    fn ereignis(&mut self, art: &str, p: Value) -> Result<(), HarnessFehler> {
+    pub(crate) fn ereignis(&mut self, art: &str, p: Value) -> Result<(), HarnessFehler> {
         self.tm.record(
             self.task,
             &format!("sandbox.{art}"),
-            mit_job(self.job, p),
+            mit_job(&self.job, p),
             &Principal::System,
         )?;
         Ok(())
     }
 
-    /// Neue Journalzeilen des eigenen Auftrags pruefen und zusammen mit `art`/`p` und einem
-    /// optionalen Uebergang verankern.
-    fn verankern(
+    /// Neue Journalzeilen des eigenen Auftrags pruefen und zusammen mit `art`/`p`, `zusatz` und
+    /// einem optionalen Uebergang verankern.
+    pub(crate) fn verankern(
         &mut self,
         dienst: &mut dyn SandboxDienst,
         art: &str,
         p: Value,
         nach: Option<(TaskState, String)>,
+        zusatz: Zusatz,
     ) -> Result<(), HarnessFehler> {
-        let (task, job) = (self.task, self.job);
+        let task = self.task;
+        let job = self.job.clone();
         let kind = format!("sandbox.{art}");
-        let payload = mit_job(job, p);
+        let payload = mit_job(&job, p);
         let basis = self.anker.position();
         let broker_id = self.anker.broker_id.clone();
         let v = Verankerung {
             basis: &basis,
             broker_id: &broker_id,
-            laufend: Some(job),
+            laufend: Some(&job),
             neustart: false,
             grund: art,
         };
         let r = verankern(self.tm, dienst, v, |t| {
             t.record(task, &kind, payload, &Principal::System)?;
+            for (k, p) in zusatz {
+                t.record(task, k, p, &Principal::System)?;
+            }
             if let Some((to, reason)) = nach {
                 t.transition(task, to, grund(reason), &Principal::System)?;
             }
@@ -268,8 +325,9 @@ impl Ablauf<'_> {
 
     /// Eine Journalzeile passt nicht zum eigenen Lauf: festhalten, RECOVERY_REQUIRED, kein
     /// neuer Anker (jeder weitere Lauf wird abgelehnt, bis ein Abgleich mit Freigabe erfolgt).
-    fn integritaet(&mut self, text: &str) -> HarnessFehler {
-        let (task, job) = (self.task, self.job);
+    pub(crate) fn integritaet(&mut self, text: &str) -> HarnessFehler {
+        let task = self.task;
+        let job = self.job.clone();
         let r = self.tm.atomic(|t| {
             t.record_system(
                 "sandbox.integritaet",
@@ -293,24 +351,27 @@ impl Ablauf<'_> {
     }
 
     /// Broker verloren: Ereignis, RECOVERY_REQUIRED, Fehler.
-    fn verloren(&mut self, phase: &str, e: &SandboxFehler) -> HarnessFehler {
+    pub(crate) fn verloren(&mut self, phase: &str, e: &SandboxFehler) -> HarnessFehler {
         let text = e.to_string();
-        let (task, job) = (self.task, self.job);
+        let task = self.task;
+        let job = self.job.clone();
         let r = self.tm.atomic(|t| {
             t.record(
                 task,
                 "sandbox.broker_verloren",
-                mit_job(job, json!({ "phase": phase, "fehler": text })),
+                mit_job(&job, json!({ "phase": phase, "fehler": text })),
                 &Principal::System,
             )?;
-            t.transition(
-                task,
-                TaskState::RecoveryRequired,
-                grund(format!(
-                    "Sandbox-Broker verloren ({phase}); Auftrag {job} nicht wiederholen"
-                )),
-                &Principal::System,
-            )?;
+            if t.get(task)?.state == TaskState::Running {
+                t.transition(
+                    task,
+                    TaskState::RecoveryRequired,
+                    grund(format!(
+                        "Sandbox-Broker verloren ({phase}); Auftrag {job} nicht wiederholen"
+                    )),
+                    &Principal::System,
+                )?;
+            }
             Ok(())
         });
         match r {
@@ -320,15 +381,132 @@ impl Ablauf<'_> {
     }
 }
 
-/// Fuehrt einen Lauf fuer eine Aufgabe im Zustand `READY` aus.
-pub fn im_sandbox_ausfuehren(
-    tm: &mut TaskManager,
-    task_id: &str,
+/// Zielzustand, wenn der Broker einen Start ablehnt (ohne die Verbindung zu trennen).
+pub(crate) fn ablehnung_ziel(code: FehlerCode) -> TaskState {
+    if matches!(
+        code,
+        FehlerCode::Busy | FehlerCode::Recovery | FehlerCode::Modus | FehlerCode::Integritaet
+    ) {
+        TaskState::Blocked
+    } else {
+        TaskState::Failed
+    }
+}
+
+/// Inhalt des Ereignisses `sandbox.beendet`.
+pub(crate) fn beendet_json(e: &Ergebnis) -> Value {
+    json!({
+        "ende": ende_text(e.ende),
+        "abbruch": abbruch_text(e.abbruch),
+        "exit_code": e.exit_code,
+        "wall_ms": e.wall_ms,
+        "user_ms": e.user_ms,
+        "kernel_ms": e.kernel_ms,
+        "prozesse_gesamt": e.prozesse_gesamt,
+        "cpu_grenze": e.cpu_grenze,
+        "prozess_grenze": e.prozess_grenze,
+        "speicher_grenze": e.speicher_grenze,
+        "alle_beendet": e.alle_beendet,
+        "ausgabe_erzeugt": e.ausgabe_erzeugt,
+        "ausgabe_gespeichert": e.ausgabe_gespeichert,
+        "ausgabe_gekuerzt": e.ausgabe_gekuerzt,
+        "ausgabe_sha256": e.ausgabe_sha256.as_str(),
+    })
+}
+
+pub(crate) fn ende_name(e: Ende) -> &'static str {
+    ende_text(e)
+}
+
+/// Ein Auftrag von `start` bis `release` mit Ankern (gemeinsam fuer Einzellauf und GCC-Kette).
+/// `ab.job` muss `auftrag.job_id` sein; `sandbox.angefordert` hat der Aufrufer bereits festgehalten.
+/// Lehnt der Broker ab, geht die Aufgabe nach `BLOCKED`/`FAILED` (mit `bei_ablehnung` in derselben
+/// Transaktion). Nach dem Ende entscheidet `bei_ende(ergebnis, ausgabe, abgebrochen)` ueber Uebergang und
+/// Zusatzereignisse. Rueckgabe: Ergebnis, Ausgabe, abgebrochen.
+pub(crate) fn auftrag_ausfuehren(
+    ab: &mut Ablauf<'_>,
     dienst: &mut dyn SandboxDienst,
-    lauf: &Lauf,
-    broker: &BrokerInfo,
+    auftrag: &StartAuftrag,
+    max_dauer: Duration,
     abbruch: &AtomicBool,
-) -> Result<LaufBericht, HarnessFehler> {
+    bei_ablehnung: &dyn Fn(&BrokerFehler, TaskState) -> Zusatz,
+    bei_ende: &dyn Fn(&Ergebnis, &Ausgabe, bool) -> Abschluss,
+) -> Result<(Ergebnis, Ausgabe, bool), HarnessFehler> {
+    let job = auftrag.job_id.clone();
+    // Start
+    match dienst.start(auftrag) {
+        Ok(r) if r.zustand == Zustand::Laeuft => {
+            ab.verankern(dienst, "gestartet", json!({}), None, Vec::new())?;
+        }
+        Ok(r) => {
+            let e = SandboxFehler::Lokal(format!("Start meldet {:?}", r.zustand));
+            return Err(ab.verloren("start", &e));
+        }
+        Err(SandboxFehler::Broker(f)) if !f.code.trennt() => {
+            let ziel = ablehnung_ziel(f.code);
+            let zusatz = bei_ablehnung(&f, ziel);
+            ab.verankern(
+                dienst,
+                "abgelehnt",
+                json!({ "code": format!("{:?}", f.code), "detail": f.detail, "win32": f.win32 }),
+                Some((ziel, format!("Broker lehnt den Start ab: {:?}", f.code))),
+                zusatz,
+            )?;
+            return Err(HarnessFehler::Abgelehnt {
+                fehler: f,
+                endzustand: ziel,
+            });
+        }
+        // Frist, Verlust, Protokollfehler, trennende Codes: ob der Auftrag laeuft, ist unklar
+        Err(e) => return Err(ab.verloren("start", &e)),
+    }
+
+    // Warten
+    let beginn = Instant::now();
+    let mut abgebrochen = false;
+    let ergebnis = loop {
+        let frist_um = beginn.elapsed() >= max_dauer;
+        if !abgebrochen && (abbruch.load(Ordering::SeqCst) || frist_um) {
+            abgebrochen = true;
+            let g = if frist_um { "harness_frist" } else { "harness" };
+            ab.ereignis("abbruch_angefordert", json!({ "grund": g }))?;
+            if let Err(e) = dienst.cancel(&job) {
+                // E_STATE: der Auftrag ist gerade von selbst zu Ende gegangen
+                if e.broker_code() != Some(FehlerCode::State) {
+                    return Err(ab.verloren("cancel", &e));
+                }
+            }
+        }
+        match dienst.wait(&job, MAX_WARTEN_MS.min(5000)) {
+            Ok(ZustandErgebnis {
+                zustand: Zustand::Beendet,
+                ergebnis: Some(e),
+                ..
+            }) => break e,
+            Ok(_) => {}
+            Err(e) => return Err(ab.verloren("wait", &e)),
+        }
+    };
+
+    // Ausgabe und Freigabe des Slots
+    let ausgabe = match dienst.ausgabe(&job) {
+        Ok(a) => a,
+        Err(e) => return Err(ab.verloren("output", &e)),
+    };
+    if let Err(e) = dienst.release(&job) {
+        return Err(ab.verloren("release", &e));
+    }
+    let (nach, zusatz) = bei_ende(&ergebnis, &ausgabe, abgebrochen);
+    ab.verankern(dienst, "beendet", beendet_json(&ergebnis), nach, zusatz)?;
+    Ok((ergebnis, ausgabe, abgebrochen))
+}
+
+/// Vorbedingungen eines Laufs: `READY`, Freigabe des READY-Uebergangs, Broker abgeglichen.
+pub(crate) fn lauf_vorpruefen(
+    tm: &TaskManager,
+    task_id: &str,
+    dienst: &dyn SandboxDienst,
+) -> Result<(i64, AnkerStand), HarnessFehler> {
     let task = tm.get(task_id)?;
     if task.state != TaskState::Ready {
         return Err(HarnessFehler::NichtZulaessig(format!(
@@ -352,6 +530,26 @@ pub fn im_sandbox_ausfuehren(
             "Journal des Brokers nicht abgeglichen: zuerst verbinden".into(),
         ));
     };
+    Ok((approval, anker))
+}
+
+pub(crate) fn warten_text(w: Warten) -> &'static str {
+    match w {
+        Warten::Hauptprozess => "hauptprozess",
+        Warten::Job => "job",
+    }
+}
+
+/// Fuehrt einen Lauf fuer eine Aufgabe im Zustand `READY` aus.
+pub fn im_sandbox_ausfuehren(
+    tm: &mut TaskManager,
+    task_id: &str,
+    dienst: &mut dyn SandboxDienst,
+    lauf: &Lauf,
+    broker: &BrokerInfo,
+    abbruch: &AtomicBool,
+) -> Result<LaufBericht, HarnessFehler> {
+    let (approval, anker) = lauf_vorpruefen(tm, task_id, dienst)?;
     let auftrag = StartAuftrag {
         job_id: lauf.job_id.clone(),
         approval_id: approval.to_string(),
@@ -359,10 +557,7 @@ pub fn im_sandbox_ausfuehren(
         argv: lauf.argv.clone(),
         grenzen: lauf.grenzen.clone(),
         warten: lauf.warten,
-    };
-    let warten_text = match lauf.warten {
-        Warten::Hauptprozess => "hauptprozess",
-        Warten::Job => "job",
+        kette_id: None,
     };
     // Absicht und RUNNING in einer Transaktion (S3-1, Korrektur 1)
     tm.atomic(|t| {
@@ -375,7 +570,7 @@ pub fn im_sandbox_ausfuehren(
                 "programm": lauf.programm.as_str(),
                 "argv": lauf.argv,
                 "grenzen": grenzen_json(&lauf.grenzen),
-                "warten": warten_text,
+                "warten": warten_text(lauf.warten),
                 "broker": broker.version,
                 "konfig_sha256": broker.konfig_sha256,
             }),
@@ -392,116 +587,42 @@ pub fn im_sandbox_ausfuehren(
     let mut ab = Ablauf {
         tm,
         task: task_id,
-        job: &lauf.job_id,
+        job: lauf.job_id.clone(),
         anker,
     };
-
-    // Start
-    match dienst.start(&auftrag) {
-        Ok(r) if r.zustand == Zustand::Laeuft => {
-            ab.verankern(dienst, "gestartet", json!({}), None)?;
-        }
-        Ok(r) => {
-            let e = SandboxFehler::Lokal(format!("Start meldet {:?}", r.zustand));
-            return Err(ab.verloren("start", &e));
-        }
-        Err(SandboxFehler::Broker(f)) if !f.code.trennt() => {
-            let ziel = if matches!(
-                f.code,
-                FehlerCode::Busy
-                    | FehlerCode::Recovery
-                    | FehlerCode::Modus
-                    | FehlerCode::Integritaet
-            ) {
-                TaskState::Blocked
+    let job = lauf.job_id.clone();
+    let (ergebnis, ausgabe, abgebrochen) = auftrag_ausfuehren(
+        &mut ab,
+        dienst,
+        &auftrag,
+        lauf.max_dauer,
+        abbruch,
+        &|_, _| Vec::new(),
+        &|e, _, abgebrochen| {
+            let ziel = if abgebrochen {
+                TaskState::Cancelled
             } else {
-                TaskState::Failed
+                TaskState::Validating
             };
-            ab.verankern(
-                dienst,
-                "abgelehnt",
-                json!({ "code": format!("{:?}", f.code), "detail": f.detail, "win32": f.win32 }),
-                Some((ziel, format!("Broker lehnt den Start ab: {:?}", f.code))),
-            )?;
-            return Err(HarnessFehler::Abgelehnt {
-                fehler: f,
-                endzustand: ziel,
-            });
-        }
-        // Frist, Verlust, Protokollfehler, trennende Codes: ob der Auftrag laeuft, ist unklar
-        Err(e) => return Err(ab.verloren("start", &e)),
-    }
-
-    // Warten
-    let beginn = Instant::now();
-    let mut abgebrochen = false;
-    let ergebnis = loop {
-        let frist_um = beginn.elapsed() >= lauf.max_dauer;
-        if !abgebrochen && (abbruch.load(Ordering::SeqCst) || frist_um) {
-            abgebrochen = true;
-            let g = if frist_um { "harness_frist" } else { "harness" };
-            ab.ereignis("abbruch_angefordert", json!({ "grund": g }))?;
-            if let Err(e) = dienst.cancel(&lauf.job_id) {
-                // E_STATE: der Auftrag ist gerade von selbst zu Ende gegangen
-                if e.broker_code() != Some(FehlerCode::State) {
-                    return Err(ab.verloren("cancel", &e));
-                }
-            }
-        }
-        match dienst.wait(&lauf.job_id, MAX_WARTEN_MS.min(5000)) {
-            Ok(ZustandErgebnis {
-                zustand: Zustand::Beendet,
-                ergebnis: Some(e),
-                ..
-            }) => break e,
-            Ok(_) => {}
-            Err(e) => return Err(ab.verloren("wait", &e)),
-        }
-    };
-
-    // Ausgabe und Freigabe des Slots
-    let ausgabe = match dienst.ausgabe(&lauf.job_id) {
-        Ok(a) => a,
-        Err(e) => return Err(ab.verloren("output", &e)),
-    };
-    if let Err(e) = dienst.release(&lauf.job_id) {
-        return Err(ab.verloren("release", &e));
-    }
+            (
+                Some((
+                    ziel,
+                    format!(
+                        "Sandbox-Lauf {} beendet: {} (Exit 0x{:08X})",
+                        job,
+                        ende_text(e.ende),
+                        e.exit_code
+                    ),
+                )),
+                Vec::new(),
+            )
+        },
+    )?;
     let endzustand = if abgebrochen {
         TaskState::Cancelled
     } else {
         TaskState::Validating
     };
-    ab.verankern(
-        dienst,
-        "beendet",
-        json!({
-            "ende": ende_text(ergebnis.ende),
-            "abbruch": abbruch_text(ergebnis.abbruch),
-            "exit_code": ergebnis.exit_code,
-            "wall_ms": ergebnis.wall_ms,
-            "user_ms": ergebnis.user_ms,
-            "kernel_ms": ergebnis.kernel_ms,
-            "prozesse_gesamt": ergebnis.prozesse_gesamt,
-            "cpu_grenze": ergebnis.cpu_grenze,
-            "prozess_grenze": ergebnis.prozess_grenze,
-            "speicher_grenze": ergebnis.speicher_grenze,
-            "alle_beendet": ergebnis.alle_beendet,
-            "ausgabe_erzeugt": ergebnis.ausgabe_erzeugt,
-            "ausgabe_gespeichert": ergebnis.ausgabe_gespeichert,
-            "ausgabe_gekuerzt": ergebnis.ausgabe_gekuerzt,
-            "ausgabe_sha256": ergebnis.ausgabe_sha256.as_str(),
-        }),
-        Some((
-            endzustand,
-            format!(
-                "Sandbox-Lauf {} beendet: {} (Exit 0x{:08X})",
-                lauf.job_id,
-                ende_text(ergebnis.ende),
-                ergebnis.exit_code
-            ),
-        )),
-    )?;
     Ok(LaufBericht {
         job_id: lauf.job_id.clone(),
         ergebnis,
@@ -909,6 +1030,27 @@ pub(crate) mod tests {
             }
             fn release(&mut self, j: &JobId) -> Result<ZustandErgebnis, SandboxFehler> {
                 self.0.release(j)
+            }
+            fn kette_oeffnen(&mut self, k: &JobId) -> Result<(), SandboxFehler> {
+                self.0.kette_oeffnen(k)
+            }
+            fn datei_schreiben(
+                &mut self,
+                k: &JobId,
+                n: &str,
+                d: &[u8],
+            ) -> Result<(), SandboxFehler> {
+                self.0.datei_schreiben(k, n, d)
+            }
+            fn datei_lesen(
+                &mut self,
+                k: &JobId,
+                n: &str,
+            ) -> Result<(Vec<u8>, Sha256Hex), SandboxFehler> {
+                self.0.datei_lesen(k, n)
+            }
+            fn kette_schliessen(&mut self, k: &JobId) -> Result<(), SandboxFehler> {
+                self.0.kette_schliessen(k)
             }
         }
         let vorher = anker_lesen(&tm).expect("anker");

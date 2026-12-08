@@ -6,6 +6,8 @@
 //! - [`journal`]: Zeilen des Broker-Journals und ihre Hash-Kette.
 //! - [`abgleich`]: Anker im Event Store, Abgleich nach Neustart, gebundene Freigaben (S3-1).
 //! - [`harness`]: Kopplung an den Aufgabenzustand (proxy-tasks).
+//! - [`gcc`]: GCC-Einzelschritt-Controller (ADR-015): jeder Compiler-, Assembler- und
+//!   Linker-Aufruf als eigener Broker-Auftrag in einer Kette.
 //! - `launcher` (nur Windows): startet den Broker als Kindprozess (PE-1),
 //!   prüft die Pipe-Identität und koppelt die Lebensdauer per Job-Objekt.
 //!
@@ -14,6 +16,7 @@
 
 pub mod abgleich;
 pub mod client;
+pub mod gcc;
 pub mod harness;
 pub mod journal;
 pub mod protokoll;

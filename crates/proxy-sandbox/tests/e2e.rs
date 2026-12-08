@@ -68,6 +68,7 @@ fn auftrag(argv: &[&str], grenzen: Option<Grenzen>, warten: Warten) -> StartAuft
         argv: argv.iter().map(|s| (*s).to_string()).collect(),
         grenzen,
         warten,
+        kette_id: None,
     }
 }
 

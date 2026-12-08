@@ -5,6 +5,8 @@
 //! liefern `test_psb` (C) und die Windows-E2E-Tests. Ein Absturz wird simuliert, indem ein neuer
 //! `TestBroker` aus den Zeilen des alten entsteht.
 
+use std::collections::BTreeMap;
+
 use serde_json::{json, Value};
 
 use crate::client::{Ausgabe, SandboxFehler};
@@ -36,6 +38,19 @@ enum Slot {
     Recovery(JobId, bool),
 }
 
+/// Modell eines Programms in einer Kette: bekommt Auftrag und Dateien der Kette, liefert Exit-Code und
+/// Ausgabe (und darf Dateien anlegen).
+pub(crate) type Simulator =
+    Box<dyn FnMut(&StartAuftrag, &mut BTreeMap<String, Vec<u8>>) -> (u32, Vec<u8>)>;
+
+/// Kette im Modell (AP 4).
+pub(crate) struct ModellKette {
+    pub id: JobId,
+    pub schritte: bool,
+    pub verwaist: bool,
+    pub dateien: BTreeMap<String, Vec<u8>>,
+}
+
 pub(crate) struct TestBroker {
     pub zeilen: Vec<String>,
     hashes: Vec<Sha256Hex>,
@@ -56,6 +71,16 @@ pub(crate) struct TestBroker {
     pub start_scheitert: bool,
     /// Ab hier antwortet der Broker nicht mehr (Verbindungsverlust nach dem Schreiben).
     pub verloren_nach: Option<&'static str>,
+    /// AP 4: Allowlist, Kette, Programm-Modell, Verlust beim n-ten Start (1 = erster).
+    pub programme: Vec<String>,
+    pub kette: Option<ModellKette>,
+    pub ketten: Vec<String>,
+    pub simulator: Option<Simulator>,
+    pub starts: usize,
+    pub verloren_bei_start: Option<usize>,
+    pub geschlossen: usize,
+    exit_code: u32,
+    ausgabe_daten: Vec<u8>,
 }
 
 fn fehl(code: FehlerCode, detail: &str) -> SandboxFehler {
@@ -96,6 +121,15 @@ impl TestBroker {
             waits: 0,
             start_scheitert: false,
             verloren_nach: None,
+            programme: vec!["hallo".into()],
+            kette: None,
+            ketten: Vec::new(),
+            simulator: None,
+            starts: 0,
+            verloren_bei_start: None,
+            geschlossen: 0,
+            exit_code: 0,
+            ausgabe_daten: b"Hallo".to_vec(),
         };
         let Some(zeilen) = journal else {
             return b;
@@ -277,7 +311,11 @@ impl TestBroker {
             } else {
                 Abbruch::Keiner
             },
-            exit_code: 0,
+            exit_code: if self.abbruch {
+                0xDEAD_0003
+            } else {
+                self.exit_code
+            },
             wall_ms: 1,
             user_ms: 0,
             kernel_ms: 0,
@@ -289,10 +327,32 @@ impl TestBroker {
             restprozesse_beendet: false,
             alle_beendet: true,
             wartefehler: 0,
-            ausgabe_erzeugt: 5,
-            ausgabe_gespeichert: 5,
+            ausgabe_erzeugt: self.ausgabe_daten.len() as u64,
+            ausgabe_gespeichert: self.ausgabe_daten.len() as u32,
             ausgabe_gekuerzt: false,
-            ausgabe_sha256: Sha256Hex::von_bytes(b"Hallo"),
+            ausgabe_sha256: Sha256Hex::von_bytes(&self.ausgabe_daten),
+        }
+    }
+
+    /// Kettenoperation pruefen: Betrieb, Slot frei, offene Kette mit dieser Kennung, nicht verwaist.
+    fn kette_pruefen(&self, kette: &JobId) -> Result<(), SandboxFehler> {
+        self.betrieb()?;
+        let Some(k) = &self.kette else {
+            return Err(fehl(FehlerCode::State, "keine Kette offen"));
+        };
+        if &k.id != kette || k.verwaist {
+            return Err(fehl(FehlerCode::State, "andere oder verworfene Kette"));
+        }
+        if self.slot != Slot::Frei {
+            return Err(fehl(FehlerCode::Busy, "Slot belegt"));
+        }
+        Ok(())
+    }
+
+    fn verwaiste_verwerfen(&mut self) {
+        if self.kette.as_ref().is_some_and(|k| k.verwaist) {
+            self.kette = None;
+            self.geschlossen += 1;
         }
     }
 
@@ -324,6 +384,9 @@ impl SandboxDienst for TestBroker {
             return Err(fehl(FehlerCode::Auth, "Token falsch"));
         }
         self.anker = anker.cloned();
+        if let Some(k) = self.kette.as_mut() {
+            k.verwaist = true; // neue Verbindung (PROTOCOL.md 8a)
+        }
         if self.modus != M::Integritaet {
             match (self.modus, anker) {
                 (M::OhneJournal, Some(_)) => self.integritaet("journal_fehlt"),
@@ -344,7 +407,7 @@ impl SandboxDienst for TestBroker {
         let m = self.modus_ergebnis();
         let h = HelloErgebnis {
             proto: 2,
-            broker: "0.4.0".into(),
+            broker: "0.5.0".into(),
             konfig_sha256: Sha256Hex::neu(KONFIG).expect("sha"),
             modus: m.modus,
             broker_id: m.broker_id,
@@ -352,7 +415,11 @@ impl SandboxDienst for TestBroker {
             offener_zustand: m.offener_zustand,
             befund: m.befund,
             befund_sha256: m.befund_sha256,
-            programme: vec![Programmname::neu("hallo").expect("name")],
+            programme: self
+                .programme
+                .iter()
+                .map(|p| Programmname::neu(p).expect("name"))
+                .collect(),
         };
         self.antwort(Ok(h))
     }
@@ -523,7 +590,16 @@ impl SandboxDienst for TestBroker {
         if self.jobs.contains(&a.job_id.to_string()) {
             return self.antwort(Err(fehl(FehlerCode::Duplicate, "job_id")));
         }
-        if a.programm.as_str() != "hallo" {
+        self.verwaiste_verwerfen();
+        let passt = match (&a.kette_id, &self.kette) {
+            (None, None) => true,
+            (Some(id), Some(k)) => *id == k.id,
+            _ => false,
+        };
+        if !passt {
+            return self.antwort(Err(fehl(FehlerCode::State, "Kette passt nicht")));
+        }
+        if !self.programme.iter().any(|p| p == a.programm.as_str()) {
             return self.antwort(Err(fehl(FehlerCode::Path, "Allowlist")));
         }
         self.schreiben(
@@ -560,6 +636,21 @@ impl SandboxDienst for TestBroker {
         self.slot = Slot::Laeuft(a.job_id.clone());
         self.abbruch = false;
         self.waits = 0;
+        self.starts += 1;
+        // Programm-Modell: laeuft "sofort", das Ergebnis meldet wait
+        self.exit_code = 0;
+        self.ausgabe_daten = b"Hallo".to_vec();
+        if let Some(k) = self.kette.as_mut() {
+            k.schritte = true;
+            if let Some(sim) = self.simulator.as_mut() {
+                let (code, aus) = sim(a, &mut k.dateien);
+                self.exit_code = code;
+                self.ausgabe_daten = aus;
+            }
+        }
+        if self.verloren_bei_start == Some(self.starts) {
+            return Err(SandboxFehler::BrokerVerloren("Testbroker: Pipe zu".into()));
+        }
         self.verlust("start")?;
         let z = self.zustand(&a.job_id);
         self.antwort(Ok(z))
@@ -614,10 +705,11 @@ impl SandboxDienst for TestBroker {
             return self.antwort(Err(e));
         }
         self.verlust("output")?;
+        let daten = self.ausgabe_daten.clone();
         self.antwort(Ok(Ausgabe {
-            daten: b"Hallo".to_vec(),
+            sha256: Sha256Hex::von_bytes(&daten),
+            daten,
             gekuerzt: false,
-            sha256: Sha256Hex::von_bytes(b"Hallo"),
         }))
     }
 
@@ -636,5 +728,71 @@ impl SandboxDienst for TestBroker {
             zustand: Zustand::Freigegeben,
             ergebnis: None,
         }))
+    }
+
+    fn kette_oeffnen(&mut self, kette: &JobId) -> Result<(), SandboxFehler> {
+        if let Err(e) = self.betrieb() {
+            return self.antwort(Err(e));
+        }
+        if self.slot != Slot::Frei {
+            return self.antwort(Err(fehl(FehlerCode::Busy, "Slot belegt")));
+        }
+        self.verwaiste_verwerfen();
+        if self.kette.is_some() {
+            return self.antwort(Err(fehl(FehlerCode::State, "Kette offen")));
+        }
+        if self.ketten.contains(&kette.to_string()) {
+            return self.antwort(Err(fehl(FehlerCode::Duplicate, "kette_id")));
+        }
+        self.ketten.push(kette.to_string());
+        self.kette = Some(ModellKette {
+            id: kette.clone(),
+            schritte: false,
+            verwaist: false,
+            dateien: BTreeMap::new(),
+        });
+        self.antwort(Ok(()))
+    }
+
+    fn datei_schreiben(
+        &mut self,
+        kette: &JobId,
+        name: &str,
+        daten: &[u8],
+    ) -> Result<(), SandboxFehler> {
+        if let Err(e) = self.kette_pruefen(kette) {
+            return self.antwort(Err(e));
+        }
+        let k = self.kette.as_mut().expect("geprueft");
+        if k.schritte || k.dateien.contains_key(name) {
+            return self.antwort(Err(fehl(FehlerCode::State, "nach Schritt oder vorhanden")));
+        }
+        k.dateien.insert(name.to_owned(), daten.to_vec());
+        self.antwort(Ok(()))
+    }
+
+    fn datei_lesen(
+        &mut self,
+        kette: &JobId,
+        name: &str,
+    ) -> Result<(Vec<u8>, Sha256Hex), SandboxFehler> {
+        if let Err(e) = self.kette_pruefen(kette) {
+            return self.antwort(Err(e));
+        }
+        let k = self.kette.as_ref().expect("geprueft");
+        let r = match k.dateien.get(name) {
+            Some(d) => Ok((d.clone(), Sha256Hex::von_bytes(d))),
+            None => Err(fehl(FehlerCode::Path, "Datei fehlt")),
+        };
+        self.antwort(r)
+    }
+
+    fn kette_schliessen(&mut self, kette: &JobId) -> Result<(), SandboxFehler> {
+        if let Err(e) = self.kette_pruefen(kette) {
+            return self.antwort(Err(e));
+        }
+        self.kette = None;
+        self.geschlossen += 1;
+        self.antwort(Ok(()))
     }
 }
