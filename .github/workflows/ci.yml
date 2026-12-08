@@ -350,3 +350,208 @@ jobs:
           Remove-Item -Recurse -Force $env:TC -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force "C:\Program Files\proxy-abnahme-t2" -ErrorAction SilentlyContinue
           exit 0
+
+  # Abnahmepaket fuer den Zielrechner (W-1, W-2): Release-Dateien mit statischer C- und Rust-Laufzeit,
+  # Pruefung der DLL-Abhaengigkeiten, Abnahmelauf T0-T10/SB-5/SB-7 mit GENAU diesen Dateien ueber
+  # Start-Abnahme.ps1 in Windows PowerShell 5.1 (wie auf dem Zielrechner), SHA256SUMS.txt mit Commit
+  # und Lauf-ID. Eigener Job: die uebrigen Jobs bleiben unveraendert.
+  abnahme-paket:
+    name: abnahme-paket (windows-2025, statische Laufzeit, Abnahmelauf mit den Paketdateien)
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SB_CI_WEGWERFPROFIL: "1"
+      PSB_ERHOEHT_ERLAUBT: ci
+      PROFIL: proxy.psb.ci.abnahme
+      TC: C:\Program Files\proxy-abnahme-gcc
+      PAKET: C:\Program Files\proxy-abnahme-paket
+      T2_ORDNER: C:\Program Files\proxy-abnahme-paket-t2
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: curl
+      - name: GCC 15.2.0-8 / binutils 2.45.1-1 wie auf dem Zielrechner (Signaturpruefung durch pacman)
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          basis=https://repo.msys2.org/mingw/ucrt64
+          pakete="binutils-2.45.1-1 crt-13.0.0.r391.g848cce552-1 gcc-15.2.0-8 gcc-libs-15.2.0-8
+            gettext-runtime-0.26-2 gmp-6.3.0-2 headers-13.0.0.r391.g848cce552-1 isl-0.27-1
+            libiconv-1.18-1 libwinpthread-13.0.0.r391.g848cce552-1 mpc-1.3.1-2 mpfr-4.2.2-1
+            tzdata-2025c-1 windows-default-manifest-6.4-4 winpthreads-13.0.0.r391.g848cce552-1
+            zlib-1.3.1-1 zstd-1.5.7-1"
+          urls=""
+          for p in $pakete; do urls="$urls $basis/mingw-w64-ucrt-x86_64-$p-any.pkg.tar.zst"; done
+          pacman -U --noconfirm $urls
+          pacman -Q mingw-w64-ucrt-x86_64-gcc | grep -qx 'mingw-w64-ucrt-x86_64-gcc 15.2.0-8'
+          pacman -Q mingw-w64-ucrt-x86_64-binutils | grep -qx 'mingw-w64-ucrt-x86_64-binutils 2.45.1-1'
+      - name: Toolchain lesbar fuer AppContainer ablegen (Kopie, keine ACL-Aenderung)
+        run: |
+          $quelle = Join-Path "${{ steps.msys2.outputs.msys2-location }}" "ucrt64"
+          robocopy $quelle $env:TC /E /NFL /NDL /NJH /NJS /R:1 /W:1
+          if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }
+          & "$env:TC\bin\gcc.exe" --version
+          exit 0
+      - name: Install pinned toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Broker und Testprogramm mit statischer C-Laufzeit (/MT)
+        run: |
+          cmake -S broker -B build-paket -A x64 -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DJANSSON_STATIC_CRT=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-paket --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Abnahmelauf mit statischer Rust-Laufzeit (+crt-static, Release)
+        run: |
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          $json = cargo test -p proxy-sandbox --test abnahme --release --locked --no-run `
+            --target x86_64-pc-windows-msvc --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = $json | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'abnahme' -and $_.executable } |
+            Select-Object -Last 1 -ExpandProperty executable
+          if (-not $exe) { throw "abnahme.exe nicht gefunden" }
+          $p = Join-Path $env:RUNNER_TEMP 'proxy-abnahme-paket'
+          New-Item -ItemType Directory -Force $p | Out-Null
+          Copy-Item $exe (Join-Path $p 'abnahme.exe')
+          Copy-Item 'build-paket\Release\proxy-sandbox-broker.exe', 'build-paket\Release\psb_testprog.exe' $p
+          Copy-Item 'abnahme\Start-Abnahme.ps1', 'abnahme\ANLEITUNG.md' $p
+          "PAKET_QUELLE=$p" >> $env:GITHUB_ENV
+          Get-ChildItem $p | Format-Table Name, Length
+      - name: DLL-Abhaengigkeiten (direkt und verzoegert) nur Windows-Systembibliotheken
+        run: |
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          if (-not $dumpbin) { throw "dumpbin nicht gefunden" }
+          $verboten = '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-|concrt|vccorlib|libgcc|libstdc|libwinpthread)'
+          $bericht = New-Object System.Collections.Generic.List[string]
+          $bericht.Add("DLL-Abhaengigkeiten der Paketprogramme (dumpbin /dependents), Commit ${{ github.sha }}")
+          $fehler = 0
+          # Transitiv: erlaubt sind nur Systembibliotheken aus System32 (deren eigene Abhaengigkeiten
+          # gehoeren zum Betriebssystem); jede andere DLL, auch eine Laufzeit-DLL, ist ein Fehler.
+          $offen = New-Object System.Collections.Generic.Queue[string]
+          foreach ($n in 'abnahme.exe', 'proxy-sandbox-broker.exe', 'psb_testprog.exe') { $offen.Enqueue((Join-Path $env:PAKET_QUELLE $n)) }
+          $gesehen = @{}
+          while ($offen.Count -gt 0) {
+            $datei = $offen.Dequeue()
+            if ($gesehen.ContainsKey($datei)) { continue }
+            $gesehen[$datei] = $true
+            $aus = & $dumpbin /nologo /dependents $datei
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin $datei" }
+            $dlls = $aus | ForEach-Object { if ($_ -match '^\s+(\S+\.dll)\s*$') { $Matches[1] } } | Sort-Object -Unique
+            $bericht.Add("")
+            $bericht.Add("$(Split-Path $datei -Leaf):")
+            foreach ($d in $dlls) {
+              $sys = Join-Path "$env:SystemRoot\System32" $d
+              if ($d -match $verboten) {
+                $bericht.Add("  $d  VERBOTEN (Laufzeit nicht statisch)"); $fehler++
+              } elseif (Test-Path -LiteralPath $sys) {
+                $bericht.Add("  $d  System32")
+              } else {
+                $bericht.Add("  $d  NICHT IN SYSTEM32"); $fehler++
+              }
+            }
+          }
+          $bericht.Add("")
+          $bericht.Add("Ergebnis: $fehler unzulaessige Abhaengigkeiten")
+          $bericht | Set-Content -Encoding utf8 (Join-Path $env:PAKET_QUELLE 'ABHAENGIGKEITEN.txt')
+          $bericht
+          if ($fehler -ne 0) { throw "$fehler unzulaessige DLL-Abhaengigkeiten" }
+      - name: SHA256SUMS.txt vor dem Testlauf
+        run: |
+          $kopf = @("# commit ${{ github.sha }}", "# ci-lauf ${{ github.run_id }} versuch ${{ github.run_attempt }}",
+                    "# erstellt $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))", "# stand vor dem Testlauf")
+          $zeilen = Get-ChildItem -File $env:PAKET_QUELLE | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name |
+            ForEach-Object { "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" }
+          ($kopf + $zeilen) | Set-Content -Encoding ascii (Join-Path $env:PAKET_QUELLE 'SHA256SUMS.txt')
+          Get-Content (Join-Path $env:PAKET_QUELLE 'SHA256SUMS.txt')
+      - name: Paket in einen fuer den Container nicht beschreibbaren Ordner kopieren
+        run: |
+          New-Item -ItemType Directory -Force $env:PAKET | Out-Null
+          Copy-Item (Join-Path $env:PAKET_QUELLE '*') $env:PAKET
+          New-Item -ItemType Directory -Force $env:T2_ORDNER | Out-Null
+      - name: Wegwerfprofil
+        run: |
+          $aus = & "build-paket\Release\psb_ci_profil.exe" anlegen $env:PROFIL
+          if ($LASTEXITCODE -ne 0) { throw "psb_ci_profil: $LASTEXITCODE" }
+          $sid = ($aus | Select-String '^SID=(.+)$').Matches[0].Groups[1].Value
+          $ac = ($aus | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value
+          "ABN_SID=$sid" >> $env:GITHUB_ENV
+          "ABN_AC=$ac" >> $env:GITHUB_ENV
+          "ABN_ERGEBNIS=$(Join-Path $env:RUNNER_TEMP 'abnahme-ergebnis')" >> $env:GITHUB_ENV
+      - name: Abnahmelauf mit genau den Paketdateien (Windows PowerShell 5.1, wie auf dem Zielrechner)
+        shell: powershell
+        run: |
+          $erg = $env:ABN_ERGEBNIS
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:PAKET\Start-Abnahme.ps1" `
+            -ContainerName $env:PROFIL -ErwarteteSid $env:ABN_SID -Toolchain $env:TC `
+            -ArbeitBasis (Join-Path $env:ABN_AC 'Temp\psb-abn-paket') `
+            -ZustandBasis (Join-Path $env:RUNNER_TEMP 'psb-abn-paket-zustand') `
+            -T2Ordner $env:T2_ORDNER -Ergebnisordner $erg -Freigabe
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Testumfang pruefen, festhalten und SHA256SUMS.txt erneuern
+        run: |
+          $erg = Get-Content (Join-Path $env:ABN_ERGEBNIS 'abnahme.jsonl') | ForEach-Object { $_ | ConvertFrom-Json }
+          # In der CI zwingend PASS (alles, was im Wegwerf-AppContainer aussagekraeftig pruefbar ist).
+          $pflicht = 'T0-a','T0-b','T0-c','T1','T2','T3-a','T3-c','T3-e','T3-f','T3-g','T4-a','T4-b','T4',
+                     'T5-a','T5-b','T6-a','T6-b','T6-c','T6','T7-a','T7-b','T7-c','T7','T8','T9','T10',
+                     'SB-5-a','SB-5-b','SB-5','SB-7'
+          $fehlt = @($pflicht | Where-Object { $t = $_; -not ($erg | Where-Object { $_.test -eq $t -and $_.ergebnis -eq 'PASS' }) })
+          $fail = @($erg | Where-Object ergebnis -eq 'FAIL')
+          $umfang = @(
+            "Testumfang des Abnahmelaufs in der CI (Wegwerf-AppContainer auf windows-2025, NICHT der Zielrechner)",
+            "Commit ${{ github.sha }}, CI-Lauf ${{ github.run_id }} Versuch ${{ github.run_attempt }}",
+            "Ausgefuehrt mit genau den Paketdateien aus SHA256SUMS.txt (Start-Abnahme.ps1, Windows PowerShell 5.1).",
+            "",
+            "PASS:         $(@($erg | Where-Object ergebnis -eq 'PASS' | ForEach-Object test) -join ', ')",
+            "FAIL:         $(@($fail | ForEach-Object test) -join ', ')",
+            "NOT_EXECUTED: $(@($erg | Where-Object ergebnis -eq 'NOT_EXECUTED' | ForEach-Object test) -join ', ')",
+            "",
+            "Pflicht-PASS in der CI fehlt: $($fehlt -join ', ')",
+            "",
+            "Die Bezeichnung 'vollstaendiges Windows-Abnahmepaket' wird nicht automatisch vergeben. Auf dem",
+            "Zielrechner sind T0-T11 erst nach dem lokalen Lauf belegt."
+          )
+          $umfang | Set-Content -Encoding utf8 (Join-Path $env:PAKET_QUELLE 'UMFANG-CI.txt')
+          $umfang
+          Copy-Item (Join-Path $env:ABN_ERGEBNIS 'abnahme.jsonl') (Join-Path $env:PAKET_QUELLE 'ERGEBNIS-CI.jsonl')
+          Copy-Item (Join-Path $env:ABN_ERGEBNIS 'abnahme.log') (Join-Path $env:PAKET_QUELLE 'LOG-CI.txt')
+          if ($fail.Count -ne 0 -or $fehlt.Count -ne 0) { throw "Testumfang nicht erreicht: FAIL $($fail.Count), fehlend $($fehlt -join ', ')" }
+          # Die getesteten Dateien sind unveraendert die des Pakets
+          foreach ($n in 'abnahme.exe', 'proxy-sandbox-broker.exe', 'psb_testprog.exe', 'Start-Abnahme.ps1') {
+            $a = (Get-FileHash -Algorithm SHA256 (Join-Path $env:PAKET $n)).Hash
+            $b = (Get-FileHash -Algorithm SHA256 (Join-Path $env:PAKET_QUELLE $n)).Hash
+            if ($a -ne $b) { throw "$n weicht vom getesteten Stand ab" }
+          }
+          $kopf = @("# commit ${{ github.sha }}", "# ci-lauf ${{ github.run_id }} versuch ${{ github.run_attempt }}",
+                    "# erstellt $((Get-Date).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ'))", "# stand nach dem Testlauf (mit CI-Ergebnissen)")
+          $zeilen = Get-ChildItem -File $env:PAKET_QUELLE | Where-Object Name -ne 'SHA256SUMS.txt' | Sort-Object Name |
+            ForEach-Object { "$((Get-FileHash -Algorithm SHA256 $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" }
+          ($kopf + $zeilen) | Set-Content -Encoding ascii (Join-Path $env:PAKET_QUELLE 'SHA256SUMS.txt')
+          Get-Content (Join-Path $env:PAKET_QUELLE 'SHA256SUMS.txt')
+      - name: Abnahmepaket hochladen
+        uses: actions/upload-artifact@v7
+        with:
+          name: proxy-abnahme-${{ github.sha }}
+          path: ${{ env.PAKET_QUELLE }}
+          retention-days: 30
+          if-no-files-found: error
+      - name: Ergebnisse anzeigen
+        if: always()
+        run: |
+          Get-Content (Join-Path $env:ABN_ERGEBNIS 'abnahme.jsonl') -ErrorAction SilentlyContinue
+          $z = Join-Path $env:RUNNER_TEMP 'psb-abn-paket-zustand'
+          Get-Content (Join-Path $z 'jobs.log') -ErrorAction SilentlyContinue
+      - name: Aufraeumen
+        if: always()
+        run: |
+          & "build-paket\Release\psb_ci_profil.exe" entfernen $env:PROFIL
+          Remove-Item -Recurse -Force $env:TC, $env:PAKET, $env:T2_ORDNER -ErrorAction SilentlyContinue
+          exit 0

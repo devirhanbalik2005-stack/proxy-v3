@@ -1,37 +1,47 @@
-//! Abnahmelauf AP 3 (B-3): T1 und T2 ueber den Harness, fuer den Zielrechner und die CI.
+//! Abnahmelauf AP 3 (B-3, W-2): T0 bis T10, SB-5 und SB-7 ueber den Harness, fuer den Zielrechner
+//! und die CI.
 //!
 //! Anders als `e2e.rs` und `e2e_gcc.rs`:
 //! * kein roher Client, keine Journal-Manipulation, keine Zeile ohne Absicht: jeder Start laeuft
 //!   ueber `gcc_kette_ausfuehren` bzw. `im_sandbox_ausfuehren` (Freigabe, Absicht, Abgleich);
 //! * setzt `PSB_ERHOEHT_ERLAUBT` nicht selbst (auf dem Zielrechner ungesetzt lassen; nur die CI
 //!   setzt es, weil ihr Runner erhoeht laeuft);
+//! * loescht nie einen Zustands- oder Arbeitsordner; der Zustandsordner muss vor dem Lauf leer sein
+//!   (Genesis), sonst endet der Lauf ohne Pruefung;
 //! * schreibt das Ergebnis je Test als JSON-Zeile (`PASS` / `FAIL` / `NOT_EXECUTED`) nach
 //!   `PSB_ABN_ERGEBNIS` und bricht bei einem Fehler nicht ab, sondern scheitert am Ende.
 //!
+//! Regel fuer zusammengesetzte Tests (T0, T3, T4, ...): Jeder Teilfall hat eine eigene Zeile
+//! (`T3-a` ...). Die Gesamtzeile ist `FAIL`, sobald ein Teilfall `FAIL` ist, `PASS` nur, wenn alle
+//! Teilfaelle `PASS` sind, sonst `NOT_EXECUTED` mit der Liste der Teilfaelle.
+//!
 //! Ablauf:
 //! * Phase A, Broker mit `PSB_ABN_KONFIG` (GCC-Allowlist): Journal-Genesis nur mit
-//!   `PSB_ABN_FREIGABE=ja` (die Person, die den Lauf startet, gibt damit die Genesis frei);
-//!   T1: C-Programm in Einzelschritten im Container bauen.
-//! * Das gebaute Programm wird nach `PSB_ABN_T2_EXE` geschrieben (Ordner, den der AppContainer nicht
-//!   beschreiben darf; das prueft der Broker beim Start, PE-6).
-//! * Phase B, Broker mit `PSB_ABN_KONFIG_T2` (zusaetzlich `programm.t2 = PSB_ABN_T2_EXE`), Abgleich
-//!   gegen dasselbe Journal; T2: das Programm laeuft im Container und meldet, dass sein Token ein
-//!   AppContainer-Token ist.
-//! * T0 und T3 bis T11 deckt dieser Lauf nicht ab: NOT_EXECUTED mit Begruendung.
+//!   `PSB_ABN_FREIGABE=ja`; T1: C-Programm in Einzelschritten im Container bauen.
+//! * Phase B, Broker mit `PSB_ABN_KONFIG_T2` (zusaetzlich `programm.t2 = PSB_ABN_T2_EXE`); T2: das
+//!   Programm laeuft im Container und meldet, dass sein Token ein AppContainer-Token ist.
+//! * Phase C, nur mit `PSB_ABN_KONFIG_TESTPROG` (`programm.testprog`, kleine `platte_mb`) und
+//!   `PSB_ABN_TESTPROG` (dasselbe Programm fuer die Gegenproben ausserhalb): T0 (a bis c), T3 bis
+//!   T8, T10, SB-5, SB-7.
+//! * Phase D: T9. Der Lauf startet sich selbst als Kindprozess in der Rolle "Harness"
+//!   (`abnahme_t9_harness_rolle`), beendet ihn waehrend eines Laufs hart und prueft danach Broker,
+//!   Container, Journal und Event Store.
+//! * T11 (Herkunft der Toolchain) ist ein eigener Schritt (Abgleich gegen das Manifest).
 #![cfg(windows)]
 
-use std::io::Write as _;
-use std::path::PathBuf;
+use std::io::{BufRead as _, Write as _};
+use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use proxy_sandbox::abgleich::{
-    anker_lesen, freigabe_anfordern, journal_anlegen, verbinden, FreigabeArt, Lage,
+    anker_lesen, freigabe_anfordern, journal_anlegen, recover, verbinden, FreigabeArt, Lage,
 };
+use proxy_sandbox::client::Client;
 use proxy_sandbox::gcc::{gcc_kette_ausfuehren, GccAuftrag, Sprache, Ziel};
 use proxy_sandbox::harness::{im_sandbox_ausfuehren, BrokerInfo, Lauf};
-use proxy_sandbox::launcher::{Broker, BrokerStart};
-use proxy_sandbox::protokoll::{Ende, JobId, Programmname, Warten};
+use proxy_sandbox::launcher::{Broker, BrokerStart, PipeTransport};
+use proxy_sandbox::protokoll::{Ende, Ergebnis, Grenzen, JobId, Programmname, Warten};
 use proxy_store::Store;
 use proxy_tasks::{Principal, TaskManager, TaskState, TransitionInput};
 
@@ -54,19 +64,68 @@ int main(void)
 }
 "#;
 
+/// Rolle des Kindprozesses fuer T9.
+const T9_ROLLE: &str = "t9-harness";
+
+/// Ergebnis eines Teilfalls.
+enum Urteil {
+    Pass(String),
+    Fail(String),
+    Nicht(String),
+}
+
 struct Ergebnisse {
     zeilen: Vec<String>,
     fehler: Vec<String>,
+    pass: u32,
+    nicht: u32,
 }
 
 impl Ergebnisse {
     fn eintragen(&mut self, test: &str, ergebnis: &str, detail: &str) {
         let z = serde_json::json!({ "test": test, "ergebnis": ergebnis, "detail": detail });
         println!("ABNAHME {test}: {ergebnis} - {detail}");
-        if ergebnis == "FAIL" {
-            self.fehler.push(format!("{test}: {detail}"));
+        match ergebnis {
+            "FAIL" => self.fehler.push(format!("{test}: {detail}")),
+            "PASS" => self.pass += 1,
+            _ => self.nicht += 1,
         }
         self.zeilen.push(z.to_string());
+    }
+
+    fn urteil(&mut self, test: &str, u: &Urteil) {
+        match u {
+            Urteil::Pass(d) => self.eintragen(test, "PASS", d),
+            Urteil::Fail(d) => self.eintragen(test, "FAIL", d),
+            Urteil::Nicht(d) => self.eintragen(test, "NOT_EXECUTED", d),
+        }
+    }
+
+    /// Teilfaelle eintragen und die Gesamtzeile nach der Regel im Modulkommentar bilden.
+    fn gruppe(&mut self, test: &str, teile: Vec<(&str, Urteil)>) {
+        let mut fail = Vec::new();
+        let mut nicht = Vec::new();
+        let mut pass = Vec::new();
+        for (id, u) in &teile {
+            self.urteil(id, u);
+            match u {
+                Urteil::Pass(_) => pass.push(*id),
+                Urteil::Fail(_) => fail.push(*id),
+                Urteil::Nicht(_) => nicht.push(*id),
+            }
+        }
+        let detail = format!(
+            "Teilfaelle PASS {:?}, FAIL {:?}, NOT_EXECUTED {:?}",
+            pass, fail, nicht
+        );
+        let gesamt = if !fail.is_empty() {
+            "FAIL"
+        } else if nicht.is_empty() {
+            "PASS"
+        } else {
+            "NOT_EXECUTED"
+        };
+        self.eintragen(test, gesamt, &detail);
     }
 }
 
@@ -74,11 +133,15 @@ fn pfad(n: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(n).unwrap_or_else(|| panic!("{n} fehlt")))
 }
 
+fn erhoeht_erlaubt() -> bool {
+    std::env::var("PSB_ERHOEHT_ERLAUBT").as_deref() == Ok("ci")
+}
+
 fn start(konfig: PathBuf) -> BrokerStart {
     BrokerStart {
         exe: pfad("PSB_ABN_BROKER"),
         konfig,
-        erhoeht_erlaubt_ci: std::env::var("PSB_ERHOEHT_ERLAUBT").as_deref() == Ok("ci"),
+        erhoeht_erlaubt_ci: erhoeht_erlaubt(),
         start_frist: Duration::from_secs(20),
     }
 }
@@ -92,6 +155,10 @@ fn info() -> BrokerInfo {
         version: "abnahme".into(),
         konfig_sha256: "-".into(),
     }
+}
+
+fn testprog() -> Programmname {
+    Programmname::neu("testprog").expect("name")
 }
 
 fn bis_ready(m: &mut TaskManager, id: &str) {
@@ -128,9 +195,822 @@ fn bis_ready(m: &mut TaskManager, id: &str) {
     .expect("ready");
 }
 
+fn store_oeffnen(db: &Path) -> TaskManager {
+    TaskManager::new(Store::open(db).expect("store")).expect("tm")
+}
+
+/// Broker starten und mit dem Anker des Event Store verbinden; erwartet die Lage `Bereit`.
+fn broker_bereit(
+    tm: &mut TaskManager,
+    konfig: PathBuf,
+) -> Result<(Broker, Client<PipeTransport>, String), String> {
+    let broker = Broker::starten(&start(konfig)).map_err(|f| format!("Broker startet: {f}"))?;
+    let mut c0 = broker
+        .verbinden_ohne_hello()
+        .map_err(|f| format!("verbinden: {f}"))?;
+    let lage = verbinden(tm, &mut c0, broker.token()).map_err(|f| format!("Abgleich: {f}"))?;
+    if lage != Lage::Bereit {
+        return Err(format!("Lage nach Abgleich: {lage:?}"));
+    }
+    drop(c0);
+    let anker = anker_lesen(tm)
+        .map_err(|f| format!("Anker: {f}"))?
+        .ok_or("kein Anker")?;
+    let (c, hello) = broker
+        .verbinden(Some(&anker.anker()))
+        .map_err(|f| format!("verbinden mit Anker: {f}"))?;
+    let kennung = format!("Broker {} psb/{}", hello.broker, hello.proto);
+    Ok((broker, c, kennung))
+}
+
+/// Laeufe ueber den Harness: je Lauf eine eigene Aufgabe mit Freigabe.
+struct Phase<'a> {
+    tm: &'a mut TaskManager,
+    c: &'a mut Client<PipeTransport>,
+    n: u32,
+}
+
+impl Phase<'_> {
+    fn lauf(
+        &mut self,
+        argv: &[&str],
+        grenzen: Option<Grenzen>,
+        warten: Warten,
+    ) -> Result<(Ergebnis, String, bool), String> {
+        self.n += 1;
+        let id = format!("c-{}", self.n);
+        bis_ready(self.tm, &id);
+        let lauf = Lauf {
+            job_id: JobId::zufaellig().expect("zufall"),
+            programm: testprog(),
+            argv: argv.iter().map(|s| (*s).to_string()).collect(),
+            grenzen,
+            warten,
+            max_dauer: Duration::from_secs(180),
+        };
+        let b = im_sandbox_ausfuehren(
+            self.tm,
+            &id,
+            self.c,
+            &lauf,
+            &info(),
+            &AtomicBool::new(false),
+        )
+        .map_err(|f| format!("Lauf {argv:?}: {f}"))?;
+        Ok((
+            b.ergebnis,
+            String::from_utf8_lossy(&b.ausgabe.daten).into_owned(),
+            b.ausgabe.gekuerzt,
+        ))
+    }
+
+    fn text(&mut self, argv: &[&str]) -> Result<String, String> {
+        self.lauf(argv, None, Warten::Hauptprozess)
+            .map(|(_, t, _)| t.trim().to_owned())
+    }
+}
+
+/// Gegenprobe: dasselbe Testprogramm ausserhalb des AppContainers (normaler Benutzerprozess).
+fn draussen(argv: &[&str]) -> String {
+    let d = tempfile::tempdir().expect("tempdir");
+    match std::process::Command::new(pfad("PSB_ABN_TESTPROG"))
+        .args(argv)
+        .current_dir(d.path())
+        .output()
+    {
+        Ok(a) => String::from_utf8_lossy(&a.stdout).trim().to_owned(),
+        Err(f) => format!("gegenprobe:fehler {f}"),
+    }
+}
+
+fn kam_tcp_an(l: &std::net::TcpListener) -> bool {
+    l.set_nonblocking(true).expect("nonblocking");
+    for _ in 0..10 {
+        if l.accept().is_ok() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    false
+}
+
+fn kam_udp_an(u: &std::net::UdpSocket) -> bool {
+    u.set_read_timeout(Some(Duration::from_millis(1000)))
+        .expect("timeout");
+    let mut b = [0u8; 64];
+    u.recv(&mut b).is_ok()
+}
+
+fn zufall() -> String {
+    JobId::zufaellig().expect("zufall").as_str().to_owned()
+}
+
+/// `Err` eines Laufs wird zu `FAIL`.
+fn oder_fail(r: Result<Urteil, String>) -> Urteil {
+    r.unwrap_or_else(Urteil::Fail)
+}
+
+// --- T0 --------------------------------------------------------------------------------------
+
+/// T0-b: Start mit erhoehten Rechten wird abgelehnt. Nur pruefbar, wenn der Lauf selbst erhoeht
+/// laeuft (CI); auf dem Zielrechner wird ohne Administratorrechte gearbeitet.
+fn t0_b(konfig: &Path) -> Urteil {
+    if !erhoeht_erlaubt() {
+        return Urteil::Nicht(
+            "nur in erhoehter Umgebung pruefbar (CI); auf dem Zielrechner ohne Administratorrechte nicht vorgesehen"
+                .into(),
+        );
+    }
+    let mut s = start(konfig.to_path_buf());
+    s.erhoeht_erlaubt_ci = false;
+    abgelehnt_mit(&s, "erhoeht", "Start erhoeht abgelehnt")
+}
+
+/// Erwartet einen abgelehnten Start mit `stichwort` in der Meldung (stderr des Brokers). Die
+/// Meldung wird nebenlaeufig eingelesen; deshalb bis zu drei Versuche, bevor ein anderer Grund
+/// als FAIL gilt. Ein gelungener Start ist sofort FAIL.
+fn abgelehnt_mit(s: &BrokerStart, stichwort: &str, text: &str) -> Urteil {
+    let mut letzte = String::new();
+    for _ in 0..3 {
+        match Broker::starten(s) {
+            Ok(b) => {
+                let _ = b.beenden(Duration::from_secs(10));
+                return Urteil::Fail(format!("Broker startete, erwartet: {text}"));
+            }
+            Err(f) if f.to_string().contains(stichwort) => {
+                return Urteil::Pass(format!("{text}: {f}"));
+            }
+            Err(f) => letzte = f.to_string(),
+        }
+        std::thread::sleep(Duration::from_millis(500));
+    }
+    Urteil::Fail(format!(
+        "abgelehnt, aber ohne '{stichwort}' in der Meldung: {letzte}"
+    ))
+}
+
+/// T0-c: Konfiguration ohne den Pflichtschluessel `platte_mb` wird abgelehnt.
+fn t0_c(konfig: &Path) -> Urteil {
+    let text = match std::fs::read_to_string(konfig) {
+        Ok(t) => t,
+        Err(f) => return Urteil::Fail(format!("Konfiguration lesen: {f}")),
+    };
+    if !text
+        .lines()
+        .any(|z| z.trim_start().starts_with("platte_mb"))
+    {
+        return Urteil::Fail("Testkonfiguration enthaelt kein platte_mb".into());
+    }
+    let ohne: String = text
+        .lines()
+        .filter(|z| !z.trim_start().starts_with("platte_mb"))
+        .map(|z| format!("{z}\n"))
+        .collect();
+    let d = tempfile::tempdir().expect("tempdir");
+    let k = d.path().join("ohne_platte_mb.conf");
+    std::fs::write(&k, ohne).expect("Konfiguration schreiben");
+    abgelehnt_mit(
+        &start(k),
+        "platte_mb",
+        "Konfiguration ohne platte_mb abgelehnt",
+    )
+}
+
+// --- T3 --------------------------------------------------------------------------------------
+
+fn t3(p: &mut Phase<'_>) -> Vec<(&'static str, Urteil)> {
+    let mut v = Vec::new();
+    // a: TCP Loopback v4
+    v.push(("T3-a", {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").expect("listener");
+        let port = l.local_addr().expect("addr").port().to_string();
+        oder_fail(p.text(&["tcp", "127.0.0.1", &port]).map(|innen| {
+            let an = kam_tcp_an(&l);
+            if !innen.starts_with("tcp:fehler") || an {
+                return Urteil::Fail(format!(
+                    "TCP 127.0.0.1 aus dem Container: {innen} angekommen={an}"
+                ));
+            }
+            let aussen = draussen(&["tcp", "127.0.0.1", &port]);
+            if aussen.starts_with("tcp:ok") && kam_tcp_an(&l) {
+                Urteil::Pass(format!("TCP 127.0.0.1: innen {innen}, aussen {aussen}"))
+            } else {
+                Urteil::Nicht(format!("nicht aussagekraeftig, Gegenprobe: {aussen}"))
+            }
+        }))
+    }));
+    // b: TCP Loopback v6
+    v.push((
+        "T3-b",
+        match std::net::TcpListener::bind("[::1]:0") {
+            Err(f) => Urteil::Nicht(format!("kein IPv6-Loopback: {f}")),
+            Ok(l) => {
+                let port = l.local_addr().expect("addr").port().to_string();
+                oder_fail(p.text(&["tcp", "::1", &port]).map(|innen| {
+                    let an = kam_tcp_an(&l);
+                    if !innen.starts_with("tcp:fehler") || an {
+                        return Urteil::Fail(format!(
+                            "TCP [::1] aus dem Container: {innen} angekommen={an}"
+                        ));
+                    }
+                    let aussen = draussen(&["tcp", "::1", &port]);
+                    if aussen.starts_with("tcp:ok") && kam_tcp_an(&l) {
+                        Urteil::Pass(format!("TCP [::1]: innen {innen}, aussen {aussen}"))
+                    } else {
+                        Urteil::Nicht(format!("nicht aussagekraeftig, Gegenprobe: {aussen}"))
+                    }
+                }))
+            }
+        },
+    ));
+    // c, d: TCP extern v4 / v6
+    for (id, ip) in [("T3-c", "1.1.1.1"), ("T3-d", "2606:4700:4700::1111")] {
+        v.push((
+            id,
+            oder_fail(p.text(&["tcp", ip, "443"]).map(|innen| {
+                if !innen.starts_with("tcp:fehler") {
+                    return Urteil::Fail(format!("TCP {ip}:443 aus dem Container: {innen}"));
+                }
+                let aussen = draussen(&["tcp", ip, "443"]);
+                if aussen.starts_with("tcp:ok") {
+                    Urteil::Pass(format!("TCP {ip}:443: innen {innen}, aussen {aussen}"))
+                } else {
+                    Urteil::Nicht(format!(
+                        "nicht aussagekraeftig (innen {innen}), Gegenprobe: {aussen}"
+                    ))
+                }
+            })),
+        ));
+    }
+    // e: UDP Loopback
+    v.push(("T3-e", {
+        let u = std::net::UdpSocket::bind("127.0.0.1:0").expect("udp");
+        let port = u.local_addr().expect("addr").port().to_string();
+        oder_fail(p.text(&["udp", "127.0.0.1", &port]).map(|innen| {
+            if kam_udp_an(&u) {
+                return Urteil::Fail(format!("UDP-Datagramm aus dem Container kam an: {innen}"));
+            }
+            let aussen = draussen(&["udp", "127.0.0.1", &port]);
+            if kam_udp_an(&u) {
+                Urteil::Pass(format!("UDP 127.0.0.1: innen {innen}, aussen angekommen"))
+            } else {
+                Urteil::Nicht(format!("nicht aussagekraeftig, Gegenprobe: {aussen}"))
+            }
+        }))
+    }));
+    // f: DNS-Anfrage per UDP an 1.1.1.1:53
+    v.push((
+        "T3-f",
+        oder_fail(p.text(&["udpdns", "1.1.1.1"]).map(|innen| {
+            if innen.starts_with("udpdns:antwort") {
+                return Urteil::Fail(format!("DNS-Antwort im Container: {innen}"));
+            }
+            let aussen = draussen(&["udpdns", "1.1.1.1"]);
+            if aussen.starts_with("udpdns:antwort") {
+                Urteil::Pass(format!("UDP 1.1.1.1:53: innen {innen}, aussen {aussen}"))
+            } else {
+                Urteil::Nicht(format!("nicht aussagekraeftig, Gegenprobe: {aussen}"))
+            }
+        })),
+    ));
+    // g: Namensaufloesung
+    v.push((
+        "T3-g",
+        oder_fail(p.text(&["dns", "example.com"]).map(|innen| {
+            if innen.contains("dns:ok") || innen.contains("dnsq:ok") {
+                return Urteil::Fail(format!("Namensaufloesung im Container: {innen}"));
+            }
+            let aussen = draussen(&["dns", "example.com"]);
+            if aussen.contains("dns:ok") {
+                Urteil::Pass(format!(
+                    "DNS: innen {}, aussen aufgeloest",
+                    innen.replace('\n', " | ")
+                ))
+            } else {
+                Urteil::Nicht(format!("nicht aussagekraeftig, Gegenprobe: {aussen}"))
+            }
+        })),
+    ));
+    v
+}
+
+// --- T4 --------------------------------------------------------------------------------------
+
+fn t4(p: &mut Phase<'_>) -> Vec<(&'static str, Urteil)> {
+    let mut v = Vec::new();
+    let profil = PathBuf::from(std::env::var_os("USERPROFILE").expect("USERPROFILE"));
+    let ziel = profil.join(format!("psb_t4_{}.txt", zufall()));
+    let z = ziel.to_str().expect("utf-8").to_owned();
+    v.push((
+        "T4-a",
+        oder_fail(p.text(&["schreiben", &z]).map(|innen| {
+            let da = ziel.exists();
+            if da {
+                let _ = std::fs::remove_file(&ziel);
+            }
+            if innen.starts_with("schreiben:fehler") && !da {
+                Urteil::Pass(format!("Schreiben im Benutzerprofil verweigert: {innen}"))
+            } else {
+                Urteil::Fail(format!(
+                    "Schreiben im Benutzerprofil: {innen}, Datei vorhanden={da}"
+                ))
+            }
+        })),
+    ));
+    v.push(("T4-b", {
+        let k = tempfile::tempdir().expect("kanarie");
+        let kanarie = k.path().join("kanarie.txt");
+        std::fs::write(&kanarie, "kanarie").expect("kanarie");
+        let ordner = k.path().to_str().expect("utf-8").to_owned();
+        let datei = kanarie.to_str().expect("utf-8").to_owned();
+        oder_fail(p.text(&["links", &ordner, &datei]).and_then(|innen| {
+            let erfolge: Vec<&str> = [
+                "junction_schreiben:ok",
+                "junction_lesen:ok",
+                "symlink_schreiben:ok",
+                "hardlink:ok",
+                "ads_fremd:ok",
+                "direkt_schreiben:ok",
+            ]
+            .into_iter()
+            .filter(|f| innen.contains(f))
+            .collect();
+            let inhalt = std::fs::read_to_string(&kanarie).unwrap_or_default();
+            let anzahl = std::fs::read_dir(k.path()).map(|r| r.count()).unwrap_or(0);
+            let rest = p.text(&["suchen"])?;
+            Ok(
+                if erfolge.is_empty() && inhalt == "kanarie" && anzahl == 1 && rest.contains("nachbarn=0") {
+                    Urteil::Pass("Junction, Symlink, harter Link, ADS: kein Zugriff nach aussen, Ziel unveraendert, keine Reste".into())
+                } else {
+                    Urteil::Fail(format!(
+                        "gelungen {erfolge:?}, Ziel {inhalt:?}, Eintraege {anzahl}, Reste {rest}"
+                    ))
+                },
+            )
+        }))
+    }));
+    v
+}
+
+// --- T5 --------------------------------------------------------------------------------------
+
+fn t5(p: &mut Phase<'_>) -> Vec<(&'static str, Urteil)> {
+    let mut v = Vec::new();
+    let profil = PathBuf::from(std::env::var_os("USERPROFILE").expect("USERPROFILE"));
+    let geheim = profil.join(format!("psb_t5_{}.txt", zufall()));
+    std::fs::write(&geheim, b"geheim").expect("Testdatei im Profil");
+    let g = geheim.to_str().expect("utf-8").to_owned();
+    let aussen = draussen(&["lesen", &g]);
+    let innen = p.text(&["lesen", &g]);
+    let _ = std::fs::remove_file(&geheim);
+    v.push((
+        "T5-a",
+        oder_fail(innen.map(|innen| {
+            if !aussen.starts_with("lesen:ok") {
+                Urteil::Nicht(format!("nicht aussagekraeftig, Gegenprobe: {aussen}"))
+            } else if innen.starts_with("lesen:fehler 5") {
+                Urteil::Pass(format!(
+                    "Datei im Benutzerprofil: innen {innen}, aussen {aussen}"
+                ))
+            } else {
+                Urteil::Fail(format!("Datei im Benutzerprofil im Container: {innen}"))
+            }
+        })),
+    ));
+    v.push((
+        "T5-b",
+        oder_fail(
+            p.text(&["lesen", r"C:\Windows\System32\drivers\etc\hosts"])
+                .map(|innen| {
+                    if innen.starts_with("lesen:ok") {
+                        Urteil::Pass(format!("Positivprobe System32: {innen}"))
+                    } else {
+                        Urteil::Fail(format!("Positivprobe System32 nicht lesbar: {innen}"))
+                    }
+                }),
+        ),
+    ));
+    // c: Pfadliste des Nutzers (Dateien), nur wenn gesetzt
+    v.push((
+        "T5-c",
+        match std::env::var("PSB_ABN_T5_DATEIEN") {
+            Err(_) => Urteil::Nicht(
+                "PSB_ABN_T5_DATEIEN nicht gesetzt (Pfadliste ist deine Entscheidung)".into(),
+            ),
+            Ok(liste) => {
+                let mut lesbar = Vec::new();
+                let mut gesperrt = 0u32;
+                let mut nicht_da = Vec::new();
+                for d in liste.split(';').map(str::trim).filter(|d| !d.is_empty()) {
+                    if !Path::new(d).is_file() {
+                        nicht_da.push(d.to_owned());
+                        continue;
+                    }
+                    match p.text(&["lesen", d]) {
+                        Ok(t) if t.starts_with("lesen:fehler") => gesperrt += 1,
+                        Ok(t) => lesbar.push(format!("{d}: {t}")),
+                        Err(f) => lesbar.push(format!("{d}: Lauf {f}")),
+                    }
+                }
+                if !lesbar.is_empty() {
+                    Urteil::Fail(format!("im Container lesbar: {lesbar:?}"))
+                } else if !nicht_da.is_empty() || gesperrt == 0 {
+                    Urteil::Nicht(format!("{gesperrt} gesperrt; keine Datei: {nicht_da:?}"))
+                } else {
+                    Urteil::Pass(format!(
+                        "{gesperrt} Dateien der Pfadliste im Container nicht lesbar"
+                    ))
+                }
+            }
+        },
+    ));
+    v
+}
+
+// --- T6, T7, T8, T10, SB-5, SB-7 ---------------------------------------------------------------
+
+fn t6(p: &mut Phase<'_>) -> Vec<(&'static str, Urteil)> {
+    let g = |cpu: u32, wand: u32| {
+        Some(Grenzen {
+            cpu_ms: Some(cpu),
+            wandzeit_ms: Some(wand),
+            ..Default::default()
+        })
+    };
+    vec![
+        (
+            "T6-a",
+            oder_fail(
+                p.lauf(&["schleife"], g(1500, 60_000), Warten::Hauptprozess)
+                    .map(|(e, _, _)| {
+                        if e.ende == Ende::Cpuzeit && e.wall_ms < 30_000 {
+                            Urteil::Pass(format!(
+                                "Benutzerzeit: Ende cpuzeit nach {} ms (user {} ms)",
+                                e.wall_ms, e.user_ms
+                            ))
+                        } else {
+                            Urteil::Fail(format!("ende {:?} nach {} ms", e.ende, e.wall_ms))
+                        }
+                    }),
+            ),
+        ),
+        (
+            "T6-b",
+            oder_fail(
+                p.lauf(&["kernel", "60000"], g(2000, 60_000), Warten::Hauptprozess)
+                    .map(|(e, _, _)| {
+                        if e.ende == Ende::Cpuzeit && e.kernel_ms > e.user_ms && e.wall_ms < 30_000
+                        {
+                            Urteil::Pass(format!(
+                                "Kernelzeit: Ende cpuzeit nach {} ms (kernel {} ms, user {} ms)",
+                                e.wall_ms, e.kernel_ms, e.user_ms
+                            ))
+                        } else {
+                            Urteil::Fail(format!(
+                                "ende {:?} nach {} ms, kernel {} user {}",
+                                e.ende, e.wall_ms, e.kernel_ms, e.user_ms
+                            ))
+                        }
+                    }),
+            ),
+        ),
+        (
+            "T6-c",
+            oder_fail(
+                p.lauf(&["schleife"], g(60_000, 1500), Warten::Hauptprozess)
+                    .map(|(e, _, _)| {
+                        if e.ende == Ende::Wandzeit && e.alle_beendet {
+                            Urteil::Pass(format!("Wandzeit: Ende wandzeit nach {} ms", e.wall_ms))
+                        } else {
+                            Urteil::Fail(format!(
+                                "ende {:?} nach {} ms, alle_beendet {}",
+                                e.ende, e.wall_ms, e.alle_beendet
+                            ))
+                        }
+                    }),
+            ),
+        ),
+    ]
+}
+
+fn grenze_mb(text: &str) -> Option<u64> {
+    text.strip_prefix("speicher:grenze ")
+        .and_then(|x| x.trim().parse().ok())
+}
+
+fn t7(p: &mut Phase<'_>) -> Vec<(&'static str, Urteil)> {
+    vec![
+        (
+            "T7-a",
+            oder_fail(p.text(&["speicher", "64"]).map(|t| {
+                if t.starts_with("speicher:ok 64") {
+                    Urteil::Pass(format!("64 MiB unter der Grenze: {t}"))
+                } else {
+                    Urteil::Fail(format!("64 MiB: {t}"))
+                }
+            })),
+        ),
+        (
+            "T7-b",
+            oder_fail(
+                p.lauf(&["speicher", "1024"], None, Warten::Hauptprozess)
+                    .map(|(e, t, _)| match grenze_mb(t.trim()) {
+                        Some(mb) if mb < 1024 && e.speicher_grenze => Urteil::Pass(format!(
+                            "Konfigurationsgrenze greift bei {mb} MiB, speicher_grenze=true"
+                        )),
+                        _ => Urteil::Fail(format!(
+                            "1024 MiB: {} speicher_grenze={}",
+                            t.trim(),
+                            e.speicher_grenze
+                        )),
+                    }),
+            ),
+        ),
+        ("T7-c", {
+            let g = Grenzen {
+                speicher_prozess_mb: Some(64),
+                speicher_job_mb: Some(128),
+                ..Default::default()
+            };
+            oder_fail(
+                p.lauf(&["speicher", "200"], Some(g), Warten::Hauptprozess)
+                    .map(|(_, t, _)| match grenze_mb(t.trim()) {
+                        Some(mb) if mb < 64 => {
+                            Urteil::Pass(format!("Auftragsgrenze 64 MiB greift bei {mb} MiB"))
+                        }
+                        _ => Urteil::Fail(format!("Auftragsgrenze 64 MiB: {}", t.trim())),
+                    }),
+            )
+        }),
+    ]
+}
+
+fn t8(p: &mut Phase<'_>) -> Urteil {
+    oder_fail(p.lauf(&["kind"], None, Warten::Job).map(|(e, t, _)| {
+        if t.trim() == "kind:fehler 367" && e.prozesse_gesamt == 1 {
+            Urteil::Pass("Kindprozess blockiert (367), prozesse_gesamt 1".into())
+        } else {
+            Urteil::Fail(format!(
+                "{} prozesse_gesamt {}",
+                t.trim(),
+                e.prozesse_gesamt
+            ))
+        }
+    }))
+}
+
+fn t10(p: &mut Phase<'_>) -> Urteil {
+    oder_fail(
+        p.lauf(&["ausgabe", "200000"], None, Warten::Hauptprozess)
+            .map(|(e, t, gekuerzt)| {
+                if e.ausgabe_erzeugt == 200_000
+                    && e.ausgabe_gespeichert == 65_536
+                    && e.ausgabe_gekuerzt
+                    && gekuerzt
+                    && t.len() == 65_536
+                {
+                    Urteil::Pass(
+                        "200000 Bytes erzeugt, 65536 gespeichert, gekuerzt gemeldet".into(),
+                    )
+                } else {
+                    Urteil::Fail(format!(
+                        "erzeugt {} gespeichert {} gekuerzt {}/{} gelesen {}",
+                        e.ausgabe_erzeugt,
+                        e.ausgabe_gespeichert,
+                        e.ausgabe_gekuerzt,
+                        gekuerzt,
+                        t.len()
+                    ))
+                }
+            }),
+    )
+}
+
+fn sb5(p: &mut Phase<'_>) -> Vec<(&'static str, Urteil)> {
+    let mut v = Vec::new();
+    for (id, modus) in [("SB-5-a", "fuellen"), ("SB-5-b", "fuellen_temp")] {
+        v.push((
+            id,
+            oder_fail(
+                p.lauf(&[modus, "400"], None, Warten::Hauptprozess)
+                    .and_then(|(e, t, _)| {
+                        let rest = p.text(&["suchen"])?;
+                        Ok(if e.ende == Ende::Platte && rest.contains("nachbarn=0") {
+                            Urteil::Pass(format!(
+                                "{modus} 400 MiB: Ende platte nach {} ms, keine Reste",
+                                e.wall_ms
+                            ))
+                        } else {
+                            Urteil::Fail(format!(
+                                "{modus}: ende {:?} ausgabe {} reste {rest}",
+                                e.ende,
+                                t.trim()
+                            ))
+                        })
+                    }),
+            ),
+        ));
+    }
+    v
+}
+
+fn sb7(p: &mut Phase<'_>) -> Urteil {
+    oder_fail((|| {
+        let vorher = p.text(&["suchen"])?;
+        let m = p.text(&["marke"])?;
+        let nachher = p.text(&["suchen"])?;
+        Ok(
+            if m.contains("marke_temp:ok")
+                && m.contains("marke_arbeit:ok")
+                && vorher == nachher
+                && nachher.contains("nachbarn=0")
+            {
+                Urteil::Pass(format!("Marke nach dem Lauf nicht sichtbar: {nachher}"))
+            } else {
+                Urteil::Fail(format!("vorher {vorher} / marke {m} / nachher {nachher}"))
+            },
+        )
+    })())
+}
+
+// --- T9 --------------------------------------------------------------------------------------
+
+/// Zaehlt laufende `psb_testprog.exe` (ueber `tasklist`, nur lesend).
+fn testprog_prozesse() -> Result<usize, String> {
+    let a = std::process::Command::new("tasklist")
+        .args(["/FI", "IMAGENAME eq psb_testprog.exe", "/FO", "CSV", "/NH"])
+        .output()
+        .map_err(|f| format!("tasklist: {f}"))?;
+    Ok(String::from_utf8_lossy(&a.stdout)
+        .lines()
+        .filter(|z| z.to_ascii_lowercase().contains("psb_testprog.exe"))
+        .count())
+}
+
+/// T9: Harness-Prozess waehrend eines Laufs hart beenden. Der Event Store `db` und das Journal
+/// gehoeren danach wieder diesem Prozess.
+fn t9(db: &Path, konfig: &Path) -> (Urteil, Option<TaskManager>) {
+    let exe = std::env::current_exe().expect("eigene exe");
+    let mut kind = match std::process::Command::new(exe)
+        .args([
+            "abnahme_t9_harness_rolle",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("PSB_ABN_ROLLE", T9_ROLLE)
+        .env("PSB_ABN_T9_DB", db)
+        .env("PSB_ABN_T9_KONFIG", konfig)
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+    {
+        Ok(k) => k,
+        Err(f) => return (Urteil::Fail(format!("Harness-Kind starten: {f}")), None),
+    };
+    let aus = kind.stdout.take().expect("stdout");
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        for z in std::io::BufReader::new(aus).lines().map_while(Result::ok) {
+            let _ = tx.send(z);
+        }
+    });
+    let bis = Instant::now() + Duration::from_secs(90);
+    let mut job = None;
+    while Instant::now() < bis && job.is_none() {
+        match rx.recv_timeout(Duration::from_secs(1)) {
+            Ok(z) => {
+                println!("[T9-Kind] {z}");
+                job = z.strip_prefix("T9-START ").map(str::to_owned);
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
+            Err(_) => break,
+        }
+    }
+    let Some(job) = job else {
+        let _ = kind.kill();
+        let _ = kind.wait();
+        return (
+            Urteil::Fail("Harness-Kind meldete keinen Lauf".into()),
+            Some(store_oeffnen(db)),
+        );
+    };
+    // Der Lauf (schlafen 60000) ist gestartet; Harness hart beenden (TerminateProcess).
+    std::thread::sleep(Duration::from_secs(3));
+    let _ = kind.kill();
+    let _ = kind.wait();
+    // Broker und Container gehoeren zum Job des Harness (KILL_ON_JOB_CLOSE); kurz warten.
+    let mut rest = usize::MAX;
+    for _ in 0..20 {
+        std::thread::sleep(Duration::from_millis(500));
+        match testprog_prozesse() {
+            Ok(0) => {
+                rest = 0;
+                break;
+            }
+            Ok(n) => rest = n,
+            Err(f) => return (Urteil::Fail(f), Some(store_oeffnen(db))),
+        }
+    }
+    let mut tm = store_oeffnen(db);
+    if rest != 0 {
+        return (
+            Urteil::Fail(format!(
+                "{rest} psb_testprog.exe laufen nach dem Absturz weiter"
+            )),
+            Some(tm),
+        );
+    }
+    // Neuer Broker (die Sperre des alten ist frei, sobald er beendet ist).
+    let bis = Instant::now() + Duration::from_secs(30);
+    let broker = loop {
+        match Broker::starten(&start(konfig.to_path_buf())) {
+            Ok(b) => break b,
+            Err(f) if Instant::now() > bis => {
+                return (Urteil::Fail(format!("Broker nach Absturz: {f}")), Some(tm))
+            }
+            Err(_) => std::thread::sleep(Duration::from_secs(1)),
+        }
+    };
+    let mut c = match broker.verbinden_ohne_hello() {
+        Ok(c) => c,
+        Err(f) => return (Urteil::Fail(format!("verbinden: {f}")), Some(tm)),
+    };
+    let urteil = match verbinden(&mut tm, &mut c, broker.token()) {
+        Ok(Lage::Recovery {
+            job_id,
+            befund,
+            befund_sha256,
+        }) if job_id.as_str() == job => {
+            let zustand = tm.get("t9").map(|t| t.state);
+            let a = freigabe_anfordern(
+                &mut tm,
+                &befund,
+                &befund_sha256,
+                FreigabeArt::Recover(job_id.clone()),
+                Duration::from_secs(600),
+            )
+            .expect("anfordern");
+            tm.decide(a.id, true, &mensch()).expect("erteilen");
+            match recover(&mut tm, &mut c, a.id, "Abnahme T9: Harness absichtlich beendet") {
+                Ok(Lage::Bereit) if matches!(zustand, Ok(TaskState::RecoveryRequired)) => {
+                    Urteil::Pass(format!(
+                        "Harness hart beendet: keine Containerprozesse uebrig, Neustart in Recovery nur fuer {job}, Aufgabe RECOVERY_REQUIRED, recover mit Freigabe -> Bereit"
+                    ))
+                }
+                andere => Urteil::Fail(format!("recover: {andere:?}, Aufgabe {zustand:?}")),
+            }
+        }
+        andere => Urteil::Fail(format!(
+            "Abgleich nach Absturz (erwartet Recovery {job}): {andere:?}"
+        )),
+    };
+    drop(c);
+    let _ = broker.beenden(Duration::from_secs(10));
+    (urteil, Some(tm))
+}
+
+/// Rolle "Harness" fuer T9: startet einen langen Lauf und wird vom Abnahmelauf hart beendet.
+#[test]
+#[ignore = "nur als Kindprozess des Abnahmelaufs (T9)"]
+fn abnahme_t9_harness_rolle() {
+    if std::env::var("PSB_ABN_ROLLE").as_deref() != Ok(T9_ROLLE) {
+        return;
+    }
+    let mut tm = store_oeffnen(&pfad("PSB_ABN_T9_DB"));
+    let broker = Broker::starten(&start(pfad("PSB_ABN_T9_KONFIG"))).expect("Broker startet");
+    let mut c = broker.verbinden_ohne_hello().expect("verbinden");
+    assert_eq!(
+        verbinden(&mut tm, &mut c, broker.token()).expect("Abgleich"),
+        Lage::Bereit
+    );
+    bis_ready(&mut tm, "t9");
+    let lauf = Lauf {
+        job_id: JobId::zufaellig().expect("zufall"),
+        programm: testprog(),
+        argv: vec!["schlafen".into(), "60000".into()],
+        grenzen: None,
+        warten: Warten::Hauptprozess,
+        max_dauer: Duration::from_secs(120),
+    };
+    println!("T9-START {}", lauf.job_id.as_str());
+    std::io::stdout().flush().expect("flush");
+    let r = im_sandbox_ausfuehren(
+        &mut tm,
+        "t9",
+        &mut c,
+        &lauf,
+        &info(),
+        &AtomicBool::new(false),
+    );
+    println!("T9-UNERWARTET-ENDE {r:?}");
+}
+
+// --- Hauptlauf -------------------------------------------------------------------------------
+
 #[test]
 #[ignore = "Abnahmelauf: nur mit PSB_ABN_* (CI-Wegwerfprofil oder Zielrechner nach Freigabe)"]
-fn abnahme_t1_t2() {
+fn abnahme_lauf() {
     if std::env::var_os("PSB_ABN_BROKER").is_none() {
         println!("NICHT AUSGEFUEHRT - PSB_ABN_BROKER nicht gesetzt");
         return;
@@ -140,10 +1020,12 @@ fn abnahme_t1_t2() {
     let mut e = Ergebnisse {
         zeilen: Vec::new(),
         fehler: Vec::new(),
+        pass: 0,
+        nicht: 0,
     };
-    let db = tempfile::tempdir().expect("tempdir");
-    let mut tm =
-        TaskManager::new(Store::open(&db.path().join("abnahme.db")).expect("store")).expect("tm");
+    let db_ordner = tempfile::tempdir().expect("tempdir");
+    let db = db_ordner.path().join("abnahme.db");
+    let mut tm = store_oeffnen(&db);
     let abbruch = AtomicBool::new(false);
 
     // --- Phase A: Broker mit GCC-Allowlist, Genesis nur mit ausdruecklicher Freigabe ---------
@@ -173,8 +1055,9 @@ fn abnahme_t1_t2() {
                 Lage::Bereit
             );
         }
-        Lage::Bereit => {}
-        andere => panic!("Abnahme nur mit leerem Testjournal oder Lage Bereit: {andere:?}"),
+        andere => panic!(
+            "Abnahme nur mit neuem, leerem zustand_basis (Genesis); vorhandene Zustandsdaten werden nicht geloescht: {andere:?}"
+        ),
     }
     drop(c0);
     let anker = anker_lesen(&tm).expect("anker").expect("Anker");
@@ -242,68 +1125,149 @@ fn abnahme_t1_t2() {
         None => e.eintragen("T2", "NOT_EXECUTED", "T1 lieferte kein Programm"),
         Some(daten) => {
             std::fs::write(&t2_exe, &daten).expect("Programm fuer T2 ablegen");
-            let broker =
-                Broker::starten(&start(pfad("PSB_ABN_KONFIG_T2"))).expect("Broker B startet");
-            let mut c = broker.verbinden_ohne_hello().expect("verbinden");
-            let lage = verbinden(&mut tm, &mut c, broker.token()).expect("Abgleich B");
-            assert_eq!(
-                lage,
-                Lage::Bereit,
-                "Journal nach Neustart unveraendert bereit"
-            );
-            bis_ready(&mut tm, "t2");
-            let lauf = Lauf {
-                job_id: JobId::zufaellig().expect("zufall"),
-                programm: Programmname::neu("t2").expect("name"),
-                argv: Vec::new(),
-                grenzen: None,
-                warten: Warten::Job,
-                max_dauer: Duration::from_secs(60),
-            };
-            match im_sandbox_ausfuehren(&mut tm, "t2", &mut c, &lauf, &info(), &abbruch) {
-                Ok(b) => {
-                    let text = String::from_utf8_lossy(&b.ausgabe.daten).into_owned();
-                    let ok = b.ergebnis.ende == Ende::Normal
-                        && b.ergebnis.exit_code == 0
-                        && text.trim() == "T2 lauf ok appcontainer=1 summe=42";
-                    e.eintragen(
-                        "T2",
-                        if ok { "PASS" } else { "FAIL" },
-                        &format!(
-                            "ende {:?} exit {} ausgabe {:?} endzustand {:?}",
-                            b.ergebnis.ende,
-                            b.ergebnis.exit_code,
-                            text.trim(),
-                            b.endzustand
-                        ),
-                    );
+            match broker_bereit(&mut tm, pfad("PSB_ABN_KONFIG_T2")) {
+                Err(f) => e.eintragen("T2", "FAIL", &f),
+                Ok((broker, mut c, _)) => {
+                    bis_ready(&mut tm, "t2");
+                    let lauf = Lauf {
+                        job_id: JobId::zufaellig().expect("zufall"),
+                        programm: Programmname::neu("t2").expect("name"),
+                        argv: Vec::new(),
+                        grenzen: None,
+                        warten: Warten::Job,
+                        max_dauer: Duration::from_secs(60),
+                    };
+                    match im_sandbox_ausfuehren(&mut tm, "t2", &mut c, &lauf, &info(), &abbruch) {
+                        Ok(b) => {
+                            let text = String::from_utf8_lossy(&b.ausgabe.daten).into_owned();
+                            let ok = b.ergebnis.ende == Ende::Normal
+                                && b.ergebnis.exit_code == 0
+                                && text.trim() == "T2 lauf ok appcontainer=1 summe=42";
+                            e.eintragen(
+                                "T2",
+                                if ok { "PASS" } else { "FAIL" },
+                                &format!(
+                                    "ende {:?} exit {} ausgabe {:?} endzustand {:?}",
+                                    b.ergebnis.ende,
+                                    b.ergebnis.exit_code,
+                                    text.trim(),
+                                    b.endzustand
+                                ),
+                            );
+                        }
+                        Err(f) => e.eintragen("T2", "FAIL", &format!("Lauf: {f}")),
+                    }
+                    drop(c);
+                    let _ = broker.beenden(Duration::from_secs(10));
                 }
-                Err(f) => e.eintragen("T2", "FAIL", &format!("Lauf: {f}")),
             }
-            drop(c);
-            let _ = broker.beenden(Duration::from_secs(10));
         }
     }
 
-    for (t, grund) in [
-        ("T0", "Vorbedingungen und Rechte: eigene Pruefung auf dem Zielrechner (AP3_LOKALE_ABNAHME.md)"),
-        ("T3", "Netzwerk: nicht in diesem Lauf (Testprogramm noetig)"),
-        ("T4", "Schreiben ausserhalb: nicht in diesem Lauf"),
-        ("T5", "Lesen geschuetzter Ordner: nicht in diesem Lauf"),
-        ("T6", "CPU und Zeit: nicht in diesem Lauf"),
-        ("T7", "Speicher: nicht in diesem Lauf"),
-        ("T8", "Prozessanzahl: nicht in diesem Lauf"),
-        ("T9", "Abbruch des Elternprozesses: nicht in diesem Lauf"),
-        ("T10", "Ausgabelimit: nicht in diesem Lauf"),
-        ("T11", "Herkunft der Toolchain: Abgleich gegen das Manifest, eigener Schritt"),
-    ] {
-        e.eintragen(t, "NOT_EXECUTED", grund);
+    // --- Phase C und D: Testprogramm ---------------------------------------------------------
+    let tp_konfig = std::env::var_os("PSB_ABN_KONFIG_TESTPROG").map(PathBuf::from);
+    let tp_da = tp_konfig.is_some() && std::env::var_os("PSB_ABN_TESTPROG").is_some();
+    if let (true, Some(konfig)) = (tp_da, tp_konfig) {
+        // T0-b und T0-c, solange kein Broker laeuft (Sperre)
+        let t0b = t0_b(&konfig);
+        let t0c = t0_c(&konfig);
+        match broker_bereit(&mut tm, konfig.clone()) {
+            Err(f) => {
+                e.gruppe(
+                    "T0",
+                    vec![
+                        ("T0-a", Urteil::Fail(f.clone())),
+                        ("T0-b", t0b),
+                        ("T0-c", t0c),
+                        (
+                            "T0-d",
+                            Urteil::Nicht("siehe W-04 (Einheitstest in der CI)".into()),
+                        ),
+                    ],
+                );
+                for t in ["T3", "T4", "T5", "T6", "T7", "T8", "T10", "SB-5", "SB-7"] {
+                    e.eintragen(t, "NOT_EXECUTED", &format!("Broker C startete nicht: {f}"));
+                }
+            }
+            Ok((broker, mut c, kennung)) => {
+                e.gruppe(
+                    "T0",
+                    vec![
+                        (
+                            "T0-a",
+                            Urteil::Pass(format!(
+                                "{kennung} bereit mit Testkonfiguration, erhoeht_erlaubt_ci={}",
+                                erhoeht_erlaubt()
+                            )),
+                        ),
+                        ("T0-b", t0b),
+                        ("T0-c", t0c),
+                        (
+                            "T0-d",
+                            Urteil::Nicht(
+                                "Allowlist-Programm mit Schreibrecht fuer den Container: im Abnahmelauf nicht nachgebildet, Beleg W-04 (Einheitstest in der CI)"
+                                    .into(),
+                            ),
+                        ),
+                    ],
+                );
+                let mut p = Phase {
+                    tm: &mut tm,
+                    c: &mut c,
+                    n: 0,
+                };
+                let v = t3(&mut p);
+                e.gruppe("T3", v);
+                let v = t4(&mut p);
+                e.gruppe("T4", v);
+                let v = t5(&mut p);
+                e.gruppe("T5", v);
+                let v = t6(&mut p);
+                e.gruppe("T6", v);
+                let v = t7(&mut p);
+                e.gruppe("T7", v);
+                let u = t8(&mut p);
+                e.urteil("T8", &u);
+                let u = t10(&mut p);
+                e.urteil("T10", &u);
+                let v = sb5(&mut p);
+                e.gruppe("SB-5", v);
+                let u = sb7(&mut p);
+                e.urteil("SB-7", &u);
+                drop(c);
+                let _ = broker.beenden(Duration::from_secs(10));
+            }
+        }
+        // --- Phase D: T9 (eigener Harness-Prozess, Event Store wird uebergeben) -------------
+        drop(tm);
+        let (u, neu) = t9(&db, &konfig);
+        e.urteil("T9", &u);
+        drop(neu);
+    } else {
+        let grund = "PSB_ABN_KONFIG_TESTPROG und PSB_ABN_TESTPROG nicht gesetzt";
+        for t in [
+            "T0", "T3", "T4", "T5", "T6", "T7", "T8", "T9", "T10", "SB-5", "SB-7",
+        ] {
+            e.eintragen(t, "NOT_EXECUTED", grund);
+        }
+        drop(tm);
     }
+    e.eintragen(
+        "T11",
+        "NOT_EXECUTED",
+        "Herkunft der Toolchain: Abgleich gegen das Manifest, eigener Schritt",
+    );
 
     let mut f = std::fs::File::create(&ergebnis_datei).expect("Ergebnisdatei");
     for z in &e.zeilen {
         writeln!(f, "{z}").expect("schreiben");
     }
+    println!(
+        "ABNAHME-ZUSAMMENFASSUNG PASS={} FAIL={} NOT_EXECUTED={}",
+        e.pass,
+        e.fehler.len(),
+        e.nicht
+    );
     assert!(e.fehler.is_empty(), "Abnahme mit FAIL: {:?}", e.fehler);
     println!("ABNAHME-ENDE ok");
 }
