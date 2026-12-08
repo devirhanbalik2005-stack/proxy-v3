@@ -106,7 +106,7 @@ Der Broker kennt fuenf Modi (`modus` in `hello` und in den Antworten der Journal
 | `ohne_journal` | `jobs.log` fehlt, kein Anker im `hello` | `journal_anlegen` (Genesis mit Freigabe) |
 | `abgleich` | Journal vorhanden, Harness hat noch nicht abgeglichen; auch nach Genesis und nach `integritaet_aufheben` | `journal_lesen`, `abgleich_ende`, `integritaet_melden` |
 | `integritaet` | Befund (Abschnitt 7.2), bis eine Freigabe ihn aufhebt | `journal_lesen`, `journal_anlegen` (neu beginnen), `integritaet_aufheben` (uebernehmen, nur psb/2-Journal) |
-| `bereit` | nach `abgleich_ende`, kein offener Auftrag | `start`, `status`, `wait`, `cancel`, `output`, `release`, `journal_lesen` |
+| `bereit` | nach `abgleich_ende`, kein offener Auftrag | `start`, `status`, `wait`, `cancel`, `output`, `release`, `journal_lesen`, `kette_oeffnen`, `datei_schreiben`, `datei_lesen`, `kette_schliessen` |
 | `recovery` | nach `abgleich_ende`, offener Auftrag im Journal | `recover` (mit Freigabe), `journal_lesen` |
 
 Andere Operationen: `E_MODUS` (ohne_journal, abgleich), `E_INTEGRITAET` (integritaet), `E_RECOVERY`
@@ -176,7 +176,7 @@ Gemeinsame Formate:
 ```json
 "args":{"proto_min":2,"proto_max":2,"client":"proxy-sandbox/0.2.0","token":"<64 Hex, klein>",
         "anker":{"broker_id":"<32 Hex>","n":7,"sha256":"<64 Hex>"}}
-"result":{"proto":2,"broker":"0.4.0","konfig_sha256":"<64 Hex>","modus":"abgleich","broker_id":"<32 Hex>",
+"result":{"proto":2,"broker":"0.5.0","konfig_sha256":"<64 Hex>","modus":"abgleich","broker_id":"<32 Hex>",
           "befund":{...},"befund_sha256":"<64 Hex>","programme":["hallo"]}
 ```
 
@@ -260,7 +260,9 @@ Gemeinsame Formate:
 ```
 
 * `programm`: Name aus der Allowlist (`[a-z0-9_-]`, 1..32). Kein Pfad.
-* `argv`: 0..24 Texte, je 0..4096 Bytes. Steuerzeichen sind hier erlaubt (ausser `\u0000`).
+* `kette_id` (optional, ab Broker 0.5.0): Schritt der offenen Kette (Abschnitt 8a); der Auftrag laeuft im
+  Ordner der Kette statt in einem neuen Laufordner.
+* `argv`: 0..128 Texte (bis Broker 0.4.0: 24), je 0..4096 Bytes; Befehlszeile hoechstens 32767 Zeichen. Steuerzeichen sind hier erlaubt (ausser `\u0000`).
   Der Broker setzt sie nach den Regeln von `CommandLineToArgvW` zusammen und startet nie eine Shell.
 * `grenzen` (optional, jedes Feld optional): `wandzeit_ms`, `cpu_ms`, `prozesse`,
   `speicher_prozess_mb`, `speicher_job_mb`. Jeder Wert >= 1 und <= Obergrenze der Konfiguration,
@@ -268,6 +270,8 @@ Gemeinsame Formate:
 * `warten`: `hauptprozess` oder `job`.
 * Nur im Modus `bereit` (Abschnitt 6).
 * Reihenfolge im Broker: Slot frei? (`BUSY`/`E_RECOVERY`) -> `job_id` neu? (`E_DUPLICATE`) ->
+  verwaiste Kette verwerfen (`E_SETUP`) -> `kette_id` passt zur offenen Kette, ohne `kette_id` ist keine
+  Kette offen (`E_STATE`) ->
   Programm in Allowlist? (`E_PATH`) -> Grenzen (`E_LIMIT`) -> Journal `start` (sonst `E_INTERNAL`,
   Broker endet) -> Programmpruefung, Befehlszeile, Laufordner und Start (`E_PATH`, `E_LIMIT`,
   `E_SETUP`, `E_START`; dann Journal `ende` mit `startfehler` + `release`, Slot frei, `job_id` bleibt
@@ -328,6 +332,41 @@ Gemeinsame Formate:
 * Der offene Auftrag wird **nicht** erneut ausgefuehrt; seine `job_id` bleibt gesperrt
   (`E_DUPLICATE`). Ein neuer Versuch braucht eine neue `job_id` und eine neue Freigabe im Harness.
 
+## 8a. Kette: Arbeitsordner ueber mehrere Auftraege (AP 4, Broker 0.5.0)
+
+Fuer GCC-Einzelschritte (ADR-012, `docs/GCC_EINZELSCHRITTE.md`). Hoechstens eine Kette je Broker. Sie
+steht **nicht** im Journal (Format unveraendert); jeder Schritt ist ein gewoehnlicher Auftrag mit
+`start`/`ende`/`release`.
+
+```json
+kette_oeffnen    "args":{"kette_id":"<UUID>"}            "result":{"kette_id":"...","phase":"bereitstellen"}
+datei_schreiben  "args":{"kette_id":"...","name":"src/a.c","offset":0,"daten_b64":"..."}
+                                                          "result":{"kette_id":"...","name":"src/a.c","groesse":5}
+datei_lesen      "args":{"kette_id":"...","name":"a.o","offset":0,"laenge":32768}
+                 "result":{"kette_id":"...","name":"a.o","offset":0,"daten_b64":"...","groesse":5,"sha256":"<64 Hex>"}
+kette_schliessen "args":{"kette_id":"..."}               "result":{"kette_id":"...","phase":"geschlossen"}
+```
+
+* `kette_oeffnen`: Slot frei (`BUSY`), keine Kette offen (`E_STATE`), `kette_id` je Broker-Prozess neu
+  (`E_DUPLICATE`). Raeumt auf wie vor jedem Start und legt `<arbeit_basis>\kette_<id>` neu an (`E_SETUP`).
+* `datei_schreiben`: nur vor dem ersten Schritt (`E_STATE`), nur Anhaengen: `offset` 0 legt neu an,
+  sonst muss `offset` die aktuelle Groesse sein (`E_STATE`). 1..32768 Bytes kanonisches Base64. Je Kette
+  hoechstens 256 Dateien und 64 MiB (`E_LIMIT`).
+* `datei_lesen`: nur ein Segment; `offset` > `groesse`: `E_LIMIT`; `sha256` ueber die ganze Datei.
+  Abgelehnt (`E_PATH`): fehlt, Reparse Point, harter Link (mehr als ein Name), keine normale Datei,
+  kanonischer Pfad ausserhalb des Kettenordners, ueber 64 MiB (`E_LIMIT`).
+* `name`: 1..4 Segmente `[A-Za-z0-9_][A-Za-z0-9._+-]{0,63}`, Trenner `/`, bis 128 Bytes; kein Segment
+  endet auf `.`; keine Geraetenamen (`CON`, `PRN`, `AUX`, `NUL`, `COM0-9`, `LPT0-9`, `CONIN$`, `CONOUT$`,
+  `CLOCK$`, auch mit Endung). Sonst `E_SCHEMA`.
+* `datei_*` und `kette_schliessen`: nur bei freiem Slot (`BUSY`) und nur fuer die offene Kette
+  (`E_STATE`). `kette_schliessen` loescht den Ordner ohne Reparse Points zu folgen; misslingt das
+  (`E_SETUP`), gilt die Kette trotzdem als geschlossen und das naechste Aufraeumen entfernt den Rest.
+* Neue Verbindung: eine offene Kette wird **verwaist**. Jede Operation mit ihrer `kette_id` liefert
+  `E_STATE`; der naechste `start` oder `kette_oeffnen` verwirft sie zuerst.
+* Aufraeumen (SB-7) bei offener Kette: `<AC>\Temp` wird geleert, in `arbeit_basis` bleibt nur der Ordner
+  der offenen Kette; andere `lauf_*`- und `kette_*`-Eintraege werden entfernt, jeder andere Eintrag ist
+  ein Rest (`E_SETUP`).
+
 ## 9. Verbindungsverlust (PE-2)
 
 Trennt der Client die Verbindung (oder schreibt der Broker vergeblich), waehrend ein Auftrag laeuft,
@@ -340,8 +379,8 @@ Datei `<zustand_basis>\jobs.log`, nur Anhaengen. Eine Zeile je Ereignis, kompakt
 Zeilenende `\n`:
 
 ```json
-{"n":1,"vor":"000...000","zeit":"2026-12-08T00:00:00.000Z","art":"genesis","proto":2,"broker_id":"<32 Hex>","approval_id":"9","nonce":"<32 Hex>","befund_sha256":"...","konfig_sha256":"...","broker":"0.4.0","vorgaenger_n":0,"vorgaenger_sha256":"000...000"}
-{"n":2,"vor":"<sha256 der Zeile 1>","zeit":"...","art":"oeffnen","konfig_sha256":"...","broker":"0.4.0"}
+{"n":1,"vor":"000...000","zeit":"2026-12-08T00:00:00.000Z","art":"genesis","proto":2,"broker_id":"<32 Hex>","approval_id":"9","nonce":"<32 Hex>","befund_sha256":"...","konfig_sha256":"...","broker":"0.5.0","vorgaenger_n":0,"vorgaenger_sha256":"000...000"}
+{"n":2,"vor":"<sha256 der Zeile 1>","zeit":"...","art":"oeffnen","konfig_sha256":"...","broker":"0.5.0"}
 {"n":3,"vor":"...","zeit":"...","art":"start","job_id":"...","approval_id":"17","programm":"hallo","warten":"hauptprozess"}
 {"n":4,"vor":"...","zeit":"...","art":"ende","job_id":"...","ende":"normal","abbruch":"keiner","exit_code":0,"ausgabe_sha256":"..."}
 {"n":5,"vor":"...","zeit":"...","art":"release","job_id":"..."}

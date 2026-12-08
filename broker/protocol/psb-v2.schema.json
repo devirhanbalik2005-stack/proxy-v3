@@ -77,7 +77,11 @@
             "abgleich_ende",
             "integritaet_melden",
             "journal_anlegen",
-            "integritaet_aufheben"
+            "integritaet_aufheben",
+            "kette_oeffnen",
+            "datei_schreiben",
+            "datei_lesen",
+            "kette_schliessen"
           ]
         },
         "args": {
@@ -251,6 +255,70 @@
               }
             }
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "kette_oeffnen"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_kette"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "kette_schliessen"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_kette"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "datei_schreiben"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_datei_schreiben"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "op": {
+                "const": "datei_lesen"
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "args": {
+                "$ref": "#/$defs/args_datei_lesen"
+              }
+            }
+          }
         }
       ]
     },
@@ -339,7 +407,7 @@
         },
         "argv": {
           "type": "array",
-          "maxItems": 24,
+          "maxItems": 128,
           "items": {
             "type": "string",
             "maxLength": 4096
@@ -353,6 +421,9 @@
             "hauptprozess",
             "job"
           ]
+        },
+        "kette_id": {
+          "$ref": "#/$defs/job_id"
         }
       }
     },
@@ -1121,6 +1192,164 @@
             "type": "string",
             "maxLength": 4096
           }
+        }
+      }
+    },
+    "dateiname": {
+      "description": "AP 4: 1..4 Segmente [A-Za-z0-9_][A-Za-z0-9._+-]{0,63} mit '/', bis 128 Bytes; kein Segment endet auf '.', keine Geraetenamen (CON, NUL, COM1 ...; zusaetzlich im Broker geprueft)",
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9._+-]{0,63}(/[A-Za-z0-9_][A-Za-z0-9._+-]{0,63}){0,3}$"
+    },
+    "dateiname_einfach": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[A-Za-z0-9_][A-Za-z0-9._+-]{0,63}$"
+    },
+    "args_kette": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kette_id"
+      ],
+      "properties": {
+        "kette_id": {
+          "$ref": "#/$defs/job_id"
+        }
+      }
+    },
+    "args_datei_schreiben": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kette_id",
+        "name",
+        "offset",
+        "daten_b64"
+      ],
+      "properties": {
+        "kette_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "name": {
+          "$ref": "#/$defs/dateiname"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        },
+        "daten_b64": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 43692,
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        }
+      }
+    },
+    "args_datei_lesen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kette_id",
+        "name",
+        "offset",
+        "laenge"
+      ],
+      "properties": {
+        "kette_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "name": {
+          "$ref": "#/$defs/dateiname_einfach"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        },
+        "laenge": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32768
+        }
+      }
+    },
+    "result_kette": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kette_id",
+        "phase"
+      ],
+      "properties": {
+        "kette_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "phase": {
+          "enum": [
+            "bereitstellen",
+            "geschlossen"
+          ]
+        }
+      }
+    },
+    "result_geschrieben": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kette_id",
+        "name",
+        "groesse"
+      ],
+      "properties": {
+        "kette_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "name": {
+          "$ref": "#/$defs/dateiname"
+        },
+        "groesse": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 67108864
+        }
+      }
+    },
+    "result_datei": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kette_id",
+        "name",
+        "offset",
+        "daten_b64",
+        "groesse",
+        "sha256"
+      ],
+      "properties": {
+        "kette_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "name": {
+          "$ref": "#/$defs/dateiname_einfach"
+        },
+        "offset": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        },
+        "daten_b64": {
+          "type": "string",
+          "maxLength": 43692
+        },
+        "groesse": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 67108864
+        },
+        "sha256": {
+          "$ref": "#/$defs/hex64"
         }
       }
     }

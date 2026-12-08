@@ -14,6 +14,7 @@ import shutil
 
 HIER = os.path.dirname(os.path.abspath(__file__))
 JOB = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f"
+KETTE = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee"
 TOKEN = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff"
 SHA_LEER = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
 SHA_HALLO = "753692ec36adb4c794c973945eb2a99c1649703ea6f76bf259abb4fb838e013e"  # "Hallo"
@@ -82,6 +83,16 @@ def main():
     schreiben(g, "output", anfrage("output", {"job_id": JOB, "offset": 0, "laenge": 32768}))
     schreiben(g, "release", anfrage("release", {"job_id": JOB}))
     schreiben(g, "recover", anfrage("recover", dict({"job_id": JOB, "grund": "nach Absturz gepr\u00fcft"}, **BINDUNG)))
+    # AP 4: Kette
+    schreiben(g, "start_kette", anfrage("start", {"job_id": JOB, "approval_id": "17", "programm": "cc1",
+                                                  "argv": ["-quiet", "a.c", "-o", "a.s"], "warten": "hauptprozess",
+                                                  "kette_id": KETTE}))
+    schreiben(g, "kette_oeffnen", anfrage("kette_oeffnen", {"kette_id": KETTE}))
+    schreiben(g, "datei_schreiben", anfrage("datei_schreiben", {"kette_id": KETTE, "name": "src/a.c", "offset": 0,
+                                                                "daten_b64": "SGFsbG8="}))
+    schreiben(g, "datei_lesen", anfrage("datei_lesen", {"kette_id": KETTE, "name": "a.o", "offset": 0,
+                                                        "laenge": 32768}))
+    schreiben(g, "kette_schliessen", anfrage("kette_schliessen", {"kette_id": KETTE}))
 
     # ---------------- ungueltige Anfragen ----------------
     u = "anfragen/ungueltig"
@@ -93,6 +104,8 @@ def main():
     start = lambda **kw: kompakt(anfrage("start", dict({"job_id": JOB, "approval_id": "17",  # noqa: E731
                                                          "programm": "hallo", "argv": [],
                                                          "warten": "hauptprozess"}, **kw)))
+    schreib = lambda **kw: kompakt(anfrage("datei_schreiben", dict({"kette_id": KETTE, "name": "a.c",  # noqa: E731
+                                                                     "offset": 0, "daten_b64": "SGFsbG8="}, **kw)))
     faelle = {
         "E_SCHEMA__doppelter_schluessel_huelle": b'{"v":2,"id":2,"id":3,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
         "E_SCHEMA__doppelter_schluessel_args": b'{"v":2,"id":2,"op":"status","args":{"job_id":"' + JOB.encode() + b'","job_id":"' + JOB.encode() + b'"}}',
@@ -141,7 +154,7 @@ def main():
         "E_SCHEMA__programm_grossbuchstaben": start(programm="Hallo"),
         "E_SCHEMA__programm_leer": start(programm=""),
         "E_SCHEMA__programm_zu_lang": start(programm="a" * 33),
-        "E_SCHEMA__argv_zu_viele": start(argv=["a"] * 25),
+        "E_SCHEMA__argv_zu_viele": start(argv=["a"] * 129),
         "E_SCHEMA__argv_zu_lang": start(argv=["a" * 4097]),
         "E_SCHEMA__argv_kein_text": start(argv=[1]),
         "E_SCHEMA__argv_kein_array": start(argv="a b"),
@@ -181,6 +194,32 @@ def main():
         "E_SCHEMA__token_kurz": hello(token=TOKEN[:-2]),
         "E_SCHEMA__proto_min_groesser_max": hello(proto_min=3, proto_max=2),
         "E_SCHEMA__proto_null": hello(proto_min=0),
+        # AP 4: Kette
+        "E_SCHEMA__kette_id_kurz": kompakt(anfrage("kette_oeffnen", {"kette_id": KETTE[:-1]})),
+        "E_SCHEMA__kette_extra": kompakt(anfrage("kette_oeffnen", {"kette_id": KETTE, "x": 1})),
+        "E_SCHEMA__start_kette_id_null": start(kette_id=None),
+        "E_SCHEMA__datei_name_punkte": schreib(name="../a.c"),
+        "E_SCHEMA__datei_name_absolut": schreib(name="/a.c"),
+        "E_SCHEMA__datei_name_laufwerk": schreib(name="C:a.c"),
+        "E_SCHEMA__datei_name_backslash": schreib(name="a\\b.c"),
+        "E_SCHEMA__datei_name_geraet": schreib(name="NUL.c"),
+        "E_SCHEMA__datei_name_stream": schreib(name="a.c:x"),
+        "E_SCHEMA__datei_name_punkt_ende": schreib(name="a."),
+        "E_SCHEMA__datei_name_leer": schreib(name=""),
+        "E_SCHEMA__datei_name_tief": schreib(name="a/b/c/d/e.c"),
+        "E_SCHEMA__datei_name_segment_lang": schreib(name="a" * 65),
+        "E_SCHEMA__datei_name_leerzeichen": schreib(name="a b.c"),
+        "E_SCHEMA__datei_b64_leer": schreib(daten_b64=""),
+        "E_SCHEMA__datei_b64_nicht_kanonisch": schreib(daten_b64="SGFsbG9="),
+        "E_SCHEMA__datei_b64_ohne_padding": schreib(daten_b64="SGFsbG8"),
+        "E_SCHEMA__datei_b64_zu_gross": schreib(daten_b64="QUFB" * 10923),
+        "E_SCHEMA__datei_offset_negativ": schreib(offset=-1),
+        "E_SCHEMA__datei_lesen_unterordner": kompakt(anfrage("datei_lesen", {"kette_id": KETTE, "name": "src/a.o",
+                                                                            "offset": 0, "laenge": 1})),
+        "E_SCHEMA__datei_lesen_laenge_null": kompakt(anfrage("datei_lesen", {"kette_id": KETTE, "name": "a.o",
+                                                                            "offset": 0, "laenge": 0})),
+        "E_SCHEMA__datei_lesen_laenge_gross": kompakt(anfrage("datei_lesen", {"kette_id": KETTE, "name": "a.o",
+                                                                             "offset": 0, "laenge": 32769})),
         # Downgrade-Schutz: psb/1 wird nie gesprochen (Huelle und Protokollbereich)
         "E_VERSION__v_1": kompakt({"v": 1, "id": 2, "op": "status", "args": {"job_id": JOB}}),
         "E_VERSION__v_1_hello": kompakt({"v": 1, "id": 1, "op": "hello", "args": {"proto_min": 1, "proto_max": 1,
@@ -218,7 +257,7 @@ def main():
         return r
 
     def hello_r(m, programme, **kw):
-        r = {"proto": 2, "broker": "0.4.0", "konfig_sha256": SHA_LEER}
+        r = {"proto": 2, "broker": "0.5.0", "konfig_sha256": SHA_LEER}
         r.update(modus(m, **kw))
         r["programme"] = programme
         return r
@@ -245,6 +284,13 @@ def main():
                                         "gekuerzt": False, "sha256": SHA_HALLO}))
     schreiben(a, "release__freigegeben", ok(7, {"job_id": JOB, "zustand": "freigegeben"}))
     schreiben(a, "recover__bereit", ok(2, {"job_id": JOB, "modus": "bereit"}))
+    schreiben(a, "kette_oeffnen__bereitstellen", ok(2, {"kette_id": KETTE, "phase": "bereitstellen"}))
+    schreiben(a, "kette_schliessen__geschlossen", ok(2, {"kette_id": KETTE, "phase": "geschlossen"}))
+    schreiben(a, "datei_schreiben__groesse", ok(2, {"kette_id": KETTE, "name": "src/a.c", "groesse": 5}))
+    schreiben(a, "datei_lesen__teil", ok(2, {"kette_id": KETTE, "name": "a.o", "offset": 0, "daten_b64": "SGFsbG8=",
+                                             "groesse": 5, "sha256": SHA_HALLO}))
+    schreiben(a, "datei_lesen__ende", ok(2, {"kette_id": KETTE, "name": "a.o", "offset": 5, "daten_b64": "",
+                                             "groesse": 5, "sha256": SHA_HALLO}))
     schreiben(a, "fehler__busy", fehler(2, "BUSY", "Slot belegt"))
     schreiben(a, "fehler__schema_id0", fehler(0, "E_SCHEMA", "args.job_id: ungueltig"))
     schreiben(a, "fehler__start_win32", fehler(2, "E_START", "CreateProcessW", 5))
@@ -309,6 +355,15 @@ def main():
                                               "gekuerzt": False, "sha256": SHA_HALLO})),
         "output__ueber_gespeichert": kompakt(ok(6, {"job_id": JOB, "offset": 4, "daten_b64": "SGFsbG8=", "gespeichert": 5,
                                                     "gekuerzt": False, "sha256": SHA_HALLO})),
+        "kette_oeffnen__phase_unbekannt": kompakt(ok(2, {"kette_id": KETTE, "phase": "offen"})),
+        "kette_oeffnen__extra": kompakt(ok(2, {"kette_id": KETTE, "phase": "bereitstellen", "pfad": "C:\\x"})),
+        "datei_schreiben__groesse_negativ": kompakt(ok(2, {"kette_id": KETTE, "name": "a.c", "groesse": -1})),
+        "datei_lesen__ueber_groesse": kompakt(ok(2, {"kette_id": KETTE, "name": "a.o", "offset": 4,
+                                                     "daten_b64": "SGFsbG8=", "groesse": 5, "sha256": SHA_HALLO})),
+        "datei_lesen__sha_kurz": kompakt(ok(2, {"kette_id": KETTE, "name": "a.o", "offset": 0, "daten_b64": "",
+                                                "groesse": 5, "sha256": "ab"})),
+        "datei_lesen__name_pfad": kompakt(ok(2, {"kette_id": KETTE, "name": "../a.o", "offset": 0, "daten_b64": "",
+                                                 "groesse": 5, "sha256": SHA_HALLO})),
         "fehler__code_unbekannt": kompakt(fehler(3, "E_NEU", "")),
         "fehler__ohne_journal": kompakt({k: v for k, v in fehler(3, "BUSY", "").items() if k != "journal"}),
         "fehler__detail_steuerzeichen": kompakt(fehler(3, "BUSY", "a\nb")),

@@ -38,8 +38,8 @@ extern "C" {
 #define SB_EXIT_CPUZEIT     0xDEAD0006u                /* Exit-Code bei User+Kernel-Zeit ueber der Grenze (SB-6) */
 #define SB_CPU_RATE         5000u                      /* E-6: harte CPU-Obergrenze 50 % (1/100 Prozent) */
 #define SB_PLATTE_TAKT_MS   250u                       /* SB-5: Abfrage der Belegung */
-#define SB_MAX_ARGUMENTE    24
-#define SB_ZEILE_ZEICHEN    8192                       /* Befehlszeile, wie im PoC */
+#define SB_MAX_ARGUMENTE    129                        /* AP 4: 128 Argumente + NULL (GCC-Einzelschritte) */
+#define SB_ZEILE_ZEICHEN    32767                      /* Befehlszeile: Grenze von CreateProcessW (AP 4) */
 #define SB_UMGEBUNG_ZEICHEN 4096                       /* Umgebungsblock, wie im PoC */
 #define SB_NAME_ZEICHEN     64                         /* AppContainer-Name, ohne Nullzeichen */
 

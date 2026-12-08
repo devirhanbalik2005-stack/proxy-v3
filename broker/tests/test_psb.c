@@ -312,6 +312,18 @@ static void AntwortGueltig(const char *ordner, const char *name)
         ok = psb_antwort_zustand(7, j, JOB, "freigegeben", NULL, &ist, &m);
     } else if (strcmp(name, "recover__bereit.json") == 0) {
         ok = psb_antwort_recover(2, j, JOB, &ist, &m);
+    } else if (strcmp(name, "kette_oeffnen__bereitstellen.json") == 0) {
+        ok = psb_antwort_kette(2, j, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "bereitstellen", &ist, &m);
+    } else if (strcmp(name, "kette_schliessen__geschlossen.json") == 0) {
+        ok = psb_antwort_kette(2, j, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "geschlossen", &ist, &m);
+    } else if (strcmp(name, "datei_schreiben__groesse.json") == 0) {
+        ok = psb_antwort_geschrieben(2, j, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "src/a.c", 5, &ist, &m);
+    } else if (strcmp(name, "datei_lesen__teil.json") == 0) {
+        ok = psb_antwort_datei(2, j, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "a.o", 0, (const unsigned char *)"Hallo", 5,
+                               5, SHA_HALLO, &ist, &m);
+    } else if (strcmp(name, "datei_lesen__ende.json") == 0) {
+        ok = psb_antwort_datei(2, j, "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee", "a.o", 5, (const unsigned char *)"", 0, 5,
+                               SHA_HALLO, &ist, &m);
     } else if (strcmp(name, "fehler__busy.json") == 0) {
         ok = psb_antwort_fehler(2, j, PSB_BUSY, "Slot belegt", 0, &ist, &m);
     } else if (strcmp(name, "fehler__schema_id0.json") == 0) {
@@ -351,6 +363,15 @@ typedef struct {
     int angelegt, archiviert;
     int anlegen_kaputt;
     unsigned zufall;
+    /* AP 4: Kette (Dateien im Speicher) */
+    int kette_offen, ketten_geoeffnet, ketten_geschlossen;
+    char kette_id[PSB_JOB_ID_ZEICHEN + 1];
+    char start_kette[PSB_JOB_ID_ZEICHEN + 1];   /* kette_id des letzten Starts, "" = keine */
+    psb_code oeffnen_code, schliessen_code;
+    char dnamen[8][PSB_NAME_BYTES + 1];
+    unsigned char *ddaten[8];
+    size_t dn[8];
+    int dateien;
 } Attrappe;
 
 static int A_Anlegen(void *ctx, int archivieren, const char *zeile, size_t n)
@@ -434,6 +455,7 @@ static psb_code A_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
 {
     Attrappe *a = (Attrappe *)ctx;
     a->letzter = *s;
+    snprintf(a->start_kette, sizeof a->start_kette, "%s", s->kette_id != NULL ? s->kette_id : "");
     a->letzte_argc = s->argc;
     if (a->start_code != PSB_OK) {
         *win32 = 5;
@@ -474,10 +496,133 @@ static void A_Warten(void *ctx, uint32_t ms)
     }
 }
 
+static void DateienFrei(Attrappe *a)
+{
+    int i;
+    for (i = 0; i < a->dateien; ++i) {
+        free(a->ddaten[i]);
+        a->ddaten[i] = NULL;
+    }
+    a->dateien = 0;
+}
+
+static psb_code A_KetteOeffnen(void *ctx, const char *kette_id, uint32_t *win32, char *detail, size_t dn)
+{
+    Attrappe *a = (Attrappe *)ctx;
+    (void)win32;
+    if (a->oeffnen_code != PSB_OK) {
+        snprintf(detail, dn, "Attrappe: Aufraeumen");
+        return a->oeffnen_code;
+    }
+    DateienFrei(a);
+    a->kette_offen = 1;
+    ++a->ketten_geoeffnet;
+    snprintf(a->kette_id, sizeof a->kette_id, "%s", kette_id);
+    return PSB_OK;
+}
+
+static int DateiIndex(const Attrappe *a, const char *name)
+{
+    int i;
+    for (i = 0; i < a->dateien; ++i) {
+        if (strcmp(a->dnamen[i], name) == 0) {
+            return i;
+        }
+    }
+    return -1;
+}
+
+static psb_code A_DateiSchreiben(void *ctx, const char *name, uint64_t offset, const unsigned char *d, size_t n,
+                                 uint64_t *groesse, uint32_t *win32, char *detail, size_t dn)
+{
+    Attrappe *a = (Attrappe *)ctx;
+    int i = DateiIndex(a, name);
+    unsigned char *p;
+    (void)win32;
+    if (!a->kette_offen) {
+        snprintf(detail, dn, "keine Kette");
+        return PSB_E_STATE;
+    }
+    if (offset == 0) {
+        if (i >= 0 || a->dateien == 8) {
+            snprintf(detail, dn, "Datei vorhanden");
+            return PSB_E_STATE;
+        }
+        i = a->dateien++;
+        snprintf(a->dnamen[i], sizeof a->dnamen[i], "%s", name);
+        a->ddaten[i] = NULL;
+        a->dn[i] = 0;
+    } else if (i < 0 || offset != a->dn[i]) {
+        snprintf(detail, dn, "offset passt nicht");
+        return PSB_E_STATE;
+    }
+    p = (unsigned char *)realloc(a->ddaten[i], a->dn[i] + n);
+    if (p == NULL) {
+        return PSB_E_SETUP;
+    }
+    memcpy(p + a->dn[i], d, n);
+    a->ddaten[i] = p;
+    a->dn[i] += n;
+    *groesse = a->dn[i];
+    return PSB_OK;
+}
+
+static psb_code A_DateiLesen(void *ctx, const char *name, uint64_t offset, size_t max, unsigned char **d, size_t *n,
+                             uint64_t *groesse, char sha256[65], uint32_t *win32, char *detail, size_t dn)
+{
+    Attrappe *a = (Attrappe *)ctx;
+    int i = DateiIndex(a, name);
+    unsigned char h[32];
+    size_t k;
+    (void)win32;
+    *d = NULL;
+    *n = 0;
+    if (i < 0) {
+        snprintf(detail, dn, "Datei fehlt");
+        return PSB_E_PATH;
+    }
+    if (offset > a->dn[i]) {
+        snprintf(detail, dn, "offset hinter dem Ende");
+        return PSB_E_LIMIT;
+    }
+    k = a->dn[i] - (size_t)offset;
+    if (k > max) {
+        k = max;
+    }
+    *d = (unsigned char *)malloc(k + 1);
+    if (*d == NULL) {
+        return PSB_E_SETUP;
+    }
+    memcpy(*d, a->ddaten[i] + offset, k);
+    *n = k;
+    *groesse = a->dn[i];
+    A_Sha(NULL, a->ddaten[i], a->dn[i], h);
+    psb_hex(h, 32, sha256);
+    return PSB_OK;
+}
+
+static psb_code A_KetteSchliessen(void *ctx, uint32_t *win32, char *detail, size_t dn)
+{
+    Attrappe *a = (Attrappe *)ctx;
+    (void)win32;
+    DateienFrei(a);
+    a->kette_offen = 0;
+    ++a->ketten_geschlossen;
+    if (a->schliessen_code != PSB_OK) {
+        snprintf(detail, dn, "Attrappe: Ordner nicht loeschbar");
+        return a->schliessen_code;
+    }
+    return PSB_OK;
+}
+
 static psb_backend Backend(Attrappe *a)
 {
     psb_backend b;
     b.ctx = a;
+    b.kette_oeffnen = A_KetteOeffnen;
+    b.datei_schreiben = A_DateiSchreiben;
+    b.datei_lesen = A_DateiLesen;
+    b.kette_schliessen = A_KetteSchliessen;
     b.journal_anhaengen = A_Journal;
     b.journal_anlegen = A_Anlegen;
     b.ort = A_Ort;
@@ -1390,13 +1535,239 @@ static void TestMutationen(long runden)
              * muessen dann alle Regeln erfuellen. */
             ++angenommen;
             PRUEFE(a.id >= 1 && a.id <= PSB_MAX_ID);
-            PRUEFE(a.op >= PSB_OP_HELLO && a.op <= PSB_OP_INTEGRITAET_AUFHEBEN);
+            PRUEFE(a.op >= PSB_OP_HELLO && a.op <= PSB_OP_KETTE_SCHLIESSEN);
             PRUEFE(a.op == PSB_OP_HELLO || a.op > PSB_OP_RECOVER || psb_job_id_gueltig(a.job_id, strlen(a.job_id)));
             PRUEFE(a.argc >= 0 && a.argc <= PSB_MAX_ARGV);
             psb_anfrage_frei(&a);
         }
     }
     printf("P-08: %ld Mutationen, davon %ld wieder gueltig\n", runden, angenommen);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* P-10 Kette (AP 4): Zustaende, Namen, Anhaengen, BUSY, verwaist, argv bis 128                */
+/* ------------------------------------------------------------------------------------------ */
+static const char KETTE[] = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+static const char KETTE2[] = "aaaaaaaa-bbbb-4ccc-8ddd-ffffffffffff";
+static const char J3[] = "33333333-3333-4333-8333-333333333333";
+static const char J4[] = "44444444-4444-4444-8444-444444444444";
+static const char J5[] = "55555555-5555-4555-8555-555555555555";
+
+static const char *KOp(int id, const char *op, const char *kette, const char *extra)
+{
+    snprintf(g_anfrage, sizeof g_anfrage, "{\"v\":2,\"id\":%d,\"op\":\"%s\",\"args\":{\"kette_id\":\"%s\"%s}}", id, op,
+             kette, extra);
+    return g_anfrage;
+}
+
+static const char *KSchreiben(int id, const char *kette, const char *name, unsigned long long off, const char *b64)
+{
+    snprintf(g_anfrage, sizeof g_anfrage,
+             "{\"v\":2,\"id\":%d,\"op\":\"datei_schreiben\",\"args\":{\"kette_id\":\"%s\",\"name\":\"%s\","
+             "\"offset\":%llu,\"daten_b64\":\"%s\"}}",
+             id, kette, name, off, b64);
+    return g_anfrage;
+}
+
+static const char *KLesen(int id, const char *kette, const char *name, unsigned long long off, unsigned laenge)
+{
+    snprintf(g_anfrage, sizeof g_anfrage,
+             "{\"v\":2,\"id\":%d,\"op\":\"datei_lesen\",\"args\":{\"kette_id\":\"%s\",\"name\":\"%s\","
+             "\"offset\":%llu,\"laenge\":%u}}",
+             id, kette, name, off, laenge);
+    return g_anfrage;
+}
+
+static void Schritt(psb_broker *br, Attrappe *a, int *id, const char *job, char *ant, size_t an)
+{
+    char extra[128];
+    snprintf(extra, sizeof extra, ",\"kette_id\":\"%s\"", KETTE);
+    PRUEFE(Senden(br, Start((*id)++, job, "gcc", extra), ant, an) == 0 && Enthaelt(ant, "\"zustand\":\"laeuft\""));
+    PRUEFE(strcmp(a->start_kette, KETTE) == 0);
+    a->fertig_bei_warten = 1;
+    a->ende = PSB_ENDE_NORMAL;
+    PRUEFE(Senden(br, Op((*id)++, "wait", job, ",\"timeout_ms\":10"), ant, an) == 0 && Enthaelt(ant, "beendet"));
+    PRUEFE(Senden(br, Op((*id)++, "release", job, ""), ant, an) == 0 && Enthaelt(ant, "freigegeben"));
+}
+
+/* Neue Verbindung mit Anker = Ende des Journals (wie das Harness nach einem Abbruch der Pipe) */
+static void Wiederverbinden(psb_broker *br, const Attrappe *a, int *id, char *ant, size_t an)
+{
+    psb_sitzung_neu(br);
+    *id = 1;
+    AnkerAusJournal(a, ~0ULL);
+    PRUEFE(Senden(br, Hello((*id)++, TOKEN), ant, an) == 0 && Enthaelt(ant, "\"modus\":\"bereit\""));
+    g_anker[0] = '\0';
+}
+
+static void TestKette(void)
+{
+    static Attrappe a;
+    char ant[8192], f[256], extra[128];
+    unsigned char hb[32];
+    char hx[65];
+    psb_broker *br;
+    int id = 1, i;
+    size_t zeilen;
+    memset(&a, 0, sizeof a);
+    br = Betrieb(&a, &id);
+    PRUEFE(br != NULL);
+    if (br == NULL) {
+        return;
+    }
+    zeilen = (size_t)a.zeilen;
+    /* Namen */
+    PRUEFE(psb_dateiname_gueltig("a.c", 3, 4) == 1);
+    PRUEFE(psb_dateiname_gueltig("src/inc/x_y-1.h", 15, 4) == 1);
+    PRUEFE(psb_dateiname_gueltig("src/a.c", 7, 1) == 0);
+    PRUEFE(psb_dateiname_gueltig("a/b/c/d/e", 9, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("../a.c", 6, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("a/../b", 6, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig(".a", 2, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("a.", 2, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("a//b", 4, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("a/", 2, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("/a", 2, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("c:a", 3, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("a\\b", 3, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("NUL", 3, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("con.txt", 7, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("Com7.c", 6, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("lpt1", 4, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("console.c", 9, 4) == 1);
+    PRUEFE(psb_dateiname_gueltig("a b", 3, 4) == 0);
+    PRUEFE(psb_dateiname_gueltig("a.c:stream", 10, 4) == 0);
+    /* Base64 streng */
+    {
+        unsigned char z[16];
+        size_t zn = 0;
+        PRUEFE(psb_base64_lesen("SGFsbG8=", 8, z, &zn) == 1 && zn == 5 && memcmp(z, "Hallo", 5) == 0);
+        PRUEFE(psb_base64_lesen("SGFsbG9=", 8, z, &zn) == 0);   /* nicht kanonisch */
+        PRUEFE(psb_base64_lesen("SGFsbG8", 7, z, &zn) == 0);
+        PRUEFE(psb_base64_lesen("SG=sbG8=", 8, z, &zn) == 0);
+        PRUEFE(psb_base64_lesen("SGFs bG8", 8, z, &zn) == 0);
+    }
+    /* ohne Kette: datei_* und schliessen E_STATE, start mit kette_id E_STATE */
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE, "a.c", 0, "SGFsbG8="), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE(Senden(br, KLesen(id++, KETTE, "a.c", 0, 10), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE(Senden(br, KOp(id++, "kette_schliessen", KETTE, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    snprintf(extra, sizeof extra, ",\"kette_id\":\"%s\"", KETTE);
+    PRUEFE(Senden(br, Start(id++, J3, "gcc", extra), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE(a.gestartet == 0);
+    /* oeffnen */
+    PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE, ""), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "\"phase\":\"bereitstellen\"") && a.kette_offen && strcmp(a.kette_id, KETTE) == 0);
+    PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE2, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    /* start ohne kette_id bei offener Kette, fremde kette_id */
+    PRUEFE(Senden(br, Start(id++, J3, "gcc", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    snprintf(extra, sizeof extra, ",\"kette_id\":\"%s\"", KETTE2);
+    PRUEFE(Senden(br, Start(id++, J3, "gcc", extra), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE(a.gestartet == 0 && (size_t)a.zeilen == zeilen);
+    /* schreiben: anlegen, anhaengen, falscher offset, doppelt, ungueltiger Name (Schema) */
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE, "src/a.c", 0, "SGFs"), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "\"groesse\":3"));
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE, "src/a.c", 3, "bG8="), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "\"groesse\":5"));
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE, "src/a.c", 3, "bG8="), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE, "src/a.c", 0, "bG8="), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE((Senden(br, KSchreiben(id++, KETTE, "../a.c", 0, "bG8="), ant, sizeof ant) & PSB_F_TRENNEN) != 0 &&
+           Enthaelt(ant, "E_SCHEMA"));
+    /* nach Schemafehler neu verbinden: die Kette ist danach verwaist */
+    Wiederverbinden(br, &a, &id, ant, sizeof ant);
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE, "b.c", 0, "bG8="), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE") &&
+           Enthaelt(ant, "verworfen"));
+    PRUEFE(Senden(br, KLesen(id++, KETTE, "b.c", 0, 4), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    /* neue Kette verwirft die verwaiste zuerst; dieselbe kette_id nie wieder */
+    PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_DUPLICATE"));
+    PRUEFE(a.ketten_geschlossen == 1 && !a.kette_offen);
+    PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE2, ""), ant, sizeof ant) == 0 && a.kette_offen);
+    PRUEFE(Senden(br, KOp(id++, "kette_schliessen", KETTE2, ""), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "\"phase\":\"geschlossen\"") && a.ketten_geschlossen == 2);
+    /* Ablauf mit frischem Broker: bereitstellen -> Schritte -> lesen -> schliessen */
+    psb_broker_frei(br);
+    DateienFrei(&a);
+    memset(&a, 0, sizeof a);
+    br = Betrieb(&a, &id);
+    PRUEFE(br != NULL);
+    if (br == NULL) {
+        return;
+    }
+    zeilen = (size_t)a.zeilen;
+    PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE, ""), ant, sizeof ant) == 0);
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE, "a.c", 0, "SGFsbG8="), ant, sizeof ant) == 0);
+    Schritt(br, &a, &id, J3, ant, sizeof ant);
+    PRUEFE(a.gestartet == 1 && (size_t)a.zeilen == zeilen + 3);   /* start, ende, release: wie jeder Auftrag */
+    /* nach dem ersten Schritt: kein Schreiben mehr, Lesen erlaubt */
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE, "x.c", 0, "bG8="), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE(Senden(br, KLesen(id++, KETTE, "a.c", 0, 3), ant, sizeof ant) == 0 && Enthaelt(ant, "\"daten_b64\":\"SGFs\"") &&
+           Enthaelt(ant, "\"groesse\":5"));
+    A_Sha(NULL, "Hallo", 5, hb);
+    psb_hex(hb, 32, hx);
+    PRUEFE(Enthaelt(ant, hx));
+    PRUEFE(Senden(br, KLesen(id++, KETTE, "a.c", 5, 3), ant, sizeof ant) == 0 && Enthaelt(ant, "\"daten_b64\":\"\""));
+    PRUEFE(Senden(br, KLesen(id++, KETTE, "a.c", 6, 3), ant, sizeof ant) == 0 && Enthaelt(ant, "E_LIMIT"));
+    PRUEFE(Senden(br, KLesen(id++, KETTE, "fehlt.o", 0, 3), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
+    PRUEFE((Senden(br, KLesen(id++, KETTE, "src/a.c", 0, 3), ant, sizeof ant) & PSB_F_TRENNEN) != 0);   /* 1 Segment */
+    Wiederverbinden(br, &a, &id, ant, sizeof ant);
+    /* verwaiste Kette: start ohne kette_id verwirft sie und laeuft */
+    PRUEFE(Senden(br, Start(id++, J4, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
+    PRUEFE(a.ketten_geschlossen == 1 && a.start_kette[0] == '\0');
+    /* waehrend eines Laufs: BUSY fuer Kettenoperationen */
+    PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE2, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "BUSY"));
+    a.fertig_bei_warten = 1;
+    PRUEFE(Senden(br, Op(id++, "wait", J4, ",\"timeout_ms\":10"), ant, sizeof ant) == 0);
+    PRUEFE(Senden(br, Op(id++, "release", J4, ""), ant, sizeof ant) == 0);
+    /* Aufraeumen beim Oeffnen scheitert: E_SETUP, keine Kette offen */
+    a.oeffnen_code = PSB_E_SETUP;
+    PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE2, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_SETUP"));
+    PRUEFE(Senden(br, Start(id++, J5, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
+    PRUEFE(Senden(br, Op(id++, "wait", J5, ",\"timeout_ms\":10"), ant, sizeof ant) == 0);
+    PRUEFE(Senden(br, Op(id++, "release", J5, ""), ant, sizeof ant) == 0);
+    /* Grenzen: mehr als 128 argv ist ein Schemafehler, 128 gehen */
+    {
+        static char gross[2048];
+        size_t o = 0;
+        for (i = 0; i < 129; ++i) {
+            o += (size_t)snprintf(gross + o, sizeof gross - o, "%s\"a%d\"", i == 0 ? "" : ",", i);
+        }
+        snprintf(g_anfrage, sizeof g_anfrage,
+                 "{\"v\":2,\"id\":%d,\"op\":\"start\",\"args\":{\"job_id\":\"%s\",\"approval_id\":\"1\","
+                 "\"programm\":\"hallo\",\"argv\":[%s],\"warten\":\"job\"}}",
+                 id, JOB2, gross);
+        {
+            psb_anfrage q;
+            char d[128];
+            PRUEFE(psb_anfrage_lesen((const unsigned char *)g_anfrage, strlen(g_anfrage), &q, d, sizeof d) ==
+                   PSB_E_SCHEMA);
+            /* 128 Eintraege */
+            o = 0;
+            for (i = 0; i < 128; ++i) {
+                o += (size_t)snprintf(gross + o, sizeof gross - o, "%s\"a%d\"", i == 0 ? "" : ",", i);
+            }
+            snprintf(g_anfrage, sizeof g_anfrage,
+                     "{\"v\":2,\"id\":%d,\"op\":\"start\",\"args\":{\"job_id\":\"%s\",\"approval_id\":\"1\","
+                     "\"programm\":\"hallo\",\"argv\":[%s],\"warten\":\"job\"}}",
+                     id, JOB2, gross);
+            PRUEFE(psb_anfrage_lesen((const unsigned char *)g_anfrage, strlen(g_anfrage), &q, d, sizeof d) == PSB_OK &&
+                   q.argc == 128);
+            psb_anfrage_frei(&q);
+        }
+    }
+    /* Kettenoperationen ausserhalb von "bereit": E_MODUS */
+    psb_broker_frei(br);
+    DateienFrei(&a);
+    memset(&a, 0, sizeof a);
+    br = NeuV(&a, 0, NULL, 0, f, sizeof f);
+    PRUEFE(br != NULL);
+    if (br != NULL) {
+        id = 1;
+        PRUEFE(Senden(br, Hello(id++, TOKEN), ant, sizeof ant) == 0);
+        PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_MODUS"));
+        PRUEFE(a.ketten_geoeffnet == 0);
+        psb_broker_frei(br);
+    }
+    DateienFrei(&a);
+    printf("P-10: Kette geprueft\n");
 }
 
 int main(int argc, char **argv)
@@ -1428,6 +1799,7 @@ int main(int argc, char **argv)
     TestJournal();
     TestJournalKaputt();
     TestIntegritaet();
+    TestKette();
     TestMutationen(200000);
 
     printf("%d Pruefungen, %d Fehler\n", g_geprueft, g_fehler);

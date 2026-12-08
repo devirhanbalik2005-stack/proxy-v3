@@ -499,6 +499,15 @@ struct psb_win {
     sb_ergebnis erg;
     ULONGLONG start_ms, ende_ms;
     psb_broker *br;
+    /* AP 4: Kette */
+    HANDLE kette_h;                        /* Ordner, ohne FILE_SHARE_DELETE offen gehalten */
+    wchar_t kette_name[64];                /* kette_<id> (Eintrag in arbeit_basis) */
+    wchar_t kette_ordner[MAX_PATH];        /* wie konfiguriert: arbeit_basis\kette_<id> */
+    wchar_t kette_kanonisch[MAX_PATH];     /* kanonischer Pfad des Ordners */
+    char lese_name[PSB_NAME_BYTES + 1];    /* letzte gelesene Datei (zwischengespeichert bis zum naechsten Start) */
+    unsigned char *lese_daten;
+    size_t lese_n;
+    char lese_sha[65];
 };
 
 static int B_Journal(void *ctx, const char *zeile, size_t n)
@@ -575,7 +584,7 @@ static DWORD WINAPI Arbeiter(LPVOID p)
  * zu folgen. <AC>\Temp wird geleert (ausser dem Eintrag, der arbeit_basis enthaelt). arbeit_basis wird
  * geleert, wenn es im Profilordner des Containers liegt; sonst werden nur lauf_*-Ordner entfernt und
  * jeder andere Eintrag gilt als Rest. 1 = nichts mehr uebrig. Nur aufrufen, wenn kein Lauf aktiv ist. */
-int psb_win_aufraeumen(const sb_konfig *k, const sb_kontext *kx, char *f, size_t fn)
+int psb_win_aufraeumen(const sb_konfig *k, const sb_kontext *kx, const wchar_t *behalten, char *f, size_t fn)
 {
     const wchar_t *arbeit = k->arbeit_basis;
     const wchar_t *temp = kx->actemp;
@@ -602,7 +611,7 @@ int psb_win_aufraeumen(const sb_konfig *k, const sb_kontext *kx, char *f, size_t
         }
     }
     if (kx->acordner[0] != L'\0' && sb_pfad_in(arbeit, kx->acordner)) {
-        return sb_baum_leeren(arbeit, NULL, 0, f, fn);
+        return sb_baum_leeren(arbeit, behalten, 0, f, fn);
     }
     if (swprintf(muster, MAX_PATH + 4, L"%ls\\*", arbeit) < 0) {
         Meldung(f, fn, "arbeit_basis zu lang");
@@ -618,10 +627,12 @@ int psb_win_aufraeumen(const sb_konfig *k, const sb_kontext *kx, char *f, size_t
         return 0;
     }
     do {
-        if (wcscmp(d.cFileName, L".") == 0 || wcscmp(d.cFileName, L"..") == 0) {
+        if (wcscmp(d.cFileName, L".") == 0 || wcscmp(d.cFileName, L"..") == 0 ||
+            (behalten != NULL && wcscmp(d.cFileName, behalten) == 0)) {
             continue;
         }
-        if (wcsncmp(d.cFileName, PSB_LAUF_PRAEFIX, wcslen(PSB_LAUF_PRAEFIX)) != 0) {
+        if (wcsncmp(d.cFileName, PSB_LAUF_PRAEFIX, wcslen(PSB_LAUF_PRAEFIX)) != 0 &&
+            wcsncmp(d.cFileName, PSB_KETTE_PRAEFIX, wcslen(PSB_KETTE_PRAEFIX)) != 0) {
             Meldung(f, fn, "unbekannter Eintrag in arbeit_basis: %.60ls", d.cFileName);
             ok = 0;
             break;
@@ -650,10 +661,306 @@ static wchar_t *Breit(const char *utf8)
     return w;
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* AP 4: Kette (Arbeitsordner ueber mehrere Auftraege)                                        */
+/* ------------------------------------------------------------------------------------------ */
+static void LeseVergessen(psb_win *w)
+{
+    free(w->lese_daten);
+    w->lese_daten = NULL;
+    w->lese_n = 0;
+    w->lese_name[0] = '\0';
+    w->lese_sha[0] = '\0';
+}
+
+/* innen liegt echt unter aussen (kanonische Pfade, ohne Ruecksicht auf Gross-/Kleinschreibung) */
+static int Unter(const wchar_t *innen, const wchar_t *aussen)
+{
+    size_t la = wcslen(aussen);
+    return wcslen(innen) > la + 1 && _wcsnicmp(innen, aussen, la) == 0 && innen[la] == L'\\';
+}
+
+/* Eintrag pruefen: kein Reparse Point, Typ wie verlangt, bei Dateien genau ein Name. */
+static int EintragPruefen(HANDLE h, int ordner, BY_HANDLE_FILE_INFORMATION *bi, char *f, size_t fn)
+{
+    if (!GetFileInformationByHandle(h, bi)) {
+        Meldung(f, fn, "Dateiinformation nicht lesbar (Fehler %lu)", (unsigned long)GetLastError());
+        return 0;
+    }
+    if ((bi->dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0) {
+        Meldung(f, fn, "Reparse Point abgelehnt");
+        return 0;
+    }
+    if (ordner != ((bi->dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0)) {
+        Meldung(f, fn, ordner ? "kein Ordner" : "keine Datei");
+        return 0;
+    }
+    if (!ordner && (GetFileType(h) != FILE_TYPE_DISK || bi->nNumberOfLinks != 1 ||
+                    (bi->dwFileAttributes & FILE_ATTRIBUTE_DEVICE) != 0)) {
+        Meldung(f, fn, "keine normale Datei mit genau einem Namen (harter Link?)");
+        return 0;
+    }
+    return 1;
+}
+
+/* Pfad im Kettenordner aus einem geprueften Namen (ASCII, '/' -> '\'). bis: so viele Bytes von name. */
+static int KettenPfad(const psb_win *w, const char *name, size_t bis, wchar_t *aus, size_t n)
+{
+    size_t lo = wcslen(w->kette_ordner), i;
+    if (lo + 1 + bis + 1 > n) {
+        return 0;
+    }
+    wcscpy(aus, w->kette_ordner);
+    aus[lo] = L'\\';
+    for (i = 0; i < bis; ++i) {
+        aus[lo + 1 + i] = name[i] == '/' ? L'\\' : (wchar_t)(unsigned char)name[i];
+    }
+    aus[lo + 1 + bis] = L'\0';
+    return sb_pfad_gueltig(aus);
+}
+
+static psb_code B_KetteOeffnen(void *ctx, const char *kette_id, uint32_t *win32, char *detail, size_t dn)
+{
+    psb_win *w = (psb_win *)ctx;
+    BY_HANDLE_FILE_INFORMATION bi;
+    HANDLE h;
+    char f[256];
+    size_t i, l;
+    if (w->lauf != NULL || w->kette_h != NULL) {
+        Meldung(detail, dn, "Lauf oder Kette aktiv");
+        return PSB_E_STATE;
+    }
+    LeseVergessen(w);
+    /* SB-7: wie vor jedem Start, auch Reste frueherer Ketten (fail closed) */
+    if (!psb_win_aufraeumen(w->k, w->kx, NULL, f, sizeof f)) {
+        Meldung(detail, dn, "Rest frueherer Laeufe: %s", f);
+        return PSB_E_SETUP;
+    }
+    wcscpy(w->kette_name, PSB_KETTE_PRAEFIX);
+    l = wcslen(w->kette_name);
+    for (i = 0; i < PSB_JOB_ID_ZEICHEN; ++i) {
+        w->kette_name[l + i] = (wchar_t)(unsigned char)kette_id[i];
+    }
+    w->kette_name[l + PSB_JOB_ID_ZEICHEN] = L'\0';
+    if (swprintf(w->kette_ordner, MAX_PATH, L"%ls\\%ls", w->k->arbeit_basis, w->kette_name) < 0 ||
+        !sb_pfad_gueltig(w->kette_ordner) || !CreateDirectoryW(w->kette_ordner, NULL)) {
+        *win32 = GetLastError();
+        Meldung(detail, dn, "Kettenordner nicht angelegt");
+        w->kette_ordner[0] = L'\0';
+        return PSB_E_SETUP;
+    }
+    /* ohne FILE_SHARE_DELETE: niemand kann den Ordner loeschen, umbenennen oder ersetzen */
+    h = CreateFileW(w->kette_ordner, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+                    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        *win32 = GetLastError();
+        Meldung(detail, dn, "Kettenordner nicht oeffenbar");
+        RemoveDirectoryW(w->kette_ordner);
+        return PSB_E_SETUP;
+    }
+    if (!EintragPruefen(h, 1, &bi, f, sizeof f) || !KanonischerPfad(h, w->kette_kanonisch, MAX_PATH)) {
+        Meldung(detail, dn, "Kettenordner: %s", f);
+        CloseHandle(h);
+        RemoveDirectoryW(w->kette_ordner);
+        return PSB_E_SETUP;
+    }
+    w->kette_h = h;
+    return PSB_OK;
+}
+
+static psb_code B_DateiSchreiben(void *ctx, const char *name, uint64_t offset, const unsigned char *d, size_t n,
+                                 uint64_t *groesse, uint32_t *win32, char *detail, size_t dn)
+{
+    psb_win *w = (psb_win *)ctx;
+    wchar_t pfad[MAX_PATH], kan[MAX_PATH];
+    BY_HANDLE_FILE_INFORMATION bi;
+    LARGE_INTEGER g;
+    HANDLE h;
+    DWORD geschrieben = 0;
+    char f[256];
+    size_t i, l = strlen(name);
+    if (w->kette_h == NULL || w->lauf != NULL) {
+        Meldung(detail, dn, "keine Kette offen oder Lauf aktiv");
+        return PSB_E_STATE;
+    }
+    if (n > PSB_MAX_STUECK) {
+        return PSB_E_LIMIT;
+    }
+    /* Zwischenordner: anlegen oder vorhanden, je ohne Reparse Point */
+    for (i = 0; i < l; ++i) {
+        if (name[i] != '/') {
+            continue;
+        }
+        if (!KettenPfad(w, name, i, pfad, MAX_PATH)) {
+            Meldung(detail, dn, "Pfad zu lang");
+            return PSB_E_PATH;
+        }
+        if (!CreateDirectoryW(pfad, NULL) && GetLastError() != ERROR_ALREADY_EXISTS) {
+            *win32 = GetLastError();
+            Meldung(detail, dn, "Unterordner nicht angelegt");
+            return PSB_E_SETUP;
+        }
+        h = CreateFileW(pfad, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            *win32 = GetLastError();
+            Meldung(detail, dn, "Unterordner nicht oeffenbar");
+            return PSB_E_PATH;
+        }
+        if (!EintragPruefen(h, 1, &bi, f, sizeof f) || !KanonischerPfad(h, kan, MAX_PATH) ||
+            !Unter(kan, w->kette_kanonisch)) {
+            CloseHandle(h);
+            Meldung(detail, dn, "Unterordner: %s", f[0] != '\0' ? f : "ausserhalb der Kette");
+            return PSB_E_PATH;
+        }
+        CloseHandle(h);
+    }
+    if (!KettenPfad(w, name, l, pfad, MAX_PATH)) {
+        Meldung(detail, dn, "Pfad zu lang");
+        return PSB_E_PATH;
+    }
+    f[0] = '\0';
+    h = CreateFileW(pfad, FILE_APPEND_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE, 0, NULL,
+                    offset == 0 ? CREATE_NEW : OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                    NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        *win32 = GetLastError();
+        Meldung(detail, dn, offset == 0 ? "Datei vorhanden oder nicht anlegbar" : "Datei fehlt");
+        return (*win32 == ERROR_FILE_EXISTS || *win32 == ERROR_FILE_NOT_FOUND) ? PSB_E_STATE : PSB_E_PATH;
+    }
+    if (!EintragPruefen(h, 0, &bi, f, sizeof f) || !KanonischerPfad(h, kan, MAX_PATH) ||
+        !Unter(kan, w->kette_kanonisch)) {
+        CloseHandle(h);
+        Meldung(detail, dn, "Datei: %s", f[0] != '\0' ? f : "ausserhalb der Kette");
+        return PSB_E_PATH;
+    }
+    if (!GetFileSizeEx(h, &g) || (uint64_t)g.QuadPart != offset) {
+        CloseHandle(h);
+        Meldung(detail, dn, "offset ist nicht das Ende der Datei");
+        return PSB_E_STATE;
+    }
+    if (!WriteFile(h, d, (DWORD)n, &geschrieben, NULL) || geschrieben != (DWORD)n) {
+        *win32 = GetLastError();
+        CloseHandle(h);
+        Meldung(detail, dn, "Schreiben gescheitert");
+        return PSB_E_SETUP;
+    }
+    CloseHandle(h);
+    *groesse = offset + n;
+    return PSB_OK;
+}
+
+static psb_code B_DateiLesen(void *ctx, const char *name, uint64_t offset, size_t max, unsigned char **d, size_t *n,
+                             uint64_t *groesse, char sha256[65], uint32_t *win32, char *detail, size_t dn)
+{
+    psb_win *w = (psb_win *)ctx;
+    wchar_t pfad[MAX_PATH], kan[MAX_PATH];
+    BY_HANDLE_FILE_INFORMATION bi;
+    unsigned char hash[32];
+    HANDLE h;
+    char f[256];
+    size_t k;
+    *d = NULL;
+    *n = 0;
+    if (w->kette_h == NULL || w->lauf != NULL) {
+        Meldung(detail, dn, "keine Kette offen oder Lauf aktiv");
+        return PSB_E_STATE;
+    }
+    if (strcmp(w->lese_name, name) != 0) {
+        uint64_t groesse_datei;
+        DWORD gelesen = 0;
+        LeseVergessen(w);
+        if (!KettenPfad(w, name, strlen(name), pfad, MAX_PATH)) {
+            Meldung(detail, dn, "Pfad zu lang");
+            return PSB_E_PATH;
+        }
+        f[0] = '\0';
+        h = CreateFileW(pfad, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING,
+                        FILE_FLAG_OPEN_REPARSE_POINT | FILE_FLAG_SEQUENTIAL_SCAN, NULL);
+        if (h == INVALID_HANDLE_VALUE) {
+            *win32 = GetLastError();
+            Meldung(detail, dn, "Datei fehlt oder ist nicht lesbar");
+            return PSB_E_PATH;
+        }
+        if (!EintragPruefen(h, 0, &bi, f, sizeof f) || !KanonischerPfad(h, kan, MAX_PATH) ||
+            !Unter(kan, w->kette_kanonisch)) {
+            CloseHandle(h);
+            Meldung(detail, dn, "Datei: %s", f[0] != '\0' ? f : "ausserhalb der Kette");
+            return PSB_E_PATH;
+        }
+        groesse_datei = ((uint64_t)bi.nFileSizeHigh << 32) | bi.nFileSizeLow;
+        if (groesse_datei > PSB_DATEI_MAX_BYTES) {
+            CloseHandle(h);
+            Meldung(detail, dn, "Datei groesser als 64 MiB");
+            return PSB_E_LIMIT;
+        }
+        w->lese_daten = (unsigned char *)malloc((size_t)groesse_datei + 1);
+        if (w->lese_daten == NULL) {
+            CloseHandle(h);
+            Meldung(detail, dn, "kein Speicher");
+            return PSB_E_SETUP;
+        }
+        if (groesse_datei > 0 &&
+            (!ReadFile(h, w->lese_daten, (DWORD)groesse_datei, &gelesen, NULL) || gelesen != (DWORD)groesse_datei)) {
+            *win32 = GetLastError();
+            CloseHandle(h);
+            LeseVergessen(w);
+            Meldung(detail, dn, "Lesen gescheitert");
+            return PSB_E_SETUP;
+        }
+        CloseHandle(h);
+        w->lese_n = (size_t)groesse_datei;
+        if (!psb_win_sha256(w->lese_daten, w->lese_n, hash)) {
+            LeseVergessen(w);
+            Meldung(detail, dn, "SHA-256 nicht berechenbar");
+            return PSB_E_SETUP;
+        }
+        psb_hex(hash, 32, w->lese_sha);
+        memcpy(w->lese_name, name, strlen(name) + 1);
+    }
+    if (offset > w->lese_n) {
+        Meldung(detail, dn, "offset hinter dem Ende der Datei");
+        return PSB_E_LIMIT;
+    }
+    k = w->lese_n - (size_t)offset;
+    if (k > max) {
+        k = max;
+    }
+    *d = (unsigned char *)malloc(k + 1);
+    if (*d == NULL) {
+        Meldung(detail, dn, "kein Speicher");
+        return PSB_E_SETUP;
+    }
+    memcpy(*d, w->lese_daten + offset, k);
+    *n = k;
+    *groesse = w->lese_n;
+    memcpy(sha256, w->lese_sha, 65);
+    return PSB_OK;
+}
+
+static psb_code B_KetteSchliessen(void *ctx, uint32_t *win32, char *detail, size_t dn)
+{
+    psb_win *w = (psb_win *)ctx;
+    char f[256];
+    (void)win32;
+    LeseVergessen(w);
+    if (w->kette_h == NULL) {
+        return PSB_OK;
+    }
+    CloseHandle(w->kette_h);
+    w->kette_h = NULL;
+    if (!sb_baum_leeren(w->kette_ordner, NULL, 1, f, sizeof f)) {
+        Meldung(detail, dn, "Kettenordner nicht vollstaendig geloescht: %s", f);
+        return PSB_E_SETUP;
+    }
+    return PSB_OK;
+}
+
 static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32, char *detail, size_t dn)
 {
     psb_win *w = (psb_win *)ctx;
-    wchar_t name[SB_PROGRAMMNAME_ZEICHEN + 1], ordner[MAX_PATH], zeile[SB_ZEILE_ZEICHEN];
+    wchar_t name[SB_PROGRAMMNAME_ZEICHEN + 1], ordner[MAX_PATH], *zeile = NULL;
     wchar_t *argv_w[PSB_MAX_ARGV];
     HANDLE programm = INVALID_HANDLE_VALUE;
     sb_auftrag a;
@@ -664,6 +971,11 @@ static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
 
     memset(argv_w, 0, sizeof argv_w);
     *win32 = 0;
+    LeseVergessen(w);
+    if (s->kette_id != NULL && w->kette_h == NULL) {
+        Meldung(detail, dn, "keine Kette offen");
+        return PSB_E_SETUP;
+    }
     l = strlen(s->programm);
     if (l == 0 || l > SB_PROGRAMMNAME_ZEICHEN || s->argc < 0 || s->argc >= SB_MAX_ARGUMENTE) {
         Meldung(detail, dn, "Auftrag ungueltig");
@@ -703,7 +1015,12 @@ static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
     a.speicher_job = (SIZE_T)s->speicher_job_mb * SB_MB;
     a.warten = s->warten_job ? SB_WARTEN_JOB : SB_WARTEN_HAUPTPROZESS;
     /* Befehlszeile vorab: zu lang ist E_LIMIT, nicht E_START */
-    zeile[0] = L'\0';
+    zeile = (wchar_t *)calloc(SB_ZEILE_ZEICHEN, sizeof(wchar_t));
+    if (zeile == NULL) {
+        Meldung(detail, dn, "kein Speicher");
+        c = PSB_E_SETUP;
+        goto ende;
+    }
     if (!sb_programm_an(zeile, SB_ZEILE_ZEICHEN, a.programm)) {
         Meldung(detail, dn, "Programmpfad nicht als argv[0] darstellbar");
         c = PSB_E_PATH;
@@ -716,11 +1033,17 @@ static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
             goto ende;
         }
     }
-    /* SB-7: vor jedem Start darf nichts von frueheren Laeufen uebrig sein (fail closed) */
-    if (!psb_win_aufraeumen(w->k, w->kx, f, sizeof f)) {
+    /* SB-7: vor jedem Start darf nichts von frueheren Laeufen uebrig sein (fail closed); eine offene
+     * Kette bleibt (AP 4), <AC>\Temp wird trotzdem geleert */
+    if (!psb_win_aufraeumen(w->k, w->kx, w->kette_h != NULL ? w->kette_name : NULL, f, sizeof f)) {
         Meldung(detail, dn, "Rest frueherer Laeufe: %s", f);
         c = PSB_E_SETUP;
         goto ende;
+    }
+    if (s->kette_id != NULL) {
+        /* AP 4: Schritt einer Kette laeuft im Ordner der Kette */
+        wcscpy(ordner, w->kette_ordner);
+        goto ordner_fertig;
     }
     /* Laufordner: muss neu sein */
     if (swprintf(ordner, MAX_PATH, L"%ls\\%ls", w->k->arbeit_basis, PSB_LAUF_PRAEFIX) < 0) {
@@ -739,6 +1062,7 @@ static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
         c = PSB_E_SETUP;
         goto ende;
     }
+ordner_fertig:
     a.ordner = ordner;
     if (!sb_auftrag_pruefen(w->k, &a, f, sizeof f)) {
         Meldung(detail, dn, "%s", f);
@@ -777,6 +1101,7 @@ ende:
     for (i = 0; i < PSB_MAX_ARGV; ++i) {
         free(argv_w[i]);
     }
+    free(zeile);
     return c;
 }
 
@@ -805,7 +1130,7 @@ int psb_win_job_pruefen(psb_win *w)
     {
         /* SB-7: sofort aufraeumen; misslingt es, verweigert der naechste Start (E_SETUP). */
         char rest[256];
-        if (!psb_win_aufraeumen(w->k, w->kx, rest, sizeof rest)) {
+        if (!psb_win_aufraeumen(w->k, w->kx, w->kette_h != NULL ? w->kette_name : NULL, rest, sizeof rest)) {
             fprintf(stderr, "psb: Aufraeumen nach dem Lauf unvollstaendig: %s\n", rest);
         }
     }
@@ -892,6 +1217,10 @@ void psb_win_frei(psb_win *w)
         sb_lauf_frei(w->lauf);
         sb_ergebnis_frei(&w->erg);
     }
+    LeseVergessen(w);
+    if (w->kette_h != NULL) {
+        CloseHandle(w->kette_h);   /* der Ordner bleibt; das Aufraeumen beim naechsten Start entfernt ihn */
+    }
     CloseHandle(w->fertig);
     /* Das Journal gehoert ab psb_win_neu dem Backend, weil journal_anlegen den Handle ersetzt. */
     if (w->journal != INVALID_HANDLE_VALUE && w->journal != NULL) {
@@ -913,6 +1242,10 @@ psb_backend psb_win_backend(psb_win *w)
     b.starten = B_Starten;
     b.abbrechen = B_Abbrechen;
     b.warten = B_Warten;
+    b.kette_oeffnen = B_KetteOeffnen;
+    b.datei_schreiben = B_DateiSchreiben;
+    b.datei_lesen = B_DateiLesen;
+    b.kette_schliessen = B_KetteSchliessen;
     return b;
 }
 

@@ -60,6 +60,14 @@ struct psb_broker {
     unsigned char *ausgabe;
     size_t ausgabe_n;
     int recovery_beendet;                    /* recovery: offener Auftrag hat ein "ende" */
+    /* AP 4: Kette (hoechstens eine; nicht im Journal, an den Broker-Prozess gebunden) */
+    int kette;                               /* 0 = keine, 1 = bereitstellen, 2 = schritte */
+    int kette_verwaist;                      /* aus einer frueheren Verbindung: vor jeder Nutzung verwerfen */
+    char kette_id[PSB_JOB_ID_ZEICHEN + 1];
+    char (*ketten)[PSB_JOB_ID_ZEICHEN + 1];  /* alle je geoeffneten kette_id (dieser Prozess) */
+    size_t ketten_n, ketten_kap;
+    uint32_t kette_dateien;
+    uint64_t kette_bytes;
     /* Sitzung */
     int hallo;
     uint64_t naechste_id;
@@ -638,6 +646,7 @@ void psb_broker_frei(psb_broker *br)
         return;
     }
     free(br->job_ids);
+    free(br->ketten);
     free(br->nonces);
     free(br->jtext);
     free(br->zeile_ab);
@@ -651,6 +660,9 @@ void psb_sitzung_neu(psb_broker *br)
 {
     br->hallo = 0;
     br->naechste_id = 1;
+    if (br->kette != 0) {
+        br->kette_verwaist = 1;   /* die neue Verbindung darf die alte Kette nicht weiterfuehren */
+    }
 }
 
 psb_slot psb_broker_slot(const psb_broker *br)
@@ -858,6 +870,8 @@ static int StartGescheitert(psb_broker *br)
     return 1;
 }
 
+static int VerwaisteVerwerfen(psb_broker *br, Fehler *f);
+
 static int OpStart(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned char **aus, size_t *aus_n)
 {
     psb_start_auftrag s;
@@ -869,6 +883,15 @@ static int OpStart(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned cha
     }
     if (JobIdBekannt(br, a->job_id)) {
         return Fehl(f, PSB_E_DUPLICATE, "job_id wurde bereits verwendet");
+    }
+    /* AP 4: Kette. Eine verwaiste Kette wird zuerst verworfen; danach muss kette_id genau die offene
+     * Kette nennen (oder fehlen, wenn keine offen ist). */
+    if (!VerwaisteVerwerfen(br, f)) {
+        return 0;
+    }
+    if (a->kette_gesetzt ? (br->kette == 0 || strcmp(a->kette_id, br->kette_id) != 0) : br->kette != 0) {
+        return Fehl(f, PSB_E_STATE, a->kette_gesetzt ? "kette_id ist nicht die offene Kette"
+                                                     : "Kette offen: start nur mit ihrer kette_id");
     }
     for (i = 0; i < br->k.programme_n; ++i) {
         if (strcmp(br->k.programme[i], a->programm) == 0) {
@@ -894,6 +917,7 @@ static int OpStart(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned cha
     s.argc = a->argc;
     s.argv = a->argv;
     s.warten_job = a->warten_job;
+    s.kette_id = a->kette_gesetzt ? br->kette_id : NULL;
 
     /* Zuerst das Journal: ein Absturz ab hier fuehrt beim naechsten Start in den Modus recovery. */
     z = ZeileNeu(br, "start");
@@ -912,6 +936,9 @@ static int OpStart(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned cha
         return Fehl(f, PSB_E_INTERNAL, "kein Speicher");
     }
     memcpy(br->job_id, a->job_id, sizeof br->job_id);
+    if (a->kette_gesetzt) {
+        br->kette = 2;   /* ab dem ersten Schritt keine Eingaben mehr */
+    }
     br->slot = PSB_SLOT_LAEUFT;
     br->abbruch_grund = PSB_ABBRUCH_KEINER;
     memset(&br->erg, 0, sizeof br->erg);
@@ -1329,6 +1356,214 @@ static int OpRecover(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned c
     return 1;
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* AP 4: Kette (Arbeitsordner ueber mehrere Auftraege fuer GCC-Einzelschritte)                */
+/* ------------------------------------------------------------------------------------------ */
+static int KetteBekannt(const psb_broker *br, const char *id)
+{
+    size_t i;
+    for (i = 0; i < br->ketten_n; ++i) {
+        if (memcmp(br->ketten[i], id, PSB_JOB_ID_ZEICHEN) == 0) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static int KetteMerken(psb_broker *br, const char *id)
+{
+    if (br->ketten_n == br->ketten_kap) {
+        size_t neu = br->ketten_kap == 0 ? 16 : br->ketten_kap * 2;
+        void *p = realloc(br->ketten, neu * sizeof br->ketten[0]);
+        if (p == NULL) {
+            return 0;
+        }
+        br->ketten = (char (*)[PSB_JOB_ID_ZEICHEN + 1])p;
+        br->ketten_kap = neu;
+    }
+    memcpy(br->ketten[br->ketten_n], id, PSB_JOB_ID_ZEICHEN);
+    br->ketten[br->ketten_n][PSB_JOB_ID_ZEICHEN] = '\0';
+    ++br->ketten_n;
+    return 1;
+}
+
+static void KetteVergessen(psb_broker *br)
+{
+    br->kette = 0;
+    br->kette_verwaist = 0;
+    br->kette_id[0] = '\0';
+    br->kette_dateien = 0;
+    br->kette_bytes = 0;
+}
+
+/* Verwaiste Kette (fruehere Verbindung) bei freiem Slot verwerfen. 1 = keine Kette mehr offen. */
+static int VerwaisteVerwerfen(psb_broker *br, Fehler *f)
+{
+    psb_code c;
+    if (br->kette == 0 || !br->kette_verwaist) {
+        return 1;
+    }
+    f->win32 = 0;
+    f->detail[0] = '\0';
+    c = br->b.kette_schliessen(br->b.ctx, &f->win32, f->detail, sizeof f->detail);
+    KetteVergessen(br);   /* auch bei Fehler: das naechste Aufraeumen entfernt den Rest (fail closed) */
+    if (c != PSB_OK) {
+        f->code = PSB_E_SETUP;
+        return 0;
+    }
+    return 1;
+}
+
+/* Gemeinsame Pruefung: Kette offen, gleiche Kennung, nicht verwaist, Slot frei. */
+static int KettePruefen(psb_broker *br, const psb_anfrage *a, Fehler *f)
+{
+    if (br->kette == 0) {
+        return Fehl(f, PSB_E_STATE, "keine Kette offen");
+    }
+    if (strcmp(br->kette_id, a->kette_id) != 0) {
+        return Fehl(f, PSB_E_STATE, "kette_id ist nicht die offene Kette");
+    }
+    if (br->kette_verwaist) {
+        return Fehl(f, PSB_E_STATE, "Kette aus einer frueheren Verbindung: verworfen");
+    }
+    if (br->slot != PSB_SLOT_FREI) {
+        return Fehl(f, PSB_BUSY, "Slot belegt");
+    }
+    return 1;
+}
+
+static int BackendFehler(Fehler *f, psb_code c)
+{
+    f->code = (c == PSB_E_PATH || c == PSB_E_LIMIT || c == PSB_E_SETUP || c == PSB_E_STATE) ? c : PSB_E_SETUP;
+    if (f->detail[0] == '\0') {
+        Detail(f->detail, sizeof f->detail, "%s", "Backend");
+    }
+    return 0;
+}
+
+static int OpKetteOeffnen(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned char **aus, size_t *aus_n)
+{
+    psb_jpos j;
+    psb_code c;
+    if (br->slot != PSB_SLOT_FREI) {
+        return Fehl(f, PSB_BUSY, "Slot belegt");
+    }
+    if (!VerwaisteVerwerfen(br, f)) {
+        return 0;
+    }
+    if (br->kette != 0) {
+        return Fehl(f, PSB_E_STATE, "eine Kette ist bereits offen");
+    }
+    if (KetteBekannt(br, a->kette_id)) {
+        return Fehl(f, PSB_E_DUPLICATE, "kette_id wurde bereits verwendet");
+    }
+    if (!KetteMerken(br, a->kette_id)) {
+        br->kaputt = 1;
+        return Fehl(f, PSB_E_INTERNAL, "kein Speicher");
+    }
+    f->win32 = 0;
+    f->detail[0] = '\0';
+    c = br->b.kette_oeffnen(br->b.ctx, a->kette_id, &f->win32, f->detail, sizeof f->detail);
+    if (c != PSB_OK) {
+        return BackendFehler(f, c);
+    }
+    KetteVergessen(br);
+    br->kette = 1;
+    memcpy(br->kette_id, a->kette_id, sizeof br->kette_id);
+    j = JPos(br);
+    if (!psb_antwort_kette(a->id, &j, br->kette_id, "bereitstellen", aus, aus_n)) {
+        return Fehl(f, PSB_E_INTERNAL, "Antwort nicht erzeugbar");
+    }
+    return 1;
+}
+
+static int OpDateiSchreiben(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned char **aus, size_t *aus_n)
+{
+    psb_jpos j;
+    psb_code c;
+    uint64_t groesse = 0;
+    if (!KettePruefen(br, a, f)) {
+        return 0;
+    }
+    if (br->kette != 1) {
+        return Fehl(f, PSB_E_STATE, "Dateien nur vor dem ersten Schritt");
+    }
+    if (a->datei_offset == 0 && br->kette_dateien >= PSB_KETTE_MAX_DATEIEN) {
+        return Fehl(f, PSB_E_LIMIT, "zu viele Dateien in der Kette");
+    }
+    if (br->kette_bytes + a->daten_n > PSB_KETTE_MAX_BYTES || a->datei_offset + a->daten_n > PSB_DATEI_MAX_BYTES) {
+        return Fehl(f, PSB_E_LIMIT, "Kette oder Datei zu gross");
+    }
+    f->win32 = 0;
+    f->detail[0] = '\0';
+    c = br->b.datei_schreiben(br->b.ctx, a->name, a->datei_offset, a->daten, a->daten_n, &groesse, &f->win32,
+                              f->detail, sizeof f->detail);
+    if (c != PSB_OK) {
+        return BackendFehler(f, c);
+    }
+    if (a->datei_offset == 0) {
+        ++br->kette_dateien;
+    }
+    br->kette_bytes += a->daten_n;
+    j = JPos(br);
+    if (!psb_antwort_geschrieben(a->id, &j, br->kette_id, a->name, groesse, aus, aus_n)) {
+        return Fehl(f, PSB_E_INTERNAL, "Antwort nicht erzeugbar");
+    }
+    return 1;
+}
+
+static int OpDateiLesen(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned char **aus, size_t *aus_n)
+{
+    psb_jpos j;
+    psb_code c;
+    unsigned char *d = NULL;
+    size_t n = 0;
+    uint64_t groesse = 0;
+    char sha[65];
+    int ok;
+    if (!KettePruefen(br, a, f)) {
+        return 0;
+    }
+    f->win32 = 0;
+    f->detail[0] = '\0';
+    sha[0] = '\0';
+    c = br->b.datei_lesen(br->b.ctx, a->name, a->datei_offset, a->laenge, &d, &n, &groesse, sha, &f->win32,
+                          f->detail, sizeof f->detail);
+    if (c != PSB_OK) {
+        free(d);
+        return BackendFehler(f, c);
+    }
+    if (n > a->laenge || a->datei_offset > groesse || !psb_hex64_gueltig(sha, strlen(sha))) {
+        free(d);
+        return Fehl(f, PSB_E_INTERNAL, "Backend: Antwort unstimmig");
+    }
+    j = JPos(br);
+    ok = psb_antwort_datei(a->id, &j, br->kette_id, a->name, a->datei_offset, d, n, groesse, sha, aus, aus_n);
+    free(d);
+    return ok ? 1 : Fehl(f, PSB_E_INTERNAL, "Antwort nicht erzeugbar");
+}
+
+static int OpKetteSchliessen(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned char **aus, size_t *aus_n)
+{
+    psb_jpos j;
+    psb_code c;
+    if (!KettePruefen(br, a, f)) {
+        return 0;
+    }
+    f->win32 = 0;
+    f->detail[0] = '\0';
+    c = br->b.kette_schliessen(br->b.ctx, &f->win32, f->detail, sizeof f->detail);
+    KetteVergessen(br);   /* auch bei Fehler geschlossen; Reste entfernt das naechste Aufraeumen (fail closed) */
+    if (c != PSB_OK) {
+        return BackendFehler(f, c);
+    }
+    j = JPos(br);
+    if (!psb_antwort_kette(a->id, &j, a->kette_id, "geschlossen", aus, aus_n)) {
+        return Fehl(f, PSB_E_INTERNAL, "Antwort nicht erzeugbar");
+    }
+    return 1;
+}
+
 static int Ausfuehren(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned char **aus, size_t *aus_n)
 {
     if (a->op == PSB_OP_HELLO) {
@@ -1366,6 +1601,14 @@ static int Ausfuehren(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned 
     switch (a->op) {
     case PSB_OP_START:
         return OpStart(br, a, f, aus, aus_n);
+    case PSB_OP_KETTE_OEFFNEN:
+        return OpKetteOeffnen(br, a, f, aus, aus_n);
+    case PSB_OP_DATEI_SCHREIBEN:
+        return OpDateiSchreiben(br, a, f, aus, aus_n);
+    case PSB_OP_DATEI_LESEN:
+        return OpDateiLesen(br, a, f, aus, aus_n);
+    case PSB_OP_KETTE_SCHLIESSEN:
+        return OpKetteSchliessen(br, a, f, aus, aus_n);
     case PSB_OP_STATUS:
         if (!SlotJob(br, a, f)) {
             return 0;

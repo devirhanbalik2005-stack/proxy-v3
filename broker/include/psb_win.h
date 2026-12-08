@@ -21,6 +21,7 @@ extern "C" {
 #define PSB_JOURNAL_NEU      L"jobs.log.neu"     /* Genesis wird hier geschrieben, dann umbenannt */
 #define PSB_SPERRE_NAME      L"broker.lock"
 #define PSB_LAUF_PRAEFIX     L"lauf_"
+#define PSB_KETTE_PRAEFIX    L"kette_"           /* AP 4: Arbeitsordner einer Kette */
 #define PSB_PIPE_PRAEFIX     L"\\\\.\\pipe\\proxy-psb-"
 
 /* Rechte, die ein AppContainer an einem Programm oder dessen Ordner NICHT haben darf. */
@@ -46,8 +47,10 @@ int psb_win_zustand_pruefen(const wchar_t *zustand_basis, char *fehler, size_t f
 int psb_win_arbeit_pruefen(const wchar_t *arbeit_basis, char *fehler, size_t fehler_n);
 
 /* SB-7/SB-4: Reste frueherer Laeufe entfernen (<AC>\Temp, arbeit_basis), ohne Reparse Points zu folgen.
- * 1 = nichts uebrig. Nur aufrufen, wenn kein Lauf aktiv ist. */
-int psb_win_aufraeumen(const sb_konfig *k, const sb_kontext *kx, char *fehler, size_t fehler_n);
+ * behalten (darf NULL sein): Eintrag in arbeit_basis, der bleibt (Ordner der offenen Kette, AP 4); andere
+ * lauf_* und kette_* werden entfernt. 1 = nichts uebrig. Nur aufrufen, wenn kein Lauf aktiv ist. */
+int psb_win_aufraeumen(const sb_konfig *k, const sb_kontext *kx, const wchar_t *behalten, char *fehler,
+                       size_t fehler_n);
 
 /* Programm der Allowlist (PE-6) pruefen und offen halten: normale Datei, kein Reparse Point, kanonischer
  * Pfad gleich dem konfigurierten (keine Links, Junctions, 8.3-Namen, SUBST im Pfad), nicht im

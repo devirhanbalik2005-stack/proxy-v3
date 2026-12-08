@@ -24,10 +24,10 @@ extern "C" {
 #endif
 
 #define PSB_VERSION            2
-#define PSB_BROKER_VERSION     "0.4.0"
+#define PSB_BROKER_VERSION     "0.5.0"
 #define PSB_MIN_NACHRICHT      2u
 #define PSB_MAX_NACHRICHT      65536u
-#define PSB_MAX_ARGV           24
+#define PSB_MAX_ARGV           128     /* AP 4: ld braucht ca. 40-60 */
 #define PSB_MAX_ARG_BYTES      4096u
 #define PSB_MAX_STUECK         32768u
 #define PSB_MAX_AUSGABE        65536u
@@ -46,6 +46,13 @@ extern "C" {
 #define PSB_ORT_ZEICHEN        80
 #define PSB_GRUND_CODE_ZEICHEN 40
 #define PSB_LESEN_MAX_BYTES    24000u  /* Rohbytes je journal_lesen-Antwort (escaped hoechstens doppelt) */
+/* AP 4: Kette (Arbeitsordner ueber mehrere Auftraege, GCC-Einzelschritte) */
+#define PSB_NAME_BYTES         128u    /* Dateiname in der Kette, relativ, '/' als Trenner */
+#define PSB_NAME_SEGMENTE      4
+#define PSB_NAME_SEGMENT_BYTES 64u
+#define PSB_KETTE_MAX_DATEIEN  256u
+#define PSB_KETTE_MAX_BYTES    ((uint64_t)64 * 1024 * 1024)
+#define PSB_DATEI_MAX_BYTES    ((uint64_t)64 * 1024 * 1024)
 
 typedef enum {
     PSB_OP_HELLO = 1,
@@ -60,7 +67,11 @@ typedef enum {
     PSB_OP_ABGLEICH_ENDE,
     PSB_OP_INTEGRITAET_MELDEN,
     PSB_OP_JOURNAL_ANLEGEN,
-    PSB_OP_INTEGRITAET_AUFHEBEN
+    PSB_OP_INTEGRITAET_AUFHEBEN,
+    PSB_OP_KETTE_OEFFNEN,
+    PSB_OP_DATEI_SCHREIBEN,
+    PSB_OP_DATEI_LESEN,
+    PSB_OP_KETTE_SCHLIESSEN
 } psb_op;
 
 typedef enum {
@@ -133,6 +144,13 @@ typedef struct {
     uint64_t ab;
     uint64_t ziel_n;
     char ziel_sha256[64 + 1];
+    /* AP 4: Kette (start optional, kette_* und datei_* Pflicht) */
+    int kette_gesetzt;
+    char kette_id[PSB_JOB_ID_ZEICHEN + 1];
+    char name[PSB_NAME_BYTES + 1];
+    uint64_t datei_offset;
+    unsigned char *daten;             /* datei_schreiben: dekodierte Bytes (malloc), gehoert der Anfrage */
+    size_t daten_n;
 } psb_anfrage;
 
 /* Liest eine Anfrage (Inhalt eines Rahmens). PSB_OK oder PSB_E_SCHEMA / PSB_E_VERSION; dann steht in
@@ -224,6 +242,14 @@ int psb_antwort_output(uint64_t id, const psb_jpos *j, const char *job_id, uint3
                        const unsigned char *daten, size_t n, uint32_t gespeichert, int gekuerzt, const char *sha256,
                        unsigned char **aus, size_t *aus_n);
 int psb_antwort_recover(uint64_t id, const psb_jpos *j, const char *job_id, unsigned char **aus, size_t *aus_n);
+/* AP 4: Kette. phase: "bereitstellen", "schritte", "geschlossen" */
+int psb_antwort_kette(uint64_t id, const psb_jpos *j, const char *kette_id, const char *phase, unsigned char **aus,
+                      size_t *aus_n);
+int psb_antwort_geschrieben(uint64_t id, const psb_jpos *j, const char *kette_id, const char *name, uint64_t groesse,
+                            unsigned char **aus, size_t *aus_n);
+int psb_antwort_datei(uint64_t id, const psb_jpos *j, const char *kette_id, const char *name, uint64_t offset,
+                      const unsigned char *daten, size_t n, uint64_t groesse, const char *sha256, unsigned char **aus,
+                      size_t *aus_n);
 int psb_antwort_fehler(uint64_t id, const psb_jpos *j, psb_code code, const char *detail, uint32_t win32,
                        unsigned char **aus, size_t *aus_n);
 /* Modus und Befund (abgleich_ende, integritaet_melden, journal_anlegen, integritaet_aufheben) */
@@ -234,6 +260,8 @@ int psb_antwort_zeilen(uint64_t id, const psb_jpos *j, uint64_t ab, const char *
 
 /* Base64 (RFC 4648, mit '='). Liefert die Laenge ohne Nullzeichen; ziel braucht 4*((n+2)/3)+1. */
 size_t psb_base64(const unsigned char *d, size_t n, char *ziel);
+/* Strenges Dekodieren (nur kanonisches RFC 4648 mit '='). 1 = gueltig; ziel braucht 3*(n/4) Bytes. */
+int psb_base64_lesen(const char *s, size_t n, unsigned char *ziel, size_t *ziel_n);
 void psb_hex(const unsigned char *d, size_t n, char *ziel);   /* ziel: 2n+1 */
 
 /* Formatpruefungen (auch fuer das Journal) */
@@ -242,6 +270,8 @@ int psb_approval_id_gueltig(const char *s, size_t n);
 int psb_programmname_gueltig(const char *s, size_t n);
 int psb_hex64_gueltig(const char *s, size_t n);
 int psb_hex32_gueltig(const char *s, size_t n);   /* broker_id, nonce */
+/* Dateiname einer Kette (PROTOCOL.md 8, AP 4). segmente_max 1 = nur ein Segment (datei_lesen). */
+int psb_dateiname_gueltig(const char *s, size_t n, int segmente_max);
 
 /* ------------------------------------------------------------------------------------------ */
 /* Broker: Sitzung, Slot, Journal                                                             */
@@ -253,6 +283,7 @@ typedef struct {
     char *const *argv;                /* UTF-8 */
     uint32_t wandzeit_ms, cpu_ms, prozesse, speicher_prozess_mb, speicher_job_mb;   /* wirksam */
     int warten_job;
+    const char *kette_id;             /* NULL = eigener Laufordner; sonst Ordner der offenen Kette */
 } psb_start_auftrag;
 
 typedef struct psb_broker psb_broker;
@@ -278,6 +309,19 @@ typedef struct {
     /* Wartet hoechstens ms auf das Ende des Auftrags. Endet er, ruft das Backend vor der Rueckkehr
      * psb_broker_job_fertig auf. */
     void (*warten)(void *ctx, uint32_t ms);
+    /* AP 4: Kette. Nur bei freiem Slot aufgerufen. Rueckgabe PSB_OK oder PSB_E_PATH, PSB_E_LIMIT,
+     * PSB_E_SETUP, PSB_E_STATE (Meldung in detail). */
+    /* Raeumt auf (wie vor jedem Start) und legt den Ordner der Kette neu an. */
+    psb_code (*kette_oeffnen)(void *ctx, const char *kette_id, uint32_t *win32, char *detail, size_t detail_n);
+    /* Haengt n Bytes an name an (offset 0: neu anlegen, sonst = aktuelle Groesse). *groesse: danach. */
+    psb_code (*datei_schreiben)(void *ctx, const char *name, uint64_t offset, const unsigned char *d, size_t n,
+                                uint64_t *groesse, uint32_t *win32, char *detail, size_t detail_n);
+    /* Liest hoechstens max Bytes ab offset (malloc in *d, auch bei n = 0 erlaubt NULL), dazu Groesse und
+     * SHA-256 (Hex) der ganzen Datei. */
+    psb_code (*datei_lesen)(void *ctx, const char *name, uint64_t offset, size_t max, unsigned char **d, size_t *n,
+                            uint64_t *groesse, char sha256[65], uint32_t *win32, char *detail, size_t detail_n);
+    /* Loescht den Ordner der Kette (ohne Reparse Points zu folgen). */
+    psb_code (*kette_schliessen)(void *ctx, uint32_t *win32, char *detail, size_t detail_n);
 } psb_backend;
 
 typedef struct {

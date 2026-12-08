@@ -13,6 +13,10 @@
  *   W-07 SB-4/SB-7: sb_baum_leeren folgt keinem Reparse Point (Junction, Ordner-Symlink, Datei-Symlink),
  *        harter Link und ADS bleiben am Ziel unberuehrt, schreibgeschuetzte Datei, tiefe Ordner,
  *        "ausser"-Eintrag bleibt; sb_belegung zaehlt Links nicht mit
+ *   W-08 Kette (AP 4): Kettenordner anlegen, Dateien anhaengen und lesen (SHA-256), Reste frueherer
+ *        Ketten werden entfernt, fremde Eintraege fail closed; Junction, harter Link und Symlink im
+ *        Kettenordner werden beim Lesen und Schreiben abgelehnt, das Ziel bleibt unberuehrt; der offene
+ *        Ordner ist nicht umbenennbar; Aufraeumen bei offener Kette laesst nur sie stehen
  *   W-06 Elternpruefung: eigene PID ist nicht der Elternprozess; der echte Elternprozess besteht
  */
 #include "psb_win.h"
@@ -449,6 +453,140 @@ static void TestBaum(const wchar_t *ordner)
     PRUEFE(!Existiert(ziel));
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* W-08 Kette (AP 4)                                                                          */
+/* ------------------------------------------------------------------------------------------ */
+static const char KID[] = "aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee";
+
+static void TestKette(const wchar_t *ordner)
+{
+    static sb_konfig k;
+    static sb_kontext kx;
+    wchar_t arbeit[MAX_PATH], kette[MAX_PATH], p[MAX_PATH], ziel[MAX_PATH], kanarie[MAX_PATH], anders[MAX_PATH];
+    wchar_t kid_w[40];
+    psb_win *w;
+    psb_backend b;
+    char d[256], sha[65], sha_soll[65];
+    unsigned char h[32], *daten = NULL;
+    uint32_t w32 = 0;
+    uint64_t groesse = 0;
+    size_t n = 0;
+    memset(&k, 0, sizeof k);
+    memset(&kx, 0, sizeof kx);
+    swprintf(arbeit, MAX_PATH, L"%ls\\arbeit", ordner);
+    swprintf(ziel, MAX_PATH, L"%ls\\geheim", ordner);
+    swprintf(kanarie, MAX_PATH, L"%ls\\geheim\\kanarie.txt", ordner);
+    PRUEFE(CreateDirectoryW(arbeit, NULL) && CreateDirectoryW(ziel, NULL) && Schreiben(kanarie, "kanarie"));
+    wcscpy(k.arbeit_basis, arbeit);
+    w = psb_win_neu(&k, &kx, INVALID_HANDLE_VALUE, NULL);
+    PRUEFE(w != NULL);
+    if (w == NULL) {
+        return;
+    }
+    b = psb_win_backend(w);
+    /* Reste frueherer Laeufe und Ketten werden entfernt; ein fremder Eintrag ist fail closed */
+    swprintf(p, MAX_PATH, L"%ls\\kette_alt", arbeit);
+    PRUEFE(CreateDirectoryW(p, NULL));
+    swprintf(p, MAX_PATH, L"%ls\\kette_alt\\x.o", arbeit);
+    PRUEFE(Schreiben(p, "x"));
+    swprintf(p, MAX_PATH, L"%ls\\lauf_alt", arbeit);
+    PRUEFE(CreateDirectoryW(p, NULL));
+    swprintf(p, MAX_PATH, L"%ls\\fremd", arbeit);
+    PRUEFE(CreateDirectoryW(p, NULL));
+    PRUEFE(b.kette_oeffnen(b.ctx, KID, &w32, d, sizeof d) == PSB_E_SETUP);
+    PRUEFE(RemoveDirectoryW(p));
+    PRUEFE(b.kette_oeffnen(b.ctx, KID, &w32, d, sizeof d) == PSB_OK);
+    swprintf(p, MAX_PATH, L"%ls\\kette_alt", arbeit);
+    PRUEFE(!Existiert(p));
+    for (n = 0; n <= strlen(KID); ++n) {
+        kid_w[n] = (wchar_t)(unsigned char)KID[n];
+    }
+    swprintf(kette, MAX_PATH, L"%ls\\kette_%ls", arbeit, kid_w);
+    PRUEFE(Existiert(kette));
+    /* zweite Kette: abgelehnt */
+    PRUEFE(b.kette_oeffnen(b.ctx, KID, &w32, d, sizeof d) == PSB_E_STATE);
+    /* Schreiben: anlegen mit Unterordner, anhaengen, falscher offset, vorhanden */
+    PRUEFE(b.datei_schreiben(b.ctx, "src/a.c", 0, (const unsigned char *)"int ", 4, &groesse, &w32, d, sizeof d) ==
+               PSB_OK &&
+           groesse == 4);
+    PRUEFE(b.datei_schreiben(b.ctx, "src/a.c", 4, (const unsigned char *)"x;\n", 3, &groesse, &w32, d, sizeof d) ==
+               PSB_OK &&
+           groesse == 7);
+    PRUEFE(b.datei_schreiben(b.ctx, "src/a.c", 4, (const unsigned char *)"y", 1, &groesse, &w32, d, sizeof d) ==
+           PSB_E_STATE);
+    PRUEFE(b.datei_schreiben(b.ctx, "src/a.c", 0, (const unsigned char *)"y", 1, &groesse, &w32, d, sizeof d) ==
+           PSB_E_STATE);
+    PRUEFE(b.datei_schreiben(b.ctx, "b.o", 0, (const unsigned char *)"OBJ", 3, &groesse, &w32, d, sizeof d) == PSB_OK);
+    /* Lesen in Stuecken, SHA-256 ueber die ganze Datei */
+    PRUEFE(psb_win_sha256("OBJ", 3, h));
+    psb_hex(h, 32, sha_soll);
+    PRUEFE(b.datei_lesen(b.ctx, "b.o", 0, 2, &daten, &n, &groesse, sha, &w32, d, sizeof d) == PSB_OK && n == 2 &&
+           groesse == 3 && memcmp(daten, "OB", 2) == 0 && strcmp(sha, sha_soll) == 0);
+    free(daten);
+    daten = NULL;
+    PRUEFE(b.datei_lesen(b.ctx, "b.o", 2, 2, &daten, &n, &groesse, sha, &w32, d, sizeof d) == PSB_OK && n == 1 &&
+           daten[0] == 'J');
+    free(daten);
+    daten = NULL;
+    PRUEFE(b.datei_lesen(b.ctx, "b.o", 4, 2, &daten, &n, &groesse, sha, &w32, d, sizeof d) == PSB_E_LIMIT);
+    free(daten);
+    daten = NULL;
+    PRUEFE(b.datei_lesen(b.ctx, "fehlt.o", 0, 2, &daten, &n, &groesse, sha, &w32, d, sizeof d) == PSB_E_PATH);
+    free(daten);
+    daten = NULL;
+    /* Angriffe aus dem Container (hier vom Test nachgestellt): Junction, harter Link, Symlink */
+    swprintf(p, MAX_PATH, L"%ls\\j", kette);
+    PRUEFE(Junction(p, ziel) == 0);
+    PRUEFE(b.datei_schreiben(b.ctx, "j/neu.c", 0, (const unsigned char *)"x", 1, &groesse, &w32, d, sizeof d) ==
+           PSB_E_PATH);
+    swprintf(p, MAX_PATH, L"%ls\\neu.c", ziel);
+    PRUEFE(!Existiert(p));
+    PRUEFE(b.datei_lesen(b.ctx, "j", 0, 16, &daten, &n, &groesse, sha, &w32, d, sizeof d) == PSB_E_PATH);
+    free(daten);
+    daten = NULL;
+    swprintf(p, MAX_PATH, L"%ls\\h.o", kette);
+    PRUEFE(CreateHardLinkW(p, kanarie, NULL));
+    PRUEFE(b.datei_lesen(b.ctx, "h.o", 0, 16, &daten, &n, &groesse, sha, &w32, d, sizeof d) == PSB_E_PATH);
+    free(daten);
+    daten = NULL;
+    swprintf(p, MAX_PATH, L"%ls\\s.o", kette);
+    if (CreateSymbolicLinkW(p, kanarie, 0x2)) {
+        PRUEFE(b.datei_lesen(b.ctx, "s.o", 0, 16, &daten, &n, &groesse, sha, &w32, d, sizeof d) == PSB_E_PATH);
+        free(daten);
+        daten = NULL;
+    } else {
+        printf("W-08 Datei-Symlink NICHT AUSGEFUEHRT - Fehler %lu\n", (unsigned long)GetLastError());
+    }
+    /* der offene Kettenordner ist weder umbenennbar noch ersetzbar */
+    swprintf(anders, MAX_PATH, L"%ls\\umbenannt", arbeit);
+    PRUEFE(!MoveFileW(kette, anders));
+    PRUEFE(Existiert(kette) && !Existiert(anders));
+    /* Aufraeumen bei offener Kette: nur sie bleibt */
+    swprintf(p, MAX_PATH, L"%ls\\lauf_neu", arbeit);
+    PRUEFE(CreateDirectoryW(p, NULL));
+    swprintf(anders, MAX_PATH, L"kette_%ls", kid_w);
+    PRUEFE(psb_win_aufraeumen(&k, &kx, anders, d, sizeof d) == 1);
+    PRUEFE(!Existiert(p) && Existiert(kette));
+    /* Schliessen: Ordner weg, Ziele der Links unberuehrt */
+    PRUEFE(b.kette_schliessen(b.ctx, &w32, d, sizeof d) == PSB_OK);
+    PRUEFE(!Existiert(kette));
+    PRUEFE(Existiert(kanarie));
+    {
+        HANDLE hk = CreateFileW(kanarie, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, 0, NULL);
+        BY_HANDLE_FILE_INFORMATION bi;
+        PRUEFE(hk != INVALID_HANDLE_VALUE && GetFileInformationByHandle(hk, &bi) && bi.nNumberOfLinks == 1);
+        if (hk != INVALID_HANDLE_VALUE) {
+            CloseHandle(hk);
+        }
+    }
+    PRUEFE(b.datei_schreiben(b.ctx, "a.c", 0, (const unsigned char *)"x", 1, &groesse, &w32, d, sizeof d) ==
+           PSB_E_STATE);
+    psb_win_frei(w);
+    PRUEFE(sb_baum_leeren(arbeit, NULL, 1, d, sizeof d) == 1);
+    PRUEFE(sb_baum_leeren(ziel, NULL, 1, d, sizeof d) == 1);
+    printf("W-08 Kette geprueft\n");
+}
+
 static void TestEltern(void)
 {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0), h;
@@ -488,6 +626,7 @@ int main(void)
         TestProgramm(ordner);
         TestJournal(ordner);
         TestBaum(ordner);
+        TestKette(ordner);
         PRUEFE(RemoveDirectoryW(ordner));
     } else {
         printf("W-04/W-05 NICHT AUSGEFUEHRT - Temp-Ordner nicht nutzbar\n");

@@ -186,6 +186,133 @@ int psb_hex64_gueltig(const char *s, size_t n)
     return 1;
 }
 
+/* Geraetenamen von Windows (auch mit Endung, ohne Ruecksicht auf Gross-/Kleinschreibung). */
+static int IstGeraetename(const char *s, size_t n)
+{
+    static const char *const namen[] = {"con", "prn", "aux", "nul", "conin$", "conout$", "clock$"};
+    char k[8];
+    size_t i, stamm = 0;
+    while (stamm < n && s[stamm] != '.') {
+        ++stamm;
+    }
+    if (stamm == 0 || stamm >= sizeof k) {
+        return 0;
+    }
+    for (i = 0; i < stamm; ++i) {
+        char c = s[i];
+        k[i] = (c >= 'A' && c <= 'Z') ? (char)(c - 'A' + 'a') : c;
+    }
+    k[stamm] = '\0';
+    for (i = 0; i < sizeof namen / sizeof namen[0]; ++i) {
+        if (strcmp(k, namen[i]) == 0) {
+            return 1;
+        }
+    }
+    if (stamm == 4 && (memcmp(k, "com", 3) == 0 || memcmp(k, "lpt", 3) == 0) && k[3] >= '0' && k[3] <= '9') {
+        return 1;
+    }
+    return 0;
+}
+
+/* Segmente [A-Za-z0-9_][A-Za-z0-9._+-]{0,63}, getrennt durch '/', 1..segmente_max Segmente, bis 128 Bytes;
+ * kein Segment endet auf '.', kein Geraetename. */
+int psb_dateiname_gueltig(const char *s, size_t n, int segmente_max)
+{
+    size_t i = 0;
+    int segmente = 0;
+    if (s == NULL || n == 0 || n > PSB_NAME_BYTES || segmente_max < 1 || segmente_max > PSB_NAME_SEGMENTE) {
+        return 0;
+    }
+    while (i < n) {
+        size_t a = i;
+        char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_')) {
+            return 0;
+        }
+        for (++i; i < n && s[i] != '/'; ++i) {
+            c = s[i];
+            if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+                  c == '.' || c == '+' || c == '-')) {
+                return 0;
+            }
+        }
+        if (i - a > PSB_NAME_SEGMENT_BYTES || s[i - 1] == '.' || IstGeraetename(s + a, i - a)) {
+            return 0;
+        }
+        if (++segmente > segmente_max) {
+            return 0;
+        }
+        if (i < n) {
+            ++i;   /* '/' */
+            if (i == n) {
+                return 0;   /* endet mit '/' */
+            }
+        }
+    }
+    return 1;
+}
+
+static int B64Wert(char c)
+{
+    if (c >= 'A' && c <= 'Z') {
+        return c - 'A';
+    }
+    if (c >= 'a' && c <= 'z') {
+        return c - 'a' + 26;
+    }
+    if (c >= '0' && c <= '9') {
+        return c - '0' + 52;
+    }
+    if (c == '+') {
+        return 62;
+    }
+    if (c == '/') {
+        return 63;
+    }
+    return -1;
+}
+
+int psb_base64_lesen(const char *s, size_t n, unsigned char *ziel, size_t *ziel_n)
+{
+    size_t i, o = 0;
+    *ziel_n = 0;
+    if (n % 4 != 0) {
+        return 0;
+    }
+    for (i = 0; i < n; i += 4) {
+        int w[4], k, pad = 0;
+        uint32_t v;
+        for (k = 0; k < 4; ++k) {
+            if (s[i + k] == '=' && i + 4 == n && k >= 2) {
+                w[k] = 0;
+                ++pad;
+            } else {
+                if (pad > 0) {
+                    return 0;   /* Zeichen nach '=' */
+                }
+                w[k] = B64Wert(s[i + k]);
+                if (w[k] < 0) {
+                    return 0;
+                }
+            }
+        }
+        v = ((uint32_t)w[0] << 18) | ((uint32_t)w[1] << 12) | ((uint32_t)w[2] << 6) | (uint32_t)w[3];
+        /* kanonisch: ungenutzte Bits muessen 0 sein */
+        if ((pad == 1 && (v & 0xFFu) != 0) || (pad == 2 && (v & 0xFFFFu) != 0)) {
+            return 0;
+        }
+        ziel[o++] = (unsigned char)(v >> 16);
+        if (pad < 2) {
+            ziel[o++] = (unsigned char)((v >> 8) & 0xFFu);
+        }
+        if (pad < 1) {
+            ziel[o++] = (unsigned char)(v & 0xFFu);
+        }
+    }
+    *ziel_n = o;
+    return 1;
+}
+
 static int OhneSteuerzeichen(const char *s, size_t n)
 {
     size_t i;
@@ -466,16 +593,21 @@ static int Grenze(json_t *g, const char *name, uint32_t max, psb_opt *aus, char 
     return 1;
 }
 
+static int KetteId(json_t *o, psb_anfrage *a, char *d, size_t dn);
+
 static int ArgsStart(json_t *o, psb_anfrage *a, char *d, size_t dn)
 {
-    static const Feld f[] = {{"job_id", 1},  {"approval_id", 1}, {"programm", 1},
-                             {"argv", 1},    {"grenzen", 0},     {"warten", 1}};
+    static const Feld f[] = {{"job_id", 1}, {"approval_id", 1}, {"programm", 1}, {"argv", 1},
+                             {"grenzen", 0}, {"warten", 1},      {"kette_id", 0}};
     static const Feld fg[] = {{"wandzeit_ms", 0}, {"cpu_ms", 0}, {"prozesse", 0}, {"speicher_prozess_mb", 0},
                               {"speicher_job_mb", 0}};
     const char *s = NULL;
     size_t n = 0, i;
     json_t *argv, *g, *el;
-    if (!FelderPruefen(o, f, 6, "args", d, dn) || !JobId(o, a, d, dn)) {
+    if (!FelderPruefen(o, f, 7, "args", d, dn) || !JobId(o, a, d, dn)) {
+        return 0;
+    }
+    if (json_object_get(o, "kette_id") != NULL && !KetteId(o, a, d, dn)) {
         return 0;
     }
     if (!Text(o, "approval_id", &s, &n, "args", d, dn)) {
@@ -611,6 +743,85 @@ static int ArgsBindung(json_t *o, psb_anfrage *a, char *d, size_t dn)
     return FelderPruefen(o, f, 3, "args", d, dn) && Bindung(o, a, d, dn);
 }
 
+/* AP 4: Kette */
+static int KetteId(json_t *o, psb_anfrage *a, char *d, size_t dn)
+{
+    const char *s = NULL;
+    size_t n = 0;
+    if (!Text(o, "kette_id", &s, &n, "args", d, dn)) {
+        return 0;
+    }
+    if (!psb_job_id_gueltig(s, n)) {
+        Detail(d, dn, "args.kette_id: ungueltig");
+        return 0;
+    }
+    memcpy(a->kette_id, s, n + 1);
+    a->kette_gesetzt = 1;
+    return 1;
+}
+
+static int Name(json_t *o, psb_anfrage *a, int segmente_max, char *d, size_t dn)
+{
+    const char *s = NULL;
+    size_t n = 0;
+    if (!Text(o, "name", &s, &n, "args", d, dn)) {
+        return 0;
+    }
+    if (!psb_dateiname_gueltig(s, n, segmente_max)) {
+        Detail(d, dn, "args.name: ungueltig");
+        return 0;
+    }
+    memcpy(a->name, s, n + 1);
+    return 1;
+}
+
+static int ArgsKette(json_t *o, psb_anfrage *a, char *d, size_t dn)
+{
+    static const Feld f[] = {{"kette_id", 1}};
+    return FelderPruefen(o, f, 1, "args", d, dn) && KetteId(o, a, d, dn);
+}
+
+static int ArgsDateiSchreiben(json_t *o, psb_anfrage *a, char *d, size_t dn)
+{
+    static const Feld f[] = {{"kette_id", 1}, {"name", 1}, {"offset", 1}, {"daten_b64", 1}};
+    const char *s = NULL;
+    size_t n = 0;
+    unsigned long long off = 0;
+    if (!FelderPruefen(o, f, 4, "args", d, dn) || !KetteId(o, a, d, dn) || !Name(o, a, PSB_NAME_SEGMENTE, d, dn) ||
+        !Ganzzahl(o, "offset", 0, PSB_DATEI_MAX_BYTES, &off, "args", d, dn) ||
+        !Text(o, "daten_b64", &s, &n, "args", d, dn)) {
+        return 0;
+    }
+    a->datei_offset = off;
+    if (n == 0 || n > 4 * ((PSB_MAX_STUECK + 2) / 3)) {
+        Detail(d, dn, "args.daten_b64: 1..%u Bytes je Stueck", PSB_MAX_STUECK);
+        return 0;
+    }
+    a->daten = (unsigned char *)malloc(3 * (n / 4) + 1);
+    if (a->daten == NULL) {
+        Detail(d, dn, "kein Speicher");
+        return 0;
+    }
+    if (!psb_base64_lesen(s, n, a->daten, &a->daten_n) || a->daten_n == 0 || a->daten_n > PSB_MAX_STUECK) {
+        Detail(d, dn, "args.daten_b64: kein kanonisches Base64 mit 1..%u Bytes", PSB_MAX_STUECK);
+        return 0;
+    }
+    return 1;
+}
+
+static int ArgsDateiLesen(json_t *o, psb_anfrage *a, char *d, size_t dn)
+{
+    static const Feld f[] = {{"kette_id", 1}, {"name", 1}, {"offset", 1}, {"laenge", 1}};
+    unsigned long long off = 0;
+    if (!FelderPruefen(o, f, 4, "args", d, dn) || !KetteId(o, a, d, dn) || !Name(o, a, 1, d, dn) ||
+        !Ganzzahl(o, "offset", 0, PSB_DATEI_MAX_BYTES, &off, "args", d, dn) ||
+        !U32(o, "laenge", 1, PSB_MAX_STUECK, &a->laenge, "args", d, dn)) {
+        return 0;
+    }
+    a->datei_offset = off;
+    return 1;
+}
+
 void psb_anfrage_frei(psb_anfrage *a)
 {
     int i;
@@ -620,6 +831,7 @@ void psb_anfrage_frei(psb_anfrage *a)
     for (i = 0; i < PSB_MAX_ARGV; ++i) {
         free(a->argv[i]);
     }
+    free(a->daten);
     memset(a, 0, sizeof *a);
 }
 
@@ -634,7 +846,9 @@ psb_code psb_anfrage_lesen(const unsigned char *daten, size_t n, psb_anfrage *a,
                {"release", PSB_OP_RELEASE}, {"recover", PSB_OP_RECOVER},
                {"journal_lesen", PSB_OP_JOURNAL_LESEN}, {"abgleich_ende", PSB_OP_ABGLEICH_ENDE},
                {"integritaet_melden", PSB_OP_INTEGRITAET_MELDEN}, {"journal_anlegen", PSB_OP_JOURNAL_ANLEGEN},
-               {"integritaet_aufheben", PSB_OP_INTEGRITAET_AUFHEBEN}};
+               {"integritaet_aufheben", PSB_OP_INTEGRITAET_AUFHEBEN}, {"kette_oeffnen", PSB_OP_KETTE_OEFFNEN},
+               {"datei_schreiben", PSB_OP_DATEI_SCHREIBEN}, {"datei_lesen", PSB_OP_DATEI_LESEN},
+               {"kette_schliessen", PSB_OP_KETTE_SCHLIESSEN}};
     json_error_t fehler;
     json_t *wurzel, *v, *args;
     psb_code code = PSB_E_SCHEMA;
@@ -709,6 +923,10 @@ psb_code psb_anfrage_lesen(const unsigned char *daten, size_t n, psb_anfrage *a,
     case PSB_OP_INTEGRITAET_MELDEN: ok = ArgsIntegritaetMelden(args, a, d, dn); break;
     case PSB_OP_JOURNAL_ANLEGEN:
     case PSB_OP_INTEGRITAET_AUFHEBEN: ok = ArgsBindung(args, a, d, dn); break;
+    case PSB_OP_KETTE_OEFFNEN:
+    case PSB_OP_KETTE_SCHLIESSEN: ok = ArgsKette(args, a, d, dn); break;
+    case PSB_OP_DATEI_SCHREIBEN: ok = ArgsDateiSchreiben(args, a, d, dn); break;
+    case PSB_OP_DATEI_LESEN: ok = ArgsDateiLesen(args, a, d, dn); break;
     }
 ende:
     json_decref(wurzel);
@@ -1005,5 +1223,63 @@ int psb_antwort_recover(uint64_t id, const psb_jpos *j, const char *job_id, unsi
         *aus_n = 0;
         return 0;
     }
+    return AntwortOk(id, j, r, aus, aus_n);
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* AP 4: Kette                                                                                */
+/* ------------------------------------------------------------------------------------------ */
+int psb_antwort_kette(uint64_t id, const psb_jpos *j, const char *kette_id, const char *phase, unsigned char **aus,
+                      size_t *aus_n)
+{
+    json_t *r = json_object();
+    if (r == NULL || !Setze(r, "kette_id", json_string(kette_id)) || !Setze(r, "phase", json_string(phase))) {
+        json_decref(r);
+        *aus = NULL;
+        *aus_n = 0;
+        return 0;
+    }
+    return AntwortOk(id, j, r, aus, aus_n);
+}
+
+int psb_antwort_geschrieben(uint64_t id, const psb_jpos *j, const char *kette_id, const char *name, uint64_t groesse,
+                            unsigned char **aus, size_t *aus_n)
+{
+    json_t *r = json_object();
+    if (r == NULL || !Setze(r, "kette_id", json_string(kette_id)) || !Setze(r, "name", json_string(name)) ||
+        !Setze(r, "groesse", json_integer((json_int_t)groesse))) {
+        json_decref(r);
+        *aus = NULL;
+        *aus_n = 0;
+        return 0;
+    }
+    return AntwortOk(id, j, r, aus, aus_n);
+}
+
+int psb_antwort_datei(uint64_t id, const psb_jpos *j, const char *kette_id, const char *name, uint64_t offset,
+                      const unsigned char *daten, size_t n, uint64_t groesse, const char *sha256, unsigned char **aus,
+                      size_t *aus_n)
+{
+    char *b64;
+    json_t *r;
+    *aus = NULL;
+    *aus_n = 0;
+    if (n > PSB_MAX_STUECK) {
+        return 0;
+    }
+    b64 = (char *)malloc(4 * ((n + 2) / 3) + 1);
+    if (b64 == NULL) {
+        return 0;
+    }
+    psb_base64(daten, n, b64);
+    r = json_object();
+    if (r == NULL || !Setze(r, "kette_id", json_string(kette_id)) || !Setze(r, "name", json_string(name)) ||
+        !Setze(r, "offset", json_integer((json_int_t)offset)) || !Setze(r, "daten_b64", json_string(b64)) ||
+        !Setze(r, "groesse", json_integer((json_int_t)groesse)) || !Setze(r, "sha256", json_string(sha256))) {
+        free(b64);
+        json_decref(r);
+        return 0;
+    }
+    free(b64);
     return AntwortOk(id, j, r, aus, aus_n);
 }
