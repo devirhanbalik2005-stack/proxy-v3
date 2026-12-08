@@ -163,10 +163,13 @@ def messung(name):
             if nur and not any(name.startswith(x + "_") for x in nur):
                 return
             log(f"=== {name} ===")
+            beginn, t0 = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), time.perf_counter()
             try:
                 r = fn()
             except Exception as e:  # Messfehler ehrlich festhalten
                 r = {"status": "fehlgeschlagen (Ausnahme)", "fehler": repr(e)}
+            r["zeit"] = {"beginn": beginn, "ende": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+                         "dauer_s": round(time.perf_counter() - t0, 1)}
             ERG["messungen"][name] = r
             log(json.dumps({k: v for k, v in r.items() if k != "roh"}, ensure_ascii=False)[:15000])
             speichern()
@@ -544,7 +547,13 @@ def programm_ausgabe(exe):
     return r.stdout.replace("\r\n", "\n")
 
 
-SOLL = {}
+# Sollausgaben aus der Basis von Lauf 47954761566 (ausserhalb der Sandbox gebaut); M6 ueberschreibt sie,
+# wenn M6 im selben Lauf ausgefuehrt wird. Noetig fuer Laeufe nur mit M7a/M7b.
+_P1 = "summe 622.493782\nmin -95.918431 max 107.168829\ntext 0-1-4-9-16-25-36-\n"
+_P2 = "registriert 17\ngefangen zu gross 3\nthreads 1199991\nform quadrat 4\nmap 2\n"
+SOLL = {"c_mehrere_dateien": _P1, "c_lto": _P1, "c_lto_auto": _P1, "c_pipe": _P1,
+        "cpp_ausnahmen_threads": _P2, "cpp_lto": _P2,
+        "sqlite_amalgamation": "summe 499500 anzahl 1000\nversion 3.54.1\n"}
 
 
 @messung("M6_gcc_basis_und_prozesse")
