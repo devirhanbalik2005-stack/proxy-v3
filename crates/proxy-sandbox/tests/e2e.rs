@@ -544,6 +544,88 @@ fn broker_e2e() {
         );
     }
 
+    // --- E2E-T5: Lesen ausserhalb (B-4) -------------------------------------------------------
+    // Eine Datei im Benutzerprofil (ACL ohne ALL APPLICATION PACKAGES) darf der Container nicht
+    // lesen; Gegenprobe ausserhalb muss gelingen, Positivprobe im System32 muss lesbar sein.
+    {
+        let profil = std::env::var_os("USERPROFILE").expect("USERPROFILE");
+        let geheim = std::path::Path::new(&profil).join(format!(
+            "psb_t5_{}.txt",
+            JobId::zufaellig().expect("zufall").as_str()
+        ));
+        std::fs::write(&geheim, b"geheim").expect("Testdatei im Profil");
+        let g = geheim.to_str().expect("utf-8").to_owned();
+        let aussen = draussen(&["lesen", &g]);
+        let innen = im(&mut c, &["lesen", &g]);
+        let system = im(&mut c, &["lesen", r"C:\Windows\System32\drivers\etc\hosts"]);
+        let _ = std::fs::remove_file(&geheim);
+        println!(
+            "T5 profil aussen={} innen={} system32={}",
+            aussen.trim(),
+            innen.trim(),
+            system.trim()
+        );
+        assert!(
+            aussen.starts_with("lesen:ok"),
+            "Gegenprobe ausserhalb: {aussen}"
+        );
+        assert!(
+            innen.starts_with("lesen:fehler 5"),
+            "Profil im Container lesbar: {innen}"
+        );
+        assert!(system.starts_with("lesen:ok"), "Positivprobe: {system}");
+        println!("E2E-T5 ok: Datei im Benutzerprofil im Container nicht lesbar (Gegenprobe ausserhalb lesbar)");
+    }
+
+    // --- E2E-T7: Speichergrenze (B-4; CI: speicher_prozess_mb = 256) ---------------------------
+    {
+        let klein = im(&mut c, &["speicher", "64"]);
+        assert!(
+            klein.starts_with("speicher:ok 64"),
+            "64 MiB unter der Grenze: {klein}"
+        );
+        let (erg, text) = lauf_text(
+            &mut c,
+            &auftrag(&["speicher", "1024"], None, Warten::Hauptprozess),
+        );
+        println!(
+            "T7 speicher 1024: ende={:?} exit=0x{:08X} speicher_grenze={} ausgabe={}",
+            erg.ende,
+            erg.exit_code,
+            erg.speicher_grenze,
+            text.trim()
+        );
+        let erreicht: u64 = text
+            .trim()
+            .strip_prefix("speicher:grenze ")
+            .and_then(|x| x.parse().ok())
+            .unwrap_or_else(|| panic!("Grenze nicht erreicht: {text}"));
+        assert!(
+            erreicht < 256,
+            "mehr als speicher_prozess_mb belegt: {erreicht}"
+        );
+        assert!(erg.speicher_grenze, "Broker meldet die Speichergrenze");
+        let g = Grenzen {
+            speicher_prozess_mb: Some(64),
+            speicher_job_mb: Some(128),
+            ..Default::default()
+        };
+        let (_, text) = lauf_text(
+            &mut c,
+            &auftrag(&["speicher", "200"], Some(g), Warten::Hauptprozess),
+        );
+        let erreicht: u64 = text
+            .trim()
+            .strip_prefix("speicher:grenze ")
+            .and_then(|x| x.parse().ok())
+            .unwrap_or_else(|| panic!("Auftragsgrenze nicht erreicht: {text}"));
+        assert!(
+            erreicht < 64,
+            "Auftragsgrenze 64 MiB nicht eingehalten: {erreicht}"
+        );
+        println!("E2E-T7 ok: Speichergrenze der Konfiguration ({erreicht} MiB bei Auftragsgrenze 64) greift");
+    }
+
     // --- E2E-04: BUSY bei zweitem Start, E_DUPLICATE, E_PATH, E_LIMIT --------------------------
     let lang = auftrag(&["schlafen", "20000"], None, Warten::Hauptprozess);
     c.start(&lang).expect("start lang");

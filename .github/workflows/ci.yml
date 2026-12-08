@@ -222,19 +222,25 @@ jobs:
           msystem: UCRT64
           update: true
           install: curl
-      - name: GCC 15.2.0 aus dem MSYS2-Archiv (Signaturpruefung durch pacman)
+      - name: GCC 15.2.0-8 / binutils 2.45.1-1 wie auf dem Zielrechner (Signaturpruefung durch pacman)
+        # Paketstand wie E:\ProxySandbox\toolchain\gcc-15.2.0-ucrt64.manifest.txt (02.12.2026).
+        # Fest gepinnt: dieselben Pakete wie auf dem Zielrechner, kein "neuestes" Paket.
         shell: msys2 {0}
         run: |
           set -euo pipefail
           basis=https://repo.msys2.org/mingw/ucrt64
-          idx=$(curl -fsSL "$basis/")
-          g=$(echo "$idx" | grep -oE 'mingw-w64-ucrt-x86_64-gcc-15\.2\.0-[0-9]+-any\.pkg\.tar\.zst' | sort -uV | tail -1)
-          rel=$(echo "$g" | sed -E 's/.*-15\.2\.0-([0-9]+)-any.*/\1/')
-          l="mingw-w64-ucrt-x86_64-gcc-libs-15.2.0-$rel-any.pkg.tar.zst"
-          echo "Pakete: $g $l"
-          pacman -U --noconfirm "$basis/$l" "$basis/$g"
+          pakete="binutils-2.45.1-1 crt-13.0.0.r391.g848cce552-1 gcc-15.2.0-8 gcc-libs-15.2.0-8
+            gettext-runtime-0.26-2 gmp-6.3.0-2 headers-13.0.0.r391.g848cce552-1 isl-0.27-1
+            libiconv-1.18-1 libwinpthread-13.0.0.r391.g848cce552-1 mpc-1.3.1-2 mpfr-4.2.2-1
+            tzdata-2025c-1 windows-default-manifest-6.4-4 winpthreads-13.0.0.r391.g848cce552-1
+            zlib-1.3.1-1 zstd-1.5.7-1"
+          urls=""
+          for p in $pakete; do urls="$urls $basis/mingw-w64-ucrt-x86_64-$p-any.pkg.tar.zst"; done
+          pacman -U --noconfirm $urls
           gcc --version | head -1 | grep -q ' 15\.2\.0' || { echo "nicht GCC 15.2.0"; exit 1; }
           pacman -Q | grep -E 'gcc|binutils|crt|headers|winpthreads'
+          pacman -Q mingw-w64-ucrt-x86_64-gcc | grep -qx 'mingw-w64-ucrt-x86_64-gcc 15.2.0-8'
+          pacman -Q mingw-w64-ucrt-x86_64-binutils | grep -qx 'mingw-w64-ucrt-x86_64-binutils 2.45.1-1'
       - name: Toolchain lesbar fuer AppContainer ablegen (Kopie, keine ACL-Aenderung)
         run: |
           $quelle = Join-Path "${{ steps.msys2.outputs.msys2-location }}" "ucrt64"
@@ -294,8 +300,9 @@ jobs:
           "PSB_GCC_KONFIG=$konfig" >> $env:GITHUB_ENV
           "PSB_GCC_ZUSTAND=$zustand" >> $env:GITHUB_ENV
           "PSB_GCC_TOOLCHAIN=$env:TC" >> $env:GITHUB_ENV
+          "PSB_GCC_ARBEIT=$arbeit" >> $env:GITHUB_ENV
           "PSB_GCC_PROJEKTE=$((Resolve-Path 'messphase\projekte').Path)" >> $env:GITHUB_ENV
-      - name: GCC-Einzelschritte E2E (G-00 bis G-07)
+      - name: GCC-Einzelschritte E2E (G-00 bis G-08)
         run: |
           cargo test -p proxy-sandbox --test e2e_gcc --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

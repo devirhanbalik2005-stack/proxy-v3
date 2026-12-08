@@ -18,7 +18,7 @@
 
 use std::collections::BTreeSet;
 use std::sync::atomic::AtomicBool;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use proxy_tasks::{Principal, TaskManager, TaskState, TransitionInput};
 use serde_json::{json, Value};
@@ -97,6 +97,9 @@ pub struct GccAuftrag {
     pub grenzen: Option<Grenzen>,
     /// Frist des Harness je Schritt.
     pub max_dauer_schritt: Duration,
+    /// P-5: Gesamtfrist der Kette ab dem Oeffnen; `None` = nur die Frist je Schritt. Jeder Schritt
+    /// bekommt hoechstens die Restzeit; ist sie abgelaufen, startet kein weiterer Schritt.
+    pub max_dauer_kette: Option<Duration>,
     /// Erwartete GCC-Version (`gcc version X` in der Sonde); `None` = nur festhalten.
     pub gcc_version: Option<String>,
 }
@@ -521,6 +524,8 @@ struct Kette<'a, 'b> {
     approval: String,
     grenzen: Option<Grenzen>,
     max_dauer: Duration,
+    /// P-5: Ende der Gesamtfrist.
+    frist: Option<Instant>,
     abbruch: &'b AtomicBool,
     schritte: Vec<SchrittBericht>,
 }
@@ -585,12 +590,14 @@ impl Kette<'_, '_> {
     }
 
     /// Ein Schritt als Broker-Auftrag. `Ok(ausgabe)` nur bei Ende `normal` und Exit 0.
+    /// `vollstaendig`: Die Ausgabe wird ausgewertet (Sonde) und muss deshalb ungekuerzt sein.
     fn schritt(
         &mut self,
         dienst: &mut dyn SandboxDienst,
         rolle: &str,
         programm: &str,
         argv: Vec<String>,
+        vollstaendig: bool,
     ) -> Result<Vec<u8>, HarnessFehler> {
         let nr = self.schritte.len() + 1;
         // P-2: Abbruch vor dem Start pruefen (kein weiterer Prozess, keine Journalzeile)
@@ -601,6 +608,21 @@ impl Kette<'_, '_> {
                 &format!("Abbruch vor Schritt {nr} ({rolle})"),
             ));
         }
+        // P-5: Gesamtfrist vor dem Start pruefen; der Schritt bekommt hoechstens die Restzeit
+        let max_dauer = match self.frist {
+            None => self.max_dauer,
+            Some(f) => {
+                let rest = f.saturating_duration_since(Instant::now());
+                if rest.is_zero() {
+                    return Err(self.scheitern(
+                        dienst,
+                        TaskState::Failed,
+                        &format!("Gesamtfrist der Kette vor Schritt {nr} ({rolle}) abgelaufen"),
+                    ));
+                }
+                self.max_dauer.min(rest)
+            }
+        };
         let job = JobId::zufaellig()
             .map_err(|e| HarnessFehler::NichtZulaessig(format!("kein Zufall: {e}")))?;
         let programm_n = Programmname::neu(programm)
@@ -635,7 +657,7 @@ impl Kette<'_, '_> {
             &mut self.ab,
             dienst,
             &auftrag,
-            self.max_dauer,
+            max_dauer,
             self.abbruch,
             &|f, _| {
                 vec![(
@@ -709,11 +731,22 @@ impl Kette<'_, '_> {
             });
         }
         if ausgabe.gekuerzt {
-            return Err(self.scheitern(
-                dienst,
-                TaskState::Failed,
-                &format!("Schritt {nr} ({rolle}): Ausgabe gekuerzt"),
-            ));
+            if vollstaendig {
+                return Err(self.scheitern(
+                    dienst,
+                    TaskState::Failed,
+                    &format!("Schritt {nr} ({rolle}): Ausgabe gekuerzt"),
+                ));
+            }
+            // P-3: Werkzeugausgabe (Diagnosen) ist nur Information; die Ergebnisse kommen ueber
+            // datei_lesen mit SHA-256. Die Kuerzung wird festgehalten, der Schritt gilt.
+            self.ab.tm.record(
+                self.ab.task,
+                "sandbox.kette_ausgabe",
+                json!({ "kette_id": self.kette.as_str(), "schritt": nr, "gekuerzt": true,
+                        "ausgabe_auszug": auszug(&ausgabe.daten) }),
+                &Principal::System,
+            )?;
         }
         Ok(ausgabe.daten)
     }
@@ -732,6 +765,7 @@ impl Kette<'_, '_> {
             &format!("sonde_{}", phase.text()),
             a.sprache.treiber(),
             sonde_argv,
+            true,
         )?;
         let text = String::from_utf8_lossy(&roh).into_owned();
         let (version, schritte) =
@@ -740,7 +774,7 @@ impl Kette<'_, '_> {
                 Err(g) => return Err(self.scheitern(dienst, TaskState::Failed, &g)),
             };
         for s in schritte {
-            self.schritt(dienst, phase.text(), &s.programm, s.argv)?;
+            self.schritt(dienst, phase.text(), &s.programm, s.argv, false)?;
         }
         Ok(version)
     }
@@ -830,6 +864,7 @@ pub fn gcc_kette_ausfuehren(
         approval: approval.to_string(),
         grenzen: a.grenzen.clone(),
         max_dauer: a.max_dauer_schritt,
+        frist: a.max_dauer_kette.map(|d| Instant::now() + d),
         abbruch,
         schritte: Vec::new(),
     };
@@ -1103,6 +1138,7 @@ mod tests {
             ziel: Ziel::Programm(s("p1.exe")),
             grenzen: None,
             max_dauer_schritt: Duration::from_secs(60),
+            max_dauer_kette: None,
             gcc_version: Some(s("15.2.0")),
         }
     }
@@ -1457,6 +1493,7 @@ mod tests {
             ziel: Ziel::Objekte,
             grenzen: None,
             max_dauer_schritt: Duration::from_secs(60),
+            max_dauer_kette: None,
             gcc_version: None,
         };
         let p = programme(&b);
@@ -1598,6 +1635,79 @@ mod tests {
         assert_eq!(b.starts, 0);
         assert_eq!(b.geschlossen, 1);
         assert!(arten(&tm, "a").contains(&s("sandbox.kette_beendet")));
+    }
+
+    /// P-3: Eine gekuerzte Compiler-Ausgabe laesst den Schritt gelten und wird festgehalten; eine
+    /// gekuerzte Sonde scheitert weiter geschlossen.
+    #[test]
+    fn gekuerzte_ausgabe_nur_bei_der_sonde_fatal() {
+        let (_d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        b.gekuerzt_bei = Some(s("cc1"));
+        bis_ready(&mut tm, "g");
+        let p = programme(&b);
+        let r = ausfuehren(&mut tm, "g", &mut b, &auftrag_c(), &p).expect("kette");
+        assert_eq!(r.endzustand, TaskState::Validating);
+        let gekuerzt = tm
+            .store()
+            .task_events("g")
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "sandbox.kette_ausgabe")
+            .filter(|e| {
+                serde_json::from_str::<Value>(&e.payload).expect("json")["gekuerzt"] == json!(true)
+            })
+            .count();
+        assert_eq!(gekuerzt, 2, "beide cc1-Schritte festgehalten");
+
+        let (_d2, mut tm2) = manager();
+        let mut b2 = broker_mit_gcc(&mut tm2);
+        b2.gekuerzt_bei = Some(s("gcc"));
+        bis_ready(&mut tm2, "h");
+        let r2 = ausfuehren(&mut tm2, "h", &mut b2, &auftrag_c(), &p);
+        assert!(
+            matches!(
+                r2,
+                Err(HarnessFehler::Kette {
+                    endzustand: TaskState::Failed,
+                    ..
+                })
+            ),
+            "{r2:?}"
+        );
+        assert_eq!(
+            b2.starts, 1,
+            "nach der gekuerzten Sonde startet nichts mehr"
+        );
+        assert_eq!(tm2.get("h").expect("t").state, TaskState::Failed);
+    }
+
+    /// P-5: Ist die Gesamtfrist abgelaufen, startet kein weiterer Schritt.
+    #[test]
+    fn gesamtfrist_beendet_die_kette() {
+        let (_d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        bis_ready(&mut tm, "f");
+        let p = programme(&b);
+        let mut a = auftrag_c();
+        a.max_dauer_kette = Some(Duration::ZERO);
+        let r = ausfuehren(&mut tm, "f", &mut b, &a, &p);
+        assert!(
+            matches!(&r, Err(HarnessFehler::Kette { endzustand: TaskState::Failed, grund })
+                if grund.contains("Gesamtfrist")),
+            "{r:?}"
+        );
+        assert_eq!(b.starts, 0);
+        assert_eq!(b.geschlossen, 1);
+        assert_eq!(tm.get("f").expect("t").state, TaskState::Failed);
+        // reichliche Frist aendert nichts am Ablauf
+        let (_d2, mut tm2) = manager();
+        let mut b2 = broker_mit_gcc(&mut tm2);
+        bis_ready(&mut tm2, "g");
+        let mut a2 = auftrag_c();
+        a2.max_dauer_kette = Some(Duration::from_secs(600));
+        let r2 = ausfuehren(&mut tm2, "g", &mut b2, &a2, &p).expect("kette");
+        assert_eq!(r2.schritte.len(), 8);
     }
 
     /// P-1: DLL, EXE und andere Endungen als Eingabe werden vor jedem Start abgelehnt.

@@ -79,6 +79,9 @@ pub(crate) struct TestBroker {
     pub starts: usize,
     pub verloren_bei_start: Option<usize>,
     pub geschlossen: usize,
+    /// P-3: Die Ausgabe dieses Programms meldet der Broker als gekuerzt.
+    pub gekuerzt_bei: Option<String>,
+    gekuerzt: bool,
     exit_code: u32,
     ausgabe_daten: Vec<u8>,
 }
@@ -125,6 +128,8 @@ impl TestBroker {
             kette: None,
             ketten: Vec::new(),
             simulator: None,
+            gekuerzt_bei: None,
+            gekuerzt: false,
             starts: 0,
             verloren_bei_start: None,
             geschlossen: 0,
@@ -329,7 +334,7 @@ impl TestBroker {
             wartefehler: 0,
             ausgabe_erzeugt: self.ausgabe_daten.len() as u64,
             ausgabe_gespeichert: self.ausgabe_daten.len() as u32,
-            ausgabe_gekuerzt: false,
+            ausgabe_gekuerzt: self.gekuerzt,
             ausgabe_sha256: Sha256Hex::von_bytes(&self.ausgabe_daten),
         }
     }
@@ -640,6 +645,7 @@ impl SandboxDienst for TestBroker {
         // Programm-Modell: laeuft "sofort", das Ergebnis meldet wait
         self.exit_code = 0;
         self.ausgabe_daten = b"Hallo".to_vec();
+        self.gekuerzt = self.gekuerzt_bei.as_deref() == Some(a.programm.as_str());
         if let Some(k) = self.kette.as_mut() {
             k.schritte = true;
             if let Some(sim) = self.simulator.as_mut() {
@@ -709,7 +715,7 @@ impl SandboxDienst for TestBroker {
         self.antwort(Ok(Ausgabe {
             sha256: Sha256Hex::von_bytes(&daten),
             daten,
-            gekuerzt: false,
+            gekuerzt: self.gekuerzt,
         }))
     }
 

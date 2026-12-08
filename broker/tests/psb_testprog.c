@@ -22,6 +22,10 @@
  *   fuellen <mb>        schreibt bis zu <mb> MiB in den Arbeitsordner
  *   fuellen_temp <mb>   dasselbe in %TEMP%
  *   kernel <ms>         Kernel-Last (CreateFile/CloseHandle) fuer <ms>
+ * AP 3 B-4 (T5, T7):
+ *   lesen <pfad>        oeffnet <pfad> lesend und liest bis 64 KiB: lesen:ok <bytes> / lesen:fehler <code>
+ *   speicher <mb>       belegt bis zu <mb> MiB (je 1 MiB committen und beschreiben):
+ *                       speicher:ok <mb> / speicher:grenze <erreichte mb>
  */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -376,6 +380,44 @@ static int Suchen(void)
     return 0;
 }
 
+/* T5: Lesezugriff auf einen Pfad ausserhalb des Arbeitsordners. */
+static int Lesen(const wchar_t *pfad)
+{
+    static char puffer[65536];
+    DWORD n = 0;
+    HANDLE h = CreateFileW(pfad, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                           FILE_ATTRIBUTE_NORMAL, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        Zeile("lesen", "fehler", GetLastError());
+        return 7;
+    }
+    if (!ReadFile(h, puffer, (DWORD)sizeof puffer, &n, NULL)) {
+        DWORD e = GetLastError();
+        CloseHandle(h);
+        Zeile("lesen", "fehler", e);
+        return 7;
+    }
+    CloseHandle(h);
+    Zeile("lesen", "ok", n);
+    return 0;
+}
+
+/* T7: Speicher schrittweise committen und beschreiben, bis <mb> oder bis zur Grenze. */
+static int Speicher(unsigned long mb)
+{
+    unsigned long i;
+    for (i = 0; i < mb; ++i) {
+        char *p = (char *)VirtualAlloc(NULL, 1024 * 1024, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (p == NULL) {
+            Zeile("speicher", "grenze", i);
+            return 8;
+        }
+        memset(p, 'm', 1024 * 1024);
+    }
+    Zeile("speicher", "ok", mb);
+    return 0;
+}
+
 static int Fuellen(unsigned long mb, int temp)
 {
     static char block[1024 * 1024];
@@ -555,6 +597,12 @@ int wmain(int argc, wchar_t **argv)
     }
     if (wcscmp(argv[1], L"kernel") == 0 && argc == 3) {
         return Kernel(wcstoul(argv[2], NULL, 10));
+    }
+    if (wcscmp(argv[1], L"lesen") == 0 && argc == 3) {
+        return Lesen(argv[2]);
+    }
+    if (wcscmp(argv[1], L"speicher") == 0 && argc == 3) {
+        return Speicher(wcstoul(argv[2], NULL, 10));
     }
     Text("psb_testprog: unbekannter Modus\n");
     return 2;

@@ -139,6 +139,7 @@ fn auftrag(
         ziel,
         grenzen: None,
         max_dauer_schritt: Duration::from_secs(150),
+        max_dauer_kette: Some(Duration::from_secs(1800)),
         gcc_version: Some(s("15.2.0")),
     }
 }
@@ -520,6 +521,49 @@ fn gcc_einzelschritte_e2e() {
     assert!(c.datei_lesen(&k, "a.o").is_err(), "kein a.o");
     c.kette_schliessen(&k).expect("schliessen");
     println!("G-06 ok: Treiber ohne Einzelschritte scheitert, prozesse_gesamt 1");
+
+    // --- G-08 (P-8): Ordnerpruefung vor dem Kettenschritt im echten Broker ----------------------
+    // Eine DLL, die nicht ueber die Schnittstelle kommt (hier: vom Testprozess direkt in den
+    // Kettenordner gelegt), verhindert jeden weiteren Start mit E_SETUP, ohne Journalzeile start.
+    let arbeit = std::env::var_os("PSB_GCC_ARBEIT").map(PathBuf::from);
+    if let Some(arbeit) = arbeit {
+        let k = JobId::zufaellig().expect("zufall");
+        c.kette_oeffnen(&k).expect("kette_oeffnen");
+        c.datei_schreiben(&k, "a.c", b"int a(void){return 1;}\n")
+            .expect("schreiben");
+        let fremd = arbeit
+            .join(format!("kette_{}", k.as_str()))
+            .join("zlib1.dll");
+        std::fs::write(&fremd, b"MZ keine echte DLL").expect("DLL in den Kettenordner legen");
+        let journal_vorher = starts_im_journal(&u.zustand);
+        let r = c.start(&StartAuftrag {
+            job_id: JobId::zufaellig().expect("zufall"),
+            approval_id: "e2e-g08".into(),
+            programm: Programmname::neu("cc1").expect("n"),
+            argv: vec![s("a.c"), s("-o"), s("a.s")],
+            grenzen: None,
+            warten: Warten::Job,
+            kette_id: Some(k.clone()),
+        });
+        println!("G-08 Start mit zlib1.dll im Kettenordner: {r:?}");
+        match &r {
+            Err(proxy_sandbox::client::SandboxFehler::Broker(f)) => {
+                assert_eq!(f.code, proxy_sandbox::protokoll::FehlerCode::Setup, "{f:?}");
+                assert!(f.detail.contains("Kettenordner"), "{f:?}");
+            }
+            other => panic!("G-08: E_SETUP erwartet, erhalten {other:?}"),
+        }
+        assert_eq!(
+            starts_im_journal(&u.zustand),
+            journal_vorher,
+            "keine Journalzeile start"
+        );
+        std::fs::remove_file(&fremd).expect("aufraeumen");
+        let _ = c.kette_schliessen(&k);
+        println!("G-08 ok: unzulaessige Datei im Kettenordner verhindert den Start (E_SETUP)");
+    } else {
+        println!("G-08 NICHT AUSGEFUEHRT - PSB_GCC_ARBEIT nicht gesetzt");
+    }
 
     println!("G-ENDE ok");
 }
