@@ -303,9 +303,9 @@ jobs:
           "PSB_GCC_ARBEIT=$arbeit" >> $env:GITHUB_ENV
           "PSB_GCC_PROJEKTE=$((Resolve-Path 'messphase\projekte').Path)" >> $env:GITHUB_ENV
           # B-3 Abnahmelauf: eigenes Arbeits-/Zustandsverzeichnis (frisches Journal), zweite
-          # Konfiguration mit programm.t2 (Ordner unter Program Files: fuer den Container nicht beschreibbar)
+          # Konfiguration mit programm.t2 (Ordner unter Program Files: fuer den Container nicht beschreibbar).
+          # Der Arbeitsordner wird erst im Abnahmeschritt angelegt: die GCC-E2E-Laeufe leeren <AC>\Temp.
           $abnArbeit = Join-Path $ac "Temp\psb-abn"
-          New-Item -ItemType Directory -Force $abnArbeit | Out-Null
           $abnZustand = Join-Path $env:RUNNER_TEMP "psb-abn-zustand"
           New-Item -ItemType Directory -Force $abnZustand | Out-Null
           $t2Ordner = "C:\Program Files\proxy-abnahme-t2"
@@ -321,6 +321,7 @@ jobs:
           "PSB_ABN_KONFIG_T2=$abnKonfigT2" >> $env:GITHUB_ENV
           "PSB_ABN_T2_EXE=$t2Ordner\t2.exe" >> $env:GITHUB_ENV
           "PSB_ABN_ERGEBNIS=$(Join-Path $env:RUNNER_TEMP 'abnahme.jsonl')" >> $env:GITHUB_ENV
+          "PSB_ABN_ARBEIT=$abnArbeit" >> $env:GITHUB_ENV
       - name: GCC-Einzelschritte E2E (G-00 bis G-08)
         run: |
           cargo test -p proxy-sandbox --test e2e_gcc --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
@@ -330,6 +331,7 @@ jobs:
         env:
           PSB_ABN_FREIGABE: ja
         run: |
+          New-Item -ItemType Directory -Force $env:PSB_ABN_ARBEIT | Out-Null
           cargo test -p proxy-sandbox --test abnahme --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           $code = $LASTEXITCODE
           Get-Content $env:PSB_ABN_ERGEBNIS -ErrorAction SilentlyContinue
