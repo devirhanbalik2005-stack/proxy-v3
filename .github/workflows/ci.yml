@@ -197,3 +197,118 @@ jobs:
         run: |
           & "build-broker\Release\psb_ci_profil.exe" entfernen $env:PROFIL
           Remove-Item -Recurse -Force "C:\Program Files\proxy-psb-ci" -ErrorAction SilentlyContinue
+
+  # GCC-Einzelschritt-Controller (AP 4, ADR-015): Rust-Harness -> Broker 0.5.0 -> AppContainer mit
+  # Kind-Richtlinie (ADR-012) -> GCC 15.2.0 (MSYS2 UCRT64, signiert aus dem MSYS2-Archiv). Jeder
+  # Compiler-, Assembler- und Linker-Aufruf ist ein eigener Broker-Auftrag. Wegwerfprofil, eigener
+  # Wegwerf-Zustandsordner; keine ACL-Aenderung (Toolchain als Kopie unter "C:\Program Files").
+  gcc-einzelschritte:
+    name: gcc einzelschritte (windows-2025, GCC 15.2.0 im AppContainer)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SB_CI_WEGWERFPROFIL: "1"
+      PSB_ERHOEHT_ERLAUBT: ci
+      PROFIL: proxy.psb.ci.gcc
+      TC: C:\Program Files\proxy-gcc-ucrt64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: curl
+      - name: GCC 15.2.0 aus dem MSYS2-Archiv (Signaturpruefung durch pacman)
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          basis=https://repo.msys2.org/mingw/ucrt64
+          idx=$(curl -fsSL "$basis/")
+          g=$(echo "$idx" | grep -oE 'mingw-w64-ucrt-x86_64-gcc-15\.2\.0-[0-9]+-any\.pkg\.tar\.zst' | sort -uV | tail -1)
+          rel=$(echo "$g" | sed -E 's/.*-15\.2\.0-([0-9]+)-any.*/\1/')
+          l="mingw-w64-ucrt-x86_64-gcc-libs-15.2.0-$rel-any.pkg.tar.zst"
+          echo "Pakete: $g $l"
+          pacman -U --noconfirm "$basis/$l" "$basis/$g"
+          gcc --version | head -1 | grep -q ' 15\.2\.0' || { echo "nicht GCC 15.2.0"; exit 1; }
+          pacman -Q | grep -E 'gcc|binutils|crt|headers|winpthreads'
+      - name: Toolchain lesbar fuer AppContainer ablegen (Kopie, keine ACL-Aenderung)
+        run: |
+          $quelle = Join-Path "${{ steps.msys2.outputs.msys2-location }}" "ucrt64"
+          robocopy $quelle $env:TC /E /NFL /NDL /NJH /NJS /R:1 /W:1
+          if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }
+          & "$env:TC\bin\gcc.exe" --version
+          exit 0
+      - name: Install pinned toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Broker bauen (MSVC)
+        run: |
+          cmake -S broker -B build-broker -A x64
+          cmake --build build-broker --config Release
+      - name: Rust-Tests bauen
+        run: cargo build -p proxy-sandbox --tests --locked
+      - name: Wegwerfprofil, Ordner und Konfiguration
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rel = "build-broker\Release"
+          $aus = & "$rel\psb_ci_profil.exe" anlegen $env:PROFIL
+          if ($LASTEXITCODE -ne 0) { throw "psb_ci_profil: $LASTEXITCODE" }
+          $sid = ($aus | Select-String '^SID=(.+)$').Matches[0].Groups[1].Value
+          $ac = ($aus | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value
+          $libexec = "$env:TC\lib\gcc\x86_64-w64-mingw32\15.2.0"
+          foreach ($p in @("$env:TC\bin\gcc.exe", "$env:TC\bin\g++.exe", "$libexec\cc1.exe",
+                           "$libexec\cc1plus.exe", "$env:TC\bin\as.exe", "$env:TC\bin\ld.exe")) {
+            if (-not (Test-Path $p)) { throw "fehlt: $p" }
+          }
+          $arbeit = Join-Path $ac "Temp\psb-gcc"
+          New-Item -ItemType Directory -Force $arbeit | Out-Null
+          $zustand = Join-Path $env:RUNNER_TEMP "psb-gcc-zustand"
+          New-Item -ItemType Directory -Force $zustand | Out-Null
+          $konfig = Join-Path $env:RUNNER_TEMP "psb-gcc.conf"
+          $text = @(
+            "version = 1",
+            "container_name = $env:PROFIL",
+            "erwartete_sid = $sid",
+            "toolchain = $env:TC",
+            "arbeit_basis = $arbeit",
+            "zustand_basis = $zustand",
+            "wandzeit_ms = 150000",
+            "cpu_ms = 150000",
+            "prozesse = 4",
+            "speicher_prozess_mb = 2048",
+            "speicher_job_mb = 4096",
+            "platte_mb = 1024",
+            "programm.gcc = $env:TC\bin\gcc.exe",
+            "programm.gxx = $env:TC\bin\g++.exe",
+            "programm.cc1 = $libexec\cc1.exe",
+            "programm.cc1plus = $libexec\cc1plus.exe",
+            "programm.as = $env:TC\bin\as.exe",
+            "programm.ld = $env:TC\bin\ld.exe"
+          ) -join "`n"
+          [IO.File]::WriteAllText($konfig, $text + "`n", [Text.UTF8Encoding]::new($false))
+          Get-Content $konfig
+          "PSB_GCC_BROKER=$((Resolve-Path "$rel\proxy-sandbox-broker.exe").Path)" >> $env:GITHUB_ENV
+          "PSB_GCC_KONFIG=$konfig" >> $env:GITHUB_ENV
+          "PSB_GCC_ZUSTAND=$zustand" >> $env:GITHUB_ENV
+          "PSB_GCC_TOOLCHAIN=$env:TC" >> $env:GITHUB_ENV
+          "PSB_GCC_PROJEKTE=$((Resolve-Path 'messphase\projekte').Path)" >> $env:GITHUB_ENV
+      - name: GCC-Einzelschritte E2E (G-00 bis G-06)
+        run: |
+          cargo test -p proxy-sandbox --test e2e_gcc --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($aus | Select-String 'G-ENDE ok')) { throw "GCC-E2E nicht vollstaendig ausgefuehrt" }
+      - name: Journal anzeigen
+        if: always()
+        run: |
+          $z = Join-Path $env:RUNNER_TEMP "psb-gcc-zustand"
+          Get-ChildItem $z -ErrorAction SilentlyContinue | Format-Table Name, Length
+          Get-Content (Join-Path $z "jobs.log") -ErrorAction SilentlyContinue
+      - name: Aufraeumen
+        if: always()
+        run: |
+          & "build-broker\Release\psb_ci_profil.exe" entfernen $env:PROFIL
+          Remove-Item -Recurse -Force $env:TC -ErrorAction SilentlyContinue
+          exit 0
