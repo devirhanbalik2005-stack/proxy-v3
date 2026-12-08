@@ -15,9 +15,12 @@ spricht mit Rust über eine versionierte Named Pipe.
 | 2 | Konfiguration mit strenger Prüfung, Auftragsprüfung gegen Obergrenzen | `include/sb_konfig.h`, `src/sb_konfig.c` |
 | 2 | Quoting nach CommandLineToArgvW-Regeln | `sb_arg_an`, `sb_programm_an` |
 | 2 | Warten über den Job-Completion-Port, Abbruch | `sb_lauf_*` |
-| 3 | Protokoll psb/1, Named-Pipe-Server, ein Slot, Journal, Allowlist | `protocol/`, `include/psb.h`, `src/psb_*.c`, `src/broker_main.c` |
+| 3 | Named-Pipe-Server, ein Slot, Journal, Allowlist | `protocol/`, `include/psb.h`, `src/psb_*.c`, `src/broker_main.c` |
 | 3 | Rust-Seite: Client, Launcher, Harness-Anbindung | `crates/proxy-sandbox` |
-| später | SB-1 bis SB-7, Abnahme T0–T11 auf dem Zielrechner | – |
+| AP 3 F3 | S-1: Kindprozesse gesperrt, Start ohne Konsole (ADR-012) | `src/sb_kern.c` |
+| AP 3 F4 | psb/2: Genesis nur mit Freigabe, `broker_id`, Anker, Abgleich, Integritätsmodus, gebundene Freigaben (ADR-013) | `protocol/`, `src/psb_broker.c`, `src/psb_win.c` |
+| AP 3 F6 | SB-4/SB-7 Aufräumen ohne Linkverfolgung vor und nach jedem Lauf, SB-5 Plattengrenze, SB-6 User+Kernel-Zeit und CPU-Hard-Cap 50 % | `src/sb_kern.c`, `src/psb_win.c` |
+| später | Schrittsteuerung für gcc (ADR-012), Abnahme T0–T11 auf dem Zielrechner | – |
 
 Parallele Läufe sind nicht vorgesehen: Der Broker hat genau einen Slot und
 meldet sonst `BUSY`.
@@ -39,7 +42,15 @@ zufälliges Token (64 Hex-Zeichen) auf stdin. Der Broker:
    Token sein, ein falsches Token beendet den Broker.
 
 EOF auf stdin beendet den Broker geordnet: ein laufender Auftrag wird abgebrochen und ins
-Journal geschrieben. Protokoll und Journal: `protocol/PROTOCOL.md`.
+Journal geschrieben. Protokoll und Journal: `protocol/PROTOCOL.md` (psb/2).
+
+Jeder Programmstart (ADR-012): AppContainer ohne Capabilities, Job Object, `CHILD_PROCESS_RESTRICTED`
+(Kindprozesse scheitern mit 367), keine Konsole (`DETACHED_PROCESS`). Programme, die Kinder brauchen,
+laufen deshalb nicht; das betrifft den gcc-Treiber (nur Einzelschritte möglich, Schrittsteuerung offen).
+
+Vor jedem Start und nach jedem Lauf leert der Broker `<AC>\Temp` und `arbeit_basis` (SB-7, Weg A),
+ohne je einem Reparse Point zu folgen (SB-4). Bleibt ein Rest, wird kein neuer Lauf gestartet
+(`E_SETUP`).
 
 ## Konfiguration
 
@@ -65,7 +76,7 @@ Argumente für `cmd.exe` dürfen deshalb nie aus ungeprüften Eingaben stammen.
 Der Job meldet sich an einem Completion-Port. Windows garantiert diese
 Meldungen nicht. Deshalb prüft der Kern alle 250 ms zusätzlich das
 Prozess-Handle und die Job-Abrechnung. `sb_ergebnis.ende` nennt den Grund:
-`NORMAL`, `WANDZEIT`, `CPUZEIT`, `ABBRUCH` oder `FEHLER`. Dazu kommen Merker
+`NORMAL`, `WANDZEIT`, `CPUZEIT`, `ABBRUCH`, `FEHLER` oder `PLATTE`. Dazu kommen Merker
 für CPU-, Prozess- und Speichergrenze. In jedem Fall werden am Ende alle
 Prozesse des Jobs beendet.
 
@@ -73,8 +84,14 @@ Prozesse des Jobs beendet.
 Hauptprozess, werden die restlichen Prozesse beendet. Mit `SB_WARTEN_JOB` wartet
 der Kern, bis kein Prozess im Job mehr läuft, höchstens bis zur Wandzeit.
 
-**SB-6 bleibt offen:** Die CPU-Grenze (`JOB_TIME`) zählt weiter nur
-User-Zeit. Kernel-Zeit wird gemeldet, aber nicht begrenzt.
+**SB-6:** Neben `JOB_TIME` (nur User-Zeit, verzögert) prüft der Kern je Takt (250 ms) User- plus
+Kernel-Zeit gegen `cpu_ms` und beendet den Job (`SB_EXIT_CPUZEIT`). Zusätzlich gilt eine harte
+CPU-Obergrenze von 50 % (`JobObjectCpuRateControlInformation`, E-6).
+
+**SB-5:** Alle 250 ms misst der Kern die Belegung von `<AC>\Temp` und Arbeitsordner (Reparse Points
+werden nicht verfolgt) und beendet den Job über `platte_mb` (`SB_EXIT_PLATTE`). Überschreiten um bis
+zu einen Takt Schreibleistung ist möglich. Andere vom Container beschreibbare Orte im Profil zählen
+nicht mit.
 
 ## Bauen
 
@@ -96,7 +113,9 @@ gcc 15.2 ucrt64 gebaut. Warnungen gelten in beiden Fällen als Fehler.
 | `sb_kern_appcontainer` | nur CI | Wegwerfprofil; K1 bis K3 aus Paket 1, K4 Abbruch, K5 CPU-Grenze, K6 Prozessgrenze, K7/K8 beide Wartemodi |
 | `psb_protokoll` | überall (auch Linux) | Goldbeispiele beider Richtungen, Sitzung, Slot, Journal-Logik, 200.000 Mutationen |
 | `psb_windows_unit` | überall unter Windows | SHA-256, DACL-Prüfung, Pipe-Name, Programmprüfung (Symlinks, 8.3-Name, Umbenennen), Journal-Datei (nur Anhängen, Hardlink), Elternprüfung; Teile melden NICHT AUSGEFÜHRT, wenn der Temp-Ordner AppContainer-Rechte hat |
-| E2E-01 bis E2E-11 (`crates/proxy-sandbox/tests/e2e.rs`) | nur CI-Job `broker e2e` | echter Broker im Wegwerf-AppContainer über den Rust-Client: Quoting, `BUSY`, Abbruch, Wandzeit, Ausgabekürzung, Verbindungsverlust, geordnetes Ende, Absturz und `recovery`, Harness-Lauf, `E_AUTH` |
+| `sb_kern_appcontainer` K9 | nur CI | Kindprozess gesperrt (ADR-012) |
+| `psb_windows_unit` W-07 | überall unter Windows | `sb_baum_leeren`/`sb_belegung`: Junction, Symlinks, harter Link, ADS, Schreibschutz, Tiefe; Ziel bleibt unberührt |
+| E2E-00 bis E2E-14, E2E-03K, E2E-SB1-7 (`crates/proxy-sandbox/tests/e2e.rs`) | nur CI-Job `broker e2e` | echter Broker im Wegwerf-AppContainer: psb/1-Migration, Quoting, Kindprozess, Netz (mit Gegenprobe außerhalb), Links, Aufräumen, Plattengrenze, Kernel-CPU, `BUSY`, Abbruch, Wandzeit, Ausgabekürzung, Verbindungsverlust, geordnetes Ende, Integritätsmodus, Harness-Lauf, Absturz und Recovery mit Freigabe, Kürzung, `E_AUTH`, Absturzserie |
 
 `sb_kern_appcontainer` läuft nur mit `SB_CI_WEGWERFPROFIL=1`. Ohne diese
 Variable meldet er NICHT AUSGEFÜHRT und CTest zählt ihn als übersprungen. Auf

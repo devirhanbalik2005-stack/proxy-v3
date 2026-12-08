@@ -143,3 +143,89 @@ nicht anders angegeben.
   wiederholt: der Broker startet im Modus `recovery`, bis `recover` mit Begründung kommt; die
   `job_id` bleibt gesperrt. Das Journal wird nie automatisch repariert; ein beschädigtes
   Journal verhindert den Start des Brokers.
+
+## ADR-012: S-1 Startpfad – Kindprozesse gesperrt, GCC nur als Einzelschritte
+
+- **Entscheidung (AP 3, F3, 08.12.2026):** Jeder Prozess, den der Broker startet, laeuft mit
+  `PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED` und ohne
+  Konsole (`DETACHED_PROCESS`, Ein-/Ausgabe ueber Pipes). Die Richtlinie ist nicht konfigurierbar und
+  ueber psb/2 nicht abschaltbar (`sb_kern.c`, `sb_auftrag_pruefen` lehnt den Testschalter ab).
+- **Folge fuer GCC:** Der Treiber `gcc`/`g++` startet `cc1`, `as`, `collect2`, `ld` als Kinder und
+  laeuft unter der Richtlinie nicht. GCC ist nur noch als **Einzelschritte** moeglich: `gcc -###` liefert
+  die Schritte, jeder Schritt (`cc1`/`cc1plus`, `as`, `ld` statt `collect2`, ohne `-plugin`) ist ein
+  eigener Broker-Auftrag. Die Schrittsteuerung (Allowlist-Eintraege, Zerlegung, Pruefung der Argumente)
+  ist **nicht umgesetzt** und Voraussetzung fuer AP 4. LTO und `-pipe` sind nicht moeglich (brauchen
+  Kinder). Bis dahin baut der Broker kein GCC-Projekt.
+- **Belege:**
+  - [CI, M0] Start eines Kindes unter der Richtlinie scheitert mit 367 (`ERROR_CHILD_PROCESS_BLOCKED`);
+    mit Konsole scheitert schon der Hauptprozess (0xC0000142), deshalb ohne Konsole.
+  - [CI, M7b, Lauf A auf 9aeb4f7] Einzelschritte unter AppContainer + Richtlinie: C (3 Dateien),
+    C++ (Ausnahmen, Threads) und SQLite bauen, Ausgabe gleich Soll; ebenso mit Restricted Token
+    (`_rt`) und ohne LTO-Plugin. Gegenprobe: `collect2` und der Treiber scheitern unter der Richtlinie
+    (`CreateProcess: No such file or directory`).
+  - [CI, Broker] `test_appcontainer` K9, `e2e` E2E-03K: Kind blockiert, `prozesse_gesamt` 1 (Ergebnis
+    in der CI zu 04d4d45 und f76070b bestanden).
+- **Verworfene Alternativen:**
+  - Debug-Torwache als Schutz: kurze Flucht ueber `DEBUG_ONLY_THIS_PROCESS` wird nie erkannt
+    ([CI, M2F] 0/40 bei 50 und 200 ms Abgleich, Marker 40/40). Der Abgleich Job-Zaehler gegen Torwache
+    erkennt nur lange Fluchten nachtraeglich ([CI, M2F] 10/10 je Grenze, ca. 206 ms nach Start, der
+    Code lief bereits). Keine Schutzwirkung, nicht uebernommen.
+  - GCC-Treiber mit erlaubter Kindkette (ohne Richtlinie): `-wrapper` und Plugins fuehren beliebigen
+    Code aus, der weitere Prozesse starten kann. [CI, M7a] Torwache blockiert `-wrapper verboten`, aber
+    die Flucht unter dem Wrapper bleibt unerkannt. Nicht uebernommen.
+  - ACG (Arbitrary Code Guard) je Prozess: `cc1`/`cc1plus` scheitern mit 0xC0000604 ([CI, M7b]).
+    Nicht fuer Compiler; fuer andere Programme nicht gemessen, daher nicht aktiviert.
+  - Restricted Token zusaetzlich: mit den GCC-Einzelschritten vertraeglich ([CI, M7b `_rt`]), fuer den
+    Broker-Startpfad nicht umgesetzt und nicht gemessen. Kandidat fuer AP 4.
+- **Keine Schutzwirkung behauptet fuer:**
+  - W^X ueber geschuetzte DACL: [CI, M7b-WX] das gebaute Programm liess sich im AppContainer starten
+    (2 von 3 Szenarien; das dritte scheiterte an einer fehlenden DLL, nicht an der DACL). Das
+    Kriterium "Start scheitert mit 5" ist **nicht erfuellt**. Ausfuehren des Gebauten verhindern heute
+    nur die Kind-Richtlinie (im Container) und die Allowlist des Brokers (kanonischer Pfad, keine
+    Schreibrechte des Containers auf Datei und Ordner).
+  - Code in Plugins (`-fplugin`, DLLs) laeuft im jeweiligen Schritt mit; er bleibt im AppContainer und
+    im Job, kann aber keine Kinder starten. ACG ist fuer Compiler nicht moeglich.
+
+## ADR-013: S3-1 – psb/2, Anker im Event Store, Abgleich und gebundene Freigaben
+
+- **Entscheidung (AP 3, F4):** psb/2 ersetzt psb/1 (kein Downgrade). Das Journal des Brokers ist die
+  Quelle fuer das, was ausgefuehrt wurde; der Event Store haelt mit `sandbox.anker` (System-Ereignis:
+  `broker_id`, `n`, `sha256`, `grund`) fest, bis wohin das Harness es geprueft hat.
+- **Regeln:**
+  - Der Broker legt ein Journal nur mit Freigabe an (Genesis, `OPEN_EXISTING`, Archiv statt Loeschen).
+  - Nach jedem Start gleicht das Harness ab Anker+1 ab (`proxy-sandbox::abgleich`). Automatisch geschieht
+    nur: verankern und eine Aufgabe in RUNNING ohne Ende nach RECOVERY_REQUIRED setzen. Jede Zeile ohne
+    passende Absicht, eine Kuerzung, ein fremdes Journal oder ein abweichender Hash fuehrt in den
+    Integritaetsmodus; daraus fuehrt nur eine Freigabe (neu beginnen oder uebernehmen).
+  - Freigaben fuer Genesis, Aufheben und Recover haengen an der System-Aufgabe `sandbox-broker`. Ihr
+    Gegenstand (kanonisches JSON) bindet `befund_sha256`, `nonce`, Journal-Position, `broker_id`,
+    Gueltigkeit und ggf. `job_id`. Nur ein Mensch (`Principal::User`) entscheidet; das Harness
+    verbraucht die Freigabe in derselben Transaktion wie den neuen Anker.
+  - Absicht (`sandbox.angefordert`) und RUNNING werden in einer Transaktion geschrieben
+    (`TaskManager::atomic`); `record` ist auf `Principal::System` beschraenkt.
+  - Ein Lauf wird nur gestartet, wenn Anker = Position des Brokers.
+- **Belege:** [Code] Modelltests `abgleich.rs` (13), `harness.rs` (6), `tasks.rs` (18), C `test_psb`
+  (lokal 18591 Pruefungen, 0 Fehler; CI). [CI] `e2e` E2E-00..E2E-14 auf echtem Broker (Migration
+  psb/1, fremde Zeilen, Absturz, Kuerzung, Absturzserie).
+- **Grenzen (fail-safe, dokumentiert):**
+  - Absturz nach einer Genesis "neu beginnen", bevor das Harness verankert (G2), und Absturz nach der
+    Zeile `integritaet_aufgehoben` vor dem Commit im Harness (I1) erfordern eine neue Freigabe.
+  - Die Gueltigkeit (`gueltig_bis_ms`) einer Freigabe wird beim Verbrauch geprueft, nicht erneut beim
+    spaeteren Abgleich der Journal-Zeile.
+  - Ein Integritaetsbefund waehrend des Betriebs (Modus `bereit`) wird nur im Harness festgehalten;
+    der Broker nimmt `integritaet_melden` nur im Modus `abgleich` an. Das Harness startet danach keine
+    Laeufe mehr.
+  - Keine DACL-Pruefung des Event Store und keine Instanzsperre des Harness (offen, AP 4).
+
+## ADR-014: Teststrategie Absturz – externer Killer statt Testhaken
+
+- **Entscheidung (AP 3, F2):** Keine Testhaken im Broker oder im Harness. Abstuerze werden in der CI
+  durch hartes Beenden des Broker-Prozesses von aussen erzeugt (`Broker::hart_beenden`: Schliessen
+  des Job Object mit `KILL_ON_JOB_CLOSE`), Abstuerze an exakten Stellen zwischen Schreiben und Antwort
+  im Rust-Modell (`testbroker.rs`, `verloren_nach`) und im C-Modell (`test_psb`).
+- **Begruendung:** Testhaken im Produktionscode vergroessern die Angriffsflaeche und muessten im
+  Release-Build nachweislich fehlen. Ein externer Killer braucht keinen Code im Produkt.
+- **Abdeckung:** E2E-11 (Absturz waehrend eines Laufs), E2E-14 (10 Abbrueche zu festen Zeitpunkten
+  0 bis 2600 ms), Modelltests G1-G3, S1-S4, E1, R1, V1, X1-X4.
+- **Grenze:** Ein externer Killer trifft die Stelle "Zeile auf der Platte, Antwort nicht gesendet" nur
+  zufaellig. Diese Stelle ist nur im Modell nachgewiesen [Code], nicht am echten Broker.

@@ -1,7 +1,7 @@
 # Umsetzungsstand
 
-Stand: AP 1 (Kern-Grundlagen). Spätere Arbeitspakete beginnen erst nach
-ausdrücklicher Freigabe.
+Stand: AP 3 abgeschlossen bis auf die Abnahme auf dem Zielrechner. Spätere Arbeitspakete
+beginnen erst nach ausdrücklicher Freigabe.
 
 ## AP 1 – Abnahmekriterien
 
@@ -31,7 +31,7 @@ Freigegeben am 07.12.2026 mit den Festlegungen E-1 bis E-8 (ADR-010).
 | 1 (M0, M1) | Herkunftsnachweis, AK2a-Kern in `broker/` herausgelöst, Kontext statt globaler Zustand, Heap statt statischem Puffer | umgesetzt, CI grün | `broker/PROVENANCE.md`, `broker/tests/` |
 | 2 (M2, M3) | Konfiguration, Quoting nach CommandLineToArgvW, Warten über Job-Completion-Port | umgesetzt, CI grün | `broker/src/sb_konfig.c`, `broker/tests/` |
 | 3 (M4) | Named-Pipe-Server, Protokoll psb/1, Slot-Sperre (`BUSY`), Journal, Allowlist; Rust-Client, Launcher und Harness-Anbindung (PE-1 bis PE-6) | umgesetzt, CI grün, E2E nur in der CI | `broker/protocol/`, `broker/src/psb_*.c`, `crates/proxy-sandbox` |
-| 4 (M5) | SB-1 bis SB-7 | offen | – |
+| 4 (M5) | SB-1 bis SB-7 | umgesetzt bzw. geprüft (AP-3-Abschluss), CI grün; Grenzen siehe unten | `broker/src/sb_kern.c`, `psb_win.c`, E2E-SB1-7 |
 | 5 (M6) | Rust-Client `proxy-sandbox` | Grundfunktion in Paket 3 enthalten (PE-1); Rest offen | – |
 | 6 (M7) | Abnahme T0–T11 und SB-Tests auf dem Zielrechner, nur nach Freigabe | NICHT AUSGEFÜHRT | – |
 
@@ -110,9 +110,9 @@ Sicherheitsprüfung der Schnittstellen (Paket 3):
 
 | Nr. | Befund | Bewertung |
 |---|---|---|
-| S-1 | Ein erlaubtes Programm kann abhängig von seinen Argumenten weitere Programme starten (z. B. `gcc -wrapper`, Plugins). Der Broker startet selbst nie eine Shell und nur Allowlist-Pfade; Kinder laufen im selben AppContainer und Job (Prozessgrenze). Argumente je Programm sind nicht eingeschränkt. | offen, Entscheidung nötig |
+| S-1 | Ein erlaubtes Programm kann abhängig von seinen Argumenten weitere Programme starten (z. B. `gcc -wrapper`, Plugins). Der Broker startet selbst nie eine Shell und nur Allowlist-Pfade; Kinder laufen im selben AppContainer und Job (Prozessgrenze). Argumente je Programm sind nicht eingeschränkt. | entschieden (ADR-012): Kindprozesse gesperrt, CI-Nachweis K9/E2E-03K |
 | S-2 | Die Verbotsliste (Shells, Skript-Hosts, Interpreter) arbeitet über den Dateinamen und ist nicht vollständig. Maßgeblich ist die Allowlist. | bekannt |
-| S-3 | Das Journal ist nur gesperrt, solange der Broker läuft. Die Hash-Kette erkennt Änderungen in der Mitte, nicht aber das Abschneiden ganzer Zeilen am Ende oder ein Neuschreiben (wie O-6). Abhilfe denkbar: letzten Journal-Hash im Event Store festhalten. Das Harness wiederholt einen Lauf trotzdem nie selbst (`RECOVERY_REQUIRED` braucht eine neue Freigabe). | offen |
+| S-3 | Das Journal ist nur gesperrt, solange der Broker läuft. Die Hash-Kette erkennt Änderungen in der Mitte, nicht aber das Abschneiden ganzer Zeilen am Ende oder ein Neuschreiben (wie O-6). Abhilfe denkbar: letzten Journal-Hash im Event Store festhalten. Das Harness wiederholt einen Lauf trotzdem nie selbst (`RECOVERY_REQUIRED` braucht eine neue Freigabe). | behoben mit psb/2 (ADR-013): Anker im Event Store; Kürzung und Neuschreiben in E2E-09/E2E-12 erkannt |
 | S-4 | Prozesse desselben Benutzers (Debuggen, Umbenennen von Elternordnern, Ändern des Journals bei gestopptem Broker) liegen außerhalb des Schutzziels. | bekannt |
 | S-5 | Der Broker wird vor der Zuordnung zum Job Object gestartet. Stirbt das Harness genau dazwischen, endet der Broker trotzdem: er wartet auf das Token, und stdin schließt sich. | geprüft, kein Handlungsbedarf |
 | S-6 | Ein Abbruch durch das Harness wirkt mit bis zu 5 s Verzögerung (Wartezyklus); `wait` blockiert höchstens 30 s. | bekannt |
@@ -120,6 +120,51 @@ Sicherheitsprüfung der Schnittstellen (Paket 3):
 
 Bekannte Einschränkungen nach Paket 3: SB-6 ist **nicht gelöst**; SB-1 bis SB-7 bleiben offen.
 T0–T11 sind weiterhin **nicht ausgeführt**.
+
+### AP 3 – Abschluss (F1 bis F7, 08.12.2026)
+
+Freigegeben am 08.12.2026 (AP-3-Gesamtfreigabe). Letzter vollständig grüner CI-Lauf: 48082899158 zu
+Commit f76070b (alle 7 Jobs grün).
+
+| Job / Test | Ergebnis [CI] |
+|---|---|
+| broker (windows-2025, MSVC) | 5/5 CTest: `sb_kern_unit` 88, `sb_konfig_unit` 156, `sb_kern_appcontainer` 40 (K1–K9), `psb_protokoll` 19.199, `psb_windows_unit` 128 Prüfungen, 0 Fehler |
+| broker (windows-2025, MSYS2 UCRT64 GCC) | 5/5 CTest, dieselben Zahlen; `psb_windows_unit` 127, Teilfall W-04 „8.3-Name“ **NICHT AUSGEFÜHRT** |
+| broker e2e (windows-2025, MSVC + Rust) | E2E-00 bis E2E-14, E2E-03K, E2E-SB1-3, SB4, SB5, SB6, SB7 bestanden |
+| test (windows-2025 / ubuntu-24.04 / macos-15) | je 84 bestanden; übersprungen 2 (Windows, davon `broker_e2e`) bzw. 1 |
+| cargo-deny | bestanden |
+
+Ergebnisse der SB-Tests (E2E, Wegwerf-AppContainer):
+
+| SB | Messung | Ergebnis |
+|---|---|---|
+| SB-1/2 Loopback | TCP 127.0.0.1 und [::1], UDP 127.0.0.1 zu Zuhörern des Tests | im Container gescheitert (10060), nichts angekommen; Gegenprobe außerhalb angekommen |
+| SB-1 extern | TCP 1.1.1.1:443 | im Container 10013; Gegenprobe außerhalb ok |
+| SB-1 IPv6 extern | TCP/UDP 2606:4700:4700::1111 | im Container 10051; Gegenprobe außerhalb ebenfalls 10051: **nicht aussagekräftig** (Runner ohne IPv6) |
+| SB-2 | DNS-Anfrage per UDP an 1.1.1.1:53 | im Container keine Antwort; außerhalb Antwort (61 Bytes) |
+| SB-3 | `getaddrinfo`, `DnsQuery_W` example.com | im Container 11001 bzw. 87; außerhalb aufgelöst |
+| SB-4 | Junction, Symlink, harter Link, ADS auf einen fremden Ordner/eine fremde Datei; direktes Schreiben/Lesen | alle im Container verweigert (5 bzw. 1314); Ziel unverändert; W-07: Aufräumen betritt keinen Reparse Point |
+| SB-5 | 400 MiB schreiben bei `platte_mb = 64`, im Arbeitsordner und in `%TEMP%` | Ende `platte` nach 1,3 s, Rest entfernt. Die tatsächliche Überschreitung (Grenze + x) wird nicht gemeldet und ist **nicht gemessen** |
+| SB-6 | Kernel-Last (CreateFile/CloseHandle), `cpu_ms = 2000` | Ende `cpuzeit` nach 2,3 s Wandzeit (Kernel 2.125 ms, User 109 ms) |
+| SB-7 | Marke in Arbeitsordner und `%TEMP%`, danach neuer Lauf | nichts sichtbar; Umgebung gleich wie vor dem ersten Lauf |
+| S-1 | Kindprozess aus dem Container | 367 (`ERROR_CHILD_PROCESS_BLOCKED`), `prozesse_gesamt` 1 |
+
+Entscheidungen: ADR-012 (S-1), ADR-013 (S3-1, psb/2), ADR-014 (Teststrategie).
+Abschlussbericht mit Commit-Liste, Restrisiken und Voraussetzungen für AP 4:
+`AP3_ABSCHLUSSBERICHT.md` im Projektordner (nicht im Repository).
+
+Bekannte Einschränkungen nach AP 3:
+
+| Nr. | Punkt |
+|---|---|
+| E-1 | gcc läuft über den Broker nicht mehr als Treiber (ADR-012); die Schrittsteuerung fehlt. T1/T2 sind derzeit nicht ausführbar. |
+| E-2 | W^X über geschützte DACL wirkt nicht (M7b-WX): Gebautes ist im Container startbar. Ausführen verhindern nur Kind-Richtlinie und Allowlist. |
+| E-3 | SB-5 misst nur `<AC>\Temp` und den Arbeitsordner; andere beschreibbare Orte im Profil zählen nicht. Überschreitung bis zu einem Takt (250 ms) Schreibleistung. |
+| E-4 | SB-7 ist Weg A (ein Slot, Aufräumen). Benannte Objekte im Container-Namensraum werden nicht geprüft. |
+| E-5 | IPv6 nach außen ist in der CI nicht aussagekräftig geprüft (Runner ohne IPv6). |
+| E-6 | Kein Bedienweg (CLI) für Befund, Freigabe, Genesis und Recover; nur Bibliothek und Tests. |
+| E-7 | Keine DACL-Prüfung des Event Store, keine Instanzsperre des Harness. |
+| E-8 | T0–T11 **NICHT AUSGEFÜHRT** (Vorbereitung: `docs/ABNAHME_T0_T11.md`). |
 
 ## Offene Punkte
 

@@ -1,5 +1,31 @@
 # Changelog
 
+## [Unveröffentlicht] – AP 3, Abschluss (S-1, S3-1, SB-1 bis SB-7)
+
+### Geändert (inkompatibel)
+- Protokoll **psb/2** ersetzt psb/1 vollständig; psb/1-Clients erhalten `E_VERSION`
+  (`broker/protocol/PROTOCOL.md`, `psb-v2.schema.json` ersetzt `psb-v1.schema.json`).
+- Der Broker legt `jobs.log` nie mehr selbst an; ein psb/1-Journal führt in den
+  Integritätsmodus `journal_v1` (Migration nur mit Freigabe, `docs/JOURNAL_MIGRATION.md`).
+- Konfiguration: neuer Pflichtschlüssel `platte_mb` (SB-5); bestehende Konfigurationen müssen
+  ergänzt werden.
+- Jeder Programmstart mit `CHILD_PROCESS_RESTRICTED` und ohne Konsole (ADR-012): Programme, die
+  Kindprozesse brauchen (gcc-Treiber), laufen nicht mehr.
+- `TaskManager::record` nur noch für `Principal::System`.
+
+### Hinzugefügt
+- psb/2: Modi `ohne_journal`, `abgleich`, `integritaet`; Operationen `journal_lesen`,
+  `abgleich_ende`, `integritaet_melden`, `journal_anlegen`, `integritaet_aufheben`; Befund mit
+  `befund_sha256`; `recover` mit gebundener Freigabe; Journal-Position in jeder Antwort.
+- `proxy-sandbox`: `journal` (strenge Zeilenprüfung), `abgleich` (Anker im Event Store,
+  Abgleichtabelle, Freigaben für Genesis/Aufheben/Recover), Modell-Broker für Tests.
+- `proxy-tasks`: `TaskManager::atomic`, `record_system`, `consume_approval`.
+- Broker: Aufräumen von `<AC>\Temp` und `arbeit_basis` vor und nach jedem Lauf ohne
+  Linkverfolgung (SB-4/SB-7), Plattengrenze (SB-5, Ende `platte`), User+Kernel-Zeit gegen
+  `cpu_ms` und CPU-Hard-Cap 50 % (SB-6).
+- Tests: E2E-00 bis E2E-14, E2E-03K, E2E-SB1-7; `test_appcontainer` K9; `test_psb_win` W-07.
+- `docs/DECISIONS.md` ADR-012 bis ADR-014, `docs/ABNAHME_T0_T11.md`.
+
 ## [Unveröffentlicht] – AP 3, Paket 3
 
 ### Hinzugefügt
