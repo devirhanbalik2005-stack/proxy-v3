@@ -1,7 +1,7 @@
-# GCC-Einzelschritt-Controller (AP 4, Grundlage ADR-012)
+# GCC-Einzelschritt-Controller (Grundlage ADR-012; Broker-Kette AP 3, Controller AP 4)
 
 Stand: 08.12.2026, Branch `claude/gcc-einzelschritte`; umgesetzt und in der CI belegt (Lauf
-48093033403 zu b5ca139, ADR-015). Belegarten wie im Projekt: [Code], [CI],
+48105399294 zu 07bfdac, mit P-1/P-2, ADR-015). Belegarten wie im Projekt: [Code], [CI],
 [Modell], [Annahme], [offen]. Nicht ausgefuehrte Tests sind als **NICHT AUSGEFUEHRT** markiert.
 
 ## 1. Ziel und Rahmen

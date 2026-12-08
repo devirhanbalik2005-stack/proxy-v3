@@ -335,7 +335,7 @@ Gemeinsame Formate:
 * Der offene Auftrag wird **nicht** erneut ausgefuehrt; seine `job_id` bleibt gesperrt
   (`E_DUPLICATE`). Ein neuer Versuch braucht eine neue `job_id` und eine neue Freigabe im Harness.
 
-## 8a. Kette: Arbeitsordner ueber mehrere Auftraege (AP 4, Broker 0.5.0)
+## 8a. Kette: Arbeitsordner ueber mehrere Auftraege (Broker 0.5.0; AP 3 kontrollierte Dateioperationen)
 
 Fuer GCC-Einzelschritte (ADR-012, `docs/GCC_EINZELSCHRITTE.md`). Hoechstens eine Kette je Broker. Sie
 steht **nicht** im Journal (Format unveraendert); jeder Schritt ist ein gewoehnlicher Auftrag mit

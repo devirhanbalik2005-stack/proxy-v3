@@ -154,7 +154,7 @@ nicht anders angegeben.
   laeuft unter der Richtlinie nicht. GCC ist nur noch als **Einzelschritte** moeglich: `gcc -###` liefert
   die Schritte, jeder Schritt (`cc1`/`cc1plus`, `as`, `ld` statt `collect2`, ohne `-plugin`) ist ein
   eigener Broker-Auftrag. Die Schrittsteuerung (Allowlist-Eintraege, Zerlegung, Pruefung der Argumente)
-  war nach AP 3 nicht umgesetzt; umgesetzt in AP 4 (ADR-015, Broker 0.5.0). LTO und `-pipe` sind
+  war nach AP 3 nicht umgesetzt; umgesetzt mit Broker 0.5.0 (Kette) und dem GCC-Controller (ADR-015). LTO und `-pipe` sind
   nicht moeglich (brauchen Kinder).
 - **Belege:**
   - [CI, M0] Start eines Kindes unter der Richtlinie scheitert mit 367 (`ERROR_CHILD_PROCESS_BLOCKED`);
@@ -230,7 +230,7 @@ nicht anders angegeben.
 - **Grenze:** Ein externer Killer trifft die Stelle "Zeile auf der Platte, Antwort nicht gesendet" nur
   zufaellig. Diese Stelle ist nur im Modell nachgewiesen [Code], nicht am echten Broker.
 
-## ADR-015: GCC als Kette von Einzelschritten ueber den Broker (AP 4)
+## ADR-015: GCC als Kette von Einzelschritten ueber den Broker (Kette: AP 3, Controller: AP 4)
 
 - **Entscheidung (AP 4, 08.12.2026):** GCC laeuft unter ADR-012 als **Kette**: das Harness
   (`proxy-sandbox::gcc`) zerlegt einen Bauauftrag mit Sonden `gcc -###` (je Phase `-S`, `-c`, Link)

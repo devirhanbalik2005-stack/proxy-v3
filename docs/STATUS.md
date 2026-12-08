@@ -1,6 +1,7 @@
 # Umsetzungsstand
 
-Stand: AP 3 abgeschlossen bis auf die Abnahme auf dem Zielrechner. Spätere Arbeitspakete
+Stand 08.12.2026: AP 3 auf CI-Ebene weitgehend abgeschlossen; offen sind die Abnahme auf dem
+Zielrechner (T0–T11), Testwege für T2/T5/T7 und `capabilities` (Kriterium 4). Spätere Arbeitspakete
 beginnen erst nach ausdrücklicher Freigabe.
 
 ## AP 1 – Abnahmekriterien
@@ -157,7 +158,7 @@ Bekannte Einschränkungen nach AP 3:
 
 | Nr. | Punkt |
 |---|---|
-| E-1 | gcc läuft über den Broker nicht mehr als Treiber (ADR-012). Seit AP 4 (Branch `claude/gcc-einzelschritte`, ADR-015) als Kette von Einzelschritten; T1/T2 auf dem Zielrechner **NICHT AUSGEFÜHRT**. |
+| E-1 | gcc läuft über den Broker nicht mehr als Treiber (ADR-012). Seit Broker 0.5.0 und dem GCC-Controller (Branch `claude/gcc-einzelschritte`, ADR-015) als Kette von Einzelschritten; T1/T2 auf dem Zielrechner **NICHT AUSGEFÜHRT**. |
 | E-2 | W^X über geschützte DACL wirkt nicht (M7b-WX): Gebautes ist im Container startbar. Ausführen verhindern nur Kind-Richtlinie und Allowlist. |
 | E-3 | SB-5 misst nur `<AC>\Temp` und den Arbeitsordner; andere beschreibbare Orte im Profil zählen nicht. Überschreitung bis zu einem Takt (250 ms) Schreibleistung. |
 | E-4 | SB-7 ist Weg A (ein Slot, Aufräumen). Benannte Objekte im Container-Namensraum werden nicht geprüft. |
@@ -166,20 +167,27 @@ Bekannte Einschränkungen nach AP 3:
 | E-7 | Keine DACL-Prüfung des Event Store, keine Instanzsperre des Harness. |
 | E-8 | T0–T11 **NICHT AUSGEFÜHRT** (Vorbereitung: `docs/ABNAHME_T0_T11.md`). |
 
-## AP 4 – GCC-Einzelschritt-Controller (Branch `claude/gcc-einzelschritte`, nicht gemergt)
+## Broker 0.5.0 und GCC-Einzelschritte (Branch `claude/gcc-einzelschritte`, nicht gemergt)
 
-Spezifikation: `docs/GCC_EINZELSCHRITTE.md`; Entscheidung ADR-015. Broker 0.5.0 (psb/2 additiv:
-Kette, Dateiübergabe, `argv` bis 128). CI-Lauf 48093033403 zu Commit b5ca139:
+Zuordnung (Festlegung vom 08.12.2026): Die Broker-Erweiterung **Kette** (kontrollierte
+Dateioperationen `kette_oeffnen`, `datei_schreiben`, `datei_lesen`, `kette_schliessen`, Prüfung des
+Kettenordners) gehört zur Sicherheitsgrundlage von **AP 3**. Der GCC-Controller
+(`proxy-sandbox::gcc`, Build-Orchestrierung) gehört zu **AP 4**.
+
+Spezifikation: `docs/GCC_EINZELSCHRITTE.md`; Entscheidung ADR-015 mit Nachtrag P-1/P-2. Letzter
+CI-Lauf 48105399294 zu Commit 07bfdac, alle 8 Jobs grün:
 
 | Job / Test | Ergebnis [CI] |
 |---|---|
-| gcc einzelschritte (windows-2025, GCC 15.2.0-14 im AppContainer) | G-00 bis G-06 bestanden (C 10 Aufträge, C++ 8 Aufträge, Ausgabe = Referenzbau; Fehlerkette, verbotene Optionen, Gegenprobe Treiber) |
-| broker (MSVC / MSYS2 UCRT64 GCC) | 5/5 CTest; `psb_protokoll` 18.927 Prüfungen (P-10), `psb_windows_unit` 169 bzw. 168 (W-08), W-04 „8.3-Name“ unter MinGW **NICHT AUSGEFÜHRT** |
+| gcc einzelschritte (windows-2025, GCC 15.2.0-14 im AppContainer) | G-00 bis G-07 bestanden (C 10 Aufträge, C++ 8 Aufträge, Ausgabe = Referenzbau; Fehlerkette, verbotene Optionen, DLL als Eingabe abgelehnt, Gegenprobe Treiber) |
+| broker (MSVC / MSYS2 UCRT64 GCC) | 5/5 CTest; `psb_protokoll` 18.945 Prüfungen (P-10), `psb_windows_unit` 190 bzw. 189 (W-08), W-04 „8.3-Name“ unter MinGW **NICHT AUSGEFÜHRT** |
 | broker e2e | E2E-00 bis E2E-14, E2E-03K, SB1-7 unverändert bestanden |
-| test (windows-2025 / ubuntu-24.04) | je 99 bestanden; übersprungen 3 (Windows) bzw. 1 |
+| test (windows-2025 / ubuntu-24.04 / macos-15) | je 101 bestanden; übersprungen 3 (Windows) bzw. 1 |
 | cargo-deny | bestanden |
 
-Nicht ausgeführt: Abnahme auf dem Zielrechner, Restricted Token zusätzlich (Kandidat aus ADR-012).
+Behoben nach der Abschlussprüfung: P-1 (`cc1` lud DLLs aus dem Kettenordner; CI-Beleg 48099625761),
+P-2 (Abbruch vor jedem Schritt). Nicht ausgeführt: Abnahme auf dem Zielrechner, Restricted Token
+zusätzlich (Kandidat aus ADR-012).
 
 ## Offene Punkte
 
