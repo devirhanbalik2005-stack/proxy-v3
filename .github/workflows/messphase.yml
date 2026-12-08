@@ -1,0 +1,115 @@
+# CI-Messphase S-1/S-3 (freigegeben am 08.12.2026). Getrennt vom normalen CI, aendert keinen Produktionscode.
+# Laeuft nur auf GitHub-Runnern; legt ein Wegwerf-AppContainer-Profil an und entfernt es wieder.
+name: Messphase S-1 S-3
+
+on:
+  push:
+    paths:
+      - "messphase/**"
+      - ".github/workflows/messphase.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  s3-modell:
+    name: S-3 Pruefmodell Crash-Reihenfolge
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - name: Modell
+        run: python3 messphase/s3/crashmodell.py
+
+  s1-messung:
+    name: S-1 Messungen (windows-2025, GCC 15.2 MSYS2 UCRT64)
+    runs-on: windows-2025
+    timeout-minutes: 150
+    env:
+      MESS_CI: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: curl
+      - name: GCC 15.2.0 aus dem MSYS2-Archiv (Signaturpruefung durch pacman)
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          basis=https://repo.msys2.org/mingw/ucrt64
+          idx=$(curl -fsSL "$basis/")
+          g=$(echo "$idx" | grep -oE 'mingw-w64-ucrt-x86_64-gcc-15\.2\.0-[0-9]+-any\.pkg\.tar\.zst' | sort -uV | tail -1)
+          rel=$(echo "$g" | sed -E 's/.*-15\.2\.0-([0-9]+)-any.*/\1/')
+          l="mingw-w64-ucrt-x86_64-gcc-libs-15.2.0-$rel-any.pkg.tar.zst"
+          echo "Pakete: $g $l"
+          pacman -U --noconfirm "$basis/$l" "$basis/$g"
+          gcc --version
+          gcc --version | head -1 | grep -q ' 15\.2\.0' || { echo "nicht GCC 15.2.0"; exit 1; }
+          pacman -Q | grep -E 'gcc|binutils|crt|headers|winpthreads'
+      - name: Toolchain lesbar fuer AppContainer ablegen (Kopie, keine ACL-Aenderung)
+        shell: pwsh
+        run: |
+          $quelle = Join-Path "${{ steps.msys2.outputs.msys2-location }}" "ucrt64"
+          robocopy $quelle "C:\Program Files\proxy-mess-ucrt64" /E /NFL /NDL /NJH /NJS /R:1 /W:1
+          if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }
+          & "C:\Program Files\proxy-mess-ucrt64\bin\gcc.exe" --version
+          exit 0
+      - name: Messprogramme bauen (MSVC)
+        shell: pwsh
+        run: |
+          cmake -S messphase -B build-mess -A x64
+          cmake --build build-mess --config Release
+      - name: SQLite-Amalgamation aus Cargo.lock (libsqlite3-sys)
+        shell: pwsh
+        run: |
+          rustup toolchain install --profile minimal
+          cargo fetch --locked
+          $f = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src" -Recurse -Filter sqlite3.c |
+               Where-Object { $_.FullName -match 'libsqlite3-sys' } | Select-Object -First 1
+          if ($f) { "SQLITE_DIR=$($f.DirectoryName)" >> $env:GITHUB_ENV; $f.FullName }
+      - name: Wegwerfprofil und Testprogramme
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rel = (Resolve-Path "build-mess\Release").Path
+          $prog = "C:\Program Files\proxy-mess"
+          New-Item -ItemType Directory -Force $prog | Out-Null
+          Copy-Item "$rel\kind.exe" "$prog\kind.exe"
+          Copy-Item "$rel\kind.exe" "$prog\erlaubt.exe"
+          Copy-Item "$rel\kind.exe" "$prog\verboten.exe"
+          Copy-Item "$rel\mdll.dll" "$prog\mdll.dll"
+          $aus = & "$rel\mess.exe" profil anlegen proxy.mess.ci
+          if ($LASTEXITCODE -ne 0) { throw "profil $LASTEXITCODE" }
+          $sid = ($aus | Select-String '^SID=(.+)$').Matches[0].Groups[1].Value
+          $ac = ($aus | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value
+          @(
+            "MESS_EXE=$rel\mess.exe", "KIND=$prog\kind.exe", "ERLAUBT=$prog\erlaubt.exe",
+            "VERBOTEN=$prog\verboten.exe", "MDLL=$prog\mdll.dll", "PROFIL=proxy.mess.ci", "PAKET_SID=$sid",
+            "AC_ORDNER=$ac", "TOOLCHAIN=C:\Program Files\proxy-mess-ucrt64",
+            "PROJEKTE=$((Resolve-Path 'messphase\projekte').Path)", "ERGEBNISSE=$env:RUNNER_TEMP\mess-ergebnisse"
+          ) | ForEach-Object { $_ >> $env:GITHUB_ENV }
+      - name: Messungen
+        shell: pwsh
+        run: python -u messphase/messung.py
+      - name: Zusammenfassung
+        if: always()
+        shell: pwsh
+        run: Get-Content "$env:RUNNER_TEMP\mess-ergebnisse\zusammenfassung.md" -ErrorAction SilentlyContinue
+      - name: Ergebnisse hochladen
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: messphase-ergebnisse
+          path: ${{ runner.temp }}/mess-ergebnisse
+          if-no-files-found: warn
+      - name: Aufraeumen
+        if: always()
+        shell: pwsh
+        run: |
+          & "build-mess\Release\mess.exe" profil entfernen proxy.mess.ci
+          Remove-Item -Recurse -Force "C:\Program Files\proxy-mess" -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "C:\Program Files\proxy-mess-ucrt64" -ErrorAction SilentlyContinue
+          exit 0
