@@ -24,7 +24,7 @@ jobs:
   s1-messung:
     name: S-1 Messungen (windows-2025, GCC 15.2 MSYS2 UCRT64)
     runs-on: windows-2025
-    timeout-minutes: 150
+    timeout-minutes: 240
     env:
       MESS_CI: "1"
     steps:

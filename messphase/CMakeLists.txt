@@ -6,6 +6,9 @@ if(NOT WIN32)
   message(FATAL_ERROR "Die Messphase laeuft nur unter Windows (CI).")
 endif()
 
+# Statische C-Laufzeit: die Testprogramme laufen im AppContainer mit PATH nur auf System32 und duerfen
+# nicht von einer VCRUNTIME140.dll ausserhalb davon abhaengen.
+set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 add_compile_definitions(UNICODE _UNICODE _WIN32_WINNT=0x0A00 _CRT_SECURE_NO_WARNINGS)
 if(MSVC)
   add_compile_options(/W4)

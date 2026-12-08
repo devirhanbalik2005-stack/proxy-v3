@@ -366,9 +366,34 @@ static int Vergleich(const void *a, const void *b)
     return _wcsicmp(*(const wchar_t *const *)a, *(const wchar_t *const *)b);
 }
 
-static wchar_t *Umgebung(const wchar_t *toolchain, const wchar_t *temp, wchar_t **extra, int extra_n)
+/* LOCALAPPDATA fuer einen AppContainer-Start: Windows bildet daraus im Container
+ * <LOCALAPPDATA>\Packages\<Name>\AC. Fehlt die Variable im Block, scheitert CreateProcessW mit 203
+ * (ERROR_ENVVAR_NOT_FOUND; Messlauf 47954761566). Der Broker setzt sie ebenso (sb_kern.c, Modus 0).
+ * Ableitung aus dem Profilordner, sonst Wert des Aufrufers. */
+static int LokalAusProfil(PSID sid, wchar_t *aus, size_t n)
 {
-    static wchar_t e_path[4096], e_root[MAX_PATH + 16], e_temp[MAX_PATH + 8], e_tmp[MAX_PATH + 8];
+    wchar_t *text = NULL, *ordner = NULL, *p;
+    int ok = 0;
+    aus[0] = L'\0';
+    if (ConvertSidToStringSidW(sid, &text) && SUCCEEDED(GetAppContainerFolderPath(text, &ordner))) {
+        p = wcsstr(ordner, L"\\Packages\\");
+        if (p != NULL && (size_t)(p - ordner) < n) {
+            wcsncpy(aus, ordner, (size_t)(p - ordner));
+            aus[p - ordner] = L'\0';
+            ok = 1;
+        }
+    }
+    if (ordner != NULL) CoTaskMemFree(ordner);
+    if (text != NULL) LocalFree(text);
+    if (!ok) ok = GetEnvironmentVariableW(L"LOCALAPPDATA", aus, (DWORD)n) > 0;
+    return ok;
+}
+
+static wchar_t *Umgebung(const wchar_t *toolchain, const wchar_t *temp, const wchar_t *lokal, wchar_t **extra,
+                         int extra_n)
+{
+    static wchar_t e_path[4096], e_root[MAX_PATH + 16], e_temp[MAX_PATH + 8], e_tmp[MAX_PATH + 8],
+        e_lad[MAX_PATH + 16];
     wchar_t sysroot[MAX_PATH];
     const wchar_t *e[40];
     int n = 0, i;
@@ -383,6 +408,10 @@ static wchar_t *Umgebung(const wchar_t *toolchain, const wchar_t *temp, wchar_t 
     swprintf(e_root, MAX_PATH + 16, L"SystemRoot=%ls", sysroot);
     e[n++] = e_path;
     e[n++] = e_root;
+    if (lokal != NULL && lokal[0] != L'\0') {
+        swprintf(e_lad, MAX_PATH + 16, L"LOCALAPPDATA=%ls", lokal);
+        e[n++] = e_lad;
+    }
     if (temp != NULL) {
         swprintf(e_temp, MAX_PATH + 8, L"TEMP=%ls", temp);
         swprintf(e_tmp, MAX_PATH + 8, L"TMP=%ls", temp);
@@ -668,7 +697,7 @@ static int Run(int argc, wchar_t **argv)
     JOBOBJECT_ASSOCIATE_COMPLETION_PORT acp;
     DWORD policy = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     DWORD64 mitigation = PROCESS_CREATION_MITIGATION_POLICY_PROHIBIT_DYNAMIC_CODE_ALWAYS_ON;
-    wchar_t *zeile, *umgebung;
+    wchar_t *zeile, *umgebung, lokal[MAX_PATH];
     LONGLONG t0, t1;
     DWORD flags;
 
@@ -744,6 +773,10 @@ static int Run(int argc, wchar_t **argv)
         if (FAILED(DeriveAppContainerSidFromAppContainerName(ac, &sid))) return 3;
         memset(&sc, 0, sizeof sc);
         sc.AppContainerSid = sid;
+        if (!LokalAusProfil(sid, lokal, MAX_PATH)) {
+            fprintf(stderr, "LOCALAPPDATA nicht ermittelbar\n");
+            return 3;
+        }
         if (!UpdateProcThreadAttribute(si.lpAttributeList, 0, PROC_THREAD_ATTRIBUTE_SECURITY_CAPABILITIES, &sc,
                                        sizeof sc, NULL, NULL)) return 3;
     }
@@ -759,7 +792,7 @@ static int Run(int argc, wchar_t **argv)
     }
     zeile = (wchar_t *)calloc(32768, sizeof(wchar_t));
     for (i = start; i < argc && zeile != NULL; ++i) ArgAn(zeile, 32768, argv[i]);
-    umgebung = Umgebung(toolchain, temp, extra, extra_n);
+    umgebung = Umgebung(toolchain, temp, sid != NULL ? lokal : NULL, extra, extra_n);
     flags = EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW |
             (G.debug ? DEBUG_PROCESS : 0);
     t0 = Qpc();

@@ -39,6 +39,7 @@ os.makedirs(OUT, exist_ok=True)
 os.makedirs(ARBEIT, exist_ok=True)
 ERG = {"messungen": {}, "umgebung": {}}
 ZAEHLER = [0]
+NO_DEBUG_HEAP = "_NO_DEBUG_HEAP=1"
 
 
 def log(*a):
@@ -144,10 +145,27 @@ def messung(name):
             except Exception as e:  # Messfehler ehrlich festhalten
                 r = {"status": "fehlgeschlagen (Ausnahme)", "fehler": repr(e)}
             ERG["messungen"][name] = r
-            log(json.dumps({k: v for k, v in r.items() if k != "roh"}, ensure_ascii=False)[:4000])
+            log(json.dumps({k: v for k, v in r.items() if k != "roh"}, ensure_ascii=False)[:15000])
             speichern()
         return inner
     return deko
+
+
+# ---------------------------------------------------------------------------------------------
+# M0 Selbsttest des Messaufbaus (Lauf 47954761566: AppContainer-Starts scheiterten mit 203, Ausgaben leer)
+@messung("M0_selbsttest")
+def m0():
+    erg = {}
+    r = subprocess.run([KIND, "spawn", KIND, "kurz"], capture_output=True, text=True, timeout=60)
+    erg["kind_direkt"] = {"exit": r.returncode, "stdout": r.stdout.strip(), "stderr": r.stderr.strip()[-300:]}
+    for name, kw in {"ohne_ac": dict(ac=False), "ac": dict(ac=True), "ohne_ac_restricted": dict(ac=False, restricted=True),
+                     "ac_restricted": dict(ac=True, restricted=True)}.items():
+        r = run([KIND, "spawn", KIND, "kurz"], **kw)
+        b = r["bericht"] or {}
+        erg[name] = {"exit": r["exit"], "root_exit": b.get("root_exit"), "start_fehler": b.get("start_fehler"),
+                     "total": b.get("total_processes"), "stdout": r["stdout"].strip(), "stderr": r["stderr"][-300:]}
+    ok = erg["ac"]["start_fehler"] == 0 and "spawn ok" in erg["ac"]["stdout"]
+    return {"status": "Messaufbau funktioniert" if ok else "Messaufbau fehlerhaft", "ergebnis": erg}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -163,7 +181,7 @@ def m1():
     }
     erg = {}
     for name, kw in varianten.items():
-        zeilen = {"root_gestartet": 0, "spawn_ok": 0, "spawn_fehler": {}, "total_processes": []}
+        zeilen = {"root_gestartet": 0, "spawn_ok": 0, "spawn_fehler": {}, "total_processes": [], "root_exit": {}}
         for _ in range(n):
             r = run([KIND, "spawn", KIND, "kurz"], **kw)
             b = r["bericht"] or {}
@@ -175,6 +193,8 @@ def m1():
             elif m:
                 zeilen["spawn_fehler"][m.group(2)] = zeilen["spawn_fehler"].get(m.group(2), 0) + 1
             zeilen["total_processes"].append(b.get("total_processes"))
+            k = str(b.get("root_exit"))
+            zeilen["root_exit"][k] = zeilen["root_exit"].get(k, 0) + 1
         zeilen["total_processes"] = sorted(set(zeilen["total_processes"]), key=str)
         erg[name] = zeilen
     # Policy-Abfrage im Prozess und Start eines Systemprogramms (cmd.exe)
@@ -504,16 +524,38 @@ def m6():
         d = neu_ordner("m6t")
         projekt_kopie(d)
         cwd = os.path.join(d, sub)
-        bilder, ok_t = {}, True
+        bilder, ok_t, laeufe = {}, True, []
         for a in aufrufe:
-            r = run(a, ac=False, debug="log", cwd=cwd, temp=cwd, toolchain=TC)
+            r = run(a, ac=False, debug="log", cwd=cwd, temp=cwd, toolchain=TC, timeout_ms=300000,
+                    extra_env=[NO_DEBUG_HEAP])
             ok_t = ok_t and r["exit"] == 0
+            b = r["bericht"] or {}
+            laeufe.append({"dauer_s": round(r["dauer_s"], 2), "root_exit": b.get("root_exit"),
+                           "rest_beendet": b.get("rest_beendet"), "debug_prozesse": b.get("debug_prozesse")})
             for p in (r["bericht"] or {}).get("prozesse", []):
                 if p["t_debug"]:
                     k = os.path.relpath(p["bild"].replace("\\\\?\\", ""), TC) if p["bild"] else "?"
                     bilder[k] = bilder.get(k, 0) + 1
         erg[name] = {**erg.get(name, {}), "basis_ok": ok, "basis_dauer_s": round(dauer, 2),
-                     "ausgabe": SOLL[name], "protokoll_ok": ok_t, "prozessbilder": bilder}
+                     "ausgabe": SOLL[name], "protokoll_ok": ok_t, "prozessbilder": bilder, "protokoll_laeufe": laeufe}
+    # Debug-Heap: unter DEBUG_PROCESS nutzt ntdll den Debug-Heap, ausser _NO_DEBUG_HEAP=1 (Lauf 47954761566: M6 dauerte 140 min)
+    vergleich = {}
+    for name, sub, aufrufe, prog in szenarien():
+        if name != "c_mehrere_dateien":
+            continue
+        for modus, env in [("ohne_debugger", None), ("debugger_debug_heap", []), ("debugger_ohne_debug_heap", [NO_DEBUG_HEAP])]:
+            w = []
+            for _ in range(3):
+                d = neu_ordner("m6h")
+                projekt_kopie(d)
+                cwd = os.path.join(d, sub)
+                t0 = time.perf_counter()
+                for a in aufrufe:
+                    run(a, ac=False, debug=None if env is None else "log", cwd=cwd, temp=cwd, toolchain=TC,
+                        timeout_ms=900000, extra_env=env or [])
+                w.append(time.perf_counter() - t0)
+            vergleich[f"{name}/{modus}"] = stat(w)
+    erg["debug_heap_dauer_s_3_wiederholungen"] = vergleich
     return {"status": "gemessen", "ergebnis": erg}
 
 
@@ -548,7 +590,8 @@ def m7a():
             ok, blockiert, schritte = True, [], []
             for a in aufrufe:
                 r = run(a, ac=True, debug="gate" if "torwache" in modus else None,
-                        allow=allow if "torwache" in modus else None, cwd=cwd, temp=cwd, toolchain=TC)
+                        allow=allow if "torwache" in modus else None, cwd=cwd, temp=cwd, toolchain=TC,
+                        extra_env=[NO_DEBUG_HEAP] if "torwache" in modus else [])
                 b = r["bericht"] or {}
                 ok = ok and r["exit"] == 0
                 for p in b.get("prozesse", []):
@@ -592,7 +635,8 @@ def m7a():
                 t0 = time.perf_counter()
                 for a in aufrufe:
                     run(a, ac=True, debug="gate" if modus != "ac" else None,
-                        allow=allow if modus != "ac" else None, cwd=cwd, temp=cwd, toolchain=TC)
+                        allow=allow if modus != "ac" else None, cwd=cwd, temp=cwd, toolchain=TC,
+                        extra_env=[NO_DEBUG_HEAP] if modus != "ac" else [])
                 w.append(time.perf_counter() - t0)
             zeiten[f"{name}/{modus}"] = stat(w)
     erg["dauer_s_3_wiederholungen"] = zeiten
@@ -689,7 +733,7 @@ def m7b():
 
 def main():
     ERG["umgebung"].update({"profil": PROFIL, "toolchain": TC, "sqlite": bool(SQLITE_DIR)})
-    for m in [m1, m2, m3, m4, m5, m8a, m6, m7a, m7b]:
+    for m in [m0, m1, m2, m3, m4, m5, m8a, m6, m7a, m7b]:
         m()
     speichern()
     with open(os.path.join(OUT, "zusammenfassung.md"), "w", encoding="utf-8") as f:
