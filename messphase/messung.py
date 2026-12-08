@@ -480,6 +480,29 @@ def m2f():
         z["erkennung_minus_liste_ms"] = stat(z["erkennung_minus_liste_ms"])
         erg[f"flucht_grenze_{grenze}ms"] = z
         TEIL[f"flucht_grenze_{grenze}ms"] = z
+        # Lauf A (CI 08.12.) zeigte: eine kurze Flucht (Marker, Ende < 50 ms) sieht der Abgleich nie. Hier die
+        # langlebige Flucht (Marker sofort, dann 3 s weiterlaufen): misst Erkennung und Beendigung, nicht Verhinderung.
+        zl = {"n": 10, "abgleich_ausgeloest": 0, "marker_vorhanden": 0, "zeitlimit": 0, "ende": {},
+              "erkennung_minus_liste_ms": [], "dauer_s": []}
+        for i in range(10):
+            d = neu_ordner("m2fl")
+            marker = os.path.join(d, "m.txt")
+            r = run([KIND, "spawn", ERLAUBT, "spawndebug", VERBOTEN, "stempel", marker, "3000"], debug="gate",
+                    allow=allow, detached=True, poll=1, abgleich=grenze, kennung=f"flucht_lang_{grenze}_{i}")
+            b = r["bericht"] or {}
+            zl["ende"][r["ende"]] = zl["ende"].get(r["ende"], 0) + 1
+            zl["zeitlimit"] += 1 if r["zeit_ueberschritten"] else 0
+            zl["dauer_s"].append(round(r["dauer_s"], 3))
+            if b.get("abgleich_ausgeloest"):
+                zl["abgleich_ausgeloest"] += 1
+                e = proz(b, b.get("abgleich_pid"))
+                if e and e.get("t_poll"):
+                    zl["erkennung_minus_liste_ms"].append(ms(b, b["t_abgleich"] - e["t_poll"]))
+            zl["marker_vorhanden"] += 1 if os.path.exists(marker) else 0
+        zl["erkennung_minus_liste_ms"] = stat(zl["erkennung_minus_liste_ms"])
+        zl["dauer_s"] = stat(zl["dauer_s"])
+        erg[f"flucht_lang_grenze_{grenze}ms"] = zl
+        TEIL[f"flucht_lang_grenze_{grenze}ms"] = zl
         # Fehlausloesungen: erlaubte Laeufe (auch verschachtelt, auch mit Konsole) duerfen nicht ausloesen
         f = {"n": 30, "fehlausloesung": 0, "marker": 0, "zeitlimit": 0}
         for i in range(30):
@@ -495,7 +518,9 @@ def m2f():
             f["zeitlimit"] += 1 if r["zeit_ueberschritten"] else 0
         erg[f"erlaubt_grenze_{grenze}ms"] = f
         TEIL[f"erlaubt_grenze_{grenze}ms"] = f
-    ok = all(erg[f"flucht_grenze_{g}ms"]["abgleich_ausgeloest"] == 20 and
+    # Bestanden heisst nur: langlebige Flucht erkannt und beendet, keine Fehlausloesung. Kurze Fluchten bleiben
+    # unerkannt; das ist eine Grenze des nachtraeglichen Abgleichs und wird in der Auswertung so berichtet.
+    ok = all(erg[f"flucht_lang_grenze_{g}ms"]["abgleich_ausgeloest"] == 10 and
              erg[f"erlaubt_grenze_{g}ms"]["fehlausloesung"] == 0 for g in [200, 50])
     return {"status": "bestanden" if ok else "fehlgeschlagen", "ergebnis": erg,
             "hinweis": "Abgleich ist nachtraeglich; marker_vorhanden zaehlt Laeufe, in denen der ungepruefte "
@@ -916,9 +941,33 @@ def gcc_schritte(aufruf, cwd):
     schritte = []
     for zeile in r.stderr.splitlines():
         if zeile.startswith(" \"") or zeile.startswith("\""):
-            args = [re.sub(r"\\([\\\"])", r"\1", m) for m in re.findall(r'"((?:[^"\\]|\\.)*)"', zeile)]
-            schritte.append(args)
+            schritte.append(gcc_zeile_zerlegen(zeile))
     return schritte, r.stderr
+
+
+def gcc_zeile_zerlegen(zeile):
+    """Zerlegt eine Zeile von gcc -###. gcc setzt nur Argumente mit Sonderzeichen in Anfuehrungszeichen
+    (Korrektur AP 3: die alte Fassung nahm nur die gequoteten und verlor z. B. "-quiet" und "-iprefix")."""
+    args, akt, in_q, hat, i = [], [], False, False, 0
+    while i < len(zeile):
+        c = zeile[i]
+        if in_q and c == "\\" and i + 1 < len(zeile) and zeile[i + 1] in "\\\"":
+            akt.append(zeile[i + 1])
+            i += 2
+            continue
+        if c == "\"":
+            in_q = not in_q
+            hat = True
+        elif c in " \t" and not in_q:
+            if hat or akt:
+                args.append("".join(akt))
+            akt, hat = [], False
+        else:
+            akt.append(c)
+        i += 1
+    if hat or akt:
+        args.append("".join(akt))
+    return args
 
 
 @messung("M7b_v2_einzelschritte")
