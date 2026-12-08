@@ -454,6 +454,9 @@ jobs:
                 $bericht.Add("  $d  VERBOTEN (Laufzeit nicht statisch)"); $fehler++
               } elseif (Test-Path -LiteralPath $sys) {
                 $bericht.Add("  $d  System32")
+              } elseif ($d -match '^(api-ms-win-core-|api-ms-win-security-|ext-ms-win-)') {
+                # API-Set des Betriebssystems: keine Datei, vom Loader auf System-DLLs abgebildet
+                $bericht.Add("  $d  API-Set (Betriebssystem)")
               } else {
                 $bericht.Add("  $d  NICHT IN SYSTEM32"); $fehler++
               }
@@ -546,9 +549,12 @@ jobs:
       - name: Ergebnisse anzeigen
         if: always()
         run: |
-          Get-Content (Join-Path $env:ABN_ERGEBNIS 'abnahme.jsonl') -ErrorAction SilentlyContinue
+          if ($env:ABN_ERGEBNIS) {
+            Get-Content (Join-Path $env:ABN_ERGEBNIS 'abnahme.jsonl') -ErrorAction SilentlyContinue
+          }
           $z = Join-Path $env:RUNNER_TEMP 'psb-abn-paket-zustand'
           Get-Content (Join-Path $z 'jobs.log') -ErrorAction SilentlyContinue
+          exit 0
       - name: Aufraeumen
         if: always()
         run: |
