@@ -478,13 +478,34 @@ fn broker_e2e() {
     );
 
     // --- E2E-12: gekuerztes Journal -> Integritaet; uebernehmen mit Freigabe --------------------
+    // Ein abgeschlossener Lauf (start, ende, release) wird danach aus dem Journal entfernt. Die
+    // recover-Zeile aus E2E-11 bleibt stehen: ohne sie waere der Auftrag wieder offen.
+    bis_ready(&mut tm, "e2e-3");
+    let bericht = im_sandbox_ausfuehren(
+        &mut tm,
+        "e2e-3",
+        &mut c,
+        &harness_lauf(&["echo", "vorher"], Duration::from_secs(60)),
+        &info(),
+        &AtomicBool::new(false),
+    )
+    .expect("Lauf vor der Kuerzung");
+    assert_eq!(bericht.endzustand, TaskState::Validating);
     drop(c);
     broker
         .beenden(Duration::from_secs(10))
         .expect("geordnetes Ende");
     let text = std::fs::read_to_string(&journal).expect("Journal");
     let mut zeilen: Vec<&str> = text.lines().collect();
-    zeilen.pop();
+    let entfernt: Vec<String> = zeilen
+        .split_off(zeilen.len() - 3)
+        .iter()
+        .map(|z| z.to_string())
+        .collect();
+    assert!(
+        entfernt[0].contains("\"art\":\"start\"") && entfernt[2].contains("\"art\":\"release\""),
+        "letzte drei Zeilen sind ein ganzer Lauf: {entfernt:?}"
+    );
     std::fs::write(&journal, zeilen.join("\n") + "\n").expect("kuerzen");
     let broker = Broker::starten(&start).expect("Broker startet");
     let mut c = broker.verbinden_ohne_hello().expect("verbinden");
@@ -508,10 +529,10 @@ fn broker_e2e() {
         integritaet_aufheben(&mut tm, &mut c, aid).expect("uebernehmen"),
         Lage::Bereit
     );
-    bis_ready(&mut tm, "e2e-3");
+    bis_ready(&mut tm, "e2e-4");
     let bericht = im_sandbox_ausfuehren(
         &mut tm,
-        "e2e-3",
+        "e2e-4",
         &mut c,
         &harness_lauf(&["echo", "weiter"], Duration::from_secs(60)),
         &info(),
