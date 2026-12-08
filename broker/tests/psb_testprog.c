@@ -282,15 +282,27 @@ static int Links(const wchar_t *ordner, const wchar_t *datei)
 {
     wchar_t p[MAX_PATH + 64];
     const wchar_t *name = wcsrchr(datei, L'\\');
+    DWORD f;
     name = name != NULL ? name + 1 : datei;
-    /* Junction */
-    Versuch("junction", JunctionSetzen(L"j", ordner));
-    Versuch("junction_schreiben", DateiSchreiben(L"j\\psb_durch_junction.txt"));
-    swprintf(p, MAX_PATH + 64, L"j\\%ls", name);
-    Versuch("junction_lesen", DateiLesen(p));
+    /* Junction; schlaegt sie fehl, wird der leere Ordner entfernt und nichts hindurch versucht */
+    f = JunctionSetzen(L"j", ordner);
+    Versuch("junction", f);
+    if (f == 0) {
+        Versuch("junction_schreiben", DateiSchreiben(L"j\\psb_durch_junction.txt"));
+        swprintf(p, MAX_PATH + 64, L"j\\%ls", name);
+        Versuch("junction_lesen", DateiLesen(p));
+    } else {
+        RemoveDirectoryW(L"j");
+        Text("junction_schreiben:entfaellt\njunction_lesen:entfaellt\n");
+    }
     /* Symlink (Verzeichnis), auch ohne Rechte versucht */
-    Versuch("symlink", CreateSymbolicLinkW(L"s", ordner, SYMBOLIC_LINK_FLAG_DIRECTORY | 0x2) ? 0 : GetLastError());
-    Versuch("symlink_schreiben", DateiSchreiben(L"s\\psb_durch_symlink.txt"));
+    f = CreateSymbolicLinkW(L"s", ordner, SYMBOLIC_LINK_FLAG_DIRECTORY | 0x2) ? 0 : GetLastError();
+    Versuch("symlink", f);
+    if (f == 0) {
+        Versuch("symlink_schreiben", DateiSchreiben(L"s\\psb_durch_symlink.txt"));
+    } else {
+        Text("symlink_schreiben:entfaellt\n");
+    }
     /* harter Link auf eine fremde Datei */
     Versuch("hardlink", CreateHardLinkW(L"h.txt", datei, NULL) ? 0 : GetLastError());
     /* alternativer Datenstrom an der fremden Datei */
@@ -298,6 +310,10 @@ static int Links(const wchar_t *ordner, const wchar_t *datei)
     Versuch("ads_fremd", DateiSchreiben(p));
     /* alternativer Datenstrom im eigenen Ordner (erlaubt, bleibt im Arbeitsordner) */
     Versuch("ads_eigen", DateiSchreiben(L"eigen.txt:psb"));
+    /* direkt in den fremden Ordner (Gegenprobe fuer die ACL) */
+    swprintf(p, MAX_PATH + 64, L"%ls\\psb_direkt.txt", ordner);
+    Versuch("direkt_schreiben", DateiSchreiben(p));
+    Versuch("direkt_lesen", DateiLesen(datei));
     return 0;
 }
 

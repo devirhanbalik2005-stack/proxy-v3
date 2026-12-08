@@ -446,6 +446,7 @@ fn broker_e2e() {
             "symlink_schreiben:ok",
             "hardlink:ok",
             "ads_fremd:ok",
+            "direkt_schreiben:ok",
         ] {
             assert!(!r.contains(fall), "SB-4: {fall}");
         }
