@@ -1,0 +1,12 @@
+id = "B03"
+gruppe = "B"
+titel = "Fehlerbericht: Speicherleck nach fehlgeschlagenem Vergrößern"
+repo = "clib"
+auftrag = """
+Fehlerbericht: Wenn Clib_ReallocateArray (oder Clib_Reallocate) mangels Speicher scheitert,
+ist der Zeiger des Aufrufers danach NULL. Der bisherige Block ist damit verloren und wird nie
+freigegeben (Leck). Laut Vertrag bleibt der alte Block bei CLIB_ERR_NO_MEMORY unverändert gültig.
+
+Finde die Ursache, behebe sie und ergänze einen Test, der den Fehler zeigt.
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+"""

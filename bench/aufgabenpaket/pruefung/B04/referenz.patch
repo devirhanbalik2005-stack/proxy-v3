@@ -1,0 +1,15 @@
+diff --git a/libs/core/src/status.c b/libs/core/src/status.c
+index b21e207..934af22 100644
+--- a/libs/core/src/status.c
++++ b/libs/core/src/status.c
+@@ -18,8 +18,8 @@ static const ClibStatusInfo clib_status_table[] = {
+     {CLIB_ERR_NO_MEMORY, "CLIB_ERR_NO_MEMORY", "Speicher nicht verfuegbar"},
+     {CLIB_ERR_OVERFLOW, "CLIB_ERR_OVERFLOW", "Groessen- oder Rechenueberlauf"},
+     {CLIB_ERR_NOT_FOUND, "CLIB_ERR_NOT_FOUND", "Element nicht gefunden"},
+-    {CLIB_ERR_EMPTY, "CLIB_ERR_FULL", "Eingabe oder Container ist leer"},
+-    {CLIB_ERR_FULL, "CLIB_ERR_EMPTY", "Kapazitaet erschoepft"},
++    {CLIB_ERR_EMPTY, "CLIB_ERR_EMPTY", "Eingabe oder Container ist leer"},
++    {CLIB_ERR_FULL, "CLIB_ERR_FULL", "Kapazitaet erschoepft"},
+     {CLIB_ERR_UNSUPPORTED, "CLIB_ERR_UNSUPPORTED", "Eingabe wird nicht unterstuetzt"},
+     {CLIB_ERR_STATE, "CLIB_ERR_STATE", "Aufruf im falschen Zustand"},
+     {CLIB_ERR_BUFFER_TOO_SMALL, "CLIB_ERR_BUFFER_TOO_SMALL", "Puffer zu klein"},

@@ -1,0 +1,12 @@
+id = "B05"
+gruppe = "B"
+titel = "Fehlerbericht: clib_meta akzeptiert Versionen mit führender Null"
+repo = "clib"
+auftrag = """
+Fehlerbericht: clib_meta check akzeptiert in library.json Versionen wie "01.2.3" oder "1.02.3"
+(Feld "version" und "since"). Erlaubt ist nur x.y.z ohne führende Nullen (eine einzelne 0 ist erlaubt),
+wie es die Schemas verlangen. Andere Formfehler (fehlende Teile, Buchstaben) werden richtig erkannt.
+
+Finde die Ursache, behebe sie und ergänze einen Test, der den Fehler zeigt.
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+"""
