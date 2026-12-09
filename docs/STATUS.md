@@ -1,6 +1,7 @@
 # Umsetzungsstand
 
-Stand 09.12.2026, Branch `claude/gcc-einzelschritte` @ 9a18fea (nicht gemergt): AP 3 abgenommen am
+Stand 09.12.2026, Branch `claude/gcc-einzelschritte` (nicht gemergt). Maßgeblicher Code- und Paketstand:
+9a18fea; danach nur Doku-Commits (u. a. 3bc7f4f). AP 3 abgenommen am
 09.12.2026, 22:20 (`capabilities`, Kriterium 4, B-2, am 09.12.2026 formal nach AP 4 verschoben); CI-Lauf 48207973953, 9/9 Jobs PASS. Abnahme auf
 dem Zielrechner am 09.12.2026, 04:05 Uhr: PASS=34 FAIL=0 NOT_EXECUTED=4 (T0-b, T0-d, T0 laut Paket nur
 in der CI; T11 eigener Schritt, PASS am 09.12.2026, 22:08). Gesamtbewertung: AP3 abgenommen.
@@ -161,7 +162,7 @@ Bekannte Einschränkungen nach AP 3:
 
 | Nr. | Punkt |
 |---|---|
-| E-1 | gcc läuft über den Broker nicht mehr als Treiber (ADR-012). Seit Broker 0.5.0 und dem GCC-Controller (Branch `claude/gcc-einzelschritte`, ADR-015) als Kette von Einzelschritten; T1/T2 in der CI PASS (`abnahme.rs`, Lauf 48160497024), auf dem Zielrechner **NICHT AUSGEFÜHRT**. |
+| E-1 | gcc läuft über den Broker nicht mehr als Treiber (ADR-012). Seit Broker 0.5.0 und dem GCC-Controller (Branch `claude/gcc-einzelschritte`, ADR-015) als Kette von Einzelschritten; T1/T2 in der CI PASS (`abnahme.rs`, Lauf 48160497024) und auf dem Zielrechner PASS (09.12.2026: T1 6 Einzelschritte, `t2.exe` 138.860 Bytes; T2 Ende normal, Exit 0). |
 | E-2 | W^X über geschützte DACL wirkt nicht (M7b-WX): Gebautes ist im Container startbar. Ausführen verhindern nur Kind-Richtlinie und Allowlist. |
 | E-3 | SB-5 misst nur `<AC>\Temp` und den Arbeitsordner; andere beschreibbare Orte im Profil zählen nicht. Überschreitung bis zu einem Takt (250 ms) Schreibleistung. |
 | E-4 | SB-7 ist Weg A (ein Slot, Aufräumen). Benannte Objekte im Container-Namensraum werden nicht geprüft. |
