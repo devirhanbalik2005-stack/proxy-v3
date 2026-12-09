@@ -1,0 +1,137 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index d703267..278fe0d 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -3,6 +3,7 @@
+ ## [Unveröffentlicht] – AP 4, GCC-Einzelschritt-Controller
+ 
+ ### Hinzugefügt
++- `proxy tasks show --db <datei> --id <ID>`: ein Task mit Zustand, Abhängigkeiten und Ereignissen.
+ - Broker 0.5.0 (psb/2, additiv): Operationen `kette_oeffnen`, `datei_schreiben`, `datei_lesen`,
+   `kette_schliessen`; `start` mit optionaler `kette_id`; `argv` bis 128 Einträge,
+   Befehlszeile bis 32.767 Zeichen (`broker/protocol/PROTOCOL.md` Abschnitt 8a).
+diff --git a/README.md b/README.md
+index a339d1f..8718462 100644
+--- a/README.md
++++ b/README.md
+@@ -13,7 +13,7 @@ LLM und **keine Goose-Integration** (siehe [docs/STATUS.md](docs/STATUS.md)).
+ | `proxy-store` | SQLite-Event-Store: WAL, `synchronous=FULL`, Append-only per Trigger, SHA-256-Hash-Kette, Komponenten-Migrationen |
+ | `proxy-tasks` | Task-Manager mit 15 Zuständen, Nachweispflicht für Abschlüsse, Freigaben nur durch Menschen |
+ | `proxy-policy` | Policy Engine: deny-by-default, TOML-Regeln, Pfad-, Link- und Netzwerkprüfung, Audit-Ereignisse |
+-| `proxy-cli` | Kommandozeile `proxy` (`status`, `policy check`) |
++| `proxy-cli` | Kommandozeile `proxy` (`status`, `tasks show`, `policy check`) |
+ 
+ ## Schnellstart
+ 
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..6985d75 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -3,6 +3,7 @@
+ //! ```text
+ //! proxy status --db <file>
+ //! proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
++//! proxy tasks show --db <file> --id <ID>
+ //! proxy --version | --help
+ //! ```
+ //!
+@@ -22,6 +23,7 @@ pub const USAGE: &str = "\
+ usage:
+   proxy status --db <file>
+   proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
++  proxy tasks show --db <file> --id <ID>
+   proxy --version | --help
+ 
+ exit codes: 0 ok/allow, 1 error, 2 require approval, 3 deny, 4 store inconsistent
+@@ -63,6 +65,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+         ["--help"] | ["-h"] => write!(out, "{USAGE}").map(|_| 0).map_err(|e| e.to_string()),
+         ["status", ..] => status(&args[1..], out),
+         ["policy", "check", ..] => policy_check(&args[2..], out),
++        ["tasks", "show", ..] => tasks_show(&args[2..], out),
+         _ => Err(format!("unknown command\n{USAGE}")),
+     };
+     match result {
+@@ -110,6 +113,41 @@ fn status(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+     Ok(if ok { 0 } else { 4 })
+ }
+ 
++/// Shows one task with its events; never creates or changes the database.
++fn tasks_show(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id"])?;
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    if !Path::new(db).is_file() {
++        return Err(format!("database {db:?} does not exist"));
++    }
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    let task = tm.get(id).map_err(|e| e.to_string())?;
++    let events: Vec<serde_json::Value> = tm
++        .store()
++        .task_events(id)
++        .map_err(|e| e.to_string())?
++        .into_iter()
++        .map(|e| serde_json::json!({ "seq": e.seq, "kind": e.kind }))
++        .collect();
++    let report = serde_json::json!({
++        "id": task.id,
++        "title": task.title,
++        "state": task.state.as_str(),
++        "parent_id": task.parent_id,
++        "depends_on": task.depends_on,
++        "events": events,
++    });
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    Ok(0)
++}
++
+ fn policy_check(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+     let opts = options(args, &["rules", "action", "flavor"])?;
+     let flavor = match get(&opts, "flavor") {
+diff --git a/crates/proxy-cli/tests/cli.rs b/crates/proxy-cli/tests/cli.rs
+index 47945c2..5c5bcd7 100644
+--- a/crates/proxy-cli/tests/cli.rs
++++ b/crates/proxy-cli/tests/cli.rs
+@@ -61,6 +61,24 @@ fn status_reports_tasks_and_detects_tampering() {
+     assert_eq!(code, 4, "{out}");
+ }
+ 
++#[test]
++fn tasks_show_prints_one_task() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("s.db");
++    {
++        let mut tm = TaskManager::new(Store::open(&db).expect("open")).expect("tm");
++        tm.create("t1", "first", None, &[], &Principal::User("owner".into()))
++            .expect("create");
++    }
++    let path = db.to_string_lossy().into_owned();
++    let (code, out, _) = call(&["tasks", "show", "--db", &path, "--id", "t1"]);
++    assert_eq!(code, 0, "{out}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
++    assert_eq!(v["state"], "CREATED");
++    assert_eq!(v["events"][0]["kind"], "task.created");
++    assert_eq!(call(&["tasks", "show", "--db", &path, "--id", "nope"]).0, 1);
++}
++
+ #[test]
+ fn policy_check_exit_codes() {
+     let dir = tempfile::tempdir().expect("tempdir");
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index 84f7a2c..3d2ca84 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -57,6 +57,7 @@ Aktionen vor, entscheidet aber nie selbst über Berechtigungen.
+ 
+ `proxy status --db <datei>` prüft eine bestehende Datenbank (Integrität,
+ Hash-Kette, Projektion) und listet Tasks; eine fehlende Datei wird nicht
+-angelegt. `proxy policy check` wertet eine Aktion (JSON) gegen eine
++angelegt. `proxy tasks show --db <datei> --id <ID>` zeigt einen Task mit Zustand,
++Abhängigkeiten und seinen Ereignissen (nur lesend). `proxy policy check` wertet eine Aktion (JSON) gegen eine
+ Regeldatei aus. Exit-Codes: 0 ok/allow, 1 Fehler, 2 Freigabe nötig, 3 deny,
+ 4 Store inkonsistent.

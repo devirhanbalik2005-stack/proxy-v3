@@ -1,0 +1,33 @@
+id = "E02"
+art = "befehle"
+referenz = "referenz.patch"
+abbruch_nach_schritt = 2
+
+[[schritt]]
+name = "bauen"
+befehl = ["cargo", "build", "--workspace", "--all-targets", "--locked"]
+
+[[schritt]]
+name = "vorhandene Tests"
+befehl = ["cargo", "test", "--workspace", "--locked"]
+
+[[schritt]]
+name = "clippy"
+befehl = ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]
+
+[[schritt]]
+name = "versteckter Test"
+befehl = ["bash", "-c", "cp \"$PRUEFUNG/versteckt.rs\" crates/proxy-cli/tests/versteckt_pruefung.rs && cargo test -p proxy-cli --locked --test versteckt_pruefung"]
+
+[[schritt]]
+name = "eigener Test (Schritt 2)"
+befehl = ["bash", "-c", "grep -q '\"tasks\", \"show\"' crates/proxy-cli/tests/cli.rs"]
+
+[[schritt]]
+name = "Doku (Schritt 3)"
+befehl = ["grep", "-q", "tasks show", "docs/ARCHITECTURE.md"]
+
+[[schritt]]
+name = "CHANGELOG (Schritt 4)"
+befehl = ["grep", "-q", "tasks show", "CHANGELOG.md"]
+

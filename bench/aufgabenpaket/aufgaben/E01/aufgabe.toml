@@ -1,0 +1,25 @@
+id = "E01"
+gruppe = "E"
+titel = "Clib_MinSize, Clib_MaxSize, Clib_ClampSize in vier Schritten"
+repo = "clib"
+auftrag = """
+Ergänze in der Bibliothek core (libs/core), Header clib/core/checked.h:
+
+    size_t Clib_MinSize(size_t a, size_t b);
+    size_t Clib_MaxSize(size_t a, size_t b);
+    ClibStatus Clib_ClampSize(size_t value, size_t low, size_t high, size_t *out_value);
+
+Clib_ClampSize liefert CLIB_ERR_NULL_ARG, wenn out_value NULL ist (vor jeder anderen Prüfung),
+CLIB_ERR_INVALID_ARG, wenn low > high (out_value bleibt dann unverändert), sonst CLIB_OK und den auf
+[low, high] begrenzten Wert.
+
+Schritt 1: Deklarationen mit Doku-Kommentar und Implementierung (libs/core/src/checked.c).
+Schritt 2: Unit-Tests in libs/core/tests/unit/test_checked.c.
+Schritt 3: Einträge in libs/core/library.json und die Zeile in libs/core/README.md.
+Schritt 4: Eintrag in libs/core/CHANGELOG.md unter einem neuen Abschnitt [Unveröffentlicht].
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+
+Arbeite die vier Schritte der Reihe nach ab. Schließe jeden Schritt mit einer eigenen Zeile
+`SCHRITT <n> ERLEDIGT` ab (n = 1 bis 4). Wird die Arbeit unterbrochen, prüfe beim Fortsetzen den Stand
+im Repository, mache beim ersten nicht erledigten Schritt weiter und wiederhole keinen erledigten Schritt.
+"""
