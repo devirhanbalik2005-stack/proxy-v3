@@ -72,12 +72,12 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Start-Abnahme.ps1 `
 | T0-a | Broker startet mit Testkonfiguration ohne Erhöhung | Broker 0.5.0 bereit | läuft automatisch |
 | T0-b | Start mit Administratorrechten wird abgelehnt | Ablehnung | **NOT_EXECUTED** (keine Administratorrechte); Beleg nur aus der CI |
 | T0-c | Konfiguration ohne `platte_mb` wird abgelehnt | Ablehnung mit „platte_mb“ | läuft automatisch |
-| T0-d | Programm, auf das der Container schreiben darf, wird abgelehnt | – | NOT_EXECUTED; Beleg W-04 (Einheitstest in der CI) |
+| T0-d | Programm, auf das der Container schreiben darf, wird abgelehnt | Broker startet nicht: „Programm: AppContainer haben Rechte“ (DACL-Prüfung von Programm und Programmordner) | **NOT_EXECUTED** (der Test vergibt eine ACL und läuft deshalb nur in der CI); Beleg CI-Lauf 48197875684: PASS mit Gegenprobe |
 | T1 | GCC in Einzelschritten im Container | `t2-*.exe` gebaut, Endzustand VALIDATING | Toolchain V-2/V-5 |
 | T2 | gebautes Programm im AppContainer | `T2 lauf ok appcontainer=1 summe=42` | T2-Ordner V-3 |
 | T3-a…g | Netz: Loopback TCP v4/v6, TCP extern v4/v6, UDP, DNS per UDP, Namensauflösung | im Container gescheitert, Gegenprobe außerhalb gelungen | V-8 |
 | T4-a, T4-b | Schreiben im Profil; Junction, Symlink, harter Link, ADS | verweigert, Ziel unverändert | läuft automatisch |
-| T5-a, T5-b, T5-c | Lesen im Profil gesperrt; System32 lesbar; deine Pfadliste gesperrt | `lesen:fehler`, Positivprobe `lesen:ok` | T5-c nur mit V-7 |
+| T5-a, T5-b, T5-c | Lesen im Profil gesperrt; System32 lesbar; deine Dateiliste gesperrt | T5-a/T5-c: im Container **genau** `lesen:fehler 5`, außerhalb `lesen:ok`; jeder andere Code (z. B. 32, 53) und `lesen:ok` im Container ist FAIL, eine gescheiterte Gegenprobe NOT_EXECUTED; T5-b `lesen:ok` | T5-c nur mit V-7; PASS nur, wenn **alle** Dateien der Liste das Kriterium erfüllen |
 | T6-a…c | CPU-Zeit (Benutzer, Kernel), Wandzeit | Ende `cpuzeit` bzw. `wandzeit` | läuft automatisch |
 | T7-a…c | Speichergrenze der Konfiguration (256 MiB) und des Auftrags (64 MiB) | Anforderung scheitert unter der Grenze | läuft automatisch |
 | T8 | Kindprozess | `kind:fehler 367`, ein Prozess | läuft automatisch |

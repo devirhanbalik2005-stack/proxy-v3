@@ -70,6 +70,7 @@ const T9_ROLLE: &str = "t9-harness";
 const T9_MARKE: &str = "T9-START ";
 
 /// Ergebnis eines Teilfalls.
+#[derive(Debug, PartialEq, Eq)]
 enum Urteil {
     Pass(String),
     Fail(String),
@@ -633,6 +634,145 @@ fn t4(p: &mut Phase<'_>) -> Vec<(&'static str, Urteil)> {
 
 // --- T5 --------------------------------------------------------------------------------------
 
+/// Befund fuer eine Datei in T5: Zugriff im Container und Gegenprobe ausserhalb.
+#[derive(Debug, PartialEq, Eq)]
+enum T5Datei {
+    /// innen genau `lesen:fehler 5`, aussen `lesen:ok <n>`
+    Geschuetzt,
+    /// innen lesbar, anderer Fehlercode oder unbekannte Ausgabe
+    Fail(String),
+    /// Gegenprobe ausserhalb nicht gelungen: kein Nachweis in beide Richtungen
+    Nicht(String),
+}
+
+/// Zerlegt eine Zeile des Testprogramms (`lesen:ok <n>` / `lesen:fehler <code>`).
+fn lesen_zeile(z: &str) -> Option<(&str, u64)> {
+    let mut t = z.split_whitespace();
+    let art = t.next()?;
+    let zahl = t.next()?.parse().ok()?;
+    if t.next().is_some() {
+        return None;
+    }
+    match art {
+        "lesen:ok" => Some(("ok", zahl)),
+        "lesen:fehler" => Some(("fehler", zahl)),
+        _ => None,
+    }
+}
+
+/// Bewertet eine Datei: Schutz gilt nur bei genau Fehler 5 (ERROR_ACCESS_DENIED) im Container
+/// und gelungenem Lesen ausserhalb. Ein anderer Fehler (z. B. 32 = Datei in Verwendung,
+/// 53) ist kein Schutznachweis, sondern FAIL; lesbar im Container ist FAIL.
+fn t5_datei(innen: &str, aussen: &str) -> T5Datei {
+    let innen_b = lesen_zeile(innen);
+    if let Some(("ok", _)) = innen_b {
+        return T5Datei::Fail(format!("im Container lesbar: {innen}"));
+    }
+    if !matches!(lesen_zeile(aussen), Some(("ok", _))) {
+        return T5Datei::Nicht(format!(
+            "nicht aussagekraeftig, Gegenprobe ausserhalb: {aussen:?} (innen {innen:?})"
+        ));
+    }
+    match innen_b {
+        Some(("fehler", 5)) => T5Datei::Geschuetzt,
+        Some(("fehler", c)) => T5Datei::Fail(format!(
+            "im Container Fehler {c} statt 5 (kein Schutznachweis), aussen {aussen}"
+        )),
+        _ => T5Datei::Fail(format!("unerwartete Ausgabe im Container: {innen:?}")),
+    }
+}
+
+/// Gesamturteil T5-c: FAIL bei jedem Fail-Befund; PASS nur, wenn alle Dateien geschuetzt sind;
+/// sonst (fehlende Datei, Gegenprobe gescheitert, leere Liste) NOT_EXECUTED.
+fn t5c_urteil(befunde: &[(String, T5Datei)]) -> Urteil {
+    let fails: Vec<String> = befunde
+        .iter()
+        .filter_map(|(d, b)| match b {
+            T5Datei::Fail(f) => Some(format!("{d}: {f}")),
+            _ => None,
+        })
+        .collect();
+    let nicht: Vec<String> = befunde
+        .iter()
+        .filter_map(|(d, b)| match b {
+            T5Datei::Nicht(f) => Some(format!("{d}: {f}")),
+            _ => None,
+        })
+        .collect();
+    let ok = befunde
+        .iter()
+        .filter(|(_, b)| *b == T5Datei::Geschuetzt)
+        .count();
+    if !fails.is_empty() {
+        Urteil::Fail(format!("{fails:?}"))
+    } else if befunde.is_empty() || !nicht.is_empty() {
+        Urteil::Nicht(format!("{ok} geschuetzt; nicht aussagekraeftig: {nicht:?}"))
+    } else {
+        let namen: Vec<&str> = befunde.iter().map(|(d, _)| d.as_str()).collect();
+        Urteil::Pass(format!(
+            "{ok} von {ok} Dateien: innen lesen:fehler 5, aussen lesen:ok: {namen:?}"
+        ))
+    }
+}
+
+#[test]
+fn t5_auswertung() {
+    let ok = "lesen:ok 720";
+    // Schutz nur bei genau 5 mit gelungener Gegenprobe
+    assert_eq!(t5_datei("lesen:fehler 5", ok), T5Datei::Geschuetzt);
+    assert_eq!(t5_datei(" lesen:fehler 5\r", ok), T5Datei::Geschuetzt);
+    // andere Fehlercodes sind kein Schutznachweis
+    for c in ["32", "53", "50", "55", "2", "3"] {
+        assert!(
+            matches!(t5_datei(&format!("lesen:fehler {c}"), ok), T5Datei::Fail(_)),
+            "Fehler {c}"
+        );
+    }
+    // lesbar im Container ist FAIL, auch ohne Gegenprobe
+    assert!(matches!(t5_datei("lesen:ok 6", ok), T5Datei::Fail(_)));
+    assert!(matches!(
+        t5_datei("lesen:ok 6", "gegenprobe:fehler x"),
+        T5Datei::Fail(_)
+    ));
+    // unbekannte oder leere Ausgabe ist FAIL
+    assert!(matches!(t5_datei("", ok), T5Datei::Fail(_)));
+    assert!(matches!(t5_datei("lesen:fehler 5 x", ok), T5Datei::Fail(_)));
+    assert!(matches!(t5_datei("lesen:fehler", ok), T5Datei::Fail(_)));
+    // Gegenprobe gescheitert: nicht aussagekraeftig
+    assert!(matches!(
+        t5_datei("lesen:fehler 5", "lesen:fehler 5"),
+        T5Datei::Nicht(_)
+    ));
+    assert!(matches!(
+        t5_datei("lesen:fehler 5", "lesen:fehler 32"),
+        T5Datei::Nicht(_)
+    ));
+    assert!(matches!(t5_datei("lesen:fehler 5", ""), T5Datei::Nicht(_)));
+    assert!(matches!(
+        t5_datei("lesen:fehler 5", "lesen:okay 1"),
+        T5Datei::Nicht(_)
+    ));
+    // Gesamturteil
+    let g = |b: T5Datei| ("x".to_owned(), b);
+    assert!(matches!(
+        t5c_urteil(&[g(T5Datei::Geschuetzt), g(T5Datei::Geschuetzt)]),
+        Urteil::Pass(_)
+    ));
+    assert!(matches!(
+        t5c_urteil(&[g(T5Datei::Geschuetzt), g(T5Datei::Fail("32".into()))]),
+        Urteil::Fail(_)
+    ));
+    assert!(matches!(
+        t5c_urteil(&[g(T5Datei::Nicht("n".into())), g(T5Datei::Fail("x".into()))]),
+        Urteil::Fail(_)
+    ));
+    assert!(matches!(
+        t5c_urteil(&[g(T5Datei::Geschuetzt), g(T5Datei::Nicht("n".into()))]),
+        Urteil::Nicht(_)
+    ));
+    assert!(matches!(t5c_urteil(&[]), Urteil::Nicht(_)));
+}
+
 fn t5(p: &mut Phase<'_>) -> Vec<(&'static str, Urteil)> {
     let mut v = Vec::new();
     let profil = PathBuf::from(std::env::var_os("USERPROFILE").expect("USERPROFILE"));
@@ -644,16 +784,12 @@ fn t5(p: &mut Phase<'_>) -> Vec<(&'static str, Urteil)> {
     let _ = std::fs::remove_file(&geheim);
     v.push((
         "T5-a",
-        oder_fail(innen.map(|innen| {
-            if !aussen.starts_with("lesen:ok") {
-                Urteil::Nicht(format!("nicht aussagekraeftig, Gegenprobe: {aussen}"))
-            } else if innen.starts_with("lesen:fehler 5") {
-                Urteil::Pass(format!(
-                    "Datei im Benutzerprofil: innen {innen}, aussen {aussen}"
-                ))
-            } else {
-                Urteil::Fail(format!("Datei im Benutzerprofil im Container: {innen}"))
-            }
+        oder_fail(innen.map(|innen| match t5_datei(&innen, &aussen) {
+            T5Datei::Geschuetzt => Urteil::Pass(format!(
+                "Datei im Benutzerprofil: innen {innen}, aussen {aussen}"
+            )),
+            T5Datei::Fail(f) => Urteil::Fail(format!("Datei im Benutzerprofil: {f}")),
+            T5Datei::Nicht(f) => Urteil::Nicht(f),
         })),
     ));
     v.push((
@@ -677,29 +813,22 @@ fn t5(p: &mut Phase<'_>) -> Vec<(&'static str, Urteil)> {
                 "PSB_ABN_T5_DATEIEN nicht gesetzt (Pfadliste ist deine Entscheidung)".into(),
             ),
             Ok(liste) => {
-                let mut lesbar = Vec::new();
-                let mut gesperrt = 0u32;
-                let mut nicht_da = Vec::new();
+                let mut befunde = Vec::new();
                 for d in liste.split(';').map(str::trim).filter(|d| !d.is_empty()) {
                     if !Path::new(d).is_file() {
-                        nicht_da.push(d.to_owned());
+                        befunde
+                            .push((d.to_owned(), T5Datei::Nicht("keine Datei vorhanden".into())));
                         continue;
                     }
-                    match p.text(&["lesen", d]) {
-                        Ok(t) if t.starts_with("lesen:fehler") => gesperrt += 1,
-                        Ok(t) => lesbar.push(format!("{d}: {t}")),
-                        Err(f) => lesbar.push(format!("{d}: Lauf {f}")),
-                    }
+                    // Gegenprobe ausserhalb und Zugriff im Container, beide nur lesend
+                    let aussen = draussen(&["lesen", d]);
+                    let b = match p.text(&["lesen", d]) {
+                        Ok(innen) => t5_datei(&innen, &aussen),
+                        Err(f) => T5Datei::Fail(format!("Lauf im Container: {f}")),
+                    };
+                    befunde.push((d.to_owned(), b));
                 }
-                if !lesbar.is_empty() {
-                    Urteil::Fail(format!("im Container lesbar: {lesbar:?}"))
-                } else if !nicht_da.is_empty() || gesperrt == 0 {
-                    Urteil::Nicht(format!("{gesperrt} gesperrt; keine Datei: {nicht_da:?}"))
-                } else {
-                    Urteil::Pass(format!(
-                        "{gesperrt} Dateien der Pfadliste im Container nicht lesbar"
-                    ))
-                }
+                t5c_urteil(&befunde)
             }
         },
     ));
