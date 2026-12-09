@@ -1,0 +1,2 @@
+2 + 3 = 5
+SIZE_MAX * 2: CLIB_ERR_OVERFLOW

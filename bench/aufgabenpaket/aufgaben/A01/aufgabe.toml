@@ -1,0 +1,18 @@
+id = "A01"
+gruppe = "A"
+titel = "Clib_SubSize: Subtraktion mit Unterlaufprüfung"
+repo = "clib"
+auftrag = """
+Ergänze in der Bibliothek core (libs/core) die Funktion
+
+    ClibStatus Clib_SubSize(size_t a, size_t b, size_t *out_difference);
+
+im Header clib/core/checked.h, nach dem Muster von Clib_AddSize und Clib_MulSize:
+- CLIB_OK und *out_difference = a - b, wenn b <= a;
+- CLIB_ERR_OVERFLOW, wenn b > a; *out_difference bleibt dann unverändert;
+- CLIB_ERR_NULL_ARG, wenn out_difference NULL ist.
+
+Dazu gehören: Doku-Kommentar im Header, Eintrag in libs/core/library.json, Unit-Tests in
+libs/core/tests/unit/test_checked.c und die Zeile in libs/core/README.md.
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+"""

@@ -30,7 +30,12 @@ fn aufgabe(wurzel: &Path, id: &str, g: Gruppe) {
             &wurzel.join("pruefung").join(id).join("referenz.patch"),
             "--- a/x\n+++ b/x\n",
         );
-        format!("id = \"{id}\"\nart = \"befehle\"\nreferenz = \"referenz.patch\"\n\n[[schritt]]\nname = \"ctest\"\nbefehl = [\"ctest\", \"--test-dir\", \"build\"]\n")
+        let abbruch = if g == Gruppe::E {
+            "abbruch_nach_schritt = 2\n"
+        } else {
+            ""
+        };
+        format!("id = \"{id}\"\nart = \"befehle\"\nreferenz = \"referenz.patch\"\n{abbruch}\n[[schritt]]\nname = \"ctest\"\nbefehl = [\"ctest\", \"--test-dir\", \"build\"]\n")
     };
     schreiben(&wurzel.join("pruefung").join(id).join("pruefung.toml"), &pr);
 }
@@ -110,7 +115,7 @@ fn formfehler_werden_gesammelt() {
     let f = b.fehler.join("\n");
     assert!(f.contains("aufgaben/A02: gruppe passt nicht zur ID"), "{f}");
     assert!(f.contains("pruefung/D01: Gruppe D verlangt art"), "{f}");
-    assert!(f.contains("Referenzdatei \"r.patch\" fehlt"), "{f}");
+    assert!(f.contains("referenz-Datei \"r.patch\" fehlt"), "{f}");
     assert!(f.contains("pruefung/Z99: keine Aufgabe dazu"), "{f}");
     assert!(f.contains("unbekanntes Repository \"unbekannt\""), "{f}");
     assert!(!b.gueltig());
@@ -248,4 +253,46 @@ fn protokolle_aus_jsonl_lesen() {
     assert_eq!(gelesen, vec![s.clone(), s]);
     schreiben(&d.path().join("kaputt.jsonl"), "{\"unbekannt\": 1}\n");
     assert!(protokoll::lesen(d.path()).is_err());
+}
+
+#[test]
+fn vorbereitung_mutation_abbruch_und_ablaufdaten() {
+    let d = tempfile::tempdir().expect("tempdir");
+    paket(d.path());
+    let w = |rel: &str, t: &str| schreiben(&d.path().join(rel), t);
+    w(
+        "pruefung/B01/pruefung.toml",
+        "id = \"B01\"\nart = \"befehle\"\nreferenz = \"referenz.patch\"\nvorbereitung = \"fehler.patch\"\nmutation = \"../x\"\nabbruch_nach_schritt = 1\n\n[[schritt]]\nname = \"a\\nb\"\nbefehl = [\"true\"]\n",
+    );
+    w(
+        "pruefung/E01/pruefung.toml",
+        "id = \"E01\"\nart = \"befehle\"\nreferenz = \"referenz.patch\"\n\n[[schritt]]\nname = \"x\"\nbefehl = [\"true\"]\n",
+    );
+    let (_, b) = pruefen(d.path()).expect("pruefen");
+    let f = b.fehler.join("\n");
+    for teil in [
+        "pruefung/B01: vorbereitung-Datei \"fehler.patch\" fehlt",
+        "pruefung/B01: mutation muss ein Dateiname im Prüfordner sein",
+        "pruefung/B01: abbruch_nach_schritt nur in Gruppe E",
+        "Zeilenumbruch oder Trennzeichen",
+        "pruefung/E01: Gruppe E braucht abbruch_nach_schritt",
+    ] {
+        assert!(f.contains(teil), "{teil} fehlt in {f}");
+    }
+
+    let d2 = tempfile::tempdir().expect("tempdir");
+    paket(d2.path());
+    schreiben(&d2.path().join("pruefung/B01/fehler.patch"), "p\n");
+    schreiben(
+        &d2.path().join("pruefung/B01/pruefung.toml"),
+        "id = \"B01\"\nart = \"befehle\"\nreferenz = \"referenz.patch\"\nvorbereitung = \"fehler.patch\"\n\n[[schritt]]\nname = \"bau\"\nerwartet_exit = 0\nbefehl = [\"cmake\", \"--build\", \"build dir\"]\n",
+    );
+    let (p, b) = pruefen(d2.path()).expect("pruefen");
+    assert!(b.fehler.is_empty(), "{:?}", b.fehler);
+    let t = proxy_bench::ablauf::text(&p, "B01").expect("ablauf");
+    assert!(t.contains("vorbereitung=fehler.patch\n"));
+    assert!(t.contains("mutation=\n"));
+    assert!(t.contains("max_turns=60\n"));
+    assert!(t.contains("schritt=bau\u{1f}0\u{1f}cmake\u{1f}--build\u{1f}build dir\n"));
+    assert!(proxy_bench::ablauf::text(&p, "Z01").is_none());
 }

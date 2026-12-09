@@ -6,6 +6,7 @@
 //! proxy bench pruefen --paket <dir>
 //! proxy bench einfrieren --paket <dir>
 //! proxy bench auswerten --paket <dir> --protokolle <dir>
+//! proxy bench ablauf --paket <dir> --id <ID>
 //! proxy --version | --help
 //! ```
 //!
@@ -28,6 +29,7 @@ usage:
   proxy bench pruefen --paket <dir>
   proxy bench einfrieren --paket <dir>
   proxy bench auswerten --paket <dir> --protokolle <dir>
+  proxy bench ablauf --paket <dir> --id <ID>
   proxy --version | --help
 
 exit codes: 0 ok/allow, 1 error, 2 require approval, 3 deny, 4 store inconsistent,
@@ -73,6 +75,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         ["bench", "pruefen", ..] => bench_pruefen(&args[2..], out),
         ["bench", "einfrieren", ..] => bench_einfrieren(&args[2..], out),
         ["bench", "auswerten", ..] => bench_auswerten(&args[2..], out),
+        ["bench", "ablauf", ..] => bench_ablauf(&args[2..], out),
         _ => Err(format!("unknown command\n{USAGE}")),
     };
     match result {
@@ -225,5 +228,26 @@ fn bench_auswerten(args: &[String], out: &mut dyn Write) -> Result<i32, String> 
             )?;
             Ok(5)
         }
+    }
+}
+
+/// Ablaufdaten einer Aufgabe (Zeilenformat für den Shell-Ablauf), nur für ein fehlerfreies Paket.
+fn bench_ablauf(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let opts = options(args, &["paket", "id"])?;
+    let wurzel = Path::new(need(&opts, "paket")?);
+    let (paket, bericht) = proxy_bench::paket::pruefen(wurzel).map_err(|e| e.to_string())?;
+    if !bericht.gueltig() {
+        json_aus(
+            out,
+            &serde_json::to_value(&bericht).map_err(|e| e.to_string())?,
+        )?;
+        return Ok(5);
+    }
+    match proxy_bench::ablauf::text(&paket, need(&opts, "id")?) {
+        Some(t) => {
+            write!(out, "{t}").map_err(|e| e.to_string())?;
+            Ok(0)
+        }
+        None => Ok(5),
     }
 }

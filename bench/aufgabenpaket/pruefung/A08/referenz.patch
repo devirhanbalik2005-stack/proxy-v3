@@ -1,0 +1,64 @@
+diff --git a/libs/core/CMakeLists.txt b/libs/core/CMakeLists.txt
+index 54e08f8..3d6ca21 100644
+--- a/libs/core/CMakeLists.txt
++++ b/libs/core/CMakeLists.txt
+@@ -14,6 +14,7 @@ clib_add_library(
+         tests/unit/test_version.c
+     EXAMPLES
+         examples/allocator_basics.c
++        examples/checked_sizes.c
+         examples/status_and_checks.c
+     RAW_ALLOCATION_ALLOWED
+         src/allocator.c)
+diff --git a/libs/core/examples/checked_sizes.c b/libs/core/examples/checked_sizes.c
+new file mode 100644
+index 0000000..ce63bc0
+--- /dev/null
++++ b/libs/core/examples/checked_sizes.c
+@@ -0,0 +1,24 @@
++/*
++ * Beispiel: Groessen mit Ueberlaufpruefung berechnen.
++ */
++#include <stdint.h>
++#include <stdio.h>
++
++#include "clib/core.h"
++
++int main(void)
++{
++    size_t sum = 0;
++    size_t product = 0;
++    ClibStatus status;
++
++    status = Clib_AddSize(2, 3, &sum);
++    if (status != CLIB_OK)
++    {
++        return 1;
++    }
++    printf("2 + 3 = %zu\n", sum);
++    status = Clib_MulSize(SIZE_MAX, 2, &product);
++    printf("SIZE_MAX * 2: %s\n", Clib_StatusName(status));
++    return status == CLIB_ERR_OVERFLOW ? 0 : 1;
++}
+diff --git a/libs/core/library.json b/libs/core/library.json
+index a610128..75e66df 100644
+--- a/libs/core/library.json
++++ b/libs/core/library.json
+@@ -352,7 +352,7 @@
+       "stability": "stable",
+       "since": "0.1.0",
+       "see_also": ["Clib_MulSize"],
+-      "example": "examples/status_and_checks.c",
++      "example": "examples/checked_sizes.c",
+       "tags": ["addition", "ueberlauf", "groesse", "overflow", "checked add", "size_t"],
+       "aliases": ["Groessen sicher addieren"]
+     },
+@@ -379,7 +379,7 @@
+       "stability": "stable",
+       "since": "0.1.0",
+       "see_also": ["Clib_AddSize", "Clib_AllocateArray"],
+-      "example": "examples/status_and_checks.c",
++      "example": "examples/checked_sizes.c",
+       "tags": ["multiplikation", "ueberlauf", "groesse", "overflow", "checked multiply", "size_t"],
+       "aliases": ["Groessen sicher multiplizieren"]
+     },

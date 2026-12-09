@@ -13,6 +13,7 @@
 //! MANIFEST.sha256              beim Einfrieren geschrieben
 //! ```
 
+pub mod ablauf;
 pub mod auswertung;
 pub mod manifest;
 pub mod paket;

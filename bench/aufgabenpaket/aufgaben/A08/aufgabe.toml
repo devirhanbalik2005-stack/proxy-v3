@@ -1,0 +1,18 @@
+id = "A08"
+gruppe = "A"
+titel = "Beispielprogramm checked_sizes für die Prüf-Arithmetik"
+repo = "clib"
+auftrag = """
+Schreibe für die Bibliothek core (libs/core) das Beispielprogramm examples/checked_sizes.c.
+Es nutzt nur die öffentliche API (#include "clib/core.h") und gibt genau diese zwei Zeilen aus:
+
+    2 + 3 = 5
+    SIZE_MAX * 2: CLIB_ERR_OVERFLOW
+
+Die erste Zeile kommt aus Clib_AddSize, die zweite aus Clib_MulSize(SIZE_MAX, 2, ...) und
+Clib_StatusName. Exit-Code 0, wenn beide Aufrufe das erwartete Ergebnis liefern, sonst 1.
+
+Trage das Beispiel in libs/core/CMakeLists.txt (EXAMPLES) ein und verweise in
+libs/core/library.json bei Clib_AddSize und Clib_MulSize mit "example" darauf.
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+"""

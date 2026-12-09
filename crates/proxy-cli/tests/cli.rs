@@ -136,7 +136,12 @@ fn bench_paket(wurzel: &std::path::Path) {
                 format!("id = \"{id}\"\nart = \"antwortschluessel\"\n[[antwort]]\nfrage = \"f\"\nmuss_enthalten = [\"x\"]\n")
             } else {
                 w(&format!("pruefung/{id}/ref.patch"), "p\n");
-                format!("id = \"{id}\"\nart = \"befehle\"\nreferenz = \"ref.patch\"\n[[schritt]]\nname = \"n\"\nbefehl = [\"true\"]\n")
+                let abbruch = if g == 'E' {
+                    "abbruch_nach_schritt = 2\n"
+                } else {
+                    ""
+                };
+                format!("id = \"{id}\"\nart = \"befehle\"\nreferenz = \"ref.patch\"\n{abbruch}[[schritt]]\nname = \"n\"\nbefehl = [\"true\"]\n")
             };
             w(&format!("pruefung/{id}/pruefung.toml"), &pr);
         }
@@ -163,6 +168,14 @@ fn bench_pruefen_einfrieren_auswerten() {
     let (code, out, _) = call(&["bench", "pruefen", "--paket", &p]);
     assert_eq!(code, 0, "{out}");
     assert!(out.contains("\"vollstaendig\": true"));
+    let (code, out, _) = call(&["bench", "ablauf", "--paket", &p, "--id", "A01"]);
+    assert_eq!(code, 0, "{out}");
+    assert!(out.starts_with("id=A01\ngruppe=A\nrepo_id=clib\n"));
+    assert!(out.contains("schritt=n\u{1f}0\u{1f}true\n"));
+    assert_eq!(
+        call(&["bench", "ablauf", "--paket", &p, "--id", "Z01"]).0,
+        5
+    );
     // Auswerten verlangt ein eingefrorenes Paket.
     assert_eq!(
         call(&["bench", "auswerten", "--paket", &p, "--protokolle", &pr]).0,

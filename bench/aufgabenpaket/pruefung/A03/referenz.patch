@@ -1,0 +1,206 @@
+diff --git a/libs/core/README.md b/libs/core/README.md
+index 4084a9e..bfe6bfc 100644
+--- a/libs/core/README.md
++++ b/libs/core/README.md
+@@ -7,7 +7,7 @@ clib-Bibliothek ab. Version 0.1.0.
+ | --- | --- |
+ | `clib/core.h` | Sammel-Header |
+ | `clib/core/status.h` | `ClibStatus`, `Clib_StatusName`, `Clib_StatusMessage` |
+-| `clib/core/allocator.h` | `ClibAllocator`, `Clib_Allocate`, `Clib_AllocateArray`, `Clib_Reallocate`, `Clib_ReallocateArray`, `Clib_Deallocate`, Standard-Allokator |
++| `clib/core/allocator.h` | `ClibAllocator`, `Clib_Allocate`, `Clib_AllocateArray`, `Clib_AllocateArrayZeroed`, `Clib_Reallocate`, `Clib_ReallocateArray`, `Clib_Deallocate`, Standard-Allokator |
+ | `clib/core/checked.h` | `Clib_AddSize`, `Clib_MulSize` |
+ | `clib/core/version.h` | `Clib_GetVersion`, `Clib_GetVersionNumber` |
+ | `clib/core/export.h` | `CLIB_DEPRECATED` |
+diff --git a/libs/core/include/clib/core/allocator.h b/libs/core/include/clib/core/allocator.h
+index 124a501..6e0bc4f 100644
+--- a/libs/core/include/clib/core/allocator.h
++++ b/libs/core/include/clib/core/allocator.h
+@@ -158,6 +158,20 @@ CLIB_CORE_API ClibStatus Clib_ReallocateArray(const ClibAllocator *allocator,
+  */
+ CLIB_CORE_API void Clib_Deallocate(const ClibAllocator *allocator, void *block);
+ 
++/**
++ * @brief    Holt Speicher fuer count Elemente und fuellt ihn mit Nullbytes.
++ * @param[in]  allocator    Allokator oder NULL fuer den Standard-Allokator.
++ * @param[in]  count        Anzahl Elemente (> 0).
++ * @param[in]  element_size Groesse eines Elements (> 0).
++ * @param[out] out_block    Erhaelt den Block; bei Fehler NULL.
++ * @return   CLIB_OK; CLIB_ERR_NULL_ARG; CLIB_ERR_INVALID_ARG; CLIB_ERR_OVERFLOW; CLIB_ERR_NO_MEMORY.
++ * @ownership transfer (freigeben mit Clib_Deallocate)
++ * @complexity O(count * element_size)
++ * @since    0.1.0
++ */
++CLIB_CORE_API ClibStatus Clib_AllocateArrayZeroed(const ClibAllocator *allocator, size_t count,
++                                                  size_t element_size, void **out_block);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libs/core/library.json b/libs/core/library.json
+index a610128..bf9aa01 100644
+--- a/libs/core/library.json
++++ b/libs/core/library.json
+@@ -245,6 +245,99 @@
+       "tags": ["speicher", "array", "ueberlauf", "memory", "array allocation", "calloc"],
+       "aliases": ["Speicher fuer ein Array reservieren", "Array sicher allozieren"]
+     },
++    {
++      "name": "Clib_AllocateArrayZeroed",
++      "signature": "ClibStatus Clib_AllocateArrayZeroed(const ClibAllocator *allocator, size_t count, size_t element_size, void **out_block)",
++      "header": "clib/core/allocator.h",
++      "description": "Holt Speicher fuer count Elemente zu je element_size Bytes, prueft auf Ueberlauf und fuellt ihn mit Nullbytes.",
++      "category": "core.speicher",
++      "params": [
++        {
++          "name": "allocator",
++          "type": "const ClibAllocator *",
++          "direction": "in",
++          "nullable": true,
++          "ownership": "borrowed",
++          "description": "Allokator oder NULL fuer den Standard-Allokator."
++        },
++        {
++          "name": "count",
++          "type": "size_t",
++          "direction": "in",
++          "constraints": "count > 0",
++          "description": "Anzahl Elemente."
++        },
++        {
++          "name": "element_size",
++          "type": "size_t",
++          "direction": "in",
++          "constraints": "element_size > 0",
++          "description": "Groesse eines Elements in Bytes."
++        },
++        {
++          "name": "out_block",
++          "type": "void **",
++          "direction": "out",
++          "nullable": false,
++          "ownership": "transfer",
++          "description": "Erhaelt den Block; bei Fehler NULL."
++        }
++      ],
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
++      "errors": [
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "out_block ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_INVALID_ARG",
++          "when": "count oder element_size ist 0"
++        },
++        {
++          "code": "CLIB_ERR_OVERFLOW",
++          "when": "count * element_size passt nicht in size_t"
++        },
++        {
++          "code": "CLIB_ERR_NO_MEMORY",
++          "when": "der Allokator liefert keinen Speicher"
++        }
++      ],
++      "side_effects": [
++        "allocates"
++      ],
++      "complexity": {
++        "time": "O(count * element_size)",
++        "space": "count * element_size Bytes"
++      },
++      "use_when": [
++        "Mit Null vorbelegtes Array anlegen"
++      ],
++      "thread_safety": "reentrant",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": [
++        "Clib_AllocateArray",
++        "Clib_Deallocate"
++      ],
++      "example": "examples/allocator_basics.c",
++      "tags": [
++        "speicher",
++        "array",
++        "null",
++        "memory",
++        "calloc",
++        "zeroed"
++      ],
++      "aliases": [
++        "Array mit Nullen anlegen"
++      ],
++      "lifecycle": {
++        "release_with": "Clib_Deallocate"
++      }
++    },
+     {
+       "name": "Clib_Reallocate",
+       "signature": "ClibStatus Clib_Reallocate(const ClibAllocator *allocator, void **in_out_block, size_t new_size)",
+diff --git a/libs/core/src/allocator.c b/libs/core/src/allocator.c
+index 3b42619..92d7993 100644
+--- a/libs/core/src/allocator.c
++++ b/libs/core/src/allocator.c
+@@ -6,6 +6,7 @@
+ 
+ #include <stdint.h>
+ #include <stdlib.h>
++#include <string.h>
+ 
+ #include "clib/core/checked.h"
+ 
+@@ -231,3 +232,15 @@ void Clib_Deallocate(const ClibAllocator *allocator, void *block)
+     a->deallocate(a->context, block);
+     clib_track(is_default, -1);
+ }
++
++ClibStatus Clib_AllocateArrayZeroed(const ClibAllocator *allocator, size_t count, size_t element_size,
++                                    void **out_block)
++{
++    ClibStatus status = Clib_AllocateArray(allocator, count, element_size, out_block);
++
++    if (status == CLIB_OK)
++    {
++        memset(*out_block, 0, count * element_size);
++    }
++    return status;
++}
+diff --git a/libs/core/tests/unit/test_allocator.c b/libs/core/tests/unit/test_allocator.c
+index 810ed2a..2832683 100644
+--- a/libs/core/tests/unit/test_allocator.c
++++ b/libs/core/tests/unit/test_allocator.c
+@@ -269,6 +269,23 @@ CLIB_TEST(tracking_blocks_switch_with_open_blocks)
+     CLIB_EXPECT_EQ_INT(Clib_SetDefaultAllocator(NULL), CLIB_OK);
+ }
+ 
++CLIB_TEST(allocate_array_zeroed)
++{
++    unsigned char *p = NULL;
++    size_t i;
++
++    CLIB_EXPECT_EQ_INT(Clib_AllocateArrayZeroed(NULL, 16, 4, (void **)&p), CLIB_OK);
++    CLIB_ASSERT_TRUE(p != NULL);
++    for (i = 0; i < 64; i++)
++    {
++        CLIB_EXPECT_EQ_UINT(p[i], 0);
++    }
++    Clib_Deallocate(NULL, p);
++    CLIB_EXPECT_EQ_INT(Clib_AllocateArrayZeroed(NULL, 0, 4, (void **)&p), CLIB_ERR_INVALID_ARG);
++    CLIB_EXPECT_EQ_INT(Clib_AllocateArrayZeroed(NULL, SIZE_MAX, 2, (void **)&p), CLIB_ERR_OVERFLOW);
++    CLIB_EXPECT_TRUE(p == NULL);
++}
++
+ CLIB_TEST_MAIN(
+     CLIB_TEST_ENTRY(allocate_and_free),
+     CLIB_TEST_ENTRY(allocate_rejects_bad_arguments),
+@@ -282,5 +299,6 @@ CLIB_TEST_MAIN(
+     CLIB_TEST_ENTRY(every_allocation_failure_is_reported),
+     CLIB_TEST_ENTRY(default_allocator_works),
+     CLIB_TEST_ENTRY(set_default_validates_and_replaces),
+-    CLIB_TEST_ENTRY(tracking_blocks_switch_with_open_blocks)
++    CLIB_TEST_ENTRY(tracking_blocks_switch_with_open_blocks),
++    CLIB_TEST_ENTRY(allocate_array_zeroed)
+ )

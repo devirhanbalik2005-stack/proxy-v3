@@ -1,0 +1,127 @@
+diff --git a/libs/core/README.md b/libs/core/README.md
+index 4084a9e..24a1416 100644
+--- a/libs/core/README.md
++++ b/libs/core/README.md
+@@ -8,7 +8,7 @@ clib-Bibliothek ab. Version 0.1.0.
+ | `clib/core.h` | Sammel-Header |
+ | `clib/core/status.h` | `ClibStatus`, `Clib_StatusName`, `Clib_StatusMessage` |
+ | `clib/core/allocator.h` | `ClibAllocator`, `Clib_Allocate`, `Clib_AllocateArray`, `Clib_Reallocate`, `Clib_ReallocateArray`, `Clib_Deallocate`, Standard-Allokator |
+-| `clib/core/checked.h` | `Clib_AddSize`, `Clib_MulSize` |
++| `clib/core/checked.h` | `Clib_AddSize`, `Clib_MulSize`, `Clib_SubSize` |
+ | `clib/core/version.h` | `Clib_GetVersion`, `Clib_GetVersionNumber` |
+ | `clib/core/export.h` | `CLIB_DEPRECATED` |
+ | `clib/core_export.h` (erzeugt) | `CLIB_CORE_API` |
+diff --git a/libs/core/include/clib/core/checked.h b/libs/core/include/clib/core/checked.h
+index 154156c..a795ae1 100644
+--- a/libs/core/include/clib/core/checked.h
++++ b/libs/core/include/clib/core/checked.h
+@@ -38,6 +38,18 @@ CLIB_CORE_API ClibStatus Clib_AddSize(size_t a, size_t b, size_t *out_sum);
+  */
+ CLIB_CORE_API ClibStatus Clib_MulSize(size_t a, size_t b, size_t *out_product);
+ 
++/**
++ * @brief    Subtrahiert zwei Groessen und meldet einen Unterlauf.
++ * @param[in]  a              Minuend.
++ * @param[in]  b              Subtrahend.
++ * @param[out] out_difference Differenz; bei Fehler unveraendert.
++ * @return   CLIB_OK; CLIB_ERR_NULL_ARG; CLIB_ERR_OVERFLOW (b > a).
++ * @ownership none
++ * @complexity O(1)
++ * @since    0.1.0
++ */
++CLIB_CORE_API ClibStatus Clib_SubSize(size_t a, size_t b, size_t *out_difference);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libs/core/library.json b/libs/core/library.json
+index a610128..a50fb6d 100644
+--- a/libs/core/library.json
++++ b/libs/core/library.json
+@@ -383,6 +383,33 @@
+       "tags": ["multiplikation", "ueberlauf", "groesse", "overflow", "checked multiply", "size_t"],
+       "aliases": ["Groessen sicher multiplizieren"]
+     },
++    {
++      "name": "Clib_SubSize",
++      "signature": "ClibStatus Clib_SubSize(size_t a, size_t b, size_t *out_difference)",
++      "header": "clib/core/checked.h",
++      "description": "Subtrahiert zwei Groessen und meldet einen Unterlauf statt still falsch zu rechnen.",
++      "category": "core.arithmetik",
++      "params": [
++        {"name": "a", "type": "size_t", "direction": "in", "description": "Minuend."},
++        {"name": "b", "type": "size_t", "direction": "in", "description": "Subtrahend."},
++        {"name": "out_difference", "type": "size_t *", "direction": "out", "nullable": false, "description": "Erhaelt die Differenz; bei Fehler unveraendert."}
++      ],
++      "returns": {"type": "ClibStatus", "meaning": "CLIB_OK bei Erfolg."},
++      "errors": [
++        {"code": "CLIB_ERR_NULL_ARG", "when": "out_difference ist NULL"},
++        {"code": "CLIB_ERR_OVERFLOW", "when": "b ist groesser als a"}
++      ],
++      "side_effects": ["none"],
++      "complexity": {"time": "O(1)", "space": "O(1)"},
++      "use_when": ["Restgroessen oder Abstaende zwischen Positionen berechnen"],
++      "thread_safety": "reentrant",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": ["Clib_AddSize", "Clib_MulSize"],
++      "example": "examples/status_and_checks.c",
++      "tags": ["subtraktion", "unterlauf", "groesse", "underflow", "checked subtract", "size_t"],
++      "aliases": ["Groessen sicher subtrahieren"]
++    },
+     {
+       "name": "Clib_GetVersion",
+       "signature": "const char *Clib_GetVersion(void)",
+diff --git a/libs/core/src/checked.c b/libs/core/src/checked.c
+index be0aa4e..dce9eca 100644
+--- a/libs/core/src/checked.c
++++ b/libs/core/src/checked.c
+@@ -29,3 +29,17 @@ ClibStatus Clib_MulSize(size_t a, size_t b, size_t *out_product)
+     *out_product = a * b;
+     return CLIB_OK;
+ }
++
++ClibStatus Clib_SubSize(size_t a, size_t b, size_t *out_difference)
++{
++    if (out_difference == NULL)
++    {
++        return CLIB_ERR_NULL_ARG;
++    }
++    if (b > a)
++    {
++        return CLIB_ERR_OVERFLOW;
++    }
++    *out_difference = a - b;
++    return CLIB_OK;
++}
+diff --git a/libs/core/tests/unit/test_checked.c b/libs/core/tests/unit/test_checked.c
+index d518ff3..f882c6d 100644
+--- a/libs/core/tests/unit/test_checked.c
++++ b/libs/core/tests/unit/test_checked.c
+@@ -54,10 +54,25 @@ CLIB_TEST(null_output_is_rejected)
+     CLIB_EXPECT_EQ_INT(Clib_MulSize(1, 2, NULL), CLIB_ERR_NULL_ARG);
+ }
+ 
++CLIB_TEST(sub_normal_underflow_and_null)
++{
++    size_t out = 9;
++
++    CLIB_EXPECT_EQ_INT(Clib_SubSize(5, 3, &out), CLIB_OK);
++    CLIB_EXPECT_EQ_UINT(out, 2);
++    CLIB_EXPECT_EQ_INT(Clib_SubSize(SIZE_MAX, SIZE_MAX, &out), CLIB_OK);
++    CLIB_EXPECT_EQ_UINT(out, 0);
++    out = 9;
++    CLIB_EXPECT_EQ_INT(Clib_SubSize(3, 5, &out), CLIB_ERR_OVERFLOW);
++    CLIB_EXPECT_EQ_UINT(out, 9);
++    CLIB_EXPECT_EQ_INT(Clib_SubSize(1, 1, NULL), CLIB_ERR_NULL_ARG);
++}
++
+ CLIB_TEST_MAIN(
+     CLIB_TEST_ENTRY(add_normal_and_limits),
+     CLIB_TEST_ENTRY(add_overflow_leaves_output),
+     CLIB_TEST_ENTRY(mul_normal_and_limits),
+     CLIB_TEST_ENTRY(mul_overflow_leaves_output),
+-    CLIB_TEST_ENTRY(null_output_is_rejected)
++    CLIB_TEST_ENTRY(null_output_is_rejected),
++    CLIB_TEST_ENTRY(sub_normal_underflow_and_null)
+ )

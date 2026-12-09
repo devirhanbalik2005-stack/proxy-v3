@@ -157,6 +157,13 @@ pub struct Pruefung {
     pub antworten: Vec<Antwort>,
     /// Datei mit der Referenzlösung im Prüfordner (Pflicht außer für Gruppe D).
     pub referenz: Option<String>,
+    /// Patch, den der Ablauf vor dem Lauf auf die Arbeitskopie anwendet (z. B. eingebauter
+    /// Fehler in Gruppe B); die Arbeitskopie bekommt danach eine neue Git-Historie.
+    pub vorbereitung: Option<String>,
+    /// Patch, der auf die Lösung angewendet die Tests der Konfiguration rot machen muss.
+    pub mutation: Option<String>,
+    /// Gruppe E: Abbruch des Laufs nach diesem Schritt, danach Neustart.
+    pub abbruch_nach_schritt: Option<u32>,
 }
 
 /// Geladenes Paket.
@@ -374,6 +381,21 @@ pub fn laden(wurzel: &Path) -> Result<(Paket, Vec<String>), Fehler> {
     ))
 }
 
+/// Optionale Patch-Datei im Prüfordner: nur ein Dateiname, die Datei muss existieren.
+fn datei_pruefen(id: &str, feld: &str, name: &str, ordner: &Path, fehler: &mut Vec<String>) {
+    let ok = !name.is_empty()
+        && !name.contains(['/', '\\'])
+        && name != "pruefung.toml"
+        && !name.starts_with('.');
+    if !ok {
+        fehler.push(format!(
+            "pruefung/{id}: {feld} muss ein Dateiname im Prüfordner sein"
+        ));
+    } else if !ordner.join(name).is_file() {
+        fehler.push(format!("pruefung/{id}: {feld}-Datei {name:?} fehlt"));
+    }
+}
+
 fn pruefung_pruefen(
     id: &str,
     pr: &Pruefung,
@@ -390,6 +412,30 @@ fn pruefung_pruefen(
             ));
         }
     }
+    for (feld, wert) in [
+        ("vorbereitung", &pr.vorbereitung),
+        ("mutation", &pr.mutation),
+    ] {
+        if let Some(name) = wert {
+            datei_pruefen(id, feld, name, ordner, fehler);
+        }
+    }
+    let gruppe = aufgabe.map(|a| a.gruppe);
+    if pr.abbruch_nach_schritt.is_some() && gruppe != Some(Gruppe::E) {
+        fehler.push(format!(
+            "pruefung/{id}: abbruch_nach_schritt nur in Gruppe E"
+        ));
+    }
+    if pr.abbruch_nach_schritt == Some(0) {
+        fehler.push(format!(
+            "pruefung/{id}: abbruch_nach_schritt muss mindestens 1 sein"
+        ));
+    }
+    if gruppe == Some(Gruppe::E) && pr.abbruch_nach_schritt.is_none() {
+        fehler.push(format!(
+            "pruefung/{id}: Gruppe E braucht abbruch_nach_schritt"
+        ));
+    }
     match pr.art {
         PruefArt::Befehle => {
             if pr.schritte.is_empty() {
@@ -405,20 +451,19 @@ fn pruefung_pruefen(
                 {
                     fehler.push(format!("pruefung/{id}: Schritt ohne Name oder Befehl"));
                 }
+                let steuerzeichen = std::iter::once(&s.name)
+                    .chain(s.befehl.iter())
+                    .any(|t| t.contains(['\n', '\r', '\u{1f}']));
+                if steuerzeichen {
+                    fehler.push(format!(
+                        "pruefung/{id}: Schritt {:?}: Zeilenumbruch oder Trennzeichen U+001F",
+                        s.name
+                    ));
+                }
             }
             match &pr.referenz {
                 None => fehler.push(format!("pruefung/{id}: referenz fehlt")),
-                Some(r) => {
-                    let ok =
-                        !r.contains(['/', '\\']) && r != "pruefung.toml" && !r.starts_with('.');
-                    if !ok {
-                        fehler.push(format!(
-                            "pruefung/{id}: referenz muss ein Dateiname im Prüfordner sein"
-                        ));
-                    } else if !ordner.join(r).is_file() {
-                        fehler.push(format!("pruefung/{id}: Referenzdatei {r:?} fehlt"));
-                    }
-                }
+                Some(r) => datei_pruefen(id, "referenz", r, ordner, fehler),
             }
         }
         PruefArt::Antwortschluessel => {

@@ -1,0 +1,23 @@
+id = "A08"
+art = "befehle"
+referenz = "referenz.patch"
+
+[[schritt]]
+name = "konfigurieren"
+befehl = ["cmake", "--preset", "linux-gcc"]
+
+[[schritt]]
+name = "bauen (inkl. clib_meta check)"
+befehl = ["cmake", "--build", "build/linux-gcc"]
+
+[[schritt]]
+name = "vorhandene Tests"
+befehl = ["ctest", "--test-dir", "build/linux-gcc", "--output-on-failure"]
+
+[[schritt]]
+name = "Beispiel läuft mit Exit 0 und genau der erwarteten Ausgabe"
+befehl = ["bash", "-c", "build/linux-gcc/libs/core/example_core_checked_sizes > build/beispiel.txt && cmp -s build/beispiel.txt \"$PRUEFUNG/erwartet.txt\""]
+
+[[schritt]]
+name = "library.json verweist zweimal auf das Beispiel"
+befehl = ["bash", "-c", "[ \"$(grep -Ec '\"example\"[[:space:]]*:[[:space:]]*\"examples/checked_sizes.c\"' libs/core/library.json)\" -ge 2 ]"]

@@ -1,0 +1,21 @@
+id = "A07"
+gruppe = "A"
+titel = "Clib_ParseVersion: Versionstext in Zahl umwandeln"
+repo = "clib"
+auftrag = """
+Ergänze in der Bibliothek core (libs/core) die Funktion
+
+    ClibStatus Clib_ParseVersion(const char *text, long *out_number);
+
+im Header clib/core/version.h. Sie wandelt "MAJOR.MINOR.PATCH" in dieselbe Zahl um, die
+Clib_GetVersionNumber liefert: MAJOR * 10000 + MINOR * 100 + PATCH.
+- Erlaubt sind nur Ziffern und genau zwei Punkte; jeder Teil hat mindestens eine Ziffer;
+  MAJOR 0..9999, MINOR und PATCH 0..99. Alles andere (Leerzeichen, Vorzeichen, weitere Zeichen,
+  fehlende oder zusätzliche Teile, Werte außerhalb) ergibt CLIB_ERR_FORMAT;
+- CLIB_ERR_NULL_ARG, wenn text oder out_number NULL ist;
+- bei jedem Fehler bleibt *out_number unverändert.
+
+Dazu gehören: Doku-Kommentar im Header, Eintrag in libs/core/library.json, Unit-Tests in
+libs/core/tests/unit/test_version.c und die Zeile in libs/core/README.md.
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+"""

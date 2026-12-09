@@ -1,0 +1,23 @@
+id = "A01"
+art = "befehle"
+referenz = "referenz.patch"
+
+[[schritt]]
+name = "konfigurieren"
+befehl = ["cmake", "--preset", "linux-gcc"]
+
+[[schritt]]
+name = "bauen (inkl. clib_meta check)"
+befehl = ["cmake", "--build", "build/linux-gcc"]
+
+[[schritt]]
+name = "vorhandene Tests"
+befehl = ["ctest", "--test-dir", "build/linux-gcc", "--output-on-failure"]
+
+[[schritt]]
+name = "library.json-Eintrag"
+befehl = ["grep", "-Eq", "\"name\"[[:space:]]*:[[:space:]]*\"Clib_SubSize\"", "libs/core/library.json"]
+
+[[schritt]]
+name = "versteckter Test"
+befehl = ["bash", "-c", "gcc -std=c11 -Wall -Wextra -Werror -I libs/core/include -I build/linux-gcc/libs/core/include -I tests/framework \"$PRUEFUNG/test_versteckt.c\" build/linux-gcc/tests/libclib_test_framework.a build/linux-gcc/libs/core/libclib_core.a -o build/versteckt && ./build/versteckt"]
