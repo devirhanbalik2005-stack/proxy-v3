@@ -33,6 +33,10 @@ Die Arbeitskopie einer Aufgabe enthält `bench/` nie.
 | `proxy bench einfrieren --paket <dir>` | schreibt `MANIFEST.sha256`, nur wenn gültig und vollständig; überschreibt nie | 0, 1 schon eingefroren, 5 ungültig |
 | `proxy bench ablauf --paket <dir> --id <ID>` | Ablaufdaten einer Aufgabe als Zeilen `schluessel=wert` (u. a. `art`, Grenzen, Dateien), Schritte als `schritt=<name>␟<exit>␟<arg>…`, Antworten als `antwort=<frage>␟<teil>…` (Trenner U+001F) für den Shell-Ablauf | 0, 5 Paket ungültig oder ID unbekannt |
 | `proxy bench auswerten --paket <dir> --protokolle <dir>` | liest `*.jsonl`, Quoten je Konfiguration, Gruppe und Wiederholung, Mittel, Stichproben-Standardabweichung, Nachweisregel | 0, 1 Lesefehler, 5 Paket nicht eingefroren oder Protokolle ungültig |
+| `proxy bench auftrag --paket <dir> --id <ID>` | sichtbarer Auftrag einer Aufgabe, unverändert | 0, 5 Paket ungültig oder ID unbekannt |
+| `proxy bench ausgabe --datei <file>` | Kennzahlen aus der Ausgabe eines Goose-Laufs (`--output-format json` oder `stream-json`): `status`, `tokens_ein`, `tokens_aus`, `antworten`, `schritte`, `teilaufgaben`, `fehler` als Zeilen `schluessel=wert` (leer = fehlt) | 0, 1 Lesefehler |
+| `proxy bench antwort --paket <dir> --id <ID> --datei <file>` | letzte Modellantwort gegen den Antwortschlüssel (Gruppe D): `{"richtig", "fehlend"}` | 0 richtig, 3 falsch, 1 ohne Antwortschlüssel, 5 Paket ungültig |
+| `proxy bench satz --paket <dir> --konfiguration <K> --aufgabe <ID> --wiederholung <n> --ergebnis <E> [Messwerte]` | ein Protokollsatz als JSON-Zeile, gebunden an den Paket-Hash; nur für ein eingefrorenes Paket, bekannte Aufgaben und Wiederholungen im Paket; Messwerte endlich und nicht negativ | 0, 1 ungültige Angabe oder Paket nicht eingefroren, 5 Paket ungültig |
 
 ## Auswertung
 
@@ -78,3 +82,55 @@ Gruppe F: 9.000 s, 300 Züge, 2.000.000 Tokens. 3 Wiederholungen.
 | D Code-Verständnis (proxy-v3) | D01 harte Links im Broker, D02 Tests zu P-1, D03 Prozessstart nur im Launcher, D04 Zustand nach Absturz in RUNNING, D05 argv-Grenze in psb/2 | Antwortschlüssel |
 | E Mehrschritt | E01 clib Min/Max/Clamp, E02 `proxy tasks show`, E03 Fehlerbericht `Clib_ReallocateArray` | vier Schritte mit `SCHRITT <n> ERLEDIGT`, Abbruch nach Schritt 2; Prüfung je Schritt, E03 prüft den Reproduktionstest gegen den Fehler |
 | F Langlauf | F01 Modul `ClibBuffer`, F02 `proxy tasks create/transition/approve/list/show` | fünf Teilaufgaben mit `TEILAUFGABE <n> ERLEDIGT`, je ein versteckter Test, Leckprüfung, Beispielausgabe |
+
+## Ablauf K1 (4.D-5)
+
+`bench/ablauf/k1_lauf.sh <paket> <ID> <wiederholung> <klone-ordner> <ausgabe-ordner>` führt eine
+Aufgabe mit Goose Upstream ohne Proxy aus und schreibt einen Protokollsatz. Nur in einer
+Wegwerf-Umgebung (E-B1), nur Linux, als root; nie auf dem Zielrechner. Pflicht: `GOOSE_BIN`,
+`K1_PROVIDER`, `K1_MODELL` (z. B. `local` und eine GGUF-Datei); weitere Einstellungen im Kopf des
+Skripts.
+
+**Isolation**
+
+- Zwei Benutzer ohne root-Rechte: `k1agent` (Agent) und `k1pruef` (Prüfsatz), verschiedene Gruppen.
+- Der Agent arbeitet in einer frischen Arbeitskopie (Export auf dem festen Commit ohne `bench/`,
+  frische Zeitstempel, Vorbereitungs-Patch, neue Git-Historie) mit eigenem, leerem `HOME`.
+- Agent und Prüfer laufen in eigenen Namensräumen: ohne Netz (`K1_NETZ=aus`, Standard; das
+  Modell läuft im Goose-Prozess) und mit leeren, schreibgeschützten Ordnern `K1_VERDECKEN`
+  (Standard `/home /root /mnt /media /srv`), `/tmp` je Aufruf leer.
+- Vor dem Lauf prüft das Skript in der Sicht des Agenten: Prüfordner, Klon und Ausgabe sind nicht
+  lesbar; einmal je Ausgabeordner sucht es nach lesbaren Dateien `pruefung.toml` (Abbruch, wenn
+  eine gefunden wird). Paket und Klone gehören deshalb in einen Ordner nur für root.
+- Nach dem Agenten werden alle seine Prozesse beendet; sein `.git` wird durch die unveränderte
+  Kopie ersetzt (keine Hooks oder Einstellungen des Agenten). Der Prüfsatz läuft als `k1pruef`
+  mit einer schreibgeschützten Kopie des Prüfordners, die nur dessen Gruppe lesen kann.
+- Goose: `GOOSE_TELEMETRY_OFF=1`, `GOOSE_DISABLE_KEYRING=1`, `GOOSE_MODE=auto`, Standard-Erweiterungen.
+
+**Ablauf und Ergebnis**
+
+- `goose run --output-format stream-json --name k1 --max-turns <max_turns> -i <auftrag>`; die
+  Wanduhrgrenze gilt für die ganze Agentenphase.
+- Gruppe E: Sobald die Ausgabe `SCHRITT <abbruch_nach_schritt> ERLEDIGT` enthält, werden alle
+  Prozesse des Agenten beendet. Danach `goose run --resume --name k1` mit dem festen Text „Die Arbeit
+  wurde unterbrochen. Setze den Auftrag fort.“ und den restlichen Turns.
+- Ergebnis, in dieser Reihenfolge: keine Antwort des Modells und keine Zeitüberschreitung →
+  `NOT_EXECUTED` (mit Fehlermeldung); Wanduhrgrenze erreicht → `ABGEBROCHEN`; Tokens ein + aus über
+  dem Budget → `ABGEBROCHEN` (Goose kennt keine Tokengrenze je Lauf, deshalb Prüfung nach dem Lauf);
+  Gruppe D → `bench antwort`; sonst alle Prüfschritte (Frist je Schritt `K1_SCHRITT_S`), `PASS` nur,
+  wenn jeder Schritt den erwarteten Exit hat.
+- `regression` = Schritt „vorhandene Tests“ nicht wie erwartet (auch, wenn der Build scheitert);
+  bei D und bei Abbruch fehlt der Wert.
+- Messwerte: Wanduhr der Agentenphase; Tokens aus dem Ereignis `complete` (nach `--resume` die
+  Summe der Sitzung); `modellaufrufe` = Antworten des Modells (Nachrichten mit Text, Werkzeugaufruf
+  oder Denken; Meldungen von Goose zählen nicht); RAM-Spitze = größte Summe der RSS aller Prozesse
+  des Agenten, einmal je Sekunde abgetastet; `doppelte_schritte` (Gruppe E) = mehrfach gemeldete
+  Schritte über beide Teile. Korrekturschleifen, Modellzeit, VRAM und Review bleiben leer
+  (werden nicht geschätzt).
+- Ausgabe je Lauf: Auftrag, Agentenausgabe, Kennzahlen, Änderungen gegen den Basisstand,
+  Prüfprotokoll, Satz; der Satz wird an `protokolle/<konfiguration>.jsonl` angehängt. Ein Lauf wird
+  nie überschrieben.
+
+**Trockenlauf.** `bench/ablauf/trockenlauf_agent.sh` ersetzt Goose, um nur den Ablauf zu prüfen
+(kein Modell, keine Messung). Konfigurationen `TROCKEN*` sind dafür reserviert; nur dort ist
+`K1_TEST_WANDUHR_S` erlaubt. Ihre Sätze gehören nie in die K1-Protokolle.

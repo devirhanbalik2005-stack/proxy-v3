@@ -7,11 +7,16 @@
 //! proxy bench einfrieren --paket <dir>
 //! proxy bench auswerten --paket <dir> --protokolle <dir>
 //! proxy bench ablauf --paket <dir> --id <ID>
+//! proxy bench auftrag --paket <dir> --id <ID>
+//! proxy bench ausgabe --datei <file>
+//! proxy bench antwort --paket <dir> --id <ID> --datei <file>
+//! proxy bench satz --paket <dir> --konfiguration <K> --aufgabe <ID> --wiederholung <n> --ergebnis <E> [Messwerte]
 //! proxy --version | --help
 //! ```
 //!
 //! Exit codes: 0 success / allow, 1 usage or runtime error, 2 require
-//! approval, 3 deny, 4 store inconsistent, 5 benchmark package or protocols invalid.
+//! approval, 3 deny (`bench antwort`: answer wrong), 4 store inconsistent, 5 benchmark package or
+//! protocols invalid.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -30,10 +35,17 @@ usage:
   proxy bench einfrieren --paket <dir>
   proxy bench auswerten --paket <dir> --protokolle <dir>
   proxy bench ablauf --paket <dir> --id <ID>
+  proxy bench auftrag --paket <dir> --id <ID>
+  proxy bench ausgabe --datei <file>
+  proxy bench antwort --paket <dir> --id <ID> --datei <file>
+  proxy bench satz --paket <dir> --konfiguration <K> --aufgabe <ID> --wiederholung <n>
+                   --ergebnis PASS|FAIL|ABGEBROCHEN|NOT_EXECUTED [--regression true|false]
+                   [--wanduhr-s <s>] [--tokens-ein <n>] [--tokens-aus <n>] [--ram-spitze-mb <mb>]
+                   [--modellaufrufe <n>] [--doppelte-schritte <n>] [--bemerkung <text>]
   proxy --version | --help
 
-exit codes: 0 ok/allow, 1 error, 2 require approval, 3 deny, 4 store inconsistent,
-            5 benchmark package or protocols invalid
+exit codes: 0 ok/allow, 1 error, 2 require approval, 3 deny (bench antwort: wrong),
+            4 store inconsistent, 5 benchmark package or protocols invalid
 ";
 
 /// Parses `--name value` pairs; every option must be known and given once.
@@ -76,6 +88,10 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         ["bench", "einfrieren", ..] => bench_einfrieren(&args[2..], out),
         ["bench", "auswerten", ..] => bench_auswerten(&args[2..], out),
         ["bench", "ablauf", ..] => bench_ablauf(&args[2..], out),
+        ["bench", "auftrag", ..] => bench_auftrag(&args[2..], out),
+        ["bench", "ausgabe", ..] => bench_ausgabe(&args[2..], out),
+        ["bench", "antwort", ..] => bench_antwort(&args[2..], out),
+        ["bench", "satz", ..] => bench_satz(&args[2..], out),
         _ => Err(format!("unknown command\n{USAGE}")),
     };
     match result {
@@ -250,4 +266,184 @@ fn bench_ablauf(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
         }
         None => Ok(5),
     }
+}
+
+/// Lädt ein fehlerfreies Paket; sonst Bericht ausgeben und `Err(5)`.
+fn gueltiges_paket(
+    wurzel: &str,
+    out: &mut dyn Write,
+) -> Result<Result<(proxy_bench::paket::Paket, proxy_bench::paket::Pruefbericht), i32>, String> {
+    let (paket, bericht) =
+        proxy_bench::paket::pruefen(Path::new(wurzel)).map_err(|e| e.to_string())?;
+    if !bericht.gueltig() {
+        json_aus(
+            out,
+            &serde_json::to_value(&bericht).map_err(|e| e.to_string())?,
+        )?;
+        return Ok(Err(5));
+    }
+    Ok(Ok((paket, bericht)))
+}
+
+/// Der sichtbare Auftrag einer Aufgabe, unverändert.
+fn bench_auftrag(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let opts = options(args, &["paket", "id"])?;
+    let (paket, _) = match gueltiges_paket(need(&opts, "paket")?, out)? {
+        Ok(p) => p,
+        Err(code) => return Ok(code),
+    };
+    match proxy_bench::lauf::auftrag(&paket, need(&opts, "id")?) {
+        Some(t) => {
+            write!(out, "{t}").map_err(|e| e.to_string())?;
+            Ok(0)
+        }
+        None => Ok(5),
+    }
+}
+
+fn lauf_ausgabe(datei: &str) -> Result<proxy_bench::lauf::LaufAusgabe, String> {
+    let text = std::fs::read_to_string(datei).map_err(|e| format!("{datei}: {e}"))?;
+    Ok(proxy_bench::lauf::ausgabe_lesen(&text))
+}
+
+/// Kennzahlen aus der Ausgabe eines Agentenlaufs als Zeilen `schluessel=wert` (leer = fehlt).
+fn bench_ausgabe(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    use proxy_bench::lauf::meldungen;
+    let opts = options(args, &["datei"])?;
+    let a = lauf_ausgabe(need(&opts, "datei")?)?;
+    let zahl = |v: Option<u64>| v.map(|n| n.to_string()).unwrap_or_default();
+    let liste = |v: Vec<u32>| v.iter().map(u32::to_string).collect::<Vec<_>>().join(" ");
+    // Erste Fehlermeldung, einzeilig und gekürzt (für die Bemerkung im Protokollsatz).
+    let fehler: String = a
+        .fehler
+        .first()
+        .map(|f| f.split_whitespace().collect::<Vec<_>>().join(" "))
+        .unwrap_or_default()
+        .chars()
+        .take(200)
+        .collect();
+    write!(
+        out,
+        "status={}\ntokens_ein={}\ntokens_aus={}\nantworten={}\nschritte={}\nteilaufgaben={}\nfehler={}\n",
+        a.status.clone().unwrap_or_default(),
+        zahl(a.tokens_ein),
+        zahl(a.tokens_aus),
+        a.antworten,
+        liste(meldungen(&a.texte, "SCHRITT")),
+        liste(meldungen(&a.texte, "TEILAUFGABE")),
+        fehler,
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(0)
+}
+
+/// Prüft die letzte Modellantwort gegen den Antwortschlüssel: Exit 0 richtig, 3 falsch.
+fn bench_antwort(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let opts = options(args, &["paket", "id", "datei"])?;
+    let (paket, _) = match gueltiges_paket(need(&opts, "paket")?, out)? {
+        Ok(p) => p,
+        Err(code) => return Ok(code),
+    };
+    let id = need(&opts, "id")?;
+    let a = lauf_ausgabe(need(&opts, "datei")?)?;
+    let antwort = a.letzte_antwort().unwrap_or_default();
+    match proxy_bench::lauf::antwort_pruefen(&paket, id, antwort) {
+        None => Err(format!("{id} has no answer key")),
+        Some(fehlend) => {
+            json_aus(
+                out,
+                &serde_json::json!({ "richtig": fehlend.is_empty(), "fehlend": fehlend }),
+            )?;
+            Ok(if fehlend.is_empty() { 0 } else { 3 })
+        }
+    }
+}
+
+fn zahl_arg<T: std::str::FromStr>(opts: &[(&str, &str)], name: &str) -> Result<Option<T>, String> {
+    get(opts, name)
+        .map(|v| {
+            v.parse::<T>()
+                .map_err(|_| format!("invalid --{name} {v:?}"))
+        })
+        .transpose()
+}
+
+/// Ein Protokollsatz als eine JSON-Zeile, gebunden an den Hash des eingefrorenen Pakets.
+fn bench_satz(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    use proxy_bench::manifest::ManifestStand;
+    use proxy_bench::protokoll::Ergebnis;
+    let opts = options(
+        args,
+        &[
+            "paket",
+            "konfiguration",
+            "aufgabe",
+            "wiederholung",
+            "ergebnis",
+            "regression",
+            "wanduhr-s",
+            "tokens-ein",
+            "tokens-aus",
+            "ram-spitze-mb",
+            "modellaufrufe",
+            "doppelte-schritte",
+            "bemerkung",
+        ],
+    )?;
+    let (paket, bericht) = match gueltiges_paket(need(&opts, "paket")?, out)? {
+        Ok(p) => p,
+        Err(code) => return Ok(code),
+    };
+    let ManifestStand::Gueltig { paket_hash } = &bericht.manifest else {
+        return Err("package is not frozen".into());
+    };
+    let konfiguration = need(&opts, "konfiguration")?;
+    if konfiguration.trim().is_empty() {
+        return Err("--konfiguration must not be empty".into());
+    }
+    let aufgabe = need(&opts, "aufgabe")?;
+    if !paket.aufgaben.contains_key(aufgabe) {
+        return Err(format!("unknown task {aufgabe:?}"));
+    }
+    let wiederholung: u32 = zahl_arg(&opts, "wiederholung")?.ok_or("--wiederholung is required")?;
+    if wiederholung == 0 || wiederholung > paket.datei.paket.wiederholungen {
+        return Err(format!(
+            "--wiederholung must be 1..={}",
+            paket.datei.paket.wiederholungen
+        ));
+    }
+    let ergebnis = match need(&opts, "ergebnis")? {
+        "PASS" => Ergebnis::Pass,
+        "FAIL" => Ergebnis::Fail,
+        "ABGEBROCHEN" => Ergebnis::Abgebrochen,
+        "NOT_EXECUTED" => Ergebnis::NotExecuted,
+        e => return Err(format!("unknown result {e:?}")),
+    };
+    let mut s = proxy_bench::lauf::satz(paket_hash, konfiguration, aufgabe, wiederholung, ergebnis);
+    s.regression = match get(&opts, "regression") {
+        None => None,
+        Some("true") => Some(true),
+        Some("false") => Some(false),
+        Some(v) => return Err(format!("invalid --regression {v:?}")),
+    };
+    s.wanduhr_s = zahl_arg(&opts, "wanduhr-s")?;
+    s.tokens_ein = zahl_arg(&opts, "tokens-ein")?;
+    s.tokens_aus = zahl_arg(&opts, "tokens-aus")?;
+    s.ram_spitze_mb = zahl_arg(&opts, "ram-spitze-mb")?;
+    s.modellaufrufe = zahl_arg(&opts, "modellaufrufe")?;
+    s.doppelte_schritte = zahl_arg(&opts, "doppelte-schritte")?;
+    s.bemerkung = get(&opts, "bemerkung").map(str::to_owned);
+    if s.wanduhr_s.is_some_and(|w: f64| !w.is_finite() || w < 0.0)
+        || s.ram_spitze_mb
+            .is_some_and(|w: f64| !w.is_finite() || w < 0.0)
+    {
+        return Err("measurements must be finite and not negative".into());
+    }
+    writeln!(
+        out,
+        "{}",
+        serde_json::to_string(&s).map_err(|e| e.to_string())?
+    )
+    .map_err(|e| e.to_string())?;
+    Ok(0)
 }

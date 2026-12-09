@@ -11,6 +11,14 @@
   `bench/ablauf/pruefsatz_validieren.sh` (Basisstand rot, Referenz grün, Mutation rot,
   Antwortschlüssel am Code bestätigt). Nach Freigabe eingefroren: `MANIFEST.sha256`, Paket-Hash
   `7145e7d05a565533425a17b7f60e48927b2f1ca2d8d1fa6eb201d9820700b5c6`.
+- AP 4.D-5 (Vorbereitung): Modul `proxy_bench::lauf` und Befehle `proxy bench auftrag`, `ausgabe`
+  (Kennzahlen aus Goose `json`/`stream-json`, Teilstücke einer Nachricht zusammengeführt, Meldungen
+  von Goose nicht als Modellantwort gezählt), `antwort` (Antwortschlüssel, Exit 3 bei falscher
+  Antwort) und `satz` (Protokollsatz, an den Paket-Hash gebunden). Ablauf
+  `bench/ablauf/k1_lauf.sh` für K1 in der Wegwerf-Umgebung: Agent und Prüfer als eigene Benutzer,
+  eigene Netz- und Mount-Namensräume, Isolationsprüfung vor dem Lauf, Abbruch und Fortsetzen für
+  Gruppe E, Grenzen, Prüfsatz und Protokollsatz; Platzhalter `bench/ablauf/trockenlauf_agent.sh`
+  nur für Trockenläufe.
 - Broker 0.5.0 (psb/2, additiv): Operationen `kette_oeffnen`, `datei_schreiben`, `datei_lesen`,
   `kette_schliessen`; `start` mit optionaler `kette_id`; `argv` bis 128 Einträge,
   Befehlszeile bis 32.767 Zeichen (`broker/protocol/PROTOCOL.md` Abschnitt 8a).
