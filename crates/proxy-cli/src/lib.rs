@@ -3,11 +3,14 @@
 //! ```text
 //! proxy status --db <file>
 //! proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
+//! proxy bench pruefen --paket <dir>
+//! proxy bench einfrieren --paket <dir>
+//! proxy bench auswerten --paket <dir> --protokolle <dir>
 //! proxy --version | --help
 //! ```
 //!
 //! Exit codes: 0 success / allow, 1 usage or runtime error, 2 require
-//! approval, 3 deny, 4 store inconsistent.
+//! approval, 3 deny, 4 store inconsistent, 5 benchmark package or protocols invalid.
 
 use std::io::{Read, Write};
 use std::path::Path;
@@ -22,9 +25,13 @@ pub const USAGE: &str = "\
 usage:
   proxy status --db <file>
   proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
+  proxy bench pruefen --paket <dir>
+  proxy bench einfrieren --paket <dir>
+  proxy bench auswerten --paket <dir> --protokolle <dir>
   proxy --version | --help
 
-exit codes: 0 ok/allow, 1 error, 2 require approval, 3 deny, 4 store inconsistent
+exit codes: 0 ok/allow, 1 error, 2 require approval, 3 deny, 4 store inconsistent,
+            5 benchmark package or protocols invalid
 ";
 
 /// Parses `--name value` pairs; every option must be known and given once.
@@ -63,6 +70,9 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         ["--help"] | ["-h"] => write!(out, "{USAGE}").map(|_| 0).map_err(|e| e.to_string()),
         ["status", ..] => status(&args[1..], out),
         ["policy", "check", ..] => policy_check(&args[2..], out),
+        ["bench", "pruefen", ..] => bench_pruefen(&args[2..], out),
+        ["bench", "einfrieren", ..] => bench_einfrieren(&args[2..], out),
+        ["bench", "auswerten", ..] => bench_auswerten(&args[2..], out),
         _ => Err(format!("unknown command\n{USAGE}")),
     };
     match result {
@@ -145,4 +155,75 @@ fn policy_check(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
         Effect::RequireApproval => 2,
         Effect::Deny => 3,
     })
+}
+
+fn json_aus(out: &mut dyn Write, wert: &serde_json::Value) -> Result<(), String> {
+    writeln!(
+        out,
+        "{}",
+        serde_json::to_string_pretty(wert).map_err(|e| e.to_string())?
+    )
+    .map_err(|e| e.to_string())
+}
+
+fn bench_pruefen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let opts = options(args, &["paket"])?;
+    let wurzel = Path::new(need(&opts, "paket")?);
+    let (_, bericht) = proxy_bench::paket::pruefen(wurzel).map_err(|e| e.to_string())?;
+    json_aus(
+        out,
+        &serde_json::to_value(&bericht).map_err(|e| e.to_string())?,
+    )?;
+    Ok(if bericht.gueltig() { 0 } else { 5 })
+}
+
+fn bench_einfrieren(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let opts = options(args, &["paket"])?;
+    let wurzel = Path::new(need(&opts, "paket")?);
+    let (_, bericht) = proxy_bench::paket::pruefen(wurzel).map_err(|e| e.to_string())?;
+    if !bericht.gueltig() || !bericht.vollstaendig {
+        json_aus(
+            out,
+            &serde_json::to_value(&bericht).map_err(|e| e.to_string())?,
+        )?;
+        return Ok(5);
+    }
+    let hash = proxy_bench::manifest::schreiben(wurzel).map_err(|e| e.to_string())?;
+    json_aus(
+        out,
+        &serde_json::json!({ "eingefroren": true, "paket_hash": hash }),
+    )?;
+    Ok(0)
+}
+
+fn bench_auswerten(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    use proxy_bench::manifest::ManifestStand;
+    let opts = options(args, &["paket", "protokolle"])?;
+    let wurzel = Path::new(need(&opts, "paket")?);
+    let (paket, bericht) = proxy_bench::paket::pruefen(wurzel).map_err(|e| e.to_string())?;
+    let hash = match (&bericht.manifest, bericht.gueltig()) {
+        (ManifestStand::Gueltig { paket_hash }, true) => paket_hash.clone(),
+        _ => {
+            json_aus(
+                out,
+                &serde_json::to_value(&bericht).map_err(|e| e.to_string())?,
+            )?;
+            return Ok(5);
+        }
+    };
+    let saetze = proxy_bench::protokoll::lesen(Path::new(need(&opts, "protokolle")?))
+        .map_err(|e| e.to_string())?;
+    match proxy_bench::auswertung::auswerten(&paket, &hash, &saetze) {
+        Ok(b) => {
+            json_aus(out, &serde_json::to_value(&b).map_err(|e| e.to_string())?)?;
+            Ok(0)
+        }
+        Err(e) => {
+            json_aus(
+                out,
+                &serde_json::json!({ "gueltig": false, "fehler": e.to_string() }),
+            )?;
+            Ok(5)
+        }
+    }
 }

@@ -1,8 +1,9 @@
 # Umsetzungsstand
 
-Stand 09.12.2026, 23:00. Branch `claude/gcc-einzelschritte`, Merge per Fast-Forward nach
-`claude/project-thread-copkba` am 09.12.2026, 22:55 freigegeben. Maßgeblicher Code- und Paketstand: 9a18fea;
-danach nur Doku-Commits (3bc7f4f, b9d8e4f und dieser Abschluss-Commit).
+Stand 09.12.2026, 23:30. AP 3: `claude/gcc-einzelschritte` per Fast-Forward nach
+`claude/project-thread-copkba` gemergt am 09.12.2026, 22:56 (Freigabe 22:55; e32301c). Maßgeblicher
+AP-3-Code- und Paketstand: 9a18fea; danach nur Doku-Commits (3bc7f4f, b9d8e4f, e32301c). Die
+frühere Angabe „Stand 23:00“ in e32301c meinte 22:56.
 
 **AP 3 ABGENOMMEN** am 09.12.2026, 22:20, mit den dokumentierten Abweichungen D-1 bis D-5
 (Projektdatei `ap3/AP3_ABSCHLUSSBERICHT_TECHNISCHE_ABNAHME.md`, Abschnitt 5.1). B-2 (`capabilities`,
@@ -16,6 +17,14 @@ unten, „Abschluss-CI“).
 
 In AP 4: B-2, R-2, P-4 und W-04 unter MinGW. AP 4 am 09.12.2026, 22:55 freigegeben; Reihenfolge
 4.B → 4.D → 4.C → 4.E → 4.F → 4.G → 4.H → 4.I → 4.J → 4.K, 4.C erst nach dem AP-3-Merge.
+
+## AP 4 – Proxy-Harness auf Goose (begonnen 09.12.2026)
+
+| Paket | Stand | Nachweis |
+|---|---|---|
+| 4.B Entscheidungen | abgeschlossen 09.12.2026, 23:03: E-4 Goose Upstream 9cb35ed + Patches P-A/P-B (Fork nicht erreichbar), E-1 eigene Sitzung je Strang, E-2 Proxy-Launcher, E-3 Freigabe je Workflow, E-5 freigegebener Startweg für Modellserver, E-B1 Wegwerf-Umgebung, E-B3 Gruppenplan, B-2 erster Punkt von 4.C; E-B2 vor 4.K | Projektdatei `ap4/AP4_4B_ENTSCHEIDUNGEN.md` |
+| 4.D Messbasis K1 | in Arbeit. 4.D-2: Crate `proxy-bench` und `proxy bench pruefen/einfrieren/auswerten` (`docs/MESSBASIS.md`); lokal (Linux) `cargo test --workspace` 114 bestanden, 0 fehlgeschlagen, 1 ignoriert; Clippy Linux und `x86_64-pc-windows-gnu` sowie `cargo deny` PASS. 4.D-3 (30 Aufgaben) offen | Projektdatei `ap4/AP4_4D_MESSBASIS.md` |
+| 4.C–4.K | nicht begonnen | – |
 
 ## AP 1 – Abnahmekriterien
 

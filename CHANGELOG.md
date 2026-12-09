@@ -3,6 +3,9 @@
 ## [Unveröffentlicht] – AP 4, GCC-Einzelschritt-Controller
 
 ### Hinzugefügt
+- AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
+  Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
+  `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
 - Broker 0.5.0 (psb/2, additiv): Operationen `kette_oeffnen`, `datei_schreiben`, `datei_lesen`,
   `kette_schliessen`; `start` mit optionaler `kette_id`; `argv` bis 128 Einträge,
   Befehlszeile bis 32.767 Zeichen (`broker/protocol/PROTOCOL.md` Abschnitt 8a).

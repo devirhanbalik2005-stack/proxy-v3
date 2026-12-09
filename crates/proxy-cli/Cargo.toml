@@ -1,6 +1,6 @@
 [package]
 name = "proxy-cli"
-description = "Command line of the Proxy agent harness (AP 1: status and policy check)"
+description = "Command line of the Proxy agent harness (status, policy check, Messbasis AP 4.D)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -14,6 +14,7 @@ path = "src/main.rs"
 proxy-store.workspace = true
 proxy-tasks.workspace = true
 proxy-policy.workspace = true
+proxy-bench.workspace = true
 serde_json.workspace = true
 
 [dev-dependencies]
