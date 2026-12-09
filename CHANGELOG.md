@@ -9,7 +9,8 @@
 - AP 4.D-3: Aufgabenpaket `bench/aufgabenpaket` (30 Aufgaben gegen `clib` db1a0e0 und `proxy-v3` e32301c)
   mit Prüfsätzen, Referenzlösungen und Vorbereitungs-Patches; `proxy bench ablauf` und
   `bench/ablauf/pruefsatz_validieren.sh` (Basisstand rot, Referenz grün, Mutation rot,
-  Antwortschlüssel am Code bestätigt).
+  Antwortschlüssel am Code bestätigt). Nach Freigabe eingefroren: `MANIFEST.sha256`, Paket-Hash
+  `7145e7d05a565533425a17b7f60e48927b2f1ca2d8d1fa6eb201d9820700b5c6`.
 - Broker 0.5.0 (psb/2, additiv): Operationen `kette_oeffnen`, `datei_schreiben`, `datei_lesen`,
   `kette_schliessen`; `start` mit optionaler `kette_id`; `argv` bis 128 Einträge,
   Befehlszeile bis 32.767 Zeichen (`broker/protocol/PROTOCOL.md` Abschnitt 8a).

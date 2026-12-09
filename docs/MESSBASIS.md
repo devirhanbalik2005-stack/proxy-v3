@@ -62,6 +62,10 @@ Mutation rot. Gemeinsame Umgebungsvariable der Schritte: `PRUEFUNG` (Prüfordner
 
 ## Aufgabenpaket `proxy-ap4-messbasis`
 
+**Eingefroren** am 09.12.2026 nach Freigabe (E-B3, 4.D-4). Paket-Hash (SHA-256 von `MANIFEST.sha256`,
+129 Dateien): `7145e7d05a565533425a17b7f60e48927b2f1ca2d8d1fa6eb201d9820700b5c6`. Jede Änderung am Paket
+macht `proxy bench pruefen` und `auswerten` ungültig (Exit 5); Protokollsätze tragen diesen Hash.
+
 Repositorys: `clib` @ `db1a0e0cc3577a2a8b135818a9267038be735a89`, `proxy-v3` @
 `e32301cfcdf1fc751b3c96c8bae1b20d571b6d17`. Grenzen je Aufgabe: 1.800 s, 60 Züge, 400.000 Tokens;
 Gruppe F: 9.000 s, 300 Züge, 2.000.000 Tokens. 3 Wiederholungen.
