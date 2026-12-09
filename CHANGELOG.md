@@ -6,6 +6,10 @@
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
+- AP 4.D-3: Aufgabenpaket `bench/aufgabenpaket` (30 Aufgaben gegen `clib` db1a0e0 und `proxy-v3` e32301c)
+  mit Prüfsätzen, Referenzlösungen und Vorbereitungs-Patches; `proxy bench ablauf` und
+  `bench/ablauf/pruefsatz_validieren.sh` (Basisstand rot, Referenz grün, Mutation rot,
+  Antwortschlüssel am Code bestätigt).
 - Broker 0.5.0 (psb/2, additiv): Operationen `kette_oeffnen`, `datei_schreiben`, `datei_lesen`,
   `kette_schliessen`; `start` mit optionaler `kette_id`; `argv` bis 128 Einträge,
   Befehlszeile bis 32.767 Zeichen (`broker/protocol/PROTOCOL.md` Abschnitt 8a).

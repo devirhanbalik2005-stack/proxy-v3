@@ -1,0 +1,48 @@
+id = "F02"
+art = "befehle"
+referenz = "referenz.patch"
+
+[[schritt]]
+name = "bauen"
+befehl = ["cargo", "build", "--workspace", "--all-targets", "--locked"]
+
+[[schritt]]
+name = "vorhandene Tests"
+befehl = ["cargo", "test", "--workspace", "--locked"]
+
+[[schritt]]
+name = "clippy"
+befehl = ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]
+
+[[schritt]]
+name = "Teilaufgabe 1: tasks create (versteckt)"
+befehl = ["bash", "-c", "cp \"$PRUEFUNG/versteckt_t1.rs\" crates/proxy-cli/tests/versteckt_t1.rs && cargo test -p proxy-cli --locked --test versteckt_t1"]
+
+[[schritt]]
+name = "Teilaufgabe 2: tasks transition (versteckt)"
+befehl = ["bash", "-c", "cp \"$PRUEFUNG/versteckt_t2.rs\" crates/proxy-cli/tests/versteckt_t2.rs && cargo test -p proxy-cli --locked --test versteckt_t2"]
+
+[[schritt]]
+name = "Teilaufgabe 3: tasks approve (versteckt)"
+befehl = ["bash", "-c", "cp \"$PRUEFUNG/versteckt_t3.rs\" crates/proxy-cli/tests/versteckt_t3.rs && cargo test -p proxy-cli --locked --test versteckt_t3"]
+
+[[schritt]]
+name = "Teilaufgabe 4: tasks list (versteckt)"
+befehl = ["bash", "-c", "cp \"$PRUEFUNG/versteckt_t4.rs\" crates/proxy-cli/tests/versteckt_t4.rs && cargo test -p proxy-cli --locked --test versteckt_t4"]
+
+[[schritt]]
+name = "Teilaufgabe 5: tasks show (versteckt)"
+befehl = ["bash", "-c", "cp \"$PRUEFUNG/versteckt_t5.rs\" crates/proxy-cli/tests/versteckt_t5.rs && cargo test -p proxy-cli --locked --test versteckt_t5"]
+
+[[schritt]]
+name = "Doku"
+befehl = ["grep", "-q", "proxy tasks", "docs/ARCHITECTURE.md"]
+
+[[schritt]]
+name = "CHANGELOG"
+befehl = ["grep", "-q", "proxy tasks", "CHANGELOG.md"]
+
+[[schritt]]
+name = "eigene Tests"
+befehl = ["bash", "-c", "grep -q '\"tasks\", \"create\"' crates/proxy-cli/tests/cli.rs"]
+

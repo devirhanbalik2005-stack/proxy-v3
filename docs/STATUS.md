@@ -23,7 +23,7 @@ In AP 4: B-2, R-2, P-4 und W-04 unter MinGW. AP 4 am 09.12.2026, 22:55 freigegeb
 | Paket | Stand | Nachweis |
 |---|---|---|
 | 4.B Entscheidungen | abgeschlossen 09.12.2026, 23:03: E-4 Goose Upstream 9cb35ed + Patches P-A/P-B (Fork nicht erreichbar), E-1 eigene Sitzung je Strang, E-2 Proxy-Launcher, E-3 Freigabe je Workflow, E-5 freigegebener Startweg für Modellserver, E-B1 Wegwerf-Umgebung, E-B3 Gruppenplan, B-2 erster Punkt von 4.C; E-B2 vor 4.K | Projektdatei `ap4/AP4_4B_ENTSCHEIDUNGEN.md` |
-| 4.D Messbasis K1 | in Arbeit. 4.D-2: Crate `proxy-bench` und `proxy bench pruefen/einfrieren/auswerten` (`docs/MESSBASIS.md`); lokal (Linux) `cargo test --workspace` 114 bestanden, 0 fehlgeschlagen, 1 ignoriert; Clippy Linux und `x86_64-pc-windows-gnu` sowie `cargo deny` PASS. 4.D-3 (30 Aufgaben) offen | Projektdatei `ap4/AP4_4D_MESSBASIS.md` |
+| 4.D Messbasis K1 | in Arbeit. 4.D-2: Crate `proxy-bench` und `proxy bench pruefen/einfrieren/auswerten` (`docs/MESSBASIS.md`); lokal (Linux) `cargo test --workspace` 114 bestanden, 0 fehlgeschlagen, 1 ignoriert; Clippy Linux und `x86_64-pc-windows-gnu` sowie `cargo deny` PASS. 4.D-3: Aufgabenpaket `bench/aufgabenpaket` mit 30 Aufgaben (A 8, B 6, C 6, D 5, E 3, F 2) und Prüfsätzen; jeder Prüfsatz mit `bench/ablauf/pruefsatz_validieren.sh` validiert (Basisstand rot, Referenz grün, C02 mit Mutation rot; D am Code bestätigt). Noch nicht eingefroren: Vorlage zur Freigabe (E-B3) | Projektdatei `ap4/AP4_4D_MESSBASIS.md`, `docs/MESSBASIS.md` |
 | 4.C–4.K | nicht begonnen | – |
 
 ## AP 1 – Abnahmekriterien

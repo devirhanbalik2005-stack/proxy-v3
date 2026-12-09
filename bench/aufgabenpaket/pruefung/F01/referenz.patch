@@ -1,0 +1,1996 @@
+diff --git a/libs/core/CHANGELOG.md b/libs/core/CHANGELOG.md
+index 666c27a..a03bad1 100644
+--- a/libs/core/CHANGELOG.md
++++ b/libs/core/CHANGELOG.md
+@@ -2,6 +2,13 @@
+ 
+ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
+ 
++## [Unveröffentlicht]
++
++### Hinzugefügt
++
++- `ClibBuffer` (wachsender Bytepuffer) mit `Clib_BufferInit`, `Clib_BufferReserve`,
++  `Clib_BufferAppend`, `Clib_BufferClear`, `Clib_BufferFree`; Beispiel `examples/buffer_basics.c`.
++
+ ## [0.1.0] – 2026-12-02
+ 
+ ### Hinzugefügt
+diff --git a/libs/core/CMakeLists.txt b/libs/core/CMakeLists.txt
+index 54e08f8..4ff0083 100644
+--- a/libs/core/CMakeLists.txt
++++ b/libs/core/CMakeLists.txt
+@@ -4,16 +4,19 @@ clib_add_library(
+     VERSION  0.1.0
+     SOURCES
+         src/allocator.c
++        src/buffer.c
+         src/checked.c
+         src/status.c
+         src/version.c
+     TESTS
+         tests/unit/test_allocator.c
++        tests/unit/test_buffer.c
+         tests/unit/test_checked.c
+         tests/unit/test_status.c
+         tests/unit/test_version.c
+     EXAMPLES
+         examples/allocator_basics.c
++        examples/buffer_basics.c
+         examples/status_and_checks.c
+     RAW_ALLOCATION_ALLOWED
+         src/allocator.c)
+diff --git a/libs/core/README.md b/libs/core/README.md
+index 4084a9e..71d72e6 100644
+--- a/libs/core/README.md
++++ b/libs/core/README.md
+@@ -8,6 +8,7 @@ clib-Bibliothek ab. Version 0.1.0.
+ | `clib/core.h` | Sammel-Header |
+ | `clib/core/status.h` | `ClibStatus`, `Clib_StatusName`, `Clib_StatusMessage` |
+ | `clib/core/allocator.h` | `ClibAllocator`, `Clib_Allocate`, `Clib_AllocateArray`, `Clib_Reallocate`, `Clib_ReallocateArray`, `Clib_Deallocate`, Standard-Allokator |
++| `clib/core/buffer.h` | `ClibBuffer`, `Clib_BufferInit`, `Clib_BufferReserve`, `Clib_BufferAppend`, `Clib_BufferClear`, `Clib_BufferFree` |
+ | `clib/core/checked.h` | `Clib_AddSize`, `Clib_MulSize` |
+ | `clib/core/version.h` | `Clib_GetVersion`, `Clib_GetVersionNumber` |
+ | `clib/core/export.h` | `CLIB_DEPRECATED` |
+diff --git a/libs/core/examples/buffer_basics.c b/libs/core/examples/buffer_basics.c
+new file mode 100644
+index 0000000..86a8a43
+--- /dev/null
++++ b/libs/core/examples/buffer_basics.c
+@@ -0,0 +1,24 @@
++/* Beispiel: ClibBuffer mit dem Standard-Allokator. */
++#include <stdio.h>
++
++#include "clib/core.h"
++
++int main(void)
++{
++    ClibBuffer buffer;
++
++    if (Clib_BufferInit(&buffer, NULL) != CLIB_OK || Clib_BufferReserve(&buffer, 16) != CLIB_OK ||
++        Clib_BufferAppend(&buffer, "hello", 5) != CLIB_OK || Clib_BufferAppend(&buffer, " world", 6) != CLIB_OK)
++    {
++        Clib_BufferFree(&buffer);
++        return 1;
++    }
++    printf("size=%zu capacity=%zu\n", buffer.size, buffer.capacity);
++    fwrite(buffer.data, 1, buffer.size, stdout);
++    printf("\n");
++    Clib_BufferClear(&buffer);
++    printf("size=%zu capacity=%zu\n", buffer.size, buffer.capacity);
++    Clib_BufferFree(&buffer);
++    printf("frei\n");
++    return 0;
++}
+diff --git a/libs/core/include/clib/core.h b/libs/core/include/clib/core.h
+index 9fab9b9..cbf56d1 100644
+--- a/libs/core/include/clib/core.h
++++ b/libs/core/include/clib/core.h
+@@ -13,6 +13,7 @@
+ #include "clib/core/status.h"
+ #include "clib/core/allocator.h"
+ #include "clib/core/checked.h"
++#include "clib/core/buffer.h"
+ #include "clib/core/version.h"
+ 
+ #endif /* CLIB_CORE_H */
+diff --git a/libs/core/include/clib/core/buffer.h b/libs/core/include/clib/core/buffer.h
+new file mode 100644
+index 0000000..5772f87
+--- /dev/null
++++ b/libs/core/include/clib/core/buffer.h
+@@ -0,0 +1,95 @@
++/**
++ * @file buffer.h
++ * @brief Wachsender Bytepuffer ueber einen ClibAllocator (ClibBuffer).
++ *
++ * Ein ClibBuffer gehoert dem Aufrufer (z. B. auf dem Stack). Speicher holt der Puffer nur ueber
++ * seinen Allokator; Clib_BufferFree gibt ihn zurueck. Bei jedem Fehler bleibt der Puffer
++ * unveraendert.
++ */
++#ifndef CLIB_CORE_BUFFER_H
++#define CLIB_CORE_BUFFER_H
++
++#include <stddef.h>
++
++#include "clib/core/allocator.h"
++#include "clib/core/export.h"
++#include "clib/core/status.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/** @brief Wachsender Bytepuffer. Felder nur lesen; aendern nur ueber die Clib_Buffer-Funktionen. */
++typedef struct ClibBuffer
++{
++    /** Inhalt; NULL, solange capacity 0 ist. */
++    unsigned char *data;
++    /** Belegte Bytes. */
++    size_t size;
++    /** Reservierte Bytes. */
++    size_t capacity;
++    /** Allokator; NULL bedeutet Standard-Allokator. */
++    const ClibAllocator *allocator;
++} ClibBuffer;
++
++/**
++ * @brief    Bereitet einen leeren Puffer vor; holt noch keinen Speicher.
++ * @param[out] buffer    Puffer.
++ * @param[in]  allocator Allokator oder NULL fuer den Standard-Allokator; muss gueltig bleiben,
++ *                       solange der Puffer Speicher hat.
++ * @return   CLIB_OK; CLIB_ERR_NULL_ARG (buffer NULL).
++ * @ownership borrowed
++ * @complexity O(1)
++ * @since    0.1.0
++ */
++CLIB_CORE_API ClibStatus Clib_BufferInit(ClibBuffer *buffer, const ClibAllocator *allocator);
++
++/**
++ * @brief    Sorgt fuer mindestens min_capacity Bytes Kapazitaet.
++ * @param[in,out] buffer       Puffer.
++ * @param[in]     min_capacity Gewuenschte Mindestkapazitaet.
++ * @return   CLIB_OK; CLIB_ERR_NULL_ARG; CLIB_ERR_NO_MEMORY (Puffer unveraendert).
++ * @note     Reicht die Kapazitaet, geschieht nichts. Sonst wird sie auf
++ *           max(min_capacity, 2 * capacity) vergroessert (ohne Ueberlauf; sonst min_capacity).
++ * @ownership none
++ * @complexity O(n) beim Vergroessern
++ * @since    0.1.0
++ */
++CLIB_CORE_API ClibStatus Clib_BufferReserve(ClibBuffer *buffer, size_t min_capacity);
++
++/**
++ * @brief    Haengt count Bytes an den Inhalt an.
++ * @param[in,out] buffer Puffer.
++ * @param[in]     bytes  Quelle; darf bei count 0 NULL sein und nicht in den Puffer selbst zeigen.
++ * @param[in]     count  Anzahl Bytes.
++ * @return   CLIB_OK; CLIB_ERR_NULL_ARG; CLIB_ERR_OVERFLOW (size + count > SIZE_MAX);
++ *           CLIB_ERR_NO_MEMORY. Bei Fehler bleibt der Puffer unveraendert.
++ * @ownership borrowed
++ * @complexity O(count), beim Vergroessern O(size + count)
++ * @since    0.1.0
++ */
++CLIB_CORE_API ClibStatus Clib_BufferAppend(ClibBuffer *buffer, const void *bytes, size_t count);
++
++/**
++ * @brief    Leert den Puffer (size 0); Kapazitaet und Speicher bleiben.
++ * @param[in,out] buffer Puffer oder NULL (dann geschieht nichts).
++ * @ownership none
++ * @complexity O(1)
++ * @since    0.1.0
++ */
++CLIB_CORE_API void Clib_BufferClear(ClibBuffer *buffer);
++
++/**
++ * @brief    Gibt den Speicher des Puffers frei und setzt ihn auf den leeren Zustand zurueck.
++ * @param[in,out] buffer Puffer oder NULL (dann geschieht nichts).
++ * @ownership transfer (der Speicher des Puffers gehoert danach niemandem mehr)
++ * @complexity wie der Allokator
++ * @since    0.1.0
++ */
++CLIB_CORE_API void Clib_BufferFree(ClibBuffer *buffer);
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* CLIB_CORE_BUFFER_H */
+diff --git a/libs/core/library.json b/libs/core/library.json
+index a610128..798f6c3 100644
+--- a/libs/core/library.json
++++ b/libs/core/library.json
+@@ -4,22 +4,39 @@
+   "library": "core",
+   "version": "0.1.0",
+   "description": "Gemeinsame Grundlage aller clib-Bibliotheken: Statuscodes (ClibStatus), zentrale Speicherverwaltung (ClibAllocator), Groessenberechnung mit Ueberlaufpruefung und Versionsabfrage. Haengt von keiner anderen clib-Bibliothek ab.",
+-  "prefixes": ["Clib_"],
++  "prefixes": [
++    "Clib_"
++  ],
+   "include": "clib/core.h",
+   "headers": [
+     "clib/core.h",
+     "clib/core/allocator.h",
++    "clib/core/buffer.h",
+     "clib/core/checked.h",
+     "clib/core/export.h",
+     "clib/core/status.h",
+     "clib/core/version.h"
+   ],
+-  "generated_headers": ["clib/core_export.h", "clib/core_version.h"],
+-  "sources": ["src/allocator.c", "src/checked.c", "src/status.c", "src/version.c"],
++  "generated_headers": [
++    "clib/core_export.h",
++    "clib/core_version.h"
++  ],
++  "sources": [
++    "src/allocator.c",
++    "src/buffer.c",
++    "src/checked.c",
++    "src/status.c",
++    "src/version.c"
++  ],
+   "cmake_target": "clib::core",
+   "depends": [],
+   "system_libs": [],
+-  "categories": ["core.status", "core.speicher", "core.arithmetik", "core.version"],
++  "categories": [
++    "core.status",
++    "core.speicher",
++    "core.arithmetik",
++    "core.version"
++  ],
+   "types": [
+     {
+       "name": "ClibStatus",
+@@ -27,27 +44,111 @@
+       "header": "clib/core/status.h",
+       "description": "Ergebnis jeder clib-Funktion, die scheitern kann. Nummern sind fest: 0 Erfolg, 1-49 allgemein, 50-79 Ein-/Ausgabe, 100-149 database.",
+       "values": [
+-        {"name": "CLIB_OK", "value": 0, "description": "Erfolg"},
+-        {"name": "CLIB_ERR_NULL_ARG", "value": 1, "description": "Pflichtzeiger ist NULL"},
+-        {"name": "CLIB_ERR_INVALID_ARG", "value": 2, "description": "Wert ausserhalb des erlaubten Bereichs"},
+-        {"name": "CLIB_ERR_OUT_OF_RANGE", "value": 3, "description": "Index ausserhalb"},
+-        {"name": "CLIB_ERR_NO_MEMORY", "value": 4, "description": "Speicher nicht verfuegbar"},
+-        {"name": "CLIB_ERR_OVERFLOW", "value": 5, "description": "Groessen- oder Rechenueberlauf"},
+-        {"name": "CLIB_ERR_NOT_FOUND", "value": 6, "description": "Gesuchtes Element existiert nicht"},
+-        {"name": "CLIB_ERR_EMPTY", "value": 7, "description": "Eingabe oder Container ist leer"},
+-        {"name": "CLIB_ERR_FULL", "value": 8, "description": "Kapazitaet erschoepft"},
+-        {"name": "CLIB_ERR_UNSUPPORTED", "value": 9, "description": "Eingabe wird nicht unterstuetzt"},
+-        {"name": "CLIB_ERR_STATE", "value": 10, "description": "Aufruf im falschen Zustand"},
+-        {"name": "CLIB_ERR_BUFFER_TOO_SMALL", "value": 11, "description": "Puffer des Aufrufers zu klein"},
+-        {"name": "CLIB_ERR_IO", "value": 50, "description": "Lesen oder Schreiben fehlgeschlagen"},
+-        {"name": "CLIB_ERR_FORMAT", "value": 51, "description": "Datei beschaedigt oder fremdes Format"},
+-        {"name": "CLIB_ERR_VERSION", "value": 52, "description": "Dateiformat zu neu"},
+-        {"name": "CLIB_ERR_DB_SCHEMA", "value": 100, "description": "Schema ungueltig oder unbekannt"},
+-        {"name": "CLIB_ERR_DB_TYPE", "value": 101, "description": "Wert passt nicht zum Spaltentyp"},
+-        {"name": "CLIB_ERR_DB_NOT_NULL", "value": 102, "description": "NULL in NOT-NULL-Spalte"},
+-        {"name": "CLIB_ERR_DB_DUPLICATE", "value": 103, "description": "Schluessel bereits vorhanden"},
+-        {"name": "CLIB_ERR_DB_FOREIGN_KEY", "value": 104, "description": "Fremdschluessel verletzt"},
+-        {"name": "CLIB_ERR_DB_QUERY", "value": 105, "description": "Abfrage ungueltig"}
++        {
++          "name": "CLIB_OK",
++          "value": 0,
++          "description": "Erfolg"
++        },
++        {
++          "name": "CLIB_ERR_NULL_ARG",
++          "value": 1,
++          "description": "Pflichtzeiger ist NULL"
++        },
++        {
++          "name": "CLIB_ERR_INVALID_ARG",
++          "value": 2,
++          "description": "Wert ausserhalb des erlaubten Bereichs"
++        },
++        {
++          "name": "CLIB_ERR_OUT_OF_RANGE",
++          "value": 3,
++          "description": "Index ausserhalb"
++        },
++        {
++          "name": "CLIB_ERR_NO_MEMORY",
++          "value": 4,
++          "description": "Speicher nicht verfuegbar"
++        },
++        {
++          "name": "CLIB_ERR_OVERFLOW",
++          "value": 5,
++          "description": "Groessen- oder Rechenueberlauf"
++        },
++        {
++          "name": "CLIB_ERR_NOT_FOUND",
++          "value": 6,
++          "description": "Gesuchtes Element existiert nicht"
++        },
++        {
++          "name": "CLIB_ERR_EMPTY",
++          "value": 7,
++          "description": "Eingabe oder Container ist leer"
++        },
++        {
++          "name": "CLIB_ERR_FULL",
++          "value": 8,
++          "description": "Kapazitaet erschoepft"
++        },
++        {
++          "name": "CLIB_ERR_UNSUPPORTED",
++          "value": 9,
++          "description": "Eingabe wird nicht unterstuetzt"
++        },
++        {
++          "name": "CLIB_ERR_STATE",
++          "value": 10,
++          "description": "Aufruf im falschen Zustand"
++        },
++        {
++          "name": "CLIB_ERR_BUFFER_TOO_SMALL",
++          "value": 11,
++          "description": "Puffer des Aufrufers zu klein"
++        },
++        {
++          "name": "CLIB_ERR_IO",
++          "value": 50,
++          "description": "Lesen oder Schreiben fehlgeschlagen"
++        },
++        {
++          "name": "CLIB_ERR_FORMAT",
++          "value": 51,
++          "description": "Datei beschaedigt oder fremdes Format"
++        },
++        {
++          "name": "CLIB_ERR_VERSION",
++          "value": 52,
++          "description": "Dateiformat zu neu"
++        },
++        {
++          "name": "CLIB_ERR_DB_SCHEMA",
++          "value": 100,
++          "description": "Schema ungueltig oder unbekannt"
++        },
++        {
++          "name": "CLIB_ERR_DB_TYPE",
++          "value": 101,
++          "description": "Wert passt nicht zum Spaltentyp"
++        },
++        {
++          "name": "CLIB_ERR_DB_NOT_NULL",
++          "value": 102,
++          "description": "NULL in NOT-NULL-Spalte"
++        },
++        {
++          "name": "CLIB_ERR_DB_DUPLICATE",
++          "value": 103,
++          "description": "Schluessel bereits vorhanden"
++        },
++        {
++          "name": "CLIB_ERR_DB_FOREIGN_KEY",
++          "value": 104,
++          "description": "Fremdschluessel verletzt"
++        },
++        {
++          "name": "CLIB_ERR_DB_QUERY",
++          "value": 105,
++          "description": "Abfrage ungueltig"
++        }
+       ]
+     },
+     {
+@@ -56,10 +157,54 @@
+       "header": "clib/core/allocator.h",
+       "description": "Satz aus drei Speicherfunktionen und einem Kontextzeiger. NULL anstelle eines Allokators bedeutet ueberall den Standard-Allokator. Eigene Allokatoren muessen Speicher fuer jeden Grundtyp ausgerichtet liefern und bei reallocate-Fehler den alten Block gueltig lassen.",
+       "fields": [
+-        {"name": "allocate", "type": "void *(*)(void *context, size_t size)", "description": "Holt size Bytes (size > 0); NULL bei Fehler."},
+-        {"name": "reallocate", "type": "void *(*)(void *context, void *block, size_t new_size)", "description": "Aendert die Groesse eines Blocks; NULL bei Fehler, der alte Block bleibt gueltig."},
+-        {"name": "deallocate", "type": "void (*)(void *context, void *block)", "description": "Gibt einen Block frei (nie NULL)."},
+-        {"name": "context", "type": "void *", "description": "Beliebiger Zeiger, wird an alle drei Funktionen durchgereicht."}
++        {
++          "name": "allocate",
++          "type": "void *(*)(void *context, size_t size)",
++          "description": "Holt size Bytes (size > 0); NULL bei Fehler."
++        },
++        {
++          "name": "reallocate",
++          "type": "void *(*)(void *context, void *block, size_t new_size)",
++          "description": "Aendert die Groesse eines Blocks; NULL bei Fehler, der alte Block bleibt gueltig."
++        },
++        {
++          "name": "deallocate",
++          "type": "void (*)(void *context, void *block)",
++          "description": "Gibt einen Block frei (nie NULL)."
++        },
++        {
++          "name": "context",
++          "type": "void *",
++          "description": "Beliebiger Zeiger, wird an alle drei Funktionen durchgereicht."
++        }
++      ]
++    },
++    {
++      "name": "ClibBuffer",
++      "kind": "struct",
++      "header": "clib/core/buffer.h",
++      "description": "Wachsender Bytepuffer, der Speicher nur ueber seinen ClibAllocator holt. Felder nur lesen; aendern nur ueber die Clib_Buffer-Funktionen.",
++      "fields": [
++        {
++          "name": "data",
++          "type": "unsigned char *",
++          "description": "Inhalt; NULL, solange capacity 0 ist."
++        },
++        {
++          "name": "size",
++          "type": "size_t",
++          "description": "Belegte Bytes."
++        },
++        {
++          "name": "capacity",
++          "type": "size_t",
++          "description": "Reservierte Bytes."
++        },
++        {
++          "name": "allocator",
++          "type": "const ClibAllocator *",
++          "description": "Allokator; NULL bedeutet Standard-Allokator."
++        }
+       ]
+     }
+   ],
+@@ -71,21 +216,50 @@
+       "description": "Liefert den Namen eines Statuscodes, z. B. \"CLIB_ERR_NO_MEMORY\".",
+       "category": "core.status",
+       "params": [
+-        {"name": "status", "type": "ClibStatus", "direction": "in", "nullable": false, "description": "Beliebiger Statuswert; unbekannte Werte sind erlaubt."}
++        {
++          "name": "status",
++          "type": "ClibStatus",
++          "direction": "in",
++          "nullable": false,
++          "description": "Beliebiger Statuswert; unbekannte Werte sind erlaubt."
++        }
+       ],
+-      "returns": {"type": "const char *", "meaning": "Statische Zeichenkette mit dem Namen; \"CLIB_STATUS_UNKNOWN\" fuer unbekannte Werte; nie NULL."},
++      "returns": {
++        "type": "const char *",
++        "meaning": "Statische Zeichenkette mit dem Namen; \"CLIB_STATUS_UNKNOWN\" fuer unbekannte Werte; nie NULL."
++      },
+       "errors": [],
+-      "postconditions": ["Der zurueckgegebene Text darf nicht freigegeben werden."],
+-      "side_effects": ["none"],
+-      "complexity": {"time": "O(1)", "space": "O(1)"},
+-      "use_when": ["Fehlercodes in Protokollen oder Meldungen lesbar ausgeben"],
++      "postconditions": [
++        "Der zurueckgegebene Text darf nicht freigegeben werden."
++      ],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Fehlercodes in Protokollen oder Meldungen lesbar ausgeben"
++      ],
+       "thread_safety": "reentrant",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_StatusMessage"],
++      "see_also": [
++        "Clib_StatusMessage"
++      ],
+       "example": "examples/status_and_checks.c",
+-      "tags": ["status", "fehlercode", "name", "error code", "status name"],
+-      "aliases": ["Namen eines Fehlercodes ermitteln", "Statuscode als Text"]
++      "tags": [
++        "status",
++        "fehlercode",
++        "name",
++        "error code",
++        "status name"
++      ],
++      "aliases": [
++        "Namen eines Fehlercodes ermitteln",
++        "Statuscode als Text"
++      ]
+     },
+     {
+       "name": "Clib_StatusMessage",
+@@ -94,20 +268,47 @@
+       "description": "Liefert eine kurze deutsche Beschreibung eines Statuscodes (ASCII, Umlaute umschrieben).",
+       "category": "core.status",
+       "params": [
+-        {"name": "status", "type": "ClibStatus", "direction": "in", "nullable": false, "description": "Beliebiger Statuswert; unbekannte Werte sind erlaubt."}
++        {
++          "name": "status",
++          "type": "ClibStatus",
++          "direction": "in",
++          "nullable": false,
++          "description": "Beliebiger Statuswert; unbekannte Werte sind erlaubt."
++        }
+       ],
+-      "returns": {"type": "const char *", "meaning": "Statische Zeichenkette; \"Unbekannter Statuscode\" fuer unbekannte Werte; nie NULL."},
++      "returns": {
++        "type": "const char *",
++        "meaning": "Statische Zeichenkette; \"Unbekannter Statuscode\" fuer unbekannte Werte; nie NULL."
++      },
+       "errors": [],
+-      "side_effects": ["none"],
+-      "complexity": {"time": "O(1)", "space": "O(1)"},
+-      "use_when": ["Fehlermeldung fuer Benutzer ausgeben"],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Fehlermeldung fuer Benutzer ausgeben"
++      ],
+       "thread_safety": "reentrant",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_StatusName"],
++      "see_also": [
++        "Clib_StatusName"
++      ],
+       "example": "examples/status_and_checks.c",
+-      "tags": ["status", "fehlermeldung", "beschreibung", "error message", "description"],
+-      "aliases": ["Fehlermeldung zu einem Statuscode", "Statuscode erklaeren"]
++      "tags": [
++        "status",
++        "fehlermeldung",
++        "beschreibung",
++        "error message",
++        "description"
++      ],
++      "aliases": [
++        "Fehlermeldung zu einem Statuscode",
++        "Statuscode erklaeren"
++      ]
+     },
+     {
+       "name": "Clib_GetDefaultAllocator",
+@@ -116,18 +317,38 @@
+       "description": "Liefert den aktuellen Standard-Allokator, den clib verwendet, wenn kein Allokator angegeben ist.",
+       "category": "core.speicher",
+       "params": [],
+-      "returns": {"type": "const ClibAllocator *", "meaning": "Zeiger auf den Standard-Allokator; nie NULL; gueltig bis zum naechsten erfolgreichen Clib_SetDefaultAllocator."},
++      "returns": {
++        "type": "const ClibAllocator *",
++        "meaning": "Zeiger auf den Standard-Allokator; nie NULL; gueltig bis zum naechsten erfolgreichen Clib_SetDefaultAllocator."
++      },
+       "errors": [],
+-      "side_effects": ["none"],
+-      "complexity": {"time": "O(1)", "space": "O(1)"},
+-      "use_when": ["Eigener Allokator soll an den Standard weiterreichen"],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Eigener Allokator soll an den Standard weiterreichen"
++      ],
+       "thread_safety": "reentrant",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_SetDefaultAllocator"],
++      "see_also": [
++        "Clib_SetDefaultAllocator"
++      ],
+       "example": "examples/allocator_basics.c",
+-      "tags": ["allokator", "standard", "speicher", "allocator", "default"],
+-      "aliases": ["Standard-Allokator abfragen"]
++      "tags": [
++        "allokator",
++        "standard",
++        "speicher",
++        "allocator",
++        "default"
++      ],
++      "aliases": [
++        "Standard-Allokator abfragen"
++      ]
+     },
+     {
+       "name": "Clib_SetDefaultAllocator",
+@@ -136,26 +357,72 @@
+       "description": "Ersetzt den Standard-Allokator (Kopie der Struktur) oder setzt ihn mit NULL auf malloc/realloc/free zurueck.",
+       "category": "core.speicher",
+       "params": [
+-        {"name": "allocator", "type": "const ClibAllocator *", "direction": "in", "nullable": true, "ownership": "none", "constraints": "alle drei Funktionen gesetzt; Kontext bleibt gueltig, solange der Allokator aktiv ist", "description": "Neuer Allokator oder NULL fuer den eingebauten."}
++        {
++          "name": "allocator",
++          "type": "const ClibAllocator *",
++          "direction": "in",
++          "nullable": true,
++          "ownership": "none",
++          "constraints": "alle drei Funktionen gesetzt; Kontext bleibt gueltig, solange der Allokator aktiv ist",
++          "description": "Neuer Allokator oder NULL fuer den eingebauten."
++        }
+       ],
+-      "returns": {"type": "ClibStatus", "meaning": "CLIB_OK bei Erfolg."},
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
+       "errors": [
+-        {"code": "CLIB_ERR_INVALID_ARG", "when": "eine der drei Funktionen fehlt"},
+-        {"code": "CLIB_ERR_STATE", "when": "mit CLIB_ALLOCATOR_TRACKING: Bloecke des bisherigen Standard-Allokators sind noch offen"}
+-      ],
+-      "preconditions": ["Kein Block des bisherigen Standard-Allokators ist offen.", "Kein anderer Thread nutzt clib gleichzeitig."],
+-      "postconditions": ["Bei Fehler bleibt der bisherige Allokator aktiv."],
+-      "side_effects": ["global_state"],
+-      "complexity": {"time": "O(1)", "space": "O(1)"},
+-      "use_when": ["Am Programmstart einen eigenen Speicherverwalter fuer ganz clib setzen", "In Tests Speichermangel simulieren"],
+-      "avoid_when": ["Waehrend andere Threads clib verwenden", "Wenn nur ein einzelnes Objekt einen anderen Allokator braucht (dann den Allokator direkt uebergeben)"],
++        {
++          "code": "CLIB_ERR_INVALID_ARG",
++          "when": "eine der drei Funktionen fehlt"
++        },
++        {
++          "code": "CLIB_ERR_STATE",
++          "when": "mit CLIB_ALLOCATOR_TRACKING: Bloecke des bisherigen Standard-Allokators sind noch offen"
++        }
++      ],
++      "preconditions": [
++        "Kein Block des bisherigen Standard-Allokators ist offen.",
++        "Kein anderer Thread nutzt clib gleichzeitig."
++      ],
++      "postconditions": [
++        "Bei Fehler bleibt der bisherige Allokator aktiv."
++      ],
++      "side_effects": [
++        "global_state"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Am Programmstart einen eigenen Speicherverwalter fuer ganz clib setzen",
++        "In Tests Speichermangel simulieren"
++      ],
++      "avoid_when": [
++        "Waehrend andere Threads clib verwenden",
++        "Wenn nur ein einzelnes Objekt einen anderen Allokator braucht (dann den Allokator direkt uebergeben)"
++      ],
+       "thread_safety": "not_thread_safe",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_GetDefaultAllocator", "Clib_GetDefaultAllocatorOutstanding"],
++      "see_also": [
++        "Clib_GetDefaultAllocator",
++        "Clib_GetDefaultAllocatorOutstanding"
++      ],
+       "example": "examples/allocator_basics.c",
+-      "tags": ["allokator", "standard", "setzen", "allocator", "default", "set"],
+-      "aliases": ["Eigenen Speicherverwalter einsetzen", "Standard-Allokator ersetzen"]
++      "tags": [
++        "allokator",
++        "standard",
++        "setzen",
++        "allocator",
++        "default",
++        "set"
++      ],
++      "aliases": [
++        "Eigenen Speicherverwalter einsetzen",
++        "Standard-Allokator ersetzen"
++      ]
+     },
+     {
+       "name": "Clib_GetDefaultAllocatorOutstanding",
+@@ -164,23 +431,56 @@
+       "description": "Liefert die Anzahl offener Bloecke des Standard-Allokators. Nur verfuegbar, wenn core mit CLIB_ALLOCATOR_TRACKING gebaut wurde (Test- und Debug-Builds).",
+       "category": "core.speicher",
+       "params": [
+-        {"name": "out_count", "type": "size_t *", "direction": "out", "nullable": false, "description": "Erhaelt die Anzahl offener Bloecke."}
++        {
++          "name": "out_count",
++          "type": "size_t *",
++          "direction": "out",
++          "nullable": false,
++          "description": "Erhaelt die Anzahl offener Bloecke."
++        }
+       ],
+-      "returns": {"type": "ClibStatus", "meaning": "CLIB_OK bei Erfolg."},
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
+       "errors": [
+-        {"code": "CLIB_ERR_NULL_ARG", "when": "out_count ist NULL"},
+-        {"code": "CLIB_ERR_UNSUPPORTED", "when": "core wurde ohne CLIB_ALLOCATOR_TRACKING gebaut; out_count bleibt unveraendert"}
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "out_count ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_UNSUPPORTED",
++          "when": "core wurde ohne CLIB_ALLOCATOR_TRACKING gebaut; out_count bleibt unveraendert"
++        }
++      ],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Speicherlecks in Tests erkennen"
+       ],
+-      "side_effects": ["none"],
+-      "complexity": {"time": "O(1)", "space": "O(1)"},
+-      "use_when": ["Speicherlecks in Tests erkennen"],
+       "thread_safety": "not_thread_safe",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_SetDefaultAllocator"],
++      "see_also": [
++        "Clib_SetDefaultAllocator"
++      ],
+       "example": "examples/allocator_basics.c",
+-      "tags": ["allokator", "leck", "zaehlen", "allocator", "leak", "tracking"],
+-      "aliases": ["Offene Speicherbloecke zaehlen"]
++      "tags": [
++        "allokator",
++        "leck",
++        "zaehlen",
++        "allocator",
++        "leak",
++        "tracking"
++      ],
++      "aliases": [
++        "Offene Speicherbloecke zaehlen"
++      ]
+     },
+     {
+       "name": "Clib_Allocate",
+@@ -189,29 +489,89 @@
+       "description": "Holt einen Speicherblock von size Bytes ueber den angegebenen oder den Standard-Allokator.",
+       "category": "core.speicher",
+       "params": [
+-        {"name": "allocator", "type": "const ClibAllocator *", "direction": "in", "nullable": true, "ownership": "borrowed", "description": "Allokator oder NULL fuer den Standard-Allokator."},
+-        {"name": "size", "type": "size_t", "direction": "in", "constraints": "size > 0", "description": "Groesse in Bytes."},
+-        {"name": "out_block", "type": "void **", "direction": "out", "nullable": false, "ownership": "transfer", "description": "Erhaelt den Block; bei Fehler NULL."}
++        {
++          "name": "allocator",
++          "type": "const ClibAllocator *",
++          "direction": "in",
++          "nullable": true,
++          "ownership": "borrowed",
++          "description": "Allokator oder NULL fuer den Standard-Allokator."
++        },
++        {
++          "name": "size",
++          "type": "size_t",
++          "direction": "in",
++          "constraints": "size > 0",
++          "description": "Groesse in Bytes."
++        },
++        {
++          "name": "out_block",
++          "type": "void **",
++          "direction": "out",
++          "nullable": false,
++          "ownership": "transfer",
++          "description": "Erhaelt den Block; bei Fehler NULL."
++        }
+       ],
+-      "returns": {"type": "ClibStatus", "meaning": "CLIB_OK bei Erfolg."},
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
+       "errors": [
+-        {"code": "CLIB_ERR_NULL_ARG", "when": "out_block ist NULL"},
+-        {"code": "CLIB_ERR_INVALID_ARG", "when": "size ist 0 oder der Allokator ist unvollstaendig"},
+-        {"code": "CLIB_ERR_NO_MEMORY", "when": "der Allokator liefert keinen Speicher"}
+-      ],
+-      "postconditions": ["Der Block muss mit Clib_Deallocate und demselben Allokator freigegeben werden.", "Der Inhalt ist nicht initialisiert."],
+-      "side_effects": ["allocates"],
+-      "complexity": {"time": "wie der Allokator", "space": "size Bytes"},
+-      "use_when": ["Speicher fuer einen Block bekannter Groesse holen"],
+-      "avoid_when": ["Groesse ergibt sich aus Anzahl mal Elementgroesse (dann Clib_AllocateArray wegen Ueberlaufpruefung)"],
+-      "lifecycle": {"release_with": "Clib_Deallocate"},
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "out_block ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_INVALID_ARG",
++          "when": "size ist 0 oder der Allokator ist unvollstaendig"
++        },
++        {
++          "code": "CLIB_ERR_NO_MEMORY",
++          "when": "der Allokator liefert keinen Speicher"
++        }
++      ],
++      "postconditions": [
++        "Der Block muss mit Clib_Deallocate und demselben Allokator freigegeben werden.",
++        "Der Inhalt ist nicht initialisiert."
++      ],
++      "side_effects": [
++        "allocates"
++      ],
++      "complexity": {
++        "time": "wie der Allokator",
++        "space": "size Bytes"
++      },
++      "use_when": [
++        "Speicher fuer einen Block bekannter Groesse holen"
++      ],
++      "avoid_when": [
++        "Groesse ergibt sich aus Anzahl mal Elementgroesse (dann Clib_AllocateArray wegen Ueberlaufpruefung)"
++      ],
++      "lifecycle": {
++        "release_with": "Clib_Deallocate"
++      },
+       "thread_safety": "reentrant",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_AllocateArray", "Clib_Reallocate", "Clib_Deallocate"],
++      "see_also": [
++        "Clib_AllocateArray",
++        "Clib_Reallocate",
++        "Clib_Deallocate"
++      ],
+       "example": "examples/allocator_basics.c",
+-      "tags": ["speicher", "allozieren", "holen", "memory", "allocate", "malloc"],
+-      "aliases": ["Speicher reservieren", "Speicherblock anfordern"]
++      "tags": [
++        "speicher",
++        "allozieren",
++        "holen",
++        "memory",
++        "allocate",
++        "malloc"
++      ],
++      "aliases": [
++        "Speicher reservieren",
++        "Speicherblock anfordern"
++      ]
+     },
+     {
+       "name": "Clib_AllocateArray",
+@@ -220,30 +580,96 @@
+       "description": "Holt Speicher fuer count Elemente zu je element_size Bytes und prueft die Multiplikation auf Ueberlauf.",
+       "category": "core.speicher",
+       "params": [
+-        {"name": "allocator", "type": "const ClibAllocator *", "direction": "in", "nullable": true, "ownership": "borrowed", "description": "Allokator oder NULL fuer den Standard-Allokator."},
+-        {"name": "count", "type": "size_t", "direction": "in", "constraints": "count > 0", "description": "Anzahl Elemente."},
+-        {"name": "element_size", "type": "size_t", "direction": "in", "constraints": "element_size > 0", "description": "Groesse eines Elements in Bytes."},
+-        {"name": "out_block", "type": "void **", "direction": "out", "nullable": false, "ownership": "transfer", "description": "Erhaelt den Block; bei Fehler NULL."}
++        {
++          "name": "allocator",
++          "type": "const ClibAllocator *",
++          "direction": "in",
++          "nullable": true,
++          "ownership": "borrowed",
++          "description": "Allokator oder NULL fuer den Standard-Allokator."
++        },
++        {
++          "name": "count",
++          "type": "size_t",
++          "direction": "in",
++          "constraints": "count > 0",
++          "description": "Anzahl Elemente."
++        },
++        {
++          "name": "element_size",
++          "type": "size_t",
++          "direction": "in",
++          "constraints": "element_size > 0",
++          "description": "Groesse eines Elements in Bytes."
++        },
++        {
++          "name": "out_block",
++          "type": "void **",
++          "direction": "out",
++          "nullable": false,
++          "ownership": "transfer",
++          "description": "Erhaelt den Block; bei Fehler NULL."
++        }
+       ],
+-      "returns": {"type": "ClibStatus", "meaning": "CLIB_OK bei Erfolg."},
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
+       "errors": [
+-        {"code": "CLIB_ERR_NULL_ARG", "when": "out_block ist NULL"},
+-        {"code": "CLIB_ERR_INVALID_ARG", "when": "count oder element_size ist 0"},
+-        {"code": "CLIB_ERR_OVERFLOW", "when": "count * element_size passt nicht in size_t"},
+-        {"code": "CLIB_ERR_NO_MEMORY", "when": "der Allokator liefert keinen Speicher"}
+-      ],
+-      "postconditions": ["Der Inhalt ist nicht initialisiert."],
+-      "side_effects": ["allocates"],
+-      "complexity": {"time": "wie der Allokator", "space": "count * element_size Bytes"},
+-      "use_when": ["Array mit variabler Elementzahl anlegen"],
+-      "lifecycle": {"release_with": "Clib_Deallocate"},
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "out_block ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_INVALID_ARG",
++          "when": "count oder element_size ist 0"
++        },
++        {
++          "code": "CLIB_ERR_OVERFLOW",
++          "when": "count * element_size passt nicht in size_t"
++        },
++        {
++          "code": "CLIB_ERR_NO_MEMORY",
++          "when": "der Allokator liefert keinen Speicher"
++        }
++      ],
++      "postconditions": [
++        "Der Inhalt ist nicht initialisiert."
++      ],
++      "side_effects": [
++        "allocates"
++      ],
++      "complexity": {
++        "time": "wie der Allokator",
++        "space": "count * element_size Bytes"
++      },
++      "use_when": [
++        "Array mit variabler Elementzahl anlegen"
++      ],
++      "lifecycle": {
++        "release_with": "Clib_Deallocate"
++      },
+       "thread_safety": "reentrant",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_Allocate", "Clib_ReallocateArray", "Clib_MulSize"],
++      "see_also": [
++        "Clib_Allocate",
++        "Clib_ReallocateArray",
++        "Clib_MulSize"
++      ],
+       "example": "examples/allocator_basics.c",
+-      "tags": ["speicher", "array", "ueberlauf", "memory", "array allocation", "calloc"],
+-      "aliases": ["Speicher fuer ein Array reservieren", "Array sicher allozieren"]
++      "tags": [
++        "speicher",
++        "array",
++        "ueberlauf",
++        "memory",
++        "array allocation",
++        "calloc"
++      ],
++      "aliases": [
++        "Speicher fuer ein Array reservieren",
++        "Array sicher allozieren"
++      ]
+     },
+     {
+       "name": "Clib_Reallocate",
+@@ -252,27 +678,83 @@
+       "description": "Aendert die Groesse eines Blocks; ein NULL-Block wird neu geholt. Bei Fehler bleibt der alte Block unveraendert gueltig.",
+       "category": "core.speicher",
+       "params": [
+-        {"name": "allocator", "type": "const ClibAllocator *", "direction": "in", "nullable": true, "ownership": "borrowed", "description": "Allokator, mit dem der Block geholt wurde, oder NULL."},
+-        {"name": "in_out_block", "type": "void **", "direction": "inout", "nullable": false, "ownership": "transfer", "description": "Zeiger auf den Block (oder auf NULL fuer einen neuen); bei Erfolg der neue Block."},
+-        {"name": "new_size", "type": "size_t", "direction": "in", "constraints": "new_size > 0", "description": "Neue Groesse in Bytes."}
++        {
++          "name": "allocator",
++          "type": "const ClibAllocator *",
++          "direction": "in",
++          "nullable": true,
++          "ownership": "borrowed",
++          "description": "Allokator, mit dem der Block geholt wurde, oder NULL."
++        },
++        {
++          "name": "in_out_block",
++          "type": "void **",
++          "direction": "inout",
++          "nullable": false,
++          "ownership": "transfer",
++          "description": "Zeiger auf den Block (oder auf NULL fuer einen neuen); bei Erfolg der neue Block."
++        },
++        {
++          "name": "new_size",
++          "type": "size_t",
++          "direction": "in",
++          "constraints": "new_size > 0",
++          "description": "Neue Groesse in Bytes."
++        }
+       ],
+-      "returns": {"type": "ClibStatus", "meaning": "CLIB_OK bei Erfolg."},
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
+       "errors": [
+-        {"code": "CLIB_ERR_NULL_ARG", "when": "in_out_block ist NULL"},
+-        {"code": "CLIB_ERR_INVALID_ARG", "when": "new_size ist 0 oder der Allokator ist unvollstaendig"},
+-        {"code": "CLIB_ERR_NO_MEMORY", "when": "der Allokator liefert keinen Speicher; der alte Block bleibt gueltig"}
+-      ],
+-      "postconditions": ["Inhalt bis zur kleineren der beiden Groessen bleibt erhalten.", "Bei Fehler ist *in_out_block unveraendert."],
+-      "side_effects": ["allocates", "modifies_input"],
+-      "complexity": {"time": "wie der Allokator, meist O(n)", "space": "new_size Bytes"},
+-      "lifecycle": {"release_with": "Clib_Deallocate"},
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "in_out_block ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_INVALID_ARG",
++          "when": "new_size ist 0 oder der Allokator ist unvollstaendig"
++        },
++        {
++          "code": "CLIB_ERR_NO_MEMORY",
++          "when": "der Allokator liefert keinen Speicher; der alte Block bleibt gueltig"
++        }
++      ],
++      "postconditions": [
++        "Inhalt bis zur kleineren der beiden Groessen bleibt erhalten.",
++        "Bei Fehler ist *in_out_block unveraendert."
++      ],
++      "side_effects": [
++        "allocates",
++        "modifies_input"
++      ],
++      "complexity": {
++        "time": "wie der Allokator, meist O(n)",
++        "space": "new_size Bytes"
++      },
++      "lifecycle": {
++        "release_with": "Clib_Deallocate"
++      },
+       "thread_safety": "reentrant",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_ReallocateArray", "Clib_Allocate"],
++      "see_also": [
++        "Clib_ReallocateArray",
++        "Clib_Allocate"
++      ],
+       "example": "examples/allocator_basics.c",
+-      "tags": ["speicher", "vergroessern", "realloc", "memory", "resize", "grow"],
+-      "aliases": ["Speicherblock vergroessern", "Speicherblock verkleinern"]
++      "tags": [
++        "speicher",
++        "vergroessern",
++        "realloc",
++        "memory",
++        "resize",
++        "grow"
++      ],
++      "aliases": [
++        "Speicherblock vergroessern",
++        "Speicherblock verkleinern"
++      ]
+     },
+     {
+       "name": "Clib_ReallocateArray",
+@@ -281,30 +763,95 @@
+       "description": "Aendert die Groesse eines Blocks auf count Elemente zu je element_size Bytes, mit Ueberlaufpruefung.",
+       "category": "core.speicher",
+       "params": [
+-        {"name": "allocator", "type": "const ClibAllocator *", "direction": "in", "nullable": true, "ownership": "borrowed", "description": "Allokator, mit dem der Block geholt wurde, oder NULL."},
+-        {"name": "in_out_block", "type": "void **", "direction": "inout", "nullable": false, "ownership": "transfer", "description": "Zeiger auf den Block (oder auf NULL fuer einen neuen); bei Erfolg der neue Block."},
+-        {"name": "count", "type": "size_t", "direction": "in", "constraints": "count > 0", "description": "Neue Anzahl Elemente."},
+-        {"name": "element_size", "type": "size_t", "direction": "in", "constraints": "element_size > 0", "description": "Groesse eines Elements in Bytes."}
++        {
++          "name": "allocator",
++          "type": "const ClibAllocator *",
++          "direction": "in",
++          "nullable": true,
++          "ownership": "borrowed",
++          "description": "Allokator, mit dem der Block geholt wurde, oder NULL."
++        },
++        {
++          "name": "in_out_block",
++          "type": "void **",
++          "direction": "inout",
++          "nullable": false,
++          "ownership": "transfer",
++          "description": "Zeiger auf den Block (oder auf NULL fuer einen neuen); bei Erfolg der neue Block."
++        },
++        {
++          "name": "count",
++          "type": "size_t",
++          "direction": "in",
++          "constraints": "count > 0",
++          "description": "Neue Anzahl Elemente."
++        },
++        {
++          "name": "element_size",
++          "type": "size_t",
++          "direction": "in",
++          "constraints": "element_size > 0",
++          "description": "Groesse eines Elements in Bytes."
++        }
+       ],
+-      "returns": {"type": "ClibStatus", "meaning": "CLIB_OK bei Erfolg."},
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
+       "errors": [
+-        {"code": "CLIB_ERR_NULL_ARG", "when": "in_out_block ist NULL"},
+-        {"code": "CLIB_ERR_INVALID_ARG", "when": "count oder element_size ist 0"},
+-        {"code": "CLIB_ERR_OVERFLOW", "when": "count * element_size passt nicht in size_t"},
+-        {"code": "CLIB_ERR_NO_MEMORY", "when": "der Allokator liefert keinen Speicher; der alte Block bleibt gueltig"}
+-      ],
+-      "postconditions": ["Bei Fehler ist *in_out_block unveraendert."],
+-      "side_effects": ["allocates", "modifies_input"],
+-      "complexity": {"time": "wie der Allokator, meist O(n)", "space": "count * element_size Bytes"},
+-      "use_when": ["Dynamisches Array wachsen lassen"],
+-      "lifecycle": {"release_with": "Clib_Deallocate"},
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "in_out_block ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_INVALID_ARG",
++          "when": "count oder element_size ist 0"
++        },
++        {
++          "code": "CLIB_ERR_OVERFLOW",
++          "when": "count * element_size passt nicht in size_t"
++        },
++        {
++          "code": "CLIB_ERR_NO_MEMORY",
++          "when": "der Allokator liefert keinen Speicher; der alte Block bleibt gueltig"
++        }
++      ],
++      "postconditions": [
++        "Bei Fehler ist *in_out_block unveraendert."
++      ],
++      "side_effects": [
++        "allocates",
++        "modifies_input"
++      ],
++      "complexity": {
++        "time": "wie der Allokator, meist O(n)",
++        "space": "count * element_size Bytes"
++      },
++      "use_when": [
++        "Dynamisches Array wachsen lassen"
++      ],
++      "lifecycle": {
++        "release_with": "Clib_Deallocate"
++      },
+       "thread_safety": "reentrant",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_Reallocate", "Clib_AllocateArray"],
++      "see_also": [
++        "Clib_Reallocate",
++        "Clib_AllocateArray"
++      ],
+       "example": "examples/allocator_basics.c",
+-      "tags": ["speicher", "array", "vergroessern", "memory", "grow array", "resize"],
+-      "aliases": ["Array vergroessern"]
++      "tags": [
++        "speicher",
++        "array",
++        "vergroessern",
++        "memory",
++        "grow array",
++        "resize"
++      ],
++      "aliases": [
++        "Array vergroessern"
++      ]
+     },
+     {
+       "name": "Clib_Deallocate",
+@@ -313,21 +860,55 @@
+       "description": "Gibt einen Block frei, der mit demselben Allokator geholt wurde. NULL ist erlaubt und bewirkt nichts.",
+       "category": "core.speicher",
+       "params": [
+-        {"name": "allocator", "type": "const ClibAllocator *", "direction": "in", "nullable": true, "ownership": "borrowed", "description": "Allokator, mit dem der Block geholt wurde, oder NULL fuer den Standard-Allokator."},
+-        {"name": "block", "type": "void *", "direction": "in", "nullable": true, "ownership": "transfer", "description": "Freizugebender Block oder NULL."}
++        {
++          "name": "allocator",
++          "type": "const ClibAllocator *",
++          "direction": "in",
++          "nullable": true,
++          "ownership": "borrowed",
++          "description": "Allokator, mit dem der Block geholt wurde, oder NULL fuer den Standard-Allokator."
++        },
++        {
++          "name": "block",
++          "type": "void *",
++          "direction": "in",
++          "nullable": true,
++          "ownership": "transfer",
++          "description": "Freizugebender Block oder NULL."
++        }
+       ],
+-      "returns": {"type": "void", "meaning": "kein Rueckgabewert"},
++      "returns": {
++        "type": "void",
++        "meaning": "kein Rueckgabewert"
++      },
+       "errors": [],
+-      "preconditions": ["block stammt von genau diesem Allokator und wurde noch nicht freigegeben."],
+-      "side_effects": ["deallocates"],
+-      "complexity": {"time": "wie der Allokator", "space": "O(1)"},
++      "preconditions": [
++        "block stammt von genau diesem Allokator und wurde noch nicht freigegeben."
++      ],
++      "side_effects": [
++        "deallocates"
++      ],
++      "complexity": {
++        "time": "wie der Allokator",
++        "space": "O(1)"
++      },
+       "thread_safety": "reentrant",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_Allocate"],
++      "see_also": [
++        "Clib_Allocate"
++      ],
+       "example": "examples/allocator_basics.c",
+-      "tags": ["speicher", "freigeben", "memory", "free", "deallocate"],
+-      "aliases": ["Speicher freigeben"]
++      "tags": [
++        "speicher",
++        "freigeben",
++        "memory",
++        "free",
++        "deallocate"
++      ],
++      "aliases": [
++        "Speicher freigeben"
++      ]
+     },
+     {
+       "name": "Clib_AddSize",
+@@ -336,25 +917,68 @@
+       "description": "Addiert zwei Groessen und meldet einen Ueberlauf statt still falsch zu rechnen.",
+       "category": "core.arithmetik",
+       "params": [
+-        {"name": "a", "type": "size_t", "direction": "in", "description": "Erster Summand."},
+-        {"name": "b", "type": "size_t", "direction": "in", "description": "Zweiter Summand."},
+-        {"name": "out_sum", "type": "size_t *", "direction": "out", "nullable": false, "description": "Erhaelt die Summe; bei Fehler unveraendert."}
++        {
++          "name": "a",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Erster Summand."
++        },
++        {
++          "name": "b",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Zweiter Summand."
++        },
++        {
++          "name": "out_sum",
++          "type": "size_t *",
++          "direction": "out",
++          "nullable": false,
++          "description": "Erhaelt die Summe; bei Fehler unveraendert."
++        }
+       ],
+-      "returns": {"type": "ClibStatus", "meaning": "CLIB_OK bei Erfolg."},
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
+       "errors": [
+-        {"code": "CLIB_ERR_NULL_ARG", "when": "out_sum ist NULL"},
+-        {"code": "CLIB_ERR_OVERFLOW", "when": "a + b ist groesser als SIZE_MAX"}
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "out_sum ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_OVERFLOW",
++          "when": "a + b ist groesser als SIZE_MAX"
++        }
++      ],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Speichergroessen aus mehreren Teilen zusammenrechnen"
+       ],
+-      "side_effects": ["none"],
+-      "complexity": {"time": "O(1)", "space": "O(1)"},
+-      "use_when": ["Speichergroessen aus mehreren Teilen zusammenrechnen"],
+       "thread_safety": "reentrant",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_MulSize"],
++      "see_also": [
++        "Clib_MulSize"
++      ],
+       "example": "examples/status_and_checks.c",
+-      "tags": ["addition", "ueberlauf", "groesse", "overflow", "checked add", "size_t"],
+-      "aliases": ["Groessen sicher addieren"]
++      "tags": [
++        "addition",
++        "ueberlauf",
++        "groesse",
++        "overflow",
++        "checked add",
++        "size_t"
++      ],
++      "aliases": [
++        "Groessen sicher addieren"
++      ]
+     },
+     {
+       "name": "Clib_MulSize",
+@@ -363,25 +987,360 @@
+       "description": "Multipliziert zwei Groessen und meldet einen Ueberlauf statt still falsch zu rechnen.",
+       "category": "core.arithmetik",
+       "params": [
+-        {"name": "a", "type": "size_t", "direction": "in", "description": "Erster Faktor."},
+-        {"name": "b", "type": "size_t", "direction": "in", "description": "Zweiter Faktor."},
+-        {"name": "out_product", "type": "size_t *", "direction": "out", "nullable": false, "description": "Erhaelt das Produkt; bei Fehler unveraendert."}
++        {
++          "name": "a",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Erster Faktor."
++        },
++        {
++          "name": "b",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Zweiter Faktor."
++        },
++        {
++          "name": "out_product",
++          "type": "size_t *",
++          "direction": "out",
++          "nullable": false,
++          "description": "Erhaelt das Produkt; bei Fehler unveraendert."
++        }
+       ],
+-      "returns": {"type": "ClibStatus", "meaning": "CLIB_OK bei Erfolg."},
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
+       "errors": [
+-        {"code": "CLIB_ERR_NULL_ARG", "when": "out_product ist NULL"},
+-        {"code": "CLIB_ERR_OVERFLOW", "when": "a * b ist groesser als SIZE_MAX"}
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "out_product ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_OVERFLOW",
++          "when": "a * b ist groesser als SIZE_MAX"
++        }
++      ],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Speicherbedarf aus Anzahl und Elementgroesse berechnen"
+       ],
+-      "side_effects": ["none"],
+-      "complexity": {"time": "O(1)", "space": "O(1)"},
+-      "use_when": ["Speicherbedarf aus Anzahl und Elementgroesse berechnen"],
+       "thread_safety": "reentrant",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_AddSize", "Clib_AllocateArray"],
++      "see_also": [
++        "Clib_AddSize",
++        "Clib_AllocateArray"
++      ],
+       "example": "examples/status_and_checks.c",
+-      "tags": ["multiplikation", "ueberlauf", "groesse", "overflow", "checked multiply", "size_t"],
+-      "aliases": ["Groessen sicher multiplizieren"]
++      "tags": [
++        "multiplikation",
++        "ueberlauf",
++        "groesse",
++        "overflow",
++        "checked multiply",
++        "size_t"
++      ],
++      "aliases": [
++        "Groessen sicher multiplizieren"
++      ]
++    },
++    {
++      "name": "Clib_BufferInit",
++      "signature": "ClibStatus Clib_BufferInit(ClibBuffer *buffer, const ClibAllocator *allocator)",
++      "header": "clib/core/buffer.h",
++      "description": "Bereitet einen leeren Puffer vor; holt noch keinen Speicher.",
++      "category": "core.speicher",
++      "params": [
++        {
++          "name": "buffer",
++          "type": "ClibBuffer *",
++          "direction": "out",
++          "nullable": false,
++          "description": "Puffer."
++        },
++        {
++          "name": "allocator",
++          "type": "const ClibAllocator *",
++          "direction": "in",
++          "nullable": true,
++          "ownership": "borrowed",
++          "description": "Allokator oder NULL fuer den Standard-Allokator; muss gueltig bleiben, solange der Puffer Speicher hat."
++        }
++      ],
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
++      "errors": [
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "buffer ist NULL"
++        }
++      ],
++      "side_effects": [
++        "modifies_input"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "einen Bytepuffer anlegen"
++      ],
++      "thread_safety": "object_not_shared",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": [
++        "Clib_BufferFree",
++        "Clib_BufferAppend"
++      ],
++      "example": "examples/buffer_basics.c",
++      "tags": [
++        "puffer",
++        "buffer",
++        "init"
++      ],
++      "aliases": [
++        "Bytepuffer vorbereiten"
++      ]
++    },
++    {
++      "name": "Clib_BufferReserve",
++      "signature": "ClibStatus Clib_BufferReserve(ClibBuffer *buffer, size_t min_capacity)",
++      "header": "clib/core/buffer.h",
++      "description": "Sorgt fuer mindestens min_capacity Bytes Kapazitaet; vergroessert auf max(min_capacity, 2 * capacity).",
++      "category": "core.speicher",
++      "params": [
++        {
++          "name": "buffer",
++          "type": "ClibBuffer *",
++          "direction": "inout",
++          "nullable": false,
++          "description": "Puffer."
++        },
++        {
++          "name": "min_capacity",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Gewuenschte Mindestkapazitaet."
++        }
++      ],
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
++      "errors": [
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "buffer ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_NO_MEMORY",
++          "when": "der Allokator liefert keinen Speicher; Puffer unveraendert"
++        }
++      ],
++      "side_effects": [
++        "allocates",
++        "modifies_input"
++      ],
++      "complexity": {
++        "time": "O(n) beim Vergroessern",
++        "space": "O(n)"
++      },
++      "use_when": [
++        "Platz vor vielen Anhaengen reservieren"
++      ],
++      "thread_safety": "object_not_shared",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": [
++        "Clib_BufferAppend"
++      ],
++      "example": "examples/buffer_basics.c",
++      "tags": [
++        "puffer",
++        "reserve",
++        "kapazitaet"
++      ],
++      "aliases": [
++        "Kapazitaet eines Puffers erhoehen"
++      ]
++    },
++    {
++      "name": "Clib_BufferAppend",
++      "signature": "ClibStatus Clib_BufferAppend(ClibBuffer *buffer, const void *bytes, size_t count)",
++      "header": "clib/core/buffer.h",
++      "description": "Haengt count Bytes an; bei Fehler bleibt der Puffer unveraendert.",
++      "category": "core.speicher",
++      "params": [
++        {
++          "name": "buffer",
++          "type": "ClibBuffer *",
++          "direction": "inout",
++          "nullable": false,
++          "description": "Puffer."
++        },
++        {
++          "name": "bytes",
++          "type": "const void *",
++          "direction": "in",
++          "nullable": true,
++          "ownership": "borrowed",
++          "description": "Quelle; darf bei count 0 NULL sein und nicht in den Puffer selbst zeigen."
++        },
++        {
++          "name": "count",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Anzahl Bytes."
++        }
++      ],
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
++      "errors": [
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "buffer ist NULL oder bytes NULL bei count > 0"
++        },
++        {
++          "code": "CLIB_ERR_OVERFLOW",
++          "when": "size + count passt nicht in size_t"
++        },
++        {
++          "code": "CLIB_ERR_NO_MEMORY",
++          "when": "der Allokator liefert keinen Speicher"
++        }
++      ],
++      "side_effects": [
++        "allocates",
++        "modifies_input"
++      ],
++      "complexity": {
++        "time": "O(count), beim Vergroessern O(size + count)",
++        "space": "O(n)"
++      },
++      "use_when": [
++        "Bytes nacheinander sammeln"
++      ],
++      "thread_safety": "object_not_shared",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": [
++        "Clib_BufferReserve",
++        "Clib_BufferClear"
++      ],
++      "example": "examples/buffer_basics.c",
++      "tags": [
++        "puffer",
++        "anhaengen",
++        "append",
++        "bytes"
++      ],
++      "aliases": [
++        "Bytes an einen Puffer anhaengen"
++      ]
++    },
++    {
++      "name": "Clib_BufferClear",
++      "signature": "void Clib_BufferClear(ClibBuffer *buffer)",
++      "header": "clib/core/buffer.h",
++      "description": "Leert den Puffer (size 0); Kapazitaet und Speicher bleiben.",
++      "category": "core.speicher",
++      "params": [
++        {
++          "name": "buffer",
++          "type": "ClibBuffer *",
++          "direction": "inout",
++          "nullable": true,
++          "description": "Puffer oder NULL (dann geschieht nichts)."
++        }
++      ],
++      "returns": {
++        "type": "void",
++        "meaning": "kein Rueckgabewert"
++      },
++      "errors": [],
++      "side_effects": [
++        "modifies_input"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Puffer wiederverwenden"
++      ],
++      "thread_safety": "object_not_shared",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": [
++        "Clib_BufferFree"
++      ],
++      "example": "examples/buffer_basics.c",
++      "tags": [
++        "puffer",
++        "leeren",
++        "clear"
++      ],
++      "aliases": [
++        "Puffer leeren"
++      ]
++    },
++    {
++      "name": "Clib_BufferFree",
++      "signature": "void Clib_BufferFree(ClibBuffer *buffer)",
++      "header": "clib/core/buffer.h",
++      "description": "Gibt den Speicher des Puffers frei und setzt ihn auf den leeren Zustand zurueck.",
++      "category": "core.speicher",
++      "params": [
++        {
++          "name": "buffer",
++          "type": "ClibBuffer *",
++          "direction": "inout",
++          "nullable": true,
++          "description": "Puffer oder NULL (dann geschieht nichts)."
++        }
++      ],
++      "returns": {
++        "type": "void",
++        "meaning": "kein Rueckgabewert"
++      },
++      "errors": [],
++      "side_effects": [
++        "deallocates",
++        "modifies_input"
++      ],
++      "complexity": {
++        "time": "wie der Allokator",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Puffer am Ende freigeben"
++      ],
++      "thread_safety": "object_not_shared",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": [
++        "Clib_BufferInit"
++      ],
++      "example": "examples/buffer_basics.c",
++      "tags": [
++        "puffer",
++        "freigeben",
++        "free"
++      ],
++      "aliases": [
++        "Puffer freigeben"
++      ]
+     },
+     {
+       "name": "Clib_GetVersion",
+@@ -390,18 +1349,36 @@
+       "description": "Liefert den Versionstext der gelinkten Bibliothek core, z. B. \"0.1.0\".",
+       "category": "core.version",
+       "params": [],
+-      "returns": {"type": "const char *", "meaning": "Statische Zeichenkette; nie NULL."},
++      "returns": {
++        "type": "const char *",
++        "meaning": "Statische Zeichenkette; nie NULL."
++      },
+       "errors": [],
+-      "side_effects": ["none"],
+-      "complexity": {"time": "O(1)", "space": "O(1)"},
+-      "use_when": ["Pruefen, ob Header und gelinkte Bibliothek zusammenpassen"],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Pruefen, ob Header und gelinkte Bibliothek zusammenpassen"
++      ],
+       "thread_safety": "reentrant",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_GetVersionNumber"],
++      "see_also": [
++        "Clib_GetVersionNumber"
++      ],
+       "example": "examples/status_and_checks.c",
+-      "tags": ["version", "versionstext", "version string"],
+-      "aliases": ["Version von core abfragen"]
++      "tags": [
++        "version",
++        "versionstext",
++        "version string"
++      ],
++      "aliases": [
++        "Version von core abfragen"
++      ]
+     },
+     {
+       "name": "Clib_GetVersionNumber",
+@@ -410,18 +1387,36 @@
+       "description": "Liefert die Version der gelinkten Bibliothek core als Zahl: MAJOR * 10000 + MINOR * 100 + PATCH.",
+       "category": "core.version",
+       "params": [],
+-      "returns": {"type": "long", "meaning": "Versionsnummer, z. B. 100 fuer 0.1.0."},
++      "returns": {
++        "type": "long",
++        "meaning": "Versionsnummer, z. B. 100 fuer 0.1.0."
++      },
+       "errors": [],
+-      "side_effects": ["none"],
+-      "complexity": {"time": "O(1)", "space": "O(1)"},
+-      "use_when": ["Mindestversion zur Laufzeit pruefen"],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Mindestversion zur Laufzeit pruefen"
++      ],
+       "thread_safety": "reentrant",
+       "stability": "stable",
+       "since": "0.1.0",
+-      "see_also": ["Clib_GetVersion"],
++      "see_also": [
++        "Clib_GetVersion"
++      ],
+       "example": "examples/status_and_checks.c",
+-      "tags": ["version", "versionsnummer", "version number"],
+-      "aliases": ["Versionsnummer von core abfragen"]
++      "tags": [
++        "version",
++        "versionsnummer",
++        "version number"
++      ],
++      "aliases": [
++        "Versionsnummer von core abfragen"
++      ]
+     }
+   ]
+ }
+diff --git a/libs/core/src/buffer.c b/libs/core/src/buffer.c
+new file mode 100644
+index 0000000..b594082
+--- /dev/null
++++ b/libs/core/src/buffer.c
+@@ -0,0 +1,101 @@
++#include "clib/core/buffer.h"
++
++#include <string.h>
++
++#include "clib/core/checked.h"
++
++ClibStatus Clib_BufferInit(ClibBuffer *buffer, const ClibAllocator *allocator)
++{
++    if (buffer == NULL)
++    {
++        return CLIB_ERR_NULL_ARG;
++    }
++    buffer->data = NULL;
++    buffer->size = 0;
++    buffer->capacity = 0;
++    buffer->allocator = allocator;
++    return CLIB_OK;
++}
++
++ClibStatus Clib_BufferReserve(ClibBuffer *buffer, size_t min_capacity)
++{
++    size_t new_capacity;
++    void *block = NULL;
++    ClibStatus status;
++
++    if (buffer == NULL)
++    {
++        return CLIB_ERR_NULL_ARG;
++    }
++    if (min_capacity <= buffer->capacity)
++    {
++        return CLIB_OK;
++    }
++    if (Clib_MulSize(buffer->capacity, 2, &new_capacity) != CLIB_OK || new_capacity < min_capacity)
++    {
++        new_capacity = min_capacity;
++    }
++    if (buffer->data == NULL)
++    {
++        status = Clib_Allocate(buffer->allocator, new_capacity, &block);
++    }
++    else
++    {
++        block = buffer->data;
++        status = Clib_Reallocate(buffer->allocator, &block, new_capacity);
++    }
++    if (status != CLIB_OK)
++    {
++        return status;
++    }
++    buffer->data = block;
++    buffer->capacity = new_capacity;
++    return CLIB_OK;
++}
++
++ClibStatus Clib_BufferAppend(ClibBuffer *buffer, const void *bytes, size_t count)
++{
++    size_t needed;
++    ClibStatus status;
++
++    if (buffer == NULL || (bytes == NULL && count > 0))
++    {
++        return CLIB_ERR_NULL_ARG;
++    }
++    if (count == 0)
++    {
++        return CLIB_OK;
++    }
++    if (Clib_AddSize(buffer->size, count, &needed) != CLIB_OK)
++    {
++        return CLIB_ERR_OVERFLOW;
++    }
++    status = Clib_BufferReserve(buffer, needed);
++    if (status != CLIB_OK)
++    {
++        return status;
++    }
++    memcpy(buffer->data + buffer->size, bytes, count);
++    buffer->size = needed;
++    return CLIB_OK;
++}
++
++void Clib_BufferClear(ClibBuffer *buffer)
++{
++    if (buffer != NULL)
++    {
++        buffer->size = 0;
++    }
++}
++
++void Clib_BufferFree(ClibBuffer *buffer)
++{
++    if (buffer == NULL)
++    {
++        return;
++    }
++    Clib_Deallocate(buffer->allocator, buffer->data);
++    buffer->data = NULL;
++    buffer->size = 0;
++    buffer->capacity = 0;
++}
+diff --git a/libs/core/tests/unit/test_buffer.c b/libs/core/tests/unit/test_buffer.c
+new file mode 100644
+index 0000000..810e437
+--- /dev/null
++++ b/libs/core/tests/unit/test_buffer.c
+@@ -0,0 +1,75 @@
++#include <stdint.h>
++#include <string.h>
++
++#include "clib/core/buffer.h"
++#include "clib_test.h"
++#include "clib_test_core.h"
++
++CLIB_TEST(init_and_free)
++{
++    ClibTestAllocator t;
++    ClibAllocator a;
++    ClibBuffer b;
++
++    clib_test_allocator_init(&t);
++    a = clib_test_as_allocator(&t);
++    CLIB_ASSERT_EQ_INT(Clib_BufferInit(&b, &a), CLIB_OK);
++    CLIB_EXPECT_TRUE(b.data == NULL);
++    CLIB_EXPECT_EQ_UINT(b.size, 0);
++    CLIB_EXPECT_EQ_UINT(b.capacity, 0);
++    CLIB_EXPECT_EQ_INT(Clib_BufferInit(NULL, &a), CLIB_ERR_NULL_ARG);
++    Clib_BufferFree(&b);
++    Clib_BufferFree(NULL);
++    CLIB_EXPECT_TRUE(clib_test_allocator_is_clean(&t));
++}
++
++CLIB_TEST(reserve_grows_and_keeps_on_failure)
++{
++    ClibTestAllocator t;
++    ClibAllocator a;
++    ClibBuffer b;
++
++    clib_test_allocator_init_failing(&t, 1);
++    a = clib_test_as_allocator(&t);
++    CLIB_ASSERT_EQ_INT(Clib_BufferInit(&b, &a), CLIB_OK);
++    CLIB_ASSERT_EQ_INT(Clib_BufferReserve(&b, 10), CLIB_OK);
++    CLIB_EXPECT_EQ_UINT(b.capacity, 10);
++    CLIB_EXPECT_EQ_INT(Clib_BufferReserve(&b, 5), CLIB_OK);
++    CLIB_EXPECT_EQ_UINT(b.capacity, 10);
++    CLIB_EXPECT_EQ_INT(Clib_BufferReserve(&b, 11), CLIB_ERR_NO_MEMORY);
++    CLIB_EXPECT_EQ_UINT(b.capacity, 10);
++    CLIB_EXPECT_EQ_INT(Clib_BufferReserve(NULL, 1), CLIB_ERR_NULL_ARG);
++    Clib_BufferFree(&b);
++    CLIB_EXPECT_TRUE(clib_test_allocator_is_clean(&t));
++}
++
++CLIB_TEST(append_and_clear)
++{
++    ClibTestAllocator t;
++    ClibAllocator a;
++    ClibBuffer b;
++
++    clib_test_allocator_init(&t);
++    a = clib_test_as_allocator(&t);
++    CLIB_ASSERT_EQ_INT(Clib_BufferInit(&b, &a), CLIB_OK);
++    CLIB_ASSERT_EQ_INT(Clib_BufferAppend(&b, "abc", 3), CLIB_OK);
++    CLIB_ASSERT_EQ_INT(Clib_BufferAppend(&b, "de", 2), CLIB_OK);
++    CLIB_EXPECT_EQ_UINT(b.size, 5);
++    CLIB_EXPECT_TRUE(memcmp(b.data, "abcde", 5) == 0);
++    CLIB_EXPECT_EQ_INT(Clib_BufferAppend(&b, NULL, 0), CLIB_OK);
++    CLIB_EXPECT_EQ_INT(Clib_BufferAppend(&b, NULL, 1), CLIB_ERR_NULL_ARG);
++    CLIB_EXPECT_EQ_INT(Clib_BufferAppend(&b, "x", SIZE_MAX), CLIB_ERR_OVERFLOW);
++    CLIB_EXPECT_EQ_UINT(b.size, 5);
++    Clib_BufferClear(&b);
++    CLIB_EXPECT_EQ_UINT(b.size, 0);
++    CLIB_EXPECT_EQ_UINT(b.capacity, 6);
++    Clib_BufferClear(NULL);
++    Clib_BufferFree(&b);
++    CLIB_EXPECT_TRUE(clib_test_allocator_is_clean(&t));
++}
++
++CLIB_TEST_MAIN(
++    CLIB_TEST_ENTRY(init_and_free),
++    CLIB_TEST_ENTRY(reserve_grows_and_keeps_on_failure),
++    CLIB_TEST_ENTRY(append_and_clear)
++)
+diff --git a/tools/clib_meta/tests/CMakeLists.txt b/tools/clib_meta/tests/CMakeLists.txt
+index 98bf535..4a96978 100644
+--- a/tools/clib_meta/tests/CMakeLists.txt
++++ b/tools/clib_meta/tests/CMakeLists.txt
+@@ -181,7 +181,7 @@ add_test(NAME meta_tool.registry.accept
+         --clib-version 9.9.9)
+ set_tests_properties(meta_tool.registry.accept PROPERTIES
+     LABELS meta
+-    PASS_REGULAR_EXPRESSION "2 Bibliotheken, [0-9]+ Funktionen, 4 Typen")
++    PASS_REGULAR_EXPRESSION "2 Bibliotheken, [0-9]+ Funktionen, 5 Typen")
+ 
+ add_test(NAME meta_tool.registry.reject_cycle
+     COMMAND clib_meta registry

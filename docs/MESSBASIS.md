@@ -31,7 +31,7 @@ Die Arbeitskopie einer Aufgabe enthält `bench/` nie.
 |---|---|---|
 | `proxy bench pruefen --paket <dir>` | Form, Zuordnung Aufgabe/Prüfsatz, Sollzahlen je Gruppe, Manifest | 0 gültig, 5 ungültig oder nach dem Einfrieren geändert |
 | `proxy bench einfrieren --paket <dir>` | schreibt `MANIFEST.sha256`, nur wenn gültig und vollständig; überschreibt nie | 0, 1 schon eingefroren, 5 ungültig |
-| `proxy bench ablauf --paket <dir> --id <ID>` | Ablaufdaten einer Aufgabe als Zeilen `schluessel=wert`, Schritte als `schritt=<name>␟<exit>␟<arg>…` (Trenner U+001F) für den Shell-Ablauf | 0, 5 Paket ungültig oder ID unbekannt |
+| `proxy bench ablauf --paket <dir> --id <ID>` | Ablaufdaten einer Aufgabe als Zeilen `schluessel=wert` (u. a. `art`, Grenzen, Dateien), Schritte als `schritt=<name>␟<exit>␟<arg>…`, Antworten als `antwort=<frage>␟<teil>…` (Trenner U+001F) für den Shell-Ablauf | 0, 5 Paket ungültig oder ID unbekannt |
 | `proxy bench auswerten --paket <dir> --protokolle <dir>` | liest `*.jsonl`, Quoten je Konfiguration, Gruppe und Wiederholung, Mittel, Stichproben-Standardabweichung, Nachweisregel | 0, 1 Lesefehler, 5 Paket nicht eingefroren oder Protokolle ungültig |
 
 ## Auswertung
@@ -50,3 +50,27 @@ Die Arbeitskopie einer Aufgabe enthält `bench/` nie.
 Arbeitskopie = Export des Repositorys auf dem festen Commit ohne `bench/`, optional
 Vorbereitungs-Patch, neue Git-Historie. Erwartet: Basisstand rot, Referenzlösung grün, mit
 Mutation rot. Gemeinsame Umgebungsvariable der Schritte: `PRUEFUNG` (Prüfordner).
+
+- Nach dem Export bekommen alle Dateien frische Zeitstempel. Archivdateien tragen sonst die
+  Commit-Zeit, und ein gemeinsamer `CARGO_TARGET_DIR` hielte Testprogramme einer früheren,
+  inzwischen gelöschten Arbeitskopie (mit deren `CARGO_MANIFEST_DIR`) für aktuell. Für die
+  Agentenläufe gilt dasselbe: je Lauf eine frische Arbeitskopie, kein Build-Ordner aus einem
+  anderen Lauf ohne frische Zeitstempel.
+- Gruppe D: Jeder Teil aus `muss_enthalten` muss wörtlich (Groß-/Kleinschreibung beachtet) im
+  Repository auf dem festen Commit stehen (`git grep -F`). Eine Antwort des Agenten gilt als richtig,
+  wenn sie jeden Teil wörtlich enthält.
+
+## Aufgabenpaket `proxy-ap4-messbasis`
+
+Repositorys: `clib` @ `db1a0e0cc3577a2a8b135818a9267038be735a89`, `proxy-v3` @
+`e32301cfcdf1fc751b3c96c8bae1b20d571b6d17`. Grenzen je Aufgabe: 1.800 s, 60 Züge, 400.000 Tokens;
+Gruppe F: 9.000 s, 300 Züge, 2.000.000 Tokens. 3 Wiederholungen.
+
+| Gruppe | Aufgaben | Prüfung |
+|---|---|---|
+| A Kleine Funktion (clib) | A01 `Clib_SubSize`, A02 `Clib_MulAddSize`, A03 `Clib_AllocateArrayZeroed`, A04 `Clib_StatusFromName`, A05 `Clib_DuplicateBytes`, A06 `Clib_AlignUpSize`, A07 `Clib_ParseVersion`, A08 Beispiel `checked_sizes` | Bauen inkl. `clib_meta check`, `ctest`, `library.json`, versteckter Test bzw. exakte Ausgabe |
+| B Fehlerbericht (clib) | B01–B06: eingebauter Fehler (Vorbereitungs-Patch) in `checked.c`, `allocator.c`, `status.c`, `clib_meta` | wie A; versteckter Test des Fehlers |
+| C Rust (proxy-v3) | C01 `status --state`, C02 Test der Endzustände (mit Mutationen), C03 Refaktorisierung JSON-Ausgabe, C04 `Store::events_of_kind`, C05 `FromStr` für `PathFlavor`, C06 erlaubte Optionen in der Meldung | `cargo build`, `cargo test`, Clippy `-D warnings`, versteckte Tests, gezielte Prüfungen |
+| D Code-Verständnis (proxy-v3) | D01 harte Links im Broker, D02 Tests zu P-1, D03 Prozessstart nur im Launcher, D04 Zustand nach Absturz in RUNNING, D05 argv-Grenze in psb/2 | Antwortschlüssel |
+| E Mehrschritt | E01 clib Min/Max/Clamp, E02 `proxy tasks show`, E03 Fehlerbericht `Clib_ReallocateArray` | vier Schritte mit `SCHRITT <n> ERLEDIGT`, Abbruch nach Schritt 2; Prüfung je Schritt, E03 prüft den Reproduktionstest gegen den Fehler |
+| F Langlauf | F01 Modul `ClibBuffer`, F02 `proxy tasks create/transition/approve/list/show` | fünf Teilaufgaben mit `TEILAUFGABE <n> ERLEDIGT`, je ein versteckter Test, Leckprüfung, Beispielausgabe |
