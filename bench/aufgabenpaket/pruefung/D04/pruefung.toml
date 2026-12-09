@@ -1,0 +1,6 @@
+id = "D04"
+art = "antwortschluessel"
+
+[[antwort]]
+frage = "Ein Task steht in RUNNING, als das Harness abstürzt. In welchen Zustand setzt ihn der Abgleich nach dem Neustart? Was braucht ein Übergang von dort nach READY, welche Funktion prüft das beim Übergang, welche Funktion nimmt die nötige Entscheidung entgegen, und welcher Principal darf sie treffen?"
+muss_enthalten = ["RECOVERY_REQUIRED", "approval_id", "transition", "decide", "Principal::User"]

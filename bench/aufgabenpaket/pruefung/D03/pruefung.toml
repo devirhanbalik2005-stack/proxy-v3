@@ -1,0 +1,6 @@
+id = "D03"
+art = "antwortschluessel"
+
+[[antwort]]
+frage = "Welche einzige Quelldatei unter crates/*/src darf Prozesse starten (std::process::Command), und welcher Test in welcher Datei erzwingt das?"
+muss_enthalten = ["launcher.rs", "architektur.rs", "prozesse_startet_nur_der_launcher"]

@@ -482,6 +482,15 @@ fn pruefung_pruefen(
                         "pruefung/{id}: Antwort ohne Frage oder mit leerem Teil"
                     ));
                 }
+                let steuerzeichen = std::iter::once(&a.frage)
+                    .chain(a.muss_enthalten.iter())
+                    .any(|t| t.contains(['\n', '\r', '\u{1f}']));
+                if steuerzeichen {
+                    fehler.push(format!(
+                        "pruefung/{id}: Antwort {:?}: Zeilenumbruch oder Trennzeichen U+001F",
+                        a.frage
+                    ));
+                }
             }
         }
     }

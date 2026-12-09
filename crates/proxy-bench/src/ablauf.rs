@@ -1,10 +1,10 @@
 //! Ablaufdaten einer Aufgabe für den Ablauf in der Wegwerf-Umgebung (Shell, ohne TOML-Parser).
 //!
-//! Ein Wert je Zeile, `schluessel=wert`; Schritte als `schritt=<name>␟<exit>␟<arg0>␟<arg1>…` mit
-//! U+001F als Trenner. Leere Werte bedeuten „nicht gesetzt“. Das Paket muss vorher mit
+//! Ein Wert je Zeile, `schluessel=wert`; Schritte als `schritt=<name>␟<exit>␟<arg0>␟<arg1>…`,
+//! Antworten (Gruppe D) als `antwort=<frage>␟<teil1>␟<teil2>…`, mit U+001F als Trenner. Leere Werte bedeuten „nicht gesetzt“. Das Paket muss vorher mit
 //! [`crate::paket::pruefen`] fehlerfrei geprüft sein (keine Zeilenumbrüche, kein U+001F).
 
-use crate::paket::Paket;
+use crate::paket::{Paket, PruefArt};
 
 pub const TRENNER: char = '\u{1f}';
 
@@ -24,6 +24,13 @@ pub fn text(paket: &Paket, id: &str) -> Option<String> {
         format!("wanduhr_s={}", g.wanduhr_s),
         format!("max_turns={}", g.max_turns),
         format!("max_tokens={}", g.max_tokens),
+        format!(
+            "art={}",
+            match pr.art {
+                PruefArt::Befehle => "befehle",
+                PruefArt::Antwortschluessel => "antwortschluessel",
+            }
+        ),
         format!("referenz={}", opt(&pr.referenz)),
         format!("vorbereitung={}", opt(&pr.vorbereitung)),
         format!("mutation={}", opt(&pr.mutation)),
@@ -38,6 +45,11 @@ pub fn text(paket: &Paket, id: &str) -> Option<String> {
         let mut teile = vec![s.name.clone(), s.erwartet_exit.to_string()];
         teile.extend(s.befehl.iter().cloned());
         z.push(format!("schritt={}", teile.join(&TRENNER.to_string())));
+    }
+    for a in &pr.antworten {
+        let mut teile = vec![a.frage.clone()];
+        teile.extend(a.muss_enthalten.iter().cloned());
+        z.push(format!("antwort={}", teile.join(&TRENNER.to_string())));
     }
     Some(z.join("\n") + "\n")
 }

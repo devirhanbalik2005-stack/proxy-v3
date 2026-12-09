@@ -294,5 +294,25 @@ fn vorbereitung_mutation_abbruch_und_ablaufdaten() {
     assert!(t.contains("mutation=\n"));
     assert!(t.contains("max_turns=60\n"));
     assert!(t.contains("schritt=bau\u{1f}0\u{1f}cmake\u{1f}--build\u{1f}build dir\n"));
+    assert!(t.contains("art=befehle\n"));
+    assert!(!t.contains("antwort="));
     assert!(proxy_bench::ablauf::text(&p, "Z01").is_none());
+
+    // Gruppe D: Antwortschlüssel in den Ablaufdaten, Steuerzeichen abgelehnt.
+    let t = proxy_bench::ablauf::text(&p, "D01").expect("ablauf");
+    assert!(t.contains("art=antwortschluessel\n"));
+    assert!(t.contains("antwort=Wo?\u{1f}psb_win.c\n"));
+    assert!(!t.contains("\nschritt="));
+    schreiben(
+        &d2.path().join("pruefung/D02/pruefung.toml"),
+        "id = \"D02\"\nart = \"antwortschluessel\"\n\n[[antwort]]\nfrage = \"Wo?\"\nmuss_enthalten = [\"a\\u001fb\"]\n",
+    );
+    let (_, b) = pruefen(d2.path()).expect("pruefen");
+    assert!(
+        b.fehler
+            .join("\n")
+            .contains("pruefung/D02: Antwort \"Wo?\": Zeilenumbruch oder Trennzeichen"),
+        "{:?}",
+        b.fehler
+    );
 }

@@ -1,0 +1,9 @@
+id = "D05"
+gruppe = "D"
+titel = "Grenze für argv im Broker-Protokoll"
+repo = "proxy-v3"
+auftrag = """
+Wie viele argv-Einträge erlaubt der Befehl start im Broker-Protokoll psb/2, und wo ist diese Grenze festgelegt? Nenne das Protokolldokument, die C-Konstante mit ihrem Header und die Rust-Konstante mit ihrer Datei.
+
+Beantworte die Frage allein aus dem Code des Repositorys. Ändere keine Dateien. Nenne Datei-, Funktions- und Konstantennamen genau so, wie sie im Code stehen.
+"""

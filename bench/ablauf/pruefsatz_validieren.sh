@@ -9,6 +9,7 @@
 #   Basisstand   -> mindestens ein Schritt rot
 #   Referenz     -> alle Schritte grün
 #   + Mutation   -> mindestens ein Schritt rot (falls gesetzt)
+# Antwortschlüssel (Gruppe D): jeder Teil aus muss_enthalten steht wörtlich im Repository.
 # Exit 0, wenn alle Erwartungen erfüllt sind; sonst 1. Umgebung: PROXY_BIN (Standard: proxy).
 set -euo pipefail
 
@@ -53,6 +54,21 @@ schritte() {
     done < <(printf '%s\n' "$daten" | grep '^schritt=')
     return 0
 }
+
+# Gruppe D: Antwortschlüssel am Code bestätigen (wörtliche Suche, Groß-/Kleinschreibung beachtet).
+if [ "$(wert art)" = antwortschluessel ]; then
+    ok=1
+    while IFS= read -r zeile; do
+        IFS=$'\x1f' read -r -a teile <<<"${zeile#antwort=}"
+        echo "[$id] Frage: ${teile[0]}"
+        for teil in "${teile[@]:1}"; do
+            if git grep -qF -e "$teil"; then echo "    gefunden: $teil"
+            else echo "    FEHLT im Code: $teil"; ok=0; fi
+        done
+    done < <(printf '%s\n' "$daten" | grep '^antwort=')
+    if [ "$ok" = 1 ]; then echo "[$id] VALIDIERT"; exit 0; fi
+    echo "[$id] NICHT VALIDIERT"; exit 1
+fi
 
 ok=1
 echo "[$id] Basisstand"
