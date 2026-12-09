@@ -1,9 +1,10 @@
 # Umsetzungsstand
 
-Stand 08.12.2026, Branch `claude/gcc-einzelschritte` @ f0001d5 (nicht gemergt): AP 3 auf CI-Ebene
-abgeschlossen bis auf `capabilities` (Kriterium 4, B-2). Testwege für T2, T5 und T7 sind vorhanden und in
-der CI bestanden (Lauf 48160497024, 8/8 Jobs). Offen sind die Abnahme auf dem Zielrechner (T0–T11
-NICHT AUSGEFÜHRT), B-2, R-2, P-4 und W-04 unter MinGW. Spätere Arbeitspakete beginnen erst nach
+Stand 09.12.2026, Branch `claude/gcc-einzelschritte` @ 9a18fea (nicht gemergt): AP 3 abgenommen am
+09.12.2026, 22:20 (`capabilities`, Kriterium 4, B-2, am 09.12.2026 formal nach AP 4 verschoben); CI-Lauf 48207973953, 9/9 Jobs PASS. Abnahme auf
+dem Zielrechner am 09.12.2026, 04:05 Uhr: PASS=34 FAIL=0 NOT_EXECUTED=4 (T0-b, T0-d, T0 laut Paket nur
+in der CI; T11 eigener Schritt, PASS am 09.12.2026, 22:08). Gesamtbewertung: AP3 abgenommen.
+In AP 4: B-2, R-2, P-4 und W-04 unter MinGW. Spätere Arbeitspakete beginnen erst nach
 ausdrücklicher Freigabe.
 
 ## AP 1 – Abnahmekriterien
@@ -36,7 +37,7 @@ Freigegeben am 07.12.2026 mit den Festlegungen E-1 bis E-8 (ADR-010).
 | 3 (M4) | Named-Pipe-Server, Protokoll psb/1, Slot-Sperre (`BUSY`), Journal, Allowlist; Rust-Client, Launcher und Harness-Anbindung (PE-1 bis PE-6) | umgesetzt, CI grün, E2E nur in der CI | `broker/protocol/`, `broker/src/psb_*.c`, `crates/proxy-sandbox` |
 | 4 (M5) | SB-1 bis SB-7 | umgesetzt bzw. geprüft (AP-3-Abschluss), CI grün; Grenzen siehe unten | `broker/src/sb_kern.c`, `psb_win.c`, E2E-SB1-7 |
 | 5 (M6) | Rust-Client `proxy-sandbox` | Grundfunktion in Paket 3 enthalten (PE-1); Rest offen | – |
-| 6 (M7) | Abnahme T0–T11 und SB-Tests auf dem Zielrechner, nur nach Freigabe | NICHT AUSGEFÜHRT | – |
+| 6 (M7) | Abnahme T0–T11 und SB-Tests auf dem Zielrechner, nur nach Freigabe | ausgeführt 09.12.2026: PASS=34 FAIL=0 NOT_EXECUTED=4 (T0-b/T0-d nur CI, T11 eigener Schritt) | `docs/ABNAHME_T0_T11.md` |
 
 CI-Lauf 47930997874 zu Commit deb264d, alle Jobs grün:
 
@@ -167,8 +168,8 @@ Bekannte Einschränkungen nach AP 3:
 | E-5 | IPv6 nach außen ist in der CI nicht aussagekräftig geprüft (Runner ohne IPv6). |
 | E-6 | Kein Bedienweg (CLI) für Befund, Freigabe, Genesis und Recover; nur Bibliothek und Tests. |
 | E-7 | Keine DACL-Prüfung des Event Store, keine Instanzsperre des Harness (R-2). Muss vor dem produktiven Betrieb und spätestens vor parallelen Agentensträngen in AP 4 umgesetzt sein. |
-| E-8 | T0–T11 auf dem Zielrechner **NICHT AUSGEFÜHRT** (Vorbereitung: `docs/ABNAHME_T0_T11.md`). CI-Vorbelege für T1, T2, T5, T7 vorhanden. Der Abnahmelauf `abnahme.rs` deckt bisher nur T1 und T2 ab. |
-| E-9 | `capabilities` (Integrationskriterium 4, B-2) fehlt. Vorgesehen: Garantietabelle im Harness, gebunden an die Broker-Version, ohne Protokolländerung (Entscheidung offen). |
+| E-8 | T0–T11 auf dem Zielrechner am 09.12.2026 ausgeführt: 34 PASS, 0 FAIL; T0-b/T0-d nur in der CI (PASS); T11 im Lauf NOT_EXECUTED, als eigener Schritt PASS (archivierter Abgleich, 09.12.2026, 22:08). T4-a/T5-a mit `USERPROFILE` = Downloads statt Profilstamm (`docs/ABNAHME_T0_T11.md`). |
+| E-9 | `capabilities` (Integrationskriterium 4, B-2) fehlt. Vorgesehen: Garantietabelle im Harness, gebunden an die Broker-Version, ohne Protokolländerung. Am 09.12.2026 formal nach AP 4 verschoben. |
 | E-10 | P-4: Die Antwort auf `datei_schreiben` enthält keinen SHA-256; den Hash der Eingaben kennt nur der Harness. |
 | E-11 | Harness-Absturz innerhalb einer GCC-Kette nur im Modell belegt, nicht am echten Broker. |
 
