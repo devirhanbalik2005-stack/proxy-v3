@@ -1,12 +1,21 @@
 # Umsetzungsstand
 
-Stand 09.12.2026, Branch `claude/gcc-einzelschritte` (nicht gemergt). Maßgeblicher Code- und Paketstand:
-9a18fea; danach nur Doku-Commits (u. a. 3bc7f4f). AP 3 abgenommen am
-09.12.2026, 22:20 (`capabilities`, Kriterium 4, B-2, am 09.12.2026 formal nach AP 4 verschoben); CI-Lauf 48207973953, 9/9 Jobs PASS. Abnahme auf
-dem Zielrechner am 09.12.2026, 04:05 Uhr: PASS=34 FAIL=0 NOT_EXECUTED=4 (T0-b, T0-d, T0 laut Paket nur
-in der CI; T11 eigener Schritt, PASS am 09.12.2026, 22:08). Gesamtbewertung: AP3 abgenommen.
-In AP 4: B-2, R-2, P-4 und W-04 unter MinGW. Spätere Arbeitspakete beginnen erst nach
-ausdrücklicher Freigabe.
+Stand 09.12.2026, 23:00. Branch `claude/gcc-einzelschritte`, Merge per Fast-Forward nach
+`claude/project-thread-copkba` am 09.12.2026, 22:55 freigegeben. Maßgeblicher Code- und Paketstand: 9a18fea;
+danach nur Doku-Commits (3bc7f4f, b9d8e4f und dieser Abschluss-Commit).
+
+**AP 3 ABGENOMMEN** am 09.12.2026, 22:20, mit den dokumentierten Abweichungen D-1 bis D-5
+(Projektdatei `ap3/AP3_ABSCHLUSSBERICHT_TECHNISCHE_ABNAHME.md`, Abschnitt 5.1). B-2 (`capabilities`,
+Integrationskriterium 4) am 09.12.2026 formal nach AP 4 verschoben. Abnahme auf dem Zielrechner am
+09.12.2026, 04:05: PASS=34 FAIL=0 NOT_EXECUTED=4 (T0-b, T0-d laut Paket nur in der CI, dort PASS; T11 im
+Lauf NOT_EXECUTED, als eigener Schritt PASS am 09.12.2026, 22:08).
+
+**CI vollständig bestanden:** CI-Lauf 48207973953 zu 9a18fea (Code- und Paketstand) 9/9 Jobs PASS;
+CI-Lauf 48409262091 zu b9d8e4f (Doku-Stand) 9/9 Jobs PASS, keine fehlgeschlagenen Jobs (Einzelheiten
+unten, „Abschluss-CI“).
+
+In AP 4: B-2, R-2, P-4 und W-04 unter MinGW. AP 4 am 09.12.2026, 22:55 freigegeben; Reihenfolge
+4.B → 4.D → 4.C → 4.E → 4.F → 4.G → 4.H → 4.I → 4.J → 4.K, 4.C erst nach dem AP-3-Merge.
 
 ## AP 1 – Abnahmekriterien
 
@@ -174,7 +183,7 @@ Bekannte Einschränkungen nach AP 3:
 | E-10 | P-4: Die Antwort auf `datei_schreiben` enthält keinen SHA-256; den Hash der Eingaben kennt nur der Harness. |
 | E-11 | Harness-Absturz innerhalb einer GCC-Kette nur im Modell belegt, nicht am echten Broker. |
 
-## Broker 0.5.0 und GCC-Einzelschritte (Branch `claude/gcc-einzelschritte`, nicht gemergt)
+## Broker 0.5.0 und GCC-Einzelschritte (Branch `claude/gcc-einzelschritte`)
 
 Zuordnung (Festlegung vom 08.12.2026): Die Broker-Erweiterung **Kette** (kontrollierte
 Dateioperationen `kette_oeffnen`, `datei_schreiben`, `datei_lesen`, `kette_schliessen`, Prüfung des
@@ -209,6 +218,27 @@ vorherigen Broker löschte den Arbeitsordner, behoben in f0001d5.
 
 Lokal (Linux): `cargo fmt --check`, `cargo clippy --workspace --all-targets -D warnings` (Linux und
 `x86_64-pc-windows-gnu`) PASS; `cargo test --workspace` 103 bestanden, 0 fehlgeschlagen.
+
+### Abschluss-CI nach der Abnahme (b9d8e4f, 09.12.2026)
+
+CI-Lauf 48409262091 zu b9d8e4f, alle 9 Jobs grün, keine fehlgeschlagenen Jobs. `git diff --name-only
+9a18fea b9d8e4f` nennt nur `docs/ABNAHME_T0_T11.md` und `docs/STATUS.md`; der geprüfte Code ist also
+derselbe wie bei der Abnahme. Branch `claude/gcc-einzelschritte` stand auf b9d8e4f, Arbeitsverzeichnis sauber.
+
+| Job | Ergebnis [CI] |
+|---|---|
+| abnahme-paket (windows-2025) | PASS; Abnahmelauf im Wegwerf-AppContainer PASS=33 FAIL=0 NOT_EXECUTED=5 (wie in Lauf 48207973953) |
+| gcc einzelschritte (windows-2025, GCC 15.2.0 im AppContainer) | PASS |
+| broker e2e (windows-2025, MSVC + Rust) | PASS |
+| broker (windows-2025, MSVC) | PASS |
+| broker (windows-2025, MSYS2 UCRT64 GCC) | PASS |
+| test (windows-2025) | PASS |
+| test (ubuntu-24.04) | PASS |
+| test (macos-15) | PASS: Format, Clippy, Build, nextest (103 Tests bestanden, 1 übersprungen) und Doc-Tests; einzige Annotation ist der GitHub-Hinweis zu Wartezeiten bei macOS-Runnern |
+| cargo-deny | PASS |
+
+Hinweis: Im Vorlauf 48406706970 (3bc7f4f) wurde `test (macos-15)` abgebrochen, bevor ein Runner
+zugewiesen war; die übrigen 8 Jobs waren grün. Durch Lauf 48409262091 ersetzt.
 
 ### Vorheriger Stand 07bfdac
 

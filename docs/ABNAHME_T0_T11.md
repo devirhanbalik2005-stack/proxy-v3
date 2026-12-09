@@ -1,7 +1,9 @@
 # Abnahme T0 bis T11 auf dem Zielrechner
 
 Stand: 09.12.2026. Maßgeblicher Code- und Paketstand: Commit 9a18fea (Branch `claude/gcc-einzelschritte`;
-danach nur Doku-Commits), CI-Lauf 48207973953.
+danach nur Doku-Commits), CI-Lauf 48207973953 (9/9 PASS). Abschluss-CI zum Doku-Stand b9d8e4f:
+Lauf 48409262091, 9/9 PASS, Abnahmelauf in der CI PASS=33 FAIL=0 NOT_EXECUTED=5. **AP 3 ABGENOMMEN**
+(09.12.2026, 22:20), mit den Abweichungen D-1 bis D-5 aus dem Abschlussbericht; B-2 in AP 4.
 **Zielrechner (DESKTOP-9OC7U3L, 09.12.2026, 04:05): PASS=34 FAIL=0 NOT_EXECUTED=4** (T0-b, T0-d, T0
 laut Paket nur in der CI; T11 eigener Schritt, dort PASS am 09.12.2026, 22:08). Abweichungen: `USERPROFILE` fuer T4-a/T5-a auf
 `C:\Users\Anwender\Downloads`, `zustand_basis` und Ergebnisordner unter `E:\ProxySandbox`. Bericht:
