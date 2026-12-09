@@ -1,0 +1,34 @@
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..ecc893a 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -35,7 +35,10 @@ fn options<'a>(args: &'a [String], known: &[&str]) -> Result<Vec<(&'a str, &'a s
+         let name = k
+             .strip_prefix("--")
+             .filter(|n| known.contains(n))
+-            .ok_or_else(|| format!("unknown argument {k:?}"))?;
++            .ok_or_else(|| {
++                let allowed: Vec<String> = known.iter().map(|n| format!("--{n}")).collect();
++                format!("unknown argument {k:?} (allowed: {})", allowed.join(", "))
++            })?;
+         let v = it.next().ok_or_else(|| format!("--{name} needs a value"))?;
+         if out.iter().any(|(n, _)| *n == name) {
+             return Err(format!("--{name} given twice"));
+diff --git a/crates/proxy-cli/tests/cli.rs b/crates/proxy-cli/tests/cli.rs
+index 47945c2..7ac73aa 100644
+--- a/crates/proxy-cli/tests/cli.rs
++++ b/crates/proxy-cli/tests/cli.rs
+@@ -25,6 +25,13 @@ fn version_help_and_usage_errors() {
+     assert_eq!(call(&["status", "--bogus", "x"]).0, 1);
+ }
+ 
++#[test]
++fn unknown_option_lists_allowed_options() {
++    let (code, _, err) = call(&["status", "--bogus", "x"]);
++    assert_eq!(code, 1);
++    assert!(err.contains("(allowed: --db)"), "{err}");
++}
++
+ #[test]
+ fn status_does_not_create_a_database() {
+     let dir = tempfile::tempdir().expect("tempdir");

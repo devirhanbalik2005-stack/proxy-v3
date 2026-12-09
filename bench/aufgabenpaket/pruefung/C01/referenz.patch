@@ -1,0 +1,77 @@
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..ae2a9a9 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -1,7 +1,7 @@
+ //! Command line of the Proxy agent harness.
+ //!
+ //! ```text
+-//! proxy status --db <file>
++//! proxy status --db <file> [--state <STATE>]
+ //! proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
+ //! proxy --version | --help
+ //! ```
+@@ -16,11 +16,11 @@ use proxy_policy::fs::RealFs;
+ use proxy_policy::path::PathFlavor;
+ use proxy_policy::{Action, Effect, Engine, Policy};
+ use proxy_store::Store;
+-use proxy_tasks::TaskManager;
++use proxy_tasks::{TaskManager, TaskState};
+ 
+ pub const USAGE: &str = "\
+ usage:
+-  proxy status --db <file>
++  proxy status --db <file> [--state <STATE>]
+   proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
+   proxy --version | --help
+ 
+@@ -75,8 +75,12 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+ }
+ 
+ fn status(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+-    let opts = options(args, &["db"])?;
++    let opts = options(args, &["db", "state"])?;
+     let db = need(&opts, "db")?;
++    let filter = match get(&opts, "state") {
++        None => None,
++        Some(s) => Some(TaskState::parse(s).ok_or_else(|| format!("unknown state {s:?}"))?),
++    };
+     if !Path::new(db).is_file() {
+         // Never create a new database as a side effect of a status query.
+         return Err(format!("database {db:?} does not exist"));
+@@ -90,6 +94,7 @@ fn status(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+         .list()
+         .map_err(|e| e.to_string())?
+         .into_iter()
++        .filter(|t| filter.is_none_or(|f| t.state == f))
+         .map(|t| serde_json::json!({ "id": t.id, "state": t.state.as_str(), "title": t.title }))
+         .collect();
+     let ok = integrity && chain.is_ok() && projection;
+diff --git a/crates/proxy-cli/tests/cli.rs b/crates/proxy-cli/tests/cli.rs
+index 47945c2..6ea6560 100644
+--- a/crates/proxy-cli/tests/cli.rs
++++ b/crates/proxy-cli/tests/cli.rs
+@@ -61,6 +61,23 @@ fn status_reports_tasks_and_detects_tampering() {
+     assert_eq!(code, 4, "{out}");
+ }
+ 
++#[test]
++fn status_filters_by_state() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("f.db");
++    {
++        let mut tm = TaskManager::new(Store::open(&db).expect("open")).expect("tm");
++        tm.create("t1", "first", None, &[], &Principal::User("owner".into()))
++            .expect("create");
++    }
++    let path = db.to_string_lossy().into_owned();
++    let (code, out, _) = call(&["status", "--db", &path, "--state", "RUNNING"]);
++    assert_eq!(code, 0, "{out}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
++    assert_eq!(v["tasks"].as_array().map(Vec::len), Some(0));
++    assert_eq!(call(&["status", "--db", &path, "--state", "NOPE"]).0, 1);
++}
++
+ #[test]
+ fn policy_check_exit_codes() {
+     let dir = tempfile::tempdir().expect("tempdir");

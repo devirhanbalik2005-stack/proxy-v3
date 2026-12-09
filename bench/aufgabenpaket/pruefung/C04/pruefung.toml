@@ -1,0 +1,23 @@
+id = "C04"
+art = "befehle"
+referenz = "referenz.patch"
+
+[[schritt]]
+name = "bauen"
+befehl = ["cargo", "build", "--workspace", "--all-targets", "--locked"]
+
+[[schritt]]
+name = "vorhandene Tests"
+befehl = ["cargo", "test", "--workspace", "--locked"]
+
+[[schritt]]
+name = "clippy"
+befehl = ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]
+
+[[schritt]]
+name = "versteckter Test"
+befehl = ["bash", "-c", "cp \"$PRUEFUNG/versteckt.rs\" crates/proxy-store/tests/versteckt_pruefung.rs && cargo test -p proxy-store --locked --test versteckt_pruefung"]
+
+[[schritt]]
+name = "gebundener Parameter"
+befehl = ["bash", "-c", "grep -A3 'fn events_of_kind' crates/proxy-store/src/lib.rs | grep -q '?1'"]

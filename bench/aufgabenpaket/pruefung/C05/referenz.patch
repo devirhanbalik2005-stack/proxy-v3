@@ -1,0 +1,39 @@
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..fb3e412 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -114,9 +114,7 @@ fn policy_check(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+     let opts = options(args, &["rules", "action", "flavor"])?;
+     let flavor = match get(&opts, "flavor") {
+         None => PathFlavor::native(),
+-        Some("windows") => PathFlavor::Windows,
+-        Some("posix") => PathFlavor::Posix,
+-        Some(f) => return Err(format!("unknown flavor {f:?}")),
++        Some(f) => f.parse::<PathFlavor>()?,
+     };
+     let rules_path = need(&opts, "rules")?;
+     let rules = std::fs::read_to_string(rules_path).map_err(|e| format!("{rules_path}: {e}"))?;
+diff --git a/crates/proxy-policy/src/path.rs b/crates/proxy-policy/src/path.rs
+index 4b82d27..dc151cf 100644
+--- a/crates/proxy-policy/src/path.rs
++++ b/crates/proxy-policy/src/path.rs
+@@ -16,6 +16,19 @@ pub enum PathFlavor {
+     Posix,
+ }
+ 
++impl std::str::FromStr for PathFlavor {
++    type Err = String;
++
++    /// Parses `windows` or `posix` (exact spelling).
++    fn from_str(s: &str) -> Result<Self, Self::Err> {
++        match s {
++            "windows" => Ok(PathFlavor::Windows),
++            "posix" => Ok(PathFlavor::Posix),
++            _ => Err(format!("unknown flavor {s:?}")),
++        }
++    }
++}
++
+ impl PathFlavor {
+     /// The flavor of the OS this binary was compiled for.
+     pub fn native() -> Self {

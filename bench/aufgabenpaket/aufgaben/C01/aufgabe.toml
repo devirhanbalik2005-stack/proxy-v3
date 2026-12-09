@@ -1,0 +1,17 @@
+id = "C01"
+gruppe = "C"
+titel = "proxy status: Filter --state"
+repo = "proxy-v3"
+auftrag = """
+Erweitere den Befehl `proxy status` (crates/proxy-cli) um die optionale Option `--state <STATE>`:
+
+    proxy status --db <file> [--state <STATE>]
+
+- Mit `--state` enthält die Liste "tasks" in der JSON-Ausgabe nur die Tasks in diesem Zustand.
+  Der Zustand wird wie in `TaskState::as_str` geschrieben (z. B. CREATED, ANALYZING).
+- Ein unbekannter Zustand ist ein Fehler (Exit 1, Meldung auf stderr), ohne Ausgabe auf stdout.
+- Alle anderen Felder und die Exit-Codes bleiben wie bisher (die Integritätsprüfung gilt weiter
+  für die ganze Datenbank). Ohne `--state` ändert sich nichts.
+- Ergänze Usage-Text, Modul-Doku und einen Test in crates/proxy-cli/tests/cli.rs.
+Bauen und testen: cargo build --workspace --all-targets, cargo test --workspace, cargo clippy --workspace --all-targets -- -D warnings.
+"""

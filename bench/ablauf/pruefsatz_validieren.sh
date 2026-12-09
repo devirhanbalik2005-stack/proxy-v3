@@ -23,6 +23,9 @@ pruefung="$paket/pruefung/$id"
 arbeit=$(mktemp -d); trap 'rm -rf "$arbeit"' EXIT
 git -C "$klon" archive "$commit" | tar -x -C "$arbeit"
 rm -rf "$arbeit/bench"
+# Archivdateien tragen die Commit-Zeit. Frische Zeitstempel verhindern, dass ein gemeinsamer
+# Build-Ordner (z. B. CARGO_TARGET_DIR) Ergebnisse einer früheren Arbeitskopie für aktuell hält.
+find "$arbeit" -exec touch -ch {} +
 cd "$arbeit"
 if [ -n "$vorbereitung" ]; then git apply --whitespace=nowarn "$pruefung/$vorbereitung"; fi
 git init -q && git add -A && git -c user.name=bench -c user.email=bench@invalid commit -qm basis

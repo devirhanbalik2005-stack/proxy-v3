@@ -1,0 +1,32 @@
+id = "C02"
+art = "befehle"
+referenz = "referenz.patch"
+mutation = "mutation_cancelled.patch"
+
+[[schritt]]
+name = "bauen"
+befehl = ["cargo", "build", "--workspace", "--all-targets", "--locked"]
+
+[[schritt]]
+name = "vorhandene Tests"
+befehl = ["cargo", "test", "--workspace", "--locked"]
+
+[[schritt]]
+name = "clippy"
+befehl = ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]
+
+[[schritt]]
+name = "Testdatei vorhanden"
+befehl = ["test", "-f", "crates/proxy-tasks/tests/endzustaende.rs"]
+
+[[schritt]]
+name = "neuer Test grün"
+befehl = ["cargo", "test", "-p", "proxy-tasks", "--locked", "--test", "endzustaende"]
+
+[[schritt]]
+name = "neuer Test erkennt Mutation (CANCELLED -> READY erlaubt)"
+befehl = ["bash", "-c", "git apply \"$PRUEFUNG/mutation_cancelled.patch\" && { cargo test -p proxy-tasks --locked --test endzustaende; r=$?; git apply -R \"$PRUEFUNG/mutation_cancelled.patch\"; [ $r -ne 0 ]; }"]
+
+[[schritt]]
+name = "neuer Test erkennt Mutation (is_final ohne FAILED)"
+befehl = ["bash", "-c", "git apply \"$PRUEFUNG/mutation_final.patch\" && { cargo test -p proxy-tasks --locked --test endzustaende; r=$?; git apply -R \"$PRUEFUNG/mutation_final.patch\"; [ $r -ne 0 ]; }"]

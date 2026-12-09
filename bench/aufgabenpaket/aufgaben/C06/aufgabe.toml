@@ -1,0 +1,14 @@
+id = "C06"
+gruppe = "C"
+titel = "Fehlermeldung nennt die erlaubten Optionen"
+repo = "proxy-v3"
+auftrag = """
+Bei einer unbekannten Option meldet die CLI heute nur `error: unknown argument "--x"`. Ergänze die
+Meldung um die für diesen Befehl erlaubten Optionen, in der Reihenfolge der Definition:
+
+    error: unknown argument "--x" (allowed: --rules, --action, --flavor)
+
+Das gilt für alle Befehle mit Optionen (`status`, `policy check`). Exit-Code bleibt 1; alle anderen
+Meldungen bleiben gleich. Mit Test in crates/proxy-cli/tests/cli.rs.
+Bauen und testen: cargo build --workspace --all-targets, cargo test --workspace, cargo clippy --workspace --all-targets -- -D warnings.
+"""

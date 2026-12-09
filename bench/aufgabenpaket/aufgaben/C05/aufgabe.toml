@@ -1,0 +1,12 @@
+id = "C05"
+gruppe = "C"
+titel = "PathFlavor über FromStr parsen"
+repo = "proxy-v3"
+auftrag = """
+Implementiere in crates/proxy-policy `std::str::FromStr` für `PathFlavor` (src/path.rs):
+- "windows" → PathFlavor::Windows, "posix" → PathFlavor::Posix (genau diese Schreibweise);
+- jeder andere Text ist ein Fehler; `type Err = String` mit einer Meldung, die den Text nennt.
+Nutze es in crates/proxy-cli für `--flavor` statt des eigenen match. Das Verhalten der CLI bleibt
+gleich (Exit 1 mit `error: unknown flavor "<text>"` bei unbekanntem Wert). Mit Test.
+Bauen und testen: cargo build --workspace --all-targets, cargo test --workspace, cargo clippy --workspace --all-targets -- -D warnings.
+"""

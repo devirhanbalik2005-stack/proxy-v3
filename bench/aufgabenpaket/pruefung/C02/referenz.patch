@@ -1,0 +1,52 @@
+diff --git a/crates/proxy-tasks/tests/endzustaende.rs b/crates/proxy-tasks/tests/endzustaende.rs
+new file mode 100644
+index 0000000..0b892d9
+--- /dev/null
++++ b/crates/proxy-tasks/tests/endzustaende.rs
+@@ -0,0 +1,46 @@
++//! Endzustände der Task-Zustandsmaschine sind endgültig.
++
++use proxy_store::Store;
++use proxy_tasks::{Principal, TaskManager, TaskState, TransitionInput, ALL_STATES};
++
++#[test]
++fn endzustaende_haben_keine_ziele() {
++    let finale: Vec<TaskState> = ALL_STATES
++        .iter()
++        .copied()
++        .filter(|s| s.is_final())
++        .collect();
++    assert_eq!(
++        finale,
++        vec![
++            TaskState::Completed,
++            TaskState::CompletedWithWarnings,
++            TaskState::Failed,
++            TaskState::Cancelled
++        ]
++    );
++    for s in finale {
++        assert!(s.allowed_targets().is_empty(), "{s}");
++        for t in ALL_STATES {
++            assert!(!s.can_transition_to(t), "{s} -> {t}");
++        }
++    }
++}
++
++#[test]
++fn abgebrochener_task_bleibt_abgebrochen() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let by = Principal::User("u".into());
++    let mut tm =
++        TaskManager::new(Store::open(&dir.path().join("e.db")).expect("open")).expect("tm");
++    tm.create("t", "T", None, &[], &by).expect("create");
++    tm.transition("t", TaskState::Cancelled, TransitionInput::default(), &by)
++        .expect("cancel");
++    for t in ALL_STATES {
++        assert!(
++            tm.transition("t", t, TransitionInput::default(), &by)
++                .is_err(),
++            "{t}"
++        );
++    }
++}

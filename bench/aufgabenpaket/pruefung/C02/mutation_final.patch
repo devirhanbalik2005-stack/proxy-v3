@@ -1,0 +1,12 @@
+diff --git a/crates/proxy-tasks/src/state.rs b/crates/proxy-tasks/src/state.rs
+index 1a8ea07..785f603 100644
+--- a/crates/proxy-tasks/src/state.rs
++++ b/crates/proxy-tasks/src/state.rs
+@@ -71,7 +71,6 @@ impl TaskState {
+             self,
+             TaskState::Completed
+                 | TaskState::CompletedWithWarnings
+-                | TaskState::Failed
+                 | TaskState::Cancelled
+         )
+     }

@@ -1,0 +1,15 @@
+id = "C04"
+gruppe = "C"
+titel = "Store::events_of_kind"
+repo = "proxy-v3"
+auftrag = """
+Ergänze in crates/proxy-store die öffentliche Methode
+
+    pub fn events_of_kind(&self, kind: &str) -> Result<Vec<Event>>
+
+Sie liefert alle Ereignisse mit genau diesem `kind`, in der Reihenfolge von `seq`, wie `events()`
+und `task_events()`. Ein unbekannter kind ergibt eine leere Liste. Nutze die vorhandene
+Abfrage-Hilfe der Datei (keine zweite SQL-Logik daneben), mit gebundenem Parameter statt
+eingesetztem Text. Doku-Kommentar und Test in crates/proxy-store/tests/ gehören dazu.
+Bauen und testen: cargo build --workspace --all-targets, cargo test --workspace, cargo clippy --workspace --all-targets -- -D warnings.
+"""

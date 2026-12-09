@@ -1,0 +1,73 @@
+diff --git a/Cargo.lock b/Cargo.lock
+index 1f0e559..dfd53ac 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -220,6 +220,7 @@ dependencies = [
+  "proxy-policy",
+  "proxy-store",
+  "proxy-tasks",
++ "serde",
+  "serde_json",
+  "tempfile",
+ ]
+diff --git a/crates/proxy-cli/Cargo.toml b/crates/proxy-cli/Cargo.toml
+index 0defdd6..df9ed6d 100644
+--- a/crates/proxy-cli/Cargo.toml
++++ b/crates/proxy-cli/Cargo.toml
+@@ -14,6 +14,7 @@ path = "src/main.rs"
+ proxy-store.workspace = true
+ proxy-tasks.workspace = true
+ proxy-policy.workspace = true
++serde.workspace = true
+ serde_json.workspace = true
+ 
+ [dev-dependencies]
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..3ea2215 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -74,6 +74,16 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+     }
+ }
+ 
++/// Writes a value as pretty JSON followed by a newline.
++fn write_json(out: &mut dyn Write, value: &impl serde::Serialize) -> Result<(), String> {
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(value).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())
++}
++
+ fn status(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+     let opts = options(args, &["db"])?;
+     let db = need(&opts, "db")?;
+@@ -101,12 +111,7 @@ fn status(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+         "projection_matches_events": projection,
+         "tasks": tasks,
+     });
+-    writeln!(
+-        out,
+-        "{}",
+-        serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+-    )
+-    .map_err(|e| e.to_string())?;
++    write_json(out, &report)?;
+     Ok(if ok { 0 } else { 4 })
+ }
+ 
+@@ -134,12 +139,7 @@ fn policy_check(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+     let action: Action =
+         serde_json::from_str(&action_text).map_err(|e| format!("invalid action: {e}"))?;
+     let decision = Engine::new(policy, RealFs).evaluate(&action);
+-    writeln!(
+-        out,
+-        "{}",
+-        serde_json::to_string_pretty(&decision).map_err(|e| e.to_string())?
+-    )
+-    .map_err(|e| e.to_string())?;
++    write_json(out, &decision)?;
+     Ok(match decision.effect {
+         Effect::Allow => 0,
+         Effect::RequireApproval => 2,
