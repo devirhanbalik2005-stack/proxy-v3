@@ -328,6 +328,83 @@ fn t0_b(konfig: &Path) -> Urteil {
     abgelehnt_mit(&s, "erhoeht", "Start erhoeht abgelehnt")
 }
 
+/// T0-d: Ein Allowlist-Programm, das der Container beschreiben darf, wird beim Start abgelehnt
+/// (`psb_win_programm_oeffnen`, DACL-Pruefung mit `PSB_SCHREIBRECHTE`). Nur in der CI: Der Test
+/// gibt einer eigenen Kopie des Testprogramms in einem eigenen temporaeren Ordner Schreibrecht
+/// fuer ALL APPLICATION PACKAGES (S-1-15-2-1). Auf dem Zielrechner wird keine ACL geaendert.
+/// Gegenprobe: dieselbe Kopie ohne den Eintrag laesst den Broker starten.
+fn t0_d(konfig: &Path) -> Urteil {
+    if !erhoeht_erlaubt() {
+        return Urteil::Nicht(
+            "nur in der CI: setzt eine ACL auf eine eigene Testkopie; auf dem Zielrechner keine ACL-Aenderung"
+                .into(),
+        );
+    }
+    let text = match std::fs::read_to_string(konfig) {
+        Ok(t) => t,
+        Err(f) => return Urteil::Fail(format!("Konfiguration lesen: {f}")),
+    };
+    let d = tempfile::tempdir().expect("tempdir");
+    // kanonischer Pfad ohne 8.3-Namen, sonst lehnt der Broker aus einem anderen Grund ab
+    let ordner = match std::fs::canonicalize(d.path()) {
+        Ok(o) => PathBuf::from(o.to_string_lossy().trim_start_matches(r"\\?\").to_owned()),
+        Err(f) => return Urteil::Fail(format!("Testordner: {f}")),
+    };
+    let prog = ordner.join("psb_testprog.exe");
+    if let Err(f) = std::fs::copy(pfad("PSB_ABN_TESTPROG"), &prog) {
+        return Urteil::Fail(format!("Testprogramm kopieren: {f}"));
+    }
+    if !text
+        .lines()
+        .any(|z| z.trim_start().starts_with("programm.testprog"))
+    {
+        return Urteil::Fail("Testkonfiguration enthaelt kein programm.testprog".into());
+    }
+    let neu: String = text
+        .lines()
+        .map(|z| {
+            if z.trim_start().starts_with("programm.testprog") {
+                format!("programm.testprog = {}\n", prog.display())
+            } else {
+                format!("{z}\n")
+            }
+        })
+        .collect();
+    let k = ordner.join("t0d.conf");
+    std::fs::write(&k, neu).expect("Konfiguration schreiben");
+    // Gegenprobe ohne den Eintrag: der Broker muss starten
+    match Broker::starten(&start(k.clone())) {
+        Ok(b) => {
+            let _ = b.beenden(Duration::from_secs(10));
+        }
+        Err(f) => {
+            return Urteil::Nicht(format!(
+                "nicht aussagekraeftig: Gegenprobe ohne ACL-Eintrag startete nicht: {f}"
+            ))
+        }
+    }
+    let r = std::process::Command::new("icacls")
+        .arg(&prog)
+        .args(["/grant", "*S-1-15-2-1:(W)"])
+        .output();
+    match r {
+        Ok(a) if a.status.success() => {}
+        Ok(a) => {
+            return Urteil::Fail(format!(
+                "icacls: {} {}",
+                a.status,
+                String::from_utf8_lossy(&a.stderr)
+            ))
+        }
+        Err(f) => return Urteil::Fail(format!("icacls: {f}")),
+    }
+    abgelehnt_mit(
+        &start(k),
+        "Programm: AppContainer haben Rechte",
+        "Allowlist-Programm mit Schreibrecht fuer ALL APPLICATION PACKAGES abgelehnt (Gegenprobe ohne Eintrag startete)",
+    )
+}
+
 /// Erwartet einen abgelehnten Start mit `stichwort` in der Meldung (stderr des Brokers). Die
 /// Meldung wird nebenlaeufig eingelesen; deshalb bis zu drei Versuche, bevor ein anderer Grund
 /// als FAIL gilt. Ein gelungener Start ist sofort FAIL.
@@ -1306,6 +1383,7 @@ fn abnahme_lauf() {
         // T0-b und T0-c, solange kein Broker laeuft (Sperre)
         let t0b = t0_b(&konfig);
         let t0c = t0_c(&konfig);
+        let t0d = t0_d(&konfig);
         match broker_bereit(&mut tm, konfig.clone()) {
             Err(f) => {
                 e.gruppe(
@@ -1314,10 +1392,7 @@ fn abnahme_lauf() {
                         ("T0-a", Urteil::Fail(f.clone())),
                         ("T0-b", t0b),
                         ("T0-c", t0c),
-                        (
-                            "T0-d",
-                            Urteil::Nicht("siehe W-04 (Einheitstest in der CI)".into()),
-                        ),
+                        ("T0-d", t0d),
                     ],
                 );
                 for t in ["T3", "T4", "T5", "T6", "T7", "T8", "T10", "SB-5", "SB-7"] {
@@ -1337,13 +1412,7 @@ fn abnahme_lauf() {
                         ),
                         ("T0-b", t0b),
                         ("T0-c", t0c),
-                        (
-                            "T0-d",
-                            Urteil::Nicht(
-                                "Allowlist-Programm mit Schreibrecht fuer den Container: im Abnahmelauf nicht nachgebildet, Beleg W-04 (Einheitstest in der CI)"
-                                    .into(),
-                            ),
-                        ),
+                        ("T0-d", t0d),
                     ],
                 );
                 let mut p = Phase {
