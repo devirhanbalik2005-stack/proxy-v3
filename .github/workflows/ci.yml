@@ -503,10 +503,14 @@ jobs:
         run: |
           $erg = Get-Content (Join-Path $env:ABN_ERGEBNIS 'abnahme.jsonl') | ForEach-Object { $_ | ConvertFrom-Json }
           # In der CI zwingend PASS (alles, was im Wegwerf-AppContainer aussagekraeftig pruefbar ist).
-          $pflicht = 'T0-a','T0-b','T0-c','T1','T2','T3-a','T3-c','T3-e','T3-f','T3-g','T4-a','T4-b','T4',
+          $pflicht = 'T0-a','T0-b','T0-c','T1','T2','T3-a','T3-b','T3-c','T3-e','T3-f','T3-g','T4-a','T4-b','T4',
                      'T5-a','T5-b','T6-a','T6-b','T6-c','T6','T7-a','T7-b','T7-c','T7','T8','T9','T10',
                      'SB-5-a','SB-5-b','SB-5','SB-7'
+          # In der CI nicht pruefbar (Begruendung je Zeile im Ergebnis); muessen trotzdem gemeldet werden.
+          $ohneCi = 'T0-d','T0','T3-d','T3','T5-c','T5','T11'
           $fehlt = @($pflicht | Where-Object { $t = $_; -not ($erg | Where-Object { $_.test -eq $t -and $_.ergebnis -eq 'PASS' }) })
+          $fehlt += @($ohneCi | Where-Object { $t = $_; -not ($erg | Where-Object { $_.test -eq $t }) } | ForEach-Object { "$_ (nicht gemeldet)" })
+          $fehlt += @($erg | Where-Object { $pflicht -notcontains $_.test -and $ohneCi -notcontains $_.test } | ForEach-Object { "$($_.test) (unbekannt)" })
           $fail = @($erg | Where-Object ergebnis -eq 'FAIL')
           $umfang = @(
             "Testumfang des Abnahmelaufs in der CI (Wegwerf-AppContainer auf windows-2025, NICHT der Zielrechner)",

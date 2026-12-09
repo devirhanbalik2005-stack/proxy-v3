@@ -66,6 +66,8 @@ int main(void)
 
 /// Rolle des Kindprozesses fuer T9.
 const T9_ROLLE: &str = "t9-harness";
+/// Marke, mit der das Harness-Kind die Job-ID seines Laufs meldet.
+const T9_MARKE: &str = "T9-START ";
 
 /// Ergebnis eines Teilfalls.
 enum Urteil {
@@ -847,9 +849,72 @@ fn testprog_prozesse() -> Result<usize, String> {
         .count())
 }
 
+/// Job-ID aus einer Ausgabezeile des Harness-Kinds. libtest schreibt `test <name> ... ` ohne
+/// Zeilenumbruch vor die erste Ausgabe des Tests; die Marke steht deshalb nicht am Zeilenanfang.
+/// Nur eine gueltige UUID in Kleinbuchstaben (`JobId::neu`) gilt.
+fn t9_marke(z: &str) -> Option<JobId> {
+    let i = z.find(T9_MARKE)?;
+    JobId::neu(z[i + T9_MARKE.len()..].trim()).ok()
+}
+
+#[test]
+fn t9_marke_erkennung() {
+    let id = "2a6190f2-d4b3-4089-8463-1c973e869001";
+    // genau die Zeile aus CI-Lauf 48182834734
+    let z = format!("test abnahme_t9_harness_rolle ... T9-START {id}");
+    assert_eq!(
+        t9_marke(&z).map(|j| j.as_str().to_owned()),
+        Some(id.to_owned())
+    );
+    assert_eq!(
+        t9_marke(&format!("T9-START {id}\r")).map(|j| j.as_str().to_owned()),
+        Some(id.to_owned())
+    );
+    assert_eq!(
+        t9_marke(&format!("T9-START {id}")).map(|j| j.as_str().to_owned()),
+        Some(id.to_owned())
+    );
+    assert_eq!(
+        t9_marke(&format!("vorher T9-START {id}")).map(|j| j.as_str().to_owned()),
+        Some(id.to_owned())
+    );
+    assert_eq!(t9_marke("running 1 test"), None);
+    assert_eq!(t9_marke("T9-START "), None);
+    assert_eq!(t9_marke("T9-START keine-uuid"), None);
+    assert_eq!(t9_marke(&format!("T9-START {}", id.to_uppercase())), None);
+}
+
+/// Beendet im Fehlerfall genau das eigene Harness-Kind (ueber sein Handle) und wartet auf sein
+/// Ende; meldet, was geschah, damit kein Fehler beim Beenden verschwindet.
+fn kind_beenden(kind: &mut std::process::Child) -> String {
+    match kind.try_wait() {
+        Ok(Some(s)) => return format!("bereits beendet ({s})"),
+        Ok(None) => {}
+        Err(f) => return format!("Zustand unbekannt ({f})"),
+    }
+    match kind.kill() {
+        Ok(()) => match kind.wait() {
+            Ok(s) => format!("beendet ({s})"),
+            Err(f) => format!("beendet, Warten fehlgeschlagen ({f})"),
+        },
+        Err(f) => format!("Beenden fehlgeschlagen ({f})"),
+    }
+}
+
 /// T9: Harness-Prozess waehrend eines Laufs hart beenden. Der Event Store `db` und das Journal
 /// gehoeren danach wieder diesem Prozess.
 fn t9(db: &Path, konfig: &Path) -> (Urteil, Option<TaskManager>) {
+    // Vorbedingung: kein fremder psb_testprog.exe, sonst sagt die Zaehlung unten nichts.
+    match testprog_prozesse() {
+        Ok(0) => {}
+        Ok(n) => {
+            return (
+                Urteil::Fail(format!("{n} psb_testprog.exe laufen schon vor T9")),
+                Some(store_oeffnen(db)),
+            )
+        }
+        Err(f) => return (Urteil::Fail(f), Some(store_oeffnen(db))),
+    }
     let exe = std::env::current_exe().expect("eigene exe");
     let mut kind = match std::process::Command::new(exe)
         .args([
@@ -881,24 +946,80 @@ fn t9(db: &Path, konfig: &Path) -> (Urteil, Option<TaskManager>) {
         match rx.recv_timeout(Duration::from_secs(1)) {
             Ok(z) => {
                 println!("[T9-Kind] {z}");
-                job = z.strip_prefix("T9-START ").map(str::to_owned);
+                // Nur einmal erkennen; die Schleife endet mit der ersten gueltigen Marke.
+                if job.is_none() {
+                    job = t9_marke(&z);
+                }
             }
             Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {}
             Err(_) => break,
         }
     }
     let Some(job) = job else {
-        let _ = kind.kill();
-        let _ = kind.wait();
+        let k = kind_beenden(&mut kind);
         return (
-            Urteil::Fail("Harness-Kind meldete keinen Lauf".into()),
+            Urteil::Fail(format!("Harness-Kind meldete keinen Lauf; {k}")),
             Some(store_oeffnen(db)),
         );
     };
-    // Der Lauf (schlafen 60000) ist gestartet; Harness hart beenden (TerminateProcess).
-    std::thread::sleep(Duration::from_secs(3));
-    let _ = kind.kill();
-    let _ = kind.wait();
+    // Warten, bis der Lauf im Container sichtbar ist: der Broker schreibt die Startzeile ins
+    // Journal vor dem Prozessstart, danach ist ein offener Auftrag sicher im Journal.
+    let bis = Instant::now() + Duration::from_secs(30);
+    loop {
+        match kind.try_wait() {
+            Ok(None) => {}
+            Ok(Some(s)) => {
+                return (
+                    Urteil::Fail(format!("Harness-Kind vor dem Abbruch beendet: {s}")),
+                    Some(store_oeffnen(db)),
+                )
+            }
+            Err(f) => {
+                let k = kind_beenden(&mut kind);
+                return (
+                    Urteil::Fail(format!("Harness-Kind: {f}; {k}")),
+                    Some(store_oeffnen(db)),
+                );
+            }
+        }
+        // Genau ein Containerprozess: der Lauf dieses Kinds (Vorbedingung 0, ein Slot).
+        let fehler = match testprog_prozesse() {
+            Ok(1) => break,
+            Ok(0) if Instant::now() < bis => {
+                std::thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            Ok(0) => format!(
+                "Lauf {} nach 30 s nicht im Container sichtbar",
+                job.as_str()
+            ),
+            Ok(n) => format!(
+                "{n} psb_testprog.exe statt genau 1 waehrend Lauf {}",
+                job.as_str()
+            ),
+            Err(f) => f,
+        };
+        let k = kind_beenden(&mut kind);
+        return (
+            Urteil::Fail(format!("{fehler}; Harness-Kind: {k}")),
+            Some(store_oeffnen(db)),
+        );
+    }
+    // Genau dieses Kind hart beenden (TerminateProcess ueber sein eigenes Handle). Broker und
+    // Container enden mit ihm (Job Object mit KILL_ON_JOB_CLOSE), es wird nichts nach Namen beendet.
+    if let Err(f) = kind.kill() {
+        let _ = kind.wait();
+        return (
+            Urteil::Fail(format!("Harness-Kind nicht beendet: {f}")),
+            Some(store_oeffnen(db)),
+        );
+    }
+    if let Err(f) = kind.wait() {
+        return (
+            Urteil::Fail(format!("Harness-Kind: Warten nach dem Abbruch: {f}")),
+            Some(store_oeffnen(db)),
+        );
+    }
     // Broker und Container gehoeren zum Job des Harness (KILL_ON_JOB_CLOSE); kurz warten.
     let mut rest = usize::MAX;
     for _ in 0..20 {
@@ -941,24 +1062,38 @@ fn t9(db: &Path, konfig: &Path) -> (Urteil, Option<TaskManager>) {
             job_id,
             befund,
             befund_sha256,
-        }) if job_id.as_str() == job => {
+        }) if job_id == job => {
             let zustand = tm.get("t9").map(|t| t.state);
-            let a = freigabe_anfordern(
+            let r = freigabe_anfordern(
                 &mut tm,
                 &befund,
                 &befund_sha256,
                 FreigabeArt::Recover(job_id.clone()),
                 Duration::from_secs(600),
             )
-            .expect("anfordern");
-            tm.decide(a.id, true, &mensch()).expect("erteilen");
-            match recover(&mut tm, &mut c, a.id, "Abnahme T9: Harness absichtlich beendet") {
-                Ok(Lage::Bereit) if matches!(zustand, Ok(TaskState::RecoveryRequired)) => {
-                    Urteil::Pass(format!(
-                        "Harness hart beendet: keine Containerprozesse uebrig, Neustart in Recovery nur fuer {job}, Aufgabe RECOVERY_REQUIRED, recover mit Freigabe -> Bereit"
-                    ))
+            .map_err(|f| format!("Freigabe anfordern: {f:?}"))
+            .and_then(|a| {
+                tm.decide(a.id, true, &mensch())
+                    .map(|_| a.id)
+                    .map_err(|f| format!("Freigabe erteilen: {f:?}"))
+            })
+            .map(|id| {
+                recover(
+                    &mut tm,
+                    &mut c,
+                    id,
+                    "Abnahme T9: Harness absichtlich beendet",
+                )
+            });
+            match (r, zustand) {
+                (Ok(Ok(Lage::Bereit)), Ok(TaskState::RecoveryRequired)) => Urteil::Pass(format!(
+                    "Harness hart beendet: keine Containerprozesse uebrig, Neustart in Recovery \
+                     nur fuer {job}, Aufgabe RECOVERY_REQUIRED, recover mit Freigabe -> Bereit"
+                )),
+                (Err(f), _) => Urteil::Fail(f),
+                (Ok(andere), zustand) => {
+                    Urteil::Fail(format!("recover: {andere:?}, Aufgabe {zustand:?}"))
                 }
-                andere => Urteil::Fail(format!("recover: {andere:?}, Aufgabe {zustand:?}")),
             }
         }
         andere => Urteil::Fail(format!(
