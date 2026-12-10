@@ -58,6 +58,9 @@ fehler() { echo "k1_lauf: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || fehler "nur als root (Benutzerwechsel)"
 
 paket=$(cd "$1" && pwd); id=$2; wdh=$3; klone=$(cd "$4" && pwd); ausgabe=$5
+hier=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=k1_server.sh
+. "$hier/k1_server.sh"
 proxy=${PROXY_BIN:-proxy}
 goose=${GOOSE_BIN:?GOOSE_BIN fehlt}
 provider=${K1_PROVIDER:?K1_PROVIDER fehlt}
@@ -91,13 +94,7 @@ case "$netz" in
         case "$kontext" in ''|*[!0-9]*) fehler "K1_NETZ=lokal braucht K1_KONTEXT (Zahl)";; esac
         case "$server_port" in ''|*[!0-9]*) fehler "K1_SERVER_PORT muss eine Zahl sein";; esac
         case "$server_start_s" in ''|*[!0-9]*) fehler "K1_SERVER_START_S muss eine Zahl sein";; esac
-        for a in "${server_args[@]}"; do
-            case "$a" in
-                -m|--model|--host|--port|--alias|-c|--ctx-size|-np|--parallel|-s|--seed|\
-                --api-key*|--model=*|--host=*|--port=*|--ctx-size=*|--parallel=*|--seed=*)
-                    fehler "K1_SERVER_ARGS: $a setzt das Skript selbst";;
-            esac
-        done
+        grund=$(k1_server_args_pruefen "${server_args[@]}") || fehler "K1_SERVER_ARGS: $grund"
         command -v ip >/dev/null || fehler "K1_NETZ=lokal braucht ip (iproute2)"
         command -v curl >/dev/null || fehler "K1_NETZ=lokal braucht curl";;
     *) fehler "K1_NETZ: aus, an oder lokal";;
@@ -379,13 +376,15 @@ if [ -n "$vram_pid" ]; then
                  printf "%s%.1f", (s++ ? "," : ""), d; n--}}' \
         "$lauf/vram-grund.csv" "$lauf/vram.csv" 2>/dev/null || true)
 fi
-modellzeit=""
+modellzeit=""; server_tokens=""
 if [ "$netz" = lokal ]; then
     beenden "$server_benutzer"
     # Modellzeit = Summe aus Prompt- und Erzeugungszeit aller abgeschlossenen Anfragen (Serverlog).
     modellzeit=$(awk '/prompt eval time =/ {sub(/.*prompt eval time = */, ""); p += $1; next}
         /eval time =/ {sub(/.*eval time = */, ""); e += $1}
         END {if (p + e > 0) printf "%.1f", (p + e) / 1000}' "$lauf/server.log" 2>/dev/null || true)
+    # Tokens laut Serverlog (k1_server_tokens), auch wenn Goose kein `complete` meldet.
+    server_tokens=$(k1_server_tokens "$lauf/server.log" 2>/dev/null || true)
 fi
 
 cat "${dateien[@]}" >"$lauf/agent.jsonl"
@@ -393,6 +392,14 @@ cat "${dateien[@]}" >"$lauf/agent.jsonl"
 antworten=$(kennzahl antworten "$lauf/kennzahlen.txt")
 tokens_ein=$(kennzahl tokens_ein "$lauf/kennzahlen.txt")
 tokens_aus=$(kennzahl tokens_aus "$lauf/kennzahlen.txt")
+# Modus lokal: Tokens aus dem Serverlog (siehe oben); weicht Goose ab, steht sein Wert in der Bemerkung.
+if [ -n "$server_tokens" ]; then
+    read -r s_ein s_aus <<<"$server_tokens"
+    if [ -n "$tokens_ein$tokens_aus" ] && [ "$tokens_ein/$tokens_aus" != "$s_ein/$s_aus" ]; then
+        bemerkungen+=("Tokens laut Goose ${tokens_ein:-leer}/${tokens_aus:-leer}")
+    fi
+    tokens_ein=$s_ein; tokens_aus=$s_aus
+fi
 agent_fehler=$(kennzahl fehler "$lauf/kennzahlen.txt")
 
 # Arbeitskopie an den Prüfer: .git des Agenten durch die unveränderte Kopie ersetzen (keine vom

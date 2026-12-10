@@ -16,11 +16,14 @@ fehler() { echo "k1_vorpruefung: $*" >&2; exit 1; }
 [ "$(id -u)" = 0 ] || fehler "nur als root"
 paket=$1; klone=$2; ausgabe=$3; kdatei=$4
 hier=$(cd "$(dirname "$0")" && pwd)
+# shellcheck source=k1_server.sh
+. "$hier/k1_server.sh"
 wert() { sed -n "s/^$1 = \"\(.*\)\"\$/\1/p" "$kdatei" | head -n1; }
 modell=$(wert modell); server_bin=$(wert server_bin); kontext=$(wert kontext)
 ld=$(wert server_ld_path); proxy=$(wert proxy_bin)
 read -r -a sargs <<<"$(wert server_args)"
 [ -n "$modell" ] && [ -n "$server_bin" ] && [ -n "$kontext" ] || fehler "Konfiguration unvollständig"
+grund=$(k1_server_args_pruefen "${sargs[@]}") || fehler "server_args: $grund"
 nvsmi=$(command -v nvidia-smi || true)
 if [ -z "$nvsmi" ] && [ -x /usr/lib/wsl/lib/nvidia-smi ]; then nvsmi=/usr/lib/wsl/lib/nvidia-smi; fi
 [ -n "$nvsmi" ] || fehler "nvidia-smi nicht gefunden"
@@ -35,6 +38,10 @@ notiz() { echo "$(date -u +%FT%TZ) $*" | tee -a "$log"; }
     | tee -a "$v/gpu.txt" | tee -a "$log"
 
 # 2. Ladetest
+if ! runuser -u k1modell -- test -r "$modell"; then
+    notiz "Ladetest abgebrochen: Modelldatei $modell fehlt oder ist für k1modell nicht lesbar"
+    fehler "Modelldatei $modell fehlt oder ist für k1modell nicht lesbar"
+fi
 ns="k1-vp-$$"; ip netns add "$ns"; ip netns exec "$ns" ip link set lo up
 weg() { pkill -KILL -u k1modell 2>/dev/null || true; ip netns del "$ns" 2>/dev/null || true; }
 trap weg EXIT
@@ -53,7 +60,13 @@ for ((i = 0; i < 900; i++)); do
     kill -0 "$spid" 2>/dev/null || break
     sleep 1
 done
-[ "$bereit" = 1 ] || { tail -n 30 "$v/server.log" >&2; fehler "Server nicht bereit (siehe $v/server.log)"; }
+if [ "$bereit" != 1 ]; then
+    if kill -0 "$spid" 2>/dev/null; then grund="nicht bereit nach $(( $(date +%s) - t0 )) s"
+    else grund="Server beendet nach $(( $(date +%s) - t0 )) s"; fi
+    notiz "Ladetest abgebrochen: $grund; letzte Zeilen von server.log:"
+    tail -n 30 "$v/server.log" | sed 's/^/    /' | tee -a "$log" >&2
+    fehler "Ladetest abgebrochen: $grund (siehe $v/server.log)"
+fi
 notiz "Ladetest: bereit nach $(( $(date +%s) - t0 )) s"
 "$nvsmi" --query-gpu=index,memory.used,memory.total --format=csv,noheader,nounits >"$v/vram-geladen.csv"
 notiz "VRAM nach dem Laden (Index, belegt MiB, gesamt MiB): $(tr '\n' ' ' <"$v/vram-geladen.csv")"

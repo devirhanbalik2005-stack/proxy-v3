@@ -122,7 +122,8 @@ Skripts.
 - `regression` = Schritt „vorhandene Tests“ nicht wie erwartet (auch, wenn der Build scheitert);
   bei D und bei Abbruch fehlt der Wert.
 - Messwerte: Wanduhr der Agentenphase; Tokens aus dem Ereignis `complete` (nach `--resume` die
-  Summe der Sitzung); `modellaufrufe` = Antworten des Modells (Nachrichten mit Text, Werkzeugaufruf
+  Summe der Sitzung; Goose `9cb35ed` meldet dort die Summen der Sitzung aus seiner Datenbank), im
+  Modus `lokal` aus dem Serverlog (siehe unten); `modellaufrufe` = Antworten des Modells (Nachrichten mit Text, Werkzeugaufruf
   oder Denken; Meldungen von Goose zählen nicht); RAM-Spitze = größte Summe der RSS aller Prozesse
   des Agenten, einmal je Sekunde abgetastet; `doppelte_schritte` (Gruppe E) = mehrfach gemeldete
   Schritte über beide Teile. Im Modus `lokal` zählt zur RAM-Spitze auch der Modellserver;
@@ -157,12 +158,21 @@ Entscheidungen D6-1 bis D6-6 vom 10.12.2026 (Projektdatei `ap4/AP4_4D6_VORLAGE.m
 - GPU-Geräte (`K1_GPU_GERAETE`, Standard `/dev/dxg /dev/nvidia*`) sind für den Prüfer immer und im
   Modus `lokal` auch für den Agenten an `/dev/null` gebunden; geprüft vor dem Lauf.
 - Modell, Adresse, Kontext (`K1_KONTEXT`), ein Slot und `--seed <wiederholung>` setzt das Skript;
-  `K1_SERVER_ARGS` enthält nur Sampling und GPU-Aufteilung. Goose: Provider `openai`,
+  `K1_SERVER_ARGS` enthält nur Sampling und GPU-Aufteilung. `k1_server_args_pruefen`
+  (`bench/ablauf/k1_server.sh`, auch in der Vorprüfung) lehnt ab: was das Skript selbst setzt,
+  Werkzeuge und Weboberfläche des Servers (`--tools`, `--webui`, `--webui-mcp-proxy`) sowie Downloads
+  und Modellordner (`-hf` und die übrigen `--hf-*`, `-mu`/`--model-url`, `-dr`/`--docker-repo`,
+  `-mmu`/`--mmproj-url`, `--models-dir`, `--models-preset`), auch in der Form `--name=wert`. Goose: Provider `openai`,
   `OPENAI_BASE_URL=http://127.0.0.1:<port>/v1`, `GOOSE_CONTEXT_LIMIT=K1_KONTEXT`.
 - Der Server wird je Lauf neu gestartet; kein Zwischenspeicher geht in den nächsten Lauf. Bei
   Gruppe E läuft er über Abbruch und `--resume` weiter (nur Goose wird beendet). Die Ladezeit zählt
   nicht zur Wanduhr; sie steht in der Bemerkung. Ist der Server in `K1_SERVER_START_S` nicht
   bereit, wird der Satz `NOT_EXECUTED`.
+- Tokens im Modus `lokal` aus dem Serverlog (`k1_server_tokens`): ein = Summe der Promptlängen aller
+  Anfragen (`task.n_tokens`, mit dem Teil aus dem Cache, wie Goose zählt), aus = Summe der erzeugten
+  Token. So fehlen sie nicht, wenn Goose ohne `complete` endet (Fehlerende, abgebrochener erster
+  Teil der Gruppe E), und das Tokenbudget wird immer geprüft. Weicht Goose ab, steht sein Wert in der
+  Bemerkung. In der Vorprüfung stimmten beide für A01 und D01 genau überein.
 - Ausgabe je Lauf zusätzlich: `server.cmd`, `server.log`, `vram-grund.csv`, `vram.csv`.
 
 **Serie.** `bench/ablauf/k1_serie.sh <paket> <klone> <ausgabe> <konfiguration.toml> <wiederholung>
@@ -175,8 +185,8 @@ Entscheidungen D6-1 bis D6-6 vom 10.12.2026 (Projektdatei `ap4/AP4_4D6_VORLAGE.m
 - Fertige Läufe (mit `satz.json`) werden übersprungen. Ein Lauf ohne Satz wird nach
   `<konfiguration>/unvollstaendig/` verschoben und neu ausgeführt. Ein Fehler im Ablauf beendet die
   Serie. Protokoll: `<konfiguration>/serie-<wiederholung>.log`.
-- Entwurf der Konfiguration für 4.D-6: `bench/ablauf/konfiguration/K1-qwen3-coder-30b.toml`
-  (wird nach der Vorprüfung auf der GPU festgeschrieben).
+- Konfiguration für 4.D-6: `bench/ablauf/konfiguration/K1-qwen3-coder-30b.toml`, festgeschrieben am
+  10.12.2026 nach der Vorprüfung auf der GPU (Kontext 32.768, `--tensor-split 1,1`).
 
 **Abbild für WSL2.** `bench/ablauf/wsl_abbild.sh <arbeitsordner> <abbild.tar.gz>` baut in der
 Cloud-Umgebung das Wurzeldateisystem der Distribution `k1-bench`: Ubuntu 24.04 aus dem
@@ -193,4 +203,6 @@ sie wird auf dem Zielrechner nach `/opt/k1/modelle/` kopiert. Import: `wsl --imp
 Treiber (`nvidia-smi`), Ladetest mit den Serverargumenten der Konfiguration (VRAM je GPU nach dem
 Laden, Werkzeugaufruf erkannt, Token je Sekunde), dann A01, D01 und E01 unter der abgeleiteten
 Konfiguration `PROBE-GPU` (Prüfphase nach echten Änderungen, Abbruch und `--resume`) und
-`proxy bench auswerten` über die Probesätze. Ergebnisse unter `<ausgabe>/vorpruefung/`.
+`proxy bench auswerten` über die Probesätze. Ergebnisse unter `<ausgabe>/vorpruefung/`. Bricht der
+Ladetest ab (Modelldatei fehlt, Server beendet oder nicht bereit), stehen Grund und die letzten
+Zeilen von `server.log` in `vorpruefung.log`.

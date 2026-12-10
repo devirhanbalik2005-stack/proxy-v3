@@ -1,6 +1,7 @@
-# K1 für AP 4.D-6 (Entscheidungen D6-1 bis D6-4 vom 10.12.2026). ENTWURF: wird nach der Vorprüfung
-# auf der GPU (Ladetest, VRAM je GPU, --tensor-split) festgeschrieben und danach nicht mehr geändert.
-# k1_serie.sh weist jede abweichende Datei für dieselbe Konfiguration ab.
+# K1 für AP 4.D-6 (Entscheidungen D6-1 bis D6-4 vom 10.12.2026). FESTGESCHRIEBEN am 10.12.2026 nach
+# der Vorprüfung auf der GPU (16:00 bis 16:08 Uhr; Spitze GPU 0 12.754 von 16.303 MiB, GPU 1 10.636
+# von 16.311 MiB): Kontext 32.768, --tensor-split 1,1. Danach nicht mehr ändern; k1_serie.sh weist
+# jede abweichende Datei für dieselbe Konfiguration ab.
 # Pfade: Abbild der WSL2-Distribution k1-bench (Ordner /opt/k1).
 konfiguration = "K1"
 provider = "openai"

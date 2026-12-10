@@ -74,7 +74,8 @@ install -m 755 "$SERVER_BIN" "$k/bin/llama-server"
 if [ -n "${SERVER_LIB:-}" ]; then cp -a "$SERVER_LIB/." "$k/lib/"; fi
 cp -a "$RUST_DIR" "$k/rust"
 mkdir -p "$k/cargo"; cp -a "$CARGO_DIR/registry" "$k/cargo/"
-install -m 755 "$hier/k1_lauf.sh" "$hier/k1_serie.sh" "$hier/k1_vorpruefung.sh" "$k/ablauf/"
+install -m 755 "$hier/k1_lauf.sh" "$hier/k1_serie.sh" "$hier/k1_vorpruefung.sh" \
+    "$hier/k1_server.sh" "$k/ablauf/"
 cp -a "$hier/konfiguration/." "$k/ablauf/konfiguration/"
 cp -a "$PAKET" "$k/paket"
 mkdir -p "$k/klone"
