@@ -7,6 +7,9 @@ members = [
     "crates/proxy-sandbox",
     "crates/proxy-bench",
 ]
+# Eigener Workspace (ADR-018). Ohne exclude erbt Goose dort beim gemeinsamen
+# Laden die Workspace-Felder dieses Workspace statt seiner eigenen.
+exclude = ["goose-bridge"]
 resolver = "2"
 
 [workspace.package]

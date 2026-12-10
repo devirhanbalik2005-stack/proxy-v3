@@ -116,7 +116,7 @@ jobs:
         working-directory: goose-bridge
         shell: bash
         run: |
-          cargo deny --locked check 2>&1 | tee deny.log
+          cargo deny --locked --color never check 2>&1 | tee deny.log
           test "${PIPESTATUS[0]}" -eq 0
           if grep 'warning\[wildcard\]' deny.log | grep -v "for crate 'goose'\."; then
             echo "Wildcard-Abhaengigkeit ausserhalb des Crates goose"; exit 1

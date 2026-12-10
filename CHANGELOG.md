@@ -28,6 +28,15 @@
   (zusätzliche Operationen vor Stop-Hook, Abbruch und Zuggrenze) an und prüft Commit und Baum;
   löscht nie. Crate `proxy-goose-bridge` (noch ohne Inspector). CI-Job `goose-bridge` auf drei
   Plattformen, Goose-Tests der Patches und `cargo deny` unter Linux.
+- AP 4.C, Goose G-2: `proxy-goose-bridge` mit `Bridge` und `PolicyInspector` (`proxy-policy` als
+  erster Goose-Inspector über P-A, deny-by-default, nie ein Fehler an Goose, `require_approval` wird
+  `Deny`, nur festgehaltene Entscheidungen erlauben). `shell` und `execute_javascript` immer
+  gesperrt, `read_image` mit URL gesperrt; Datei-Werkzeuge von `developer` zusätzlich als `read`/`write`
+  mit dem Pfad, den Goose auflöst. Plugin-Hooks aus (leerer `HookManager`). Jede Entscheidung als
+  `policy.decision` im Event Store über `ablage::oeffnen` (neu: `TaskManager::record_policy`, nur
+  System; `proxy_policy::decision_payload`). Kern-`Cargo.toml`: `exclude = ["goose-bridge"]`.
+  Tests: 4 Einheitentests, 8 Modelltests mit 25 bzw. 21 Angriffs- und Regelfällen (GB-01 bis GB-20,
+  Windows GB-W1 bis GB-W5, Unix GB-U1).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

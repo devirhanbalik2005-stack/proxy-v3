@@ -20,6 +20,12 @@ Holen durch `P-A.patch` und `P-B.patch` die Dateien
 `crates/goose/src/agents/state_machine/tests/pipeline.rs`. Die Patches selbst
 nennen jede Änderung.
 
+## SQLite
+
+`libsqlite3-sys` (Feature `bundled`, über `rusqlite` aus `proxy-store`)
+kompiliert den Quellcode von SQLite mit. SQLite ist gemeinfrei (Public Domain),
+siehe https://sqlite.org/copyright.html.
+
 ## MPL-2.0
 
 `option-ext` steht unter der Mozilla Public License 2.0. Es wird unverändert aus
@@ -31,7 +37,8 @@ Stand `goose-bridge/Cargo.lock` (alle Plattformen, einschließlich nur für Test
 bzw. den Build benötigter Pakete). Lizenzangaben aus den Paket-Metadaten
 (`cargo metadata`); die vollständigen Lizenztexte liegen in den jeweiligen
 Paketen. Erzeugt aus `cargo metadata --format-version 1 --locked`
-(Auflösungsgraph ohne `proxy-goose-bridge`).
+(Auflösungsgraph ohne `proxy-goose-bridge` und ohne die Kern-Crates `proxy-*`
+aus `../crates`, deren Pakete in `../THIRD_PARTY_NOTICES.md` stehen).
 
 | Paket | Version | Lizenz | Herkunft |
 |---|---|---|---|
@@ -156,6 +163,8 @@ Paketen. Erzeugt aus `cargo metadata --format-version 1 --locked`
 | etcetera | 0.11.0 | MIT OR Apache-2.0 | crates.io |
 | event-listener | 5.4.2 | Apache-2.0 OR MIT | crates.io |
 | event-listener-strategy | 0.5.4 | Apache-2.0 OR MIT | crates.io |
+| fallible-iterator | 0.3.0 | MIT/Apache-2.0 | crates.io |
+| fallible-streaming-iterator | 0.1.9 | MIT/Apache-2.0 | crates.io |
 | fancy-regex | 0.19.2 | MIT | crates.io |
 | fancy-regex | 0.20.2 | MIT | crates.io |
 | fastrand | 2.5.0 | Apache-2.0 OR MIT | crates.io |
@@ -199,6 +208,7 @@ Paketen. Erzeugt aus `cargo metadata --format-version 1 --locked`
 | hashbrown | 0.16.1 | MIT OR Apache-2.0 | crates.io |
 | hashbrown | 0.17.1 | MIT OR Apache-2.0 | crates.io |
 | hashlink | 0.11.1 | MIT OR Apache-2.0 | crates.io |
+| hashlink | 0.12.3 | MIT OR Apache-2.0 | crates.io |
 | heck | 0.5.0 | MIT OR Apache-2.0 | crates.io |
 | hermit-abi | 0.5.3 | MIT OR Apache-2.0 | crates.io |
 | hex | 0.4.3 | MIT OR Apache-2.0 | crates.io |
@@ -352,6 +362,8 @@ Paketen. Erzeugt aus `cargo metadata --format-version 1 --locked`
 | ring | 0.17.14 | Apache-2.0 AND ISC | crates.io |
 | rmcp | 3.11.0 | Apache-2.0 | crates.io |
 | rmcp-macros | 3.11.0 | Apache-2.0 | crates.io |
+| rsqlite-vfs | 0.2.0 | MIT | crates.io |
+| rusqlite | 0.43.0 | MIT | crates.io |
 | rustc-hash | 2.1.3 | Apache-2.0 OR MIT | crates.io |
 | rustc_version | 0.4.1 | MIT OR Apache-2.0 | crates.io |
 | rustix | 1.1.4 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | crates.io |
@@ -372,6 +384,7 @@ Paketen. Erzeugt aus `cargo metadata --format-version 1 --locked`
 | serde_derive_internals | 0.30.0 | MIT OR Apache-2.0 | crates.io |
 | serde_json | 1.0.157 | MIT OR Apache-2.0 | crates.io |
 | serde_path_to_error | 0.1.20 | MIT OR Apache-2.0 | crates.io |
+| serde_spanned | 1.1.3 | MIT OR Apache-2.0 | crates.io |
 | serde_urlencoded | 0.7.1 | MIT/Apache-2.0 | crates.io |
 | serde_with | 3.23.0 | MIT OR Apache-2.0 | crates.io |
 | serde_with_macros | 3.23.0 | MIT OR Apache-2.0 | crates.io |
@@ -392,6 +405,7 @@ Paketen. Erzeugt aus `cargo metadata --format-version 1 --locked`
 | smallvec | 1.16.1 | MIT OR Apache-2.0 | crates.io |
 | socket2 | 0.6.5 | MIT OR Apache-2.0 | crates.io |
 | spin | 0.9.9 | MIT | crates.io |
+| sqlite-wasm-rs | 0.6.3 | MIT | crates.io |
 | sqlx | 0.9.1 | MIT OR Apache-2.0 | crates.io |
 | sqlx-core | 0.9.1 | MIT OR Apache-2.0 | crates.io |
 | sqlx-macros | 0.9.1 | MIT OR Apache-2.0 | crates.io |
@@ -432,6 +446,10 @@ Paketen. Erzeugt aus `cargo metadata --format-version 1 --locked`
 | tokio-stream | 0.1.19 | MIT | crates.io |
 | tokio-tungstenite | 0.29.0 | MIT | crates.io |
 | tokio-util | 0.7.20 | MIT | crates.io |
+| toml | 1.2.3+spec-1.1.0 | MIT OR Apache-2.0 | crates.io |
+| toml_datetime | 1.1.3+spec-1.1.0 | MIT OR Apache-2.0 | crates.io |
+| toml_parser | 1.1.7+spec-1.1.0 | MIT OR Apache-2.0 | crates.io |
+| toml_writer | 1.2.0+spec-1.1.0 | MIT OR Apache-2.0 | crates.io |
 | tower | 0.5.3 | MIT | crates.io |
 | tower-http | 0.6.11 | MIT | crates.io |
 | tower-http | 0.7.1 | MIT | crates.io |
@@ -511,6 +529,7 @@ Paketen. Erzeugt aus `cargo metadata --format-version 1 --locked`
 | windows_x86_64_gnu | 0.52.6 | MIT OR Apache-2.0 | crates.io |
 | windows_x86_64_gnullvm | 0.52.6 | MIT OR Apache-2.0 | crates.io |
 | windows_x86_64_msvc | 0.52.6 | MIT OR Apache-2.0 | crates.io |
+| winnow | 1.0.5 | MIT | crates.io |
 | wit-bindgen | 0.57.1 | Apache-2.0 WITH LLVM-exception OR Apache-2.0 OR MIT | crates.io |
 | writeable | 0.6.4 | Unicode-3.0 | crates.io |
 | x11rb | 0.13.2 | MIT OR Apache-2.0 | crates.io |

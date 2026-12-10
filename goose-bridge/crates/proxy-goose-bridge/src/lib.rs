@@ -10,27 +10,110 @@
 //!   Zuggrenze) laufen: vor jeder Inferenz, nach Werkzeugergebnissen, nach
 //!   einer Verdichtung und am Ende eines Zuges.
 //!
-//! G-1 bindet Goose nur ein. Inspector, Operationen und Ereignisse folgen in
-//! G-2.
+//! G-2: [`Bridge`] setzt `proxy-policy` als ersten Inspector
+//! ([`inspector::PolicyInspector`], deny-by-default, `shell` immer gesperrt)
+//! und schaltet die Plugin-Hooks von Goose ab (leerer `HookManager`, damit
+//! keine Hooks mit Befehlen laufen). Jede Entscheidung steht als
+//! `policy.decision` im Event Store, geöffnet über
+//! `proxy_sandbox::ablage::oeffnen` (R-2).
+//!
+//! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
+pub mod abbildung;
+pub mod inspector;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, RwLock};
+
+use goose::hooks::HookManager;
+use goose::tool_inspection::ToolInspector;
+use proxy_policy::fs::FsCheck;
+use proxy_policy::{Engine, Policy};
+use proxy_sandbox::ablage::Ablage;
+
+pub use abbildung::Sitzung;
 pub use goose::agents::{ExtraInspectors, StateMachineServicesConfig, TurnSettings};
+pub use inspector::PolicyInspector;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+/// Gemeinsamer Zustand von Bridge und Inspector.
+pub(crate) struct Innen<F: FsCheck> {
+    pub(crate) engine: Engine<F>,
+    pub(crate) ablage: Mutex<Ablage>,
+    sitzungen: RwLock<HashMap<String, Sitzung>>,
+}
 
-    /// Übersetzt nur mit angewendeten Patches (Felder aus P-A und P-B).
-    #[test]
-    fn patches_sind_angewendet() {
-        fn p_a(config: &mut StateMachineServicesConfig) -> bool {
-            config.extra_inspectors.is_none()
+impl<F: FsCheck> Innen<F> {
+    pub(crate) fn sitzung(&self, session_id: &str) -> Option<Sitzung> {
+        self.sitzungen
+            .read()
+            .ok()
+            .and_then(|s| s.get(session_id).cloned())
+    }
+}
+
+/// Verbindet Goose-Sitzungen mit Policy und Event Store.
+pub struct Bridge<F: FsCheck> {
+    innen: Arc<Innen<F>>,
+}
+
+impl<F: FsCheck> Clone for Bridge<F> {
+    fn clone(&self) -> Self {
+        Bridge {
+            innen: Arc::clone(&self.innen),
         }
-        fn p_b(settings: &TurnSettings) -> usize {
-            settings.extra_operations.len()
+    }
+}
+
+impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
+    /// `ablage` kommt aus `proxy_sandbox::ablage::oeffnen` (Sperre und Rechte, R-2).
+    pub fn new(policy: Policy, fs: F, ablage: Ablage) -> Self {
+        Bridge {
+            innen: Arc::new(Innen {
+                engine: Engine::new(policy, fs),
+                ablage: Mutex::new(ablage),
+                sitzungen: RwLock::new(HashMap::new()),
+            }),
         }
-        let _ = (
-            p_a as fn(&mut StateMachineServicesConfig) -> bool,
-            p_b as fn(&TurnSettings) -> usize,
-        );
+    }
+
+    /// Ordnet eine Goose-Sitzung einem Task zu. Aufrufe aus Sitzungen ohne
+    /// Zuordnung lehnt der Inspector ab.
+    pub fn sitzung_anmelden(&self, session_id: &str, sitzung: Sitzung) {
+        if let Ok(mut s) = self.innen.sitzungen.write() {
+            s.insert(session_id.to_owned(), sitzung);
+        }
+    }
+
+    /// Hebt die Zuordnung auf; danach wird jeder Aufruf der Sitzung abgelehnt.
+    pub fn sitzung_abmelden(&self, session_id: &str) {
+        if let Ok(mut s) = self.innen.sitzungen.write() {
+            s.remove(session_id);
+        }
+    }
+
+    /// Der Inspector für Goose (P-A).
+    pub fn inspector(&self) -> PolicyInspector<F> {
+        PolicyInspector {
+            innen: Arc::clone(&self.innen),
+        }
+    }
+
+    /// Erzeuger für `StateMachineServicesConfig::extra_inspectors`.
+    pub fn extra_inspectors(&self) -> ExtraInspectors {
+        let bridge = self.clone();
+        Arc::new(move || vec![Box::new(bridge.inspector()) as Box<dyn ToolInspector>])
+    }
+
+    /// Richtet eine Goose-Konfiguration für Proxy-Sitzungen ein: `proxy-policy`
+    /// als erster Inspector, keine Plugin-Hooks (leerer `HookManager`).
+    pub fn dienste(&self, mut config: StateMachineServicesConfig) -> StateMachineServicesConfig {
+        config.extra_inspectors = Some(self.extra_inspectors());
+        config.hooks = Some(HookManager::default());
+        config
+    }
+
+    /// Zugriff auf den Event Store (gemeinsam mit dem Inspector).
+    pub fn mit_ablage<T>(&self, f: impl FnOnce(&mut Ablage) -> T) -> Option<T> {
+        self.innen.ablage.lock().ok().map(|mut a| f(&mut a))
     }
 }

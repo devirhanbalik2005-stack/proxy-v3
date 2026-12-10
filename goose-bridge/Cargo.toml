@@ -16,6 +16,18 @@ publish = false
 
 [workspace.dependencies]
 goose = { path = "upstream/goose/crates/goose", default-features = false }
+# Kern-Crates des Proxy (Pfad in den Kern-Workspace, unveraendert eingebunden)
+proxy-policy = { path = "../crates/proxy-policy" }
+proxy-sandbox = { path = "../crates/proxy-sandbox" }
+proxy-store = { path = "../crates/proxy-store" }
+proxy-tasks = { path = "../crates/proxy-tasks" }
+anyhow = "1"
+async-trait = "0.1"
+serde_json = "1"
+# Nur Tests: Werkzeugaufrufe bauen (Version wie in Goose)
+rmcp = { version = "3.9.0", default-features = false }
+tempfile = "3"
+tokio = { version = "1", features = ["macros", "rt"] }
 
 [workspace.lints.rust]
 # Die Bridge kommt ohne unsafe aus (G-4).

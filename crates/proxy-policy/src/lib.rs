@@ -541,8 +541,15 @@ impl<F: FsCheck> Engine<F> {
         store.append(NewEvent::new(
             a.task_id.as_deref(),
             "policy.decision",
-            json!({ "action": a, "decision": d }),
+            decision_payload(a, &d),
         ))?;
         Ok(d)
     }
+}
+
+/// Payload of a `policy.decision` event: the action and its decision. Shared by
+/// [`Engine::evaluate_and_record`] and callers that record through the task
+/// manager (`TaskManager::record_policy`).
+pub fn decision_payload(a: &Action, d: &Decision) -> serde_json::Value {
+    json!({ "action": a, "decision": d })
 }

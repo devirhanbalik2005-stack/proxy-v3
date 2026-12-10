@@ -373,6 +373,18 @@ impl TaskManager {
         self.atomic(|t| t.record(task_id, kind, payload, by))
     }
 
+    /// Appends a `policy.decision` event (decision of `proxy-policy`, for example from the
+    /// Goose bridge, AP 4.C). Only [`Principal::System`] records decisions; `task_id`, if
+    /// given, must exist. The projection does not change.
+    pub fn record_policy(
+        &mut self,
+        task_id: Option<&str>,
+        payload: serde_json::Value,
+        by: &Principal,
+    ) -> Result<proxy_store::Event> {
+        self.atomic(|t| t.record_policy(task_id, payload, by))
+    }
+
     /// Runs the projection migrations of another component (for example `proxy-sandbox`).
     pub fn migrate_component(&mut self, component: &str, migrations: &[&str]) -> Result<i64> {
         Ok(self.store.migrate_component(component, migrations)?)
@@ -623,6 +635,33 @@ impl TaskTx<'_, '_> {
         Ok(self.tx.append(NewEvent::new(
             Some(task_id),
             kind,
+            serde_json::Value::Object(map),
+        ))?)
+    }
+
+    /// See [`TaskManager::record_policy`].
+    pub fn record_policy(
+        &mut self,
+        task_id: Option<&str>,
+        payload: serde_json::Value,
+        by: &Principal,
+    ) -> Result<proxy_store::Event> {
+        if *by != Principal::System {
+            return Err(TaskError::NotAuthorized(by.label()));
+        }
+        let serde_json::Value::Object(mut map) = payload else {
+            return Err(TaskError::GuardFailed {
+                to: TaskState::RecoveryRequired,
+                reason: "policy decision payload must be an object".into(),
+            });
+        };
+        if let Some(id) = task_id {
+            self.get(id)?;
+        }
+        map.insert("by".into(), json!(by));
+        Ok(self.tx.append(NewEvent::new(
+            task_id,
+            "policy.decision",
             serde_json::Value::Object(map),
         ))?)
     }

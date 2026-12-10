@@ -659,6 +659,37 @@ fn sandbox_events_are_recorded_without_changing_the_projection() {
 }
 
 #[test]
+fn policy_decisions_are_recorded_only_by_system() {
+    let (_d, mut m) = manager();
+    bis_ready(&mut m, "p1");
+    let sys = Principal::System;
+    let payload =
+        || serde_json::json!({"action": {"tool": "write"}, "decision": {"effect": "deny"}});
+    let ev = m
+        .record_policy(Some("p1"), payload(), &sys)
+        .expect("record");
+    assert_eq!(ev.kind, "policy.decision");
+    assert_eq!(ev.task_id.as_deref(), Some("p1"));
+    assert!(ev.payload.contains("\"by\""));
+    let ohne = m.record_policy(None, payload(), &sys).expect("ohne Task");
+    assert_eq!(ohne.task_id, None);
+    assert_eq!(m.get("p1").expect("task").state, TaskState::Ready);
+    assert!(m.projection_matches_events().expect("rebuild"));
+    // only the system, only objects, only existing tasks
+    for p in [user(), Principal::Agent("coder".into())] {
+        assert!(matches!(
+            m.record_policy(Some("p1"), payload(), &p),
+            Err(TaskError::NotAuthorized(_))
+        ));
+    }
+    assert!(m
+        .record_policy(Some("p1"), serde_json::json!([1]), &sys)
+        .is_err());
+    assert!(m.record_policy(Some("nope"), payload(), &sys).is_err());
+    m.store().verify_chain().expect("chain");
+}
+
+#[test]
 fn ready_approval_is_only_the_latest_one() {
     let (_d, mut m) = manager();
     let sys = Principal::System;

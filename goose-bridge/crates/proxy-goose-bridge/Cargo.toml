@@ -8,6 +8,18 @@ publish.workspace = true
 
 [dependencies]
 goose.workspace = true
+proxy-policy.workspace = true
+proxy-sandbox.workspace = true
+proxy-store.workspace = true
+proxy-tasks.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+rmcp.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
 
 [lints]
 workspace = true
