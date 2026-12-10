@@ -62,6 +62,66 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
+  # AP 4.C G-1 (ADR-018): eigener Workspace goose-bridge/. goose-holen holt Goose
+  # fest auf 9cb35ed (nur github.com, flach, nur crates/) und wendet P-A/P-B an;
+  # der entstandene Baum wird gegen den erwarteten geprueft.
+  goose-bridge:
+    name: goose-bridge (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2025, macos-15]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    env:
+      # Wie die Goose-CI: tiefe async-Stapel in den Goose-Tests.
+      RUST_MIN_STACK: "8388608"
+      GOOSE_DISABLE_KEYRING: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install pinned toolchain
+        run: rustup toolchain install --profile minimal --component clippy,rustfmt
+      - name: goose-holen (Format, Clippy, Tests ohne Netz)
+        working-directory: goose-bridge/holen
+        run: |
+          cargo fmt --check
+          cargo clippy --all-targets --locked -- -D warnings
+          cargo test --locked
+      - name: Goose holen (9cb35ed mit P-A, P-B)
+        run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
+      - name: Bridge Format
+        working-directory: goose-bridge
+        run: cargo fmt --all --check
+      - name: Bridge Clippy
+        working-directory: goose-bridge
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Bridge Tests
+        working-directory: goose-bridge
+        run: cargo test --workspace --locked
+      - name: Goose-Tests der Patches (P-A, P-B)
+        if: runner.os == 'Linux'
+        env:
+          CARGO_TARGET_DIR: goose-bridge/target
+        run: >-
+          cargo test --locked --manifest-path goose-bridge/upstream/goose/Cargo.toml
+          -p goose --lib -- extra_inspectors_run_first embedder_
+      - name: Stand nach dem Bauen unveraendert
+        run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml -- --pruefen
+      - uses: taiki-e/install-action@v2
+        if: runner.os == 'Linux'
+        with:
+          tool: cargo-deny@0.22.3
+      - name: cargo deny (Bridge; Wildcard nur fuer das Crate goose)
+        if: runner.os == 'Linux'
+        working-directory: goose-bridge
+        shell: bash
+        run: |
+          cargo deny --locked check 2>&1 | tee deny.log
+          test "${PIPESTATUS[0]}" -eq 0
+          if grep 'warning\[wildcard\]' deny.log | grep -v "for crate 'goose'\."; then
+            echo "Wildcard-Abhaengigkeit ausserhalb des Crates goose"; exit 1
+          fi
+
   broker-msvc:
     name: broker (windows-2025, MSVC)
     runs-on: windows-2025

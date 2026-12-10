@@ -1,0 +1,47 @@
+# cargo-deny fuer den Bridge-Workspace (ADR-018, D-G2). Gleiche Regeln wie im
+# Kern-Workspace (../deny.toml); nur die Lizenzliste ist um freizuegige
+# Lizenzen erweitert, die Goose mitbringt.
+
+[graph]
+# Nur die gebauten Features: Goose ohne Standard-Features (ohne local-inference,
+# telemetry, otel, online-model-meta).
+all-features = false
+
+[advisories]
+# Known vulnerabilities and unmaintained crates fail the check.
+ignore = []
+
+[licenses]
+# Permissive licenses only. The workspace crates themselves carry no license
+# yet (decision A4 is open), so they are ignored as private (publish = false).
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unlicense",
+    "Zlib",
+    "Unicode-3.0",
+    # D-G2 (nur Bridge-Workspace):
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "BSL-1.0",
+    "MIT-0",
+    "MPL-2.0",
+]
+confidence-threshold = 0.9
+private = { ignore = true }
+
+[bans]
+multiple-versions = "warn"
+# Abweichung vom Kern (dort "deny"): Goose bindet seine Schwester-Crates per
+# Pfad ohne Version ein. cargo-deny behandelt das Crate `goose` als oeffentlich
+# und kennt keine Ausnahme je Crate. Der Stand ist ueber Commit und Baum in
+# goose-holen festgelegt. Die CI laesst eine Wildcard-Meldung nur fuer das
+# Crate `goose` zu und bricht bei jeder anderen ab (Job goose-bridge).
+wildcards = "warn"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

@@ -20,6 +20,12 @@ Der Sandbox-Broker (`broker/`) enthält Jansson 2.15.1 unverändert unter
 Nicht enthalten ist `src/dtoa.c` (eigene Lizenz); es wird mit `USE_DTOA=OFF` auch nicht gebaut.
 Herkunft und Prüfsummen: `broker/PROVENANCE.md`.
 
+## Goose-Bridge
+
+Der eigenständige Workspace `goose-bridge/` (Goose, Apache-2.0, mit den Patches
+P-A und P-B) hat eigene Hinweise in `goose-bridge/THIRD_PARTY_NOTICES.md`. Die
+folgende Tabelle gilt nur für den Kern-Workspace.
+
 ## Rust-Pakete
 
 | Paket | Version | Lizenz |

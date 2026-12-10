@@ -1,0 +1,13 @@
+[package]
+name = "proxy-goose-bridge"
+description = "Anbindung von Goose (9cb35ed mit P-A/P-B) an Policy, Sandbox und Event Store des Proxy"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+goose.workspace = true
+
+[lints]
+workspace = true

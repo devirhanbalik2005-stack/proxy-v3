@@ -20,6 +20,14 @@
   Besitzer und DACL (nur lesende Aufrufe, Feature `Win32_Security_Authorization`); `ablage` wendet
   die Regel an (nur eigener Benutzer, SYSTEM, Administratoren mit Schreibrecht und als Besitzer).
   Windows-Test mit echter DACL; R2-5 (`tests/r2_ablage.rs`, `--ignored`) im Job `broker e2e`.
+- AP 4.C, Goose G-1 (D-G1 Option A, D-G2, D-G3): eigener Workspace `goose-bridge/` mit eigener
+  `Cargo.lock`, `deny.toml` (Lizenzliste nur dort um BSD-2/3-Clause, ISC, BSL-1.0, MIT-0, MPL-2.0
+  erweitert; Wildcard-Meldung nur für das Crate `goose` zugelassen) und `THIRD_PARTY_NOTICES.md`.
+  Werkzeug `goose-holen` (nur `git`): holt Goose `9cb35ed` flach und nur `crates/`, wendet
+  `patches/P-A.patch` (zusätzliche `ToolInspector` vor den Goose-eigenen) und `patches/P-B.patch`
+  (zusätzliche Operationen vor Stop-Hook, Abbruch und Zuggrenze) an und prüft Commit und Baum;
+  löscht nie. Crate `proxy-goose-bridge` (noch ohne Inspector). CI-Job `goose-bridge` auf drei
+  Plattformen, Goose-Tests der Patches und `cargo deny` unter Linux.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

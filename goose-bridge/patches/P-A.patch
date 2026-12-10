@@ -1,0 +1,325 @@
+From 1a508a917d89ff7c0bfff92254beb8ba795f5497 Mon Sep 17 00:00:00 2001
+From: proxy <proxy@localhost>
+Date: Thu, 10 Dec 2026 22:48:59 +0000
+Subject: [PATCH 1/2] P-A: extra tool inspectors for embedders
+
+StateMachineServicesConfig gets extra_inspectors, a factory for additional
+ToolInspector instances. create_tool_inspection_manager adds them before the
+built-in inspectors, in the order returned. None (the default) adds none, so
+existing behaviour is unchanged.
+
+Tests: extra_inspectors_run_first (order), a_denial_stops_the_tool_in_auto_mode
+(an extra inspector's Deny stops the tool even in auto mode) and
+without_the_inspector_the_tool_runs (control).
+---
+ crates/goose/src/agents/mod.rs                |  4 +-
+ crates/goose/src/agents/services.rs           | 75 +++++++++++++++-
+ .../src/agents/state_machine/tests/mod.rs     | 89 +++++++++++++++++++
+ .../agents/state_machine/tests/pipeline.rs    | 17 +++-
+ 4 files changed, 181 insertions(+), 4 deletions(-)
+
+diff --git a/crates/goose/src/agents/mod.rs b/crates/goose/src/agents/mod.rs
+index 73e3392..08c85bd 100644
+--- a/crates/goose/src/agents/mod.rs
++++ b/crates/goose/src/agents/mod.rs
+@@ -45,7 +45,9 @@ pub use oi_kit_agent::mcp::{
+ pub use prompt_manager::PromptManager;
+ #[cfg(feature = "scheduler")]
+ pub use schedule_tool::ScheduleTool;
+-pub use services::{GoosePlatform, StateMachineServices, StateMachineServicesConfig, TurnSettings};
++pub use services::{
++    ExtraInspectors, GoosePlatform, StateMachineServices, StateMachineServicesConfig, TurnSettings,
++};
+ pub use session_runtime::{Attachment, SessionRuntime};
+ pub use subagent_handler::SUBAGENT_TOOL_REQUEST_TYPE;
+ pub use subagent_task_config::TaskConfig;
+diff --git a/crates/goose/src/agents/services.rs b/crates/goose/src/agents/services.rs
+index 8bd553f..342d171 100644
+--- a/crates/goose/src/agents/services.rs
++++ b/crates/goose/src/agents/services.rs
+@@ -44,7 +44,7 @@ use crate::security::adversary_inspector::AdversaryInspector;
+ use crate::security::egress_inspector::EgressInspector;
+ use crate::security::security_inspector::SecurityInspector;
+ use crate::session::{Session, SessionManager};
+-use crate::tool_inspection::ToolInspectionManager;
++use crate::tool_inspection::{ToolInspectionManager, ToolInspector};
+ use crate::tool_monitor::RepetitionInspector;
+ use oi_kit_providers::api_client::{ApiClient, AuthMethod};
+ use oi_kit_providers::errors::ProviderError;
+@@ -289,8 +289,14 @@ pub struct StateMachineServicesConfig {
+     pub turn_settings: Option<TurnSettings>,
+     /// `None` loads the enabled plugins' hooks.
+     pub hooks: Option<crate::hooks::HookManager>,
++    /// Creates additional tool inspectors for embedders. They run before the
++    /// built-in inspectors, in the order returned. `None` adds none.
++    pub extra_inspectors: Option<ExtraInspectors>,
+ }
+ 
++/// Factory for additional tool inspectors (see `StateMachineServicesConfig::extra_inspectors`).
++pub type ExtraInspectors = Arc<dyn Fn() -> Vec<Box<dyn ToolInspector>> + Send + Sync>;
++
+ impl StateMachineServicesConfig {
+     /// What a CLI process runs on: the process's session store and permissions.
+     pub fn cli() -> Self {
+@@ -326,6 +332,7 @@ impl StateMachineServicesConfig {
+                 .unwrap_or(DEFAULT_MAX_SESSIONS),
+             turn_settings: None,
+             hooks: None,
++            extra_inspectors: None,
+         }
+     }
+ }
+@@ -591,6 +598,7 @@ impl StateMachineServices {
+                 config.permission_manager.clone(),
+                 config.providers.clone(),
+                 config.session_manager.clone(),
++                config.extra_inspectors.as_deref(),
+             ),
+             session_manager: config.session_manager,
+             permission_manager: config.permission_manager,
+@@ -754,14 +762,21 @@ impl StateMachineServices {
+         self.providers.release(session_id);
+     }
+ 
+-    /// Create a tool inspection manager with default inspectors
++    /// Create a tool inspection manager with default inspectors, preceded by the
++    /// embedder's extra inspectors
+     fn create_tool_inspection_manager(
+         permission_manager: Arc<PermissionManager>,
+         providers: Arc<ProviderManager>,
+         session_manager: Arc<SessionManager>,
++        extra_inspectors: Option<&(dyn Fn() -> Vec<Box<dyn ToolInspector>> + Send + Sync)>,
+     ) -> ToolInspectionManager {
+         let mut tool_inspection_manager = ToolInspectionManager::new();
+ 
++        // Embedder inspectors first (for example a deny-by-default policy)
++        for inspector in extra_inspectors.map(|create| create()).unwrap_or_default() {
++            tool_inspection_manager.add_inspector(inspector);
++        }
++
+         // Add security inspector (highest priority - runs first)
+         tool_inspection_manager.add_inspector(Box::new(SecurityInspector::new()));
+         tool_inspection_manager.add_inspector(Box::new(EgressInspector::new()));
+@@ -1607,6 +1622,62 @@ fn selection(session: &Session) -> Vec<ExtensionConfig> {
+ mod tests {
+     use super::*;
+ 
++    struct ProbeInspector;
++
++    #[async_trait::async_trait]
++    impl ToolInspector for ProbeInspector {
++        fn name(&self) -> &'static str {
++            "probe"
++        }
++
++        async fn inspect(
++            &self,
++            _session_id: &str,
++            _tool_requests: &[crate::conversation::message::ToolRequest],
++            _messages: &[Message],
++            _goose_mode: GooseMode,
++        ) -> Result<Vec<crate::tool_inspection::InspectionResult>> {
++            Ok(Vec::new())
++        }
++
++        fn as_any(&self) -> &dyn std::any::Any {
++            self
++        }
++    }
++
++    fn services_config(dir: &std::path::Path) -> StateMachineServicesConfig {
++        StateMachineServicesConfig::new(
++            Arc::new(SessionManager::new(dir.to_path_buf())),
++            Arc::new(PermissionManager::new(dir.to_path_buf())),
++            None,
++            true,
++            GoosePlatform::GooseCli,
++        )
++    }
++
++    /// P-A: extra inspectors run before the built-in ones, in the order given.
++    #[tokio::test]
++    async fn extra_inspectors_run_first() -> Result<()> {
++        let data_dir = tempfile::tempdir()?;
++        let plain = StateMachineServices::with_config(services_config(data_dir.path()));
++        let builtin = plain.tool_inspection_manager.inspector_names();
++        assert!(!builtin.contains(&"probe"));
++
++        let services = StateMachineServices::with_config(StateMachineServicesConfig {
++            extra_inspectors: Some(Arc::new(|| {
++                vec![
++                    Box::new(ProbeInspector) as Box<dyn ToolInspector>,
++                    Box::new(ProbeInspector),
++                ]
++            })),
++            ..services_config(data_dir.path())
++        });
++        let names = services.tool_inspection_manager.inspector_names();
++        assert_eq!(&names[..2], &["probe", "probe"]);
++        assert_eq!(&names[2..], &builtin[..]);
++        Ok(())
++    }
++
+     #[tokio::test]
+     async fn cli_resume_filters_tools_without_removing_saved_extensions() -> Result<()> {
+         let data_dir = tempfile::tempdir()?;
+diff --git a/crates/goose/src/agents/state_machine/tests/mod.rs b/crates/goose/src/agents/state_machine/tests/mod.rs
+index 77890cd..5fc1603 100644
+--- a/crates/goose/src/agents/state_machine/tests/mod.rs
++++ b/crates/goose/src/agents/state_machine/tests/mod.rs
+@@ -558,3 +558,92 @@ async fn slash_commands_yield_or_fall_through_to_inference() -> Result<()> {
+ 
+     Ok(())
+ }
++
++mod embedder_inspectors {
++    //! P-A: tool inspectors of an embedder decide before the built-in ones.
++
++    use std::sync::Arc;
++
++    use anyhow::Result;
++    use async_trait::async_trait;
++
++    use super::calculator_extension::{value, ADD};
++    use super::pipeline::{
++        test_pipeline,
++        MessageKind::{Agent, ToolResponse},
++    };
++    use crate::agents::tool_execution::DECLINED_RESPONSE;
++    use crate::config::GooseMode;
++    use crate::conversation::message::{Message, ToolRequest};
++    use crate::tool_inspection::{InspectionAction, InspectionResult, ToolInspector};
++
++    struct DenyAll;
++
++    #[async_trait]
++    impl ToolInspector for DenyAll {
++        fn name(&self) -> &'static str {
++            "embedder_policy"
++        }
++
++        async fn inspect(
++            &self,
++            _session_id: &str,
++            tool_requests: &[ToolRequest],
++            _messages: &[Message],
++            _goose_mode: GooseMode,
++        ) -> Result<Vec<InspectionResult>> {
++            Ok(tool_requests
++                .iter()
++                .map(|request| InspectionResult {
++                    tool_request_id: request.id.clone(),
++                    action: InspectionAction::Deny,
++                    reason: "denied by the embedder".to_string(),
++                    confidence: 1.0,
++                    inspector_name: self.name().to_string(),
++                    finding_id: None,
++                })
++                .collect())
++        }
++
++        fn as_any(&self) -> &dyn std::any::Any {
++            self
++        }
++    }
++
++    /// A denial of an extra inspector stops the tool, also in auto mode, where
++    /// the built-in permission inspector allows every tool.
++    #[tokio::test]
++    async fn a_denial_stops_the_tool_in_auto_mode() -> Result<()> {
++        let (pipeline, api) = test_pipeline().await?;
++        let pipeline = pipeline
++            .with_extra_inspectors(Arc::new(|| {
++                vec![Box::new(DenyAll) as Box<dyn ToolInspector>]
++            }))
++            .with_goose_mode(GooseMode::Auto)
++            .await;
++        api.on("add one").call(ADD, value(1));
++        api.on(DECLINED_RESPONSE).reply("the addition was not run");
++
++        let result = pipeline.run(["add one"]).await?;
++
++        result.assert_message(-2, ToolResponse, DECLINED_RESPONSE);
++        result.assert_message(-1, Agent, "the addition was not run");
++        assert_eq!(pipeline.calculator_total(), 0);
++        Ok(())
++    }
++
++    /// Without the extra inspector the same call runs (control case).
++    #[tokio::test]
++    async fn without_the_inspector_the_tool_runs() -> Result<()> {
++        let (pipeline, api) = test_pipeline().await?;
++        let pipeline = pipeline.with_goose_mode(GooseMode::Auto).await;
++        api.on("add one").call(ADD, value(1));
++        api.on("result: 1").reply("The total is 1");
++
++        let result = pipeline.run(["add one"]).await?;
++
++        result.assert_message(-1, Agent, "The total is 1");
++        assert_eq!(pipeline.calculator_total(), 1);
++        Ok(())
++    }
++}
+diff --git a/crates/goose/src/agents/state_machine/tests/pipeline.rs b/crates/goose/src/agents/state_machine/tests/pipeline.rs
+index ff4dd24..2fe3076 100644
+--- a/crates/goose/src/agents/state_machine/tests/pipeline.rs
++++ b/crates/goose/src/agents/state_machine/tests/pipeline.rs
+@@ -15,7 +15,9 @@ use crate::agents::state_machine::{
+     messages_since_kickoff, Emitter, GooseEffect, Operation, RunStatus, StateMachine,
+ };
+ use crate::agents::tool_snapshot::ToolSnapshot;
+-use crate::agents::{AgentEvent, StateMachineServices, StateMachineServicesConfig, TurnSettings};
++use crate::agents::{
++    AgentEvent, ExtraInspectors, StateMachineServices, StateMachineServicesConfig, TurnSettings,
++};
+ use crate::config::permission::{PermissionLevel, PermissionManager};
+ use crate::config::GooseMode;
+ use crate::conversation::message::{ActionRequiredData, Message, MessageContent, MessageErrorKind};
+@@ -139,6 +141,7 @@ pub(super) struct TestPipeline {
+     model_config: ModelConfig,
+     permission_manager: Arc<PermissionManager>,
+     hook_manager: HookManager,
++    extra_inspectors: Option<ExtraInspectors>,
+     turn_settings: TurnSettings,
+     max_turns: u32,
+     calculator: Arc<CalculatorExtension>,
+@@ -165,6 +168,7 @@ impl TestPipeline {
+                 );
+                 config.turn_settings = Some(self.turn_settings.clone());
+                 config.hooks = Some(self.hook_manager.clone());
++                config.extra_inspectors = self.extra_inspectors.clone();
+                 let services = StateMachineServices::with_config(config);
+                 services
+                     .providers
+@@ -359,6 +363,15 @@ impl TestPipeline {
+         self
+     }
+ 
++    pub(super) fn with_extra_inspectors(mut self, extra_inspectors: ExtraInspectors) -> Self {
++        assert!(
++            !self.services.initialized(),
++            "configure the pipeline before using it"
++        );
++        self.extra_inspectors = Some(extra_inspectors);
++        self
++    }
++
+     pub(super) fn with_stop_hook_block_cap(mut self, cap: u32) -> Self {
+         assert!(
+             !self.services.initialized(),
+@@ -473,6 +486,7 @@ impl TestPipeline {
+         )
+         .await?;
+         pipeline.hook_manager = self.hook_manager.clone();
++        pipeline.extra_inspectors = self.extra_inspectors.clone();
+         pipeline.turn_settings = self.turn_settings.clone();
+         pipeline.max_turns = self.max_turns;
+         let lease = self
+@@ -930,6 +944,7 @@ async fn build_test_pipeline(
+         provider,
+         model_config,
+         hook_manager: HookManager::default(),
++        extra_inspectors: None,
+         turn_settings: TurnSettings {
+             max_turns: MAX_TURNS,
+             retry_timeout: std::time::Duration::from_secs(1),

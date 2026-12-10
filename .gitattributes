@@ -9,3 +9,5 @@ broker/protocol/beispiele/** -text
 broker/third_party/** -text
 # Aufgabenpaket der Messbasis (AP 4.D): Bytes exakt erhalten, der Paket-Hash haengt daran
 bench/aufgabenpaket/** -text
+# Goose-Patches: Bytes exakt erhalten, git apply und der Baum in goose-holen haengen daran
+goose-bridge/patches/** -text

@@ -1,0 +1,31 @@
+# Workspace der Goose-Bridge (ADR-018, AP 4.C). Eigenstaendig neben dem
+# Kern-Workspace: eigene Cargo.lock und deny.toml. Goose kommt per Pfad aus
+# upstream/goose, das `goose-holen` fest auf den Upstream-Commit holt und mit
+# patches/ versieht (cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml).
+[workspace]
+members = ["crates/proxy-goose-bridge"]
+# upstream/ hat einen eigenen Workspace (Goose), holen/ muss vor upstream/ bauen.
+exclude = ["upstream", "holen"]
+resolver = "2"
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95.0"
+publish = false
+
+[workspace.dependencies]
+goose = { path = "upstream/goose/crates/goose", default-features = false }
+
+[workspace.lints.rust]
+# Die Bridge kommt ohne unsafe aus (G-4).
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"
+
+# Wie im Goose-Workspace: Abhaengigkeiten ohne Debug-Informationen (kleinere
+# target/-Ordner). Gleiche Einstellung, damit der CI-Schritt mit den
+# Goose-Tests der Patches die gebauten Abhaengigkeiten weiterverwenden kann.
+[profile.dev.package."*"]
+debug = false

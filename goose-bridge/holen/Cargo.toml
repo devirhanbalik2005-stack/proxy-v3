@@ -1,0 +1,16 @@
+[package]
+name = "goose-holen"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.95.0"
+publish = false
+description = "Holt Goose fest auf einen Upstream-Commit und wendet die Bridge-Patches an (ADR-018)"
+
+# Eigenstaendig: muss bauen, bevor upstream/goose existiert.
+[workspace]
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+unwrap_used = "warn"
