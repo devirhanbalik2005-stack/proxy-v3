@@ -124,7 +124,7 @@ impl Sperre {
 
 /// Windows-Werte der Zugriffsmaske (winnt.h), hier als Konstanten, damit die Regel auf allen
 /// Plattformen gleich geprueft werden kann.
-#[allow(dead_code)] // bis zur Freigabe F-1 (DACL-Pruefung in `win.rs`) nur in Tests benutzt
+#[cfg_attr(not(windows), allow(dead_code))] // ausserhalb von Windows nur in Tests benutzt
 pub(crate) mod maske {
     pub const FILE_WRITE_DATA: u32 = 0x0002;
     pub const FILE_APPEND_DATA: u32 = 0x0004;
@@ -150,7 +150,7 @@ pub(crate) mod maske {
 }
 
 /// Regel fuer Besitzer und DACL (Windows), unabhaengig vom Betriebssystem formuliert.
-#[allow(dead_code)] // bis zur Freigabe F-1 (DACL-Pruefung in `win.rs`) nur in Tests benutzt
+#[cfg_attr(not(windows), allow(dead_code))] // ausserhalb von Windows nur in Tests benutzt
 pub(crate) mod regel {
     use super::maske::SCHREIBRECHTE;
 
@@ -353,7 +353,11 @@ mod plattform {
     use super::{io_fehler, AblageFehler};
 
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_READ_ATTRIBUTES: u32 = 0x0000_0080;
+    const READ_CONTROL: u32 = 0x0002_0000;
+    const FILE_SHARE_ALLE: u32 = 0x1 | 0x2 | 0x4;
     const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
     const GENERIC_READ: u32 = 0x8000_0000;
     const GENERIC_WRITE: u32 = 0x4000_0000;
@@ -373,12 +377,27 @@ mod plattform {
         Ok(())
     }
 
-    /// DACL-Pruefung (R-2 a). Bis zur Freigabe F-1 (Aufrufe in `win.rs`) fail closed.
+    /// DACL-Pruefung (R-2 a): Objekt ohne Folgen von Reparse Points mit `READ_CONTROL` oeffnen,
+    /// Besitzer und DACL lesen (`win::sicherheit`), Regel anwenden.
     fn dacl_pruefen(pfad: &Path, was: &str) -> Result<(), AblageFehler> {
-        Err(AblageFehler::Rechte(format!(
-            "{was} {}: DACL-Pruefung unter Windows noch nicht umgesetzt (R-2, Freigabe F-1 offen)",
-            pfad.display()
-        )))
+        let f = OpenOptions::new()
+            .access_mode(READ_CONTROL | FILE_READ_ATTRIBUTES)
+            .share_mode(FILE_SHARE_ALLE)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+            .open(pfad)
+            .map_err(io_fehler(format!("{was} {}", pfad.display())))?;
+        let m = f
+            .metadata()
+            .map_err(io_fehler(format!("{was} {}", pfad.display())))?;
+        kein_link(&m, pfad, was)?;
+        let s = crate::win::sicherheit(&f).map_err(|e| {
+            AblageFehler::Rechte(format!(
+                "{was} {}: Rechte nicht lesbar ({e})",
+                pfad.display()
+            ))
+        })?;
+        super::regel::pruefen(&s, &format!("{was} {}", pfad.display()))
+            .map_err(AblageFehler::Rechte)
     }
 
     pub(crate) fn ordner_pruefen(ordner: &Path) -> Result<Besitzer, AblageFehler> {
@@ -642,12 +661,30 @@ mod tests {
         }
     }
 
-    /// Unter Windows ist `oeffnen` bis zur Freigabe F-1 fail closed.
+    /// Windows: Ein neuer Ordner im Temp-Ordner des Benutzers erfuellt die Regel; Anlegen,
+    /// Schreiben, Sperre und erneutes Oeffnen gelingen (echte DACL).
     #[cfg(windows)]
     #[test]
-    fn windows_ohne_dacl_pruefung_fail_closed() {
+    fn windows_temp_ordner_erfuellt_die_regel() {
         let d = tempfile::tempdir().expect("tempdir");
-        let f = oeffnen(&d.path().join("e.db")).err().expect("abgelehnt");
-        assert!(f.to_string().contains("F-1"), "{f}");
+        let db = d.path().join("ereignisse.db");
+        let mut a = oeffnen(&db).expect("oeffnen");
+        a.tm()
+            .create("t", "x", None, &[], &proxy_tasks::Principal::System)
+            .expect("create");
+        assert!(matches!(oeffnen(&db), Err(AblageFehler::Gesperrt(_))));
+        drop(a);
+        let mut b = oeffnen(&db).expect("wieder");
+        assert_eq!(b.tm().get("t").expect("t").title, "x");
+        // Die echte DACL des Ordners: Besitzer und alle Schreibrechte erlaubt
+        use std::os::windows::fs::OpenOptionsExt;
+        let f = std::fs::OpenOptions::new()
+            .access_mode(0x0002_0000 | 0x80)
+            .custom_flags(0x0200_0000 | 0x0020_0000)
+            .open(d.path())
+            .expect("ordner");
+        let s = crate::win::sicherheit(&f).expect("sicherheit");
+        assert!(s.dacl.as_ref().is_some_and(|d| !d.is_empty()), "{s:?}");
+        assert_eq!(regel::pruefen(&s, "Ordner"), Ok(()), "{s:?}");
     }
 }

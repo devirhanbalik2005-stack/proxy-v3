@@ -69,6 +69,12 @@ nicht anders angegeben.
   laufen in jedem E2E-Test der Windows-CI (Job Object bei jedem Broker-Start, PID-Prüfung bei
   jeder Verbindung). Ein fremder Pipe-Server wird dort nicht nachgestellt. Die
   Sicherheitsprüfung steht in STATUS.md (Paket 3).
+- **Nachtrag (AP 4.C, R-2, Freigabe F-1):** `win.rs` liest zusätzlich Besitzer und DACL eines
+  geöffneten Objekts (`OpenProcessToken`, `GetTokenInformation`, `CreateWellKnownSid`,
+  `GetSecurityInfo`, `GetAclInformation`, `GetAce`, `EqualSid`, `ConvertSidToStringSidW`,
+  `LocalFree`; Feature `Win32_Security_Authorization` von `windows-sys`). Nur lesende Aufrufe, eine
+  sichere Schnittstelle (`win::sicherheit`), jeder Block mit `SAFETY`; die Regel steht in
+  `ablage::regel` (ADR-017). Weiterhin genau zwei Dateien mit `unsafe`.
 
 ## ADR-007: Toolchain fest auf Rust 1.95.0
 
@@ -308,3 +314,32 @@ nicht anders angegeben.
 - **Keine Schutzwirkung behauptet fuer:** die Werte der Grenzen (der Harness weiss nur, dass sie
   gesetzt sind; ihr Hash steht in jedem Lauf, RB-4); einen ausgetauschten Broker, der „0.5.0“ meldet
   (S-4, RB-2); `ENFORCED` heisst in der CI belegt, nicht auf dem Zielrechner (RB-3, dort T0 bis T11).
+
+## ADR-017: Event Store fuer das Harness: Rechte und Instanzsperre (R-2)
+
+- **Entscheidung (AP 4.C, 10.12.2026; Spezifikation `ap4/R2_SPEZIFIKATION.md`, F-1 bis F-4):** Ein
+  Prozess, der Laeufe steuert, oeffnet den Event Store nur ueber `proxy_sandbox::ablage::oeffnen`.
+  Reihenfolge, jeder Schritt fail closed: Ordner pruefen, Sperre `harness.lock` im Ordner nehmen,
+  Datei pruefen (oder neu anlegen), `Store::open`, danach Datei, `-wal` und `-shm` pruefen.
+  Lesende Werkzeuge (`proxy status`) brauchen weder Sperre noch Pruefung.
+- **Regel Windows (F-2):** Besitzer ist der eigene Benutzer, SYSTEM oder Administratoren; eine DACL
+  ist vorhanden; jede Zulassen-ACE (nicht nur vererbt) mit einem Schreibrecht (`FILE_WRITE_DATA`,
+  `FILE_APPEND_DATA`, `FILE_WRITE_EA`, `FILE_WRITE_ATTRIBUTES`, `FILE_DELETE_CHILD`, `DELETE`,
+  `WRITE_DAC`, `WRITE_OWNER`, `GENERIC_WRITE`, `GENERIC_ALL`) gilt nur fuer diese drei; Verweigern
+  ist erlaubt, unbekannte ACE-Arten nicht. Keine Links oder Reparse Points.
+- **Regel Linux und macOS:** keine Symlinks, kein Schreibrecht fuer Gruppe und Andere, Ordner,
+  Datei und Sperre mit demselben Besitzer; eine neue Datei entsteht mit 0600 (SQLite legt `-wal`
+  und `-shm` mit denselben Rechten an).
+- **Sperre (F-3):** Windows wie `broker.lock` (ohne Freigabe fuer andere, geloescht beim Schliessen,
+  kein Reparse Point), sonst `File::try_lock` (flock). Beides ohne `unsafe`.
+- **Schreiben zwischen Prozessen (R-2 c):** schon erfuellt: jede Schreibtransaktion ist
+  `BEGIN IMMEDIATE` und liest den Vorgaenger der Hash-Kette in der Transaktion (Test mit zwei
+  Verbindungen und 500 Ereignissen).
+- **`unsafe` (F-1):** Besitzer und DACL liest `proxy-sandbox/src/win.rs` (Nachtrag zu ADR-006);
+  `ablage` bleibt frei von `unsafe`.
+- **Belege:** R2-1 (Regel, Modell), R2-2 (Sperre), R2-3 (Unix-Modus und Links), R2-4 (zwei
+  Verbindungen), R2-6 (zweiter Prozess), Windows echt im Job `test (windows-2025)` (Temp-Ordner
+  erfuellt die Regel, echte DACL gelesen), R2-5 im Job `broker e2e` (nach `icacls` mit
+  Schreibrecht fuer `S-1-5-11` am Ordner und `S-1-1-0` an der Datei abgelehnt).
+- **Keine Schutzwirkung behauptet fuer:** Prozesse desselben Benutzers (S-4); Rechteaenderungen nach
+  dem Oeffnen (nur Besitzer oder Administratoren koennen sie vornehmen).

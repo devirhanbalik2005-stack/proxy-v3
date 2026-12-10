@@ -15,8 +15,11 @@
   `harness.lock` im Ordner des Event Store (Windows exklusiv ohne Freigabe und gelöscht beim
   Schließen wie `broker.lock`, sonst `flock`), Prüfung von Ordner, Datei, `-wal`, `-shm` unter Linux
   und macOS (keine Links, kein Schreibrecht für Gruppe und Andere, ein Besitzer; neue Datei 0600),
-  Regel für Besitzer und DACL als Modell. Unter Windows lehnt `oeffnen` bis zur DACL-Prüfung (F-1)
-  ab. Tests R2-1 bis R2-4 und R2-6.
+  Regel für Besitzer und DACL als Modell. Tests R2-1 bis R2-4 und R2-6.
+- AP 4.C, R-2 (F-1, ADR-017, Nachtrag ADR-006): DACL-Prüfung unter Windows. `win::sicherheit` liest
+  Besitzer und DACL (nur lesende Aufrufe, Feature `Win32_Security_Authorization`); `ablage` wendet
+  die Regel an (nur eigener Benutzer, SYSTEM, Administratoren mit Schreibrecht und als Besitzer).
+  Windows-Test mit echter DACL; R2-5 (`tests/r2_ablage.rs`, `--ignored`) im Job `broker e2e`.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
