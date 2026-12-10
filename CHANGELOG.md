@@ -44,6 +44,9 @@
   abgemeldete `session_id` werden nicht wieder vergeben; `Bridge::new` lädt die aktiven Sitzungen
   nach einem Neustart; `pruefen` baut die Tabelle aus den Ereignissen nach. Neu in `proxy-tasks`:
   `record_goose` (nur `goose.*`, nur System). 4 Tests.
+- AP 4.C, Goose G-4: Architekturtest (`proxy-sandbox/tests/architektur.rs`) prüft auch
+  `goose-bridge/crates/*/src`: kein `unsafe`, kein Prozessstart; Bridge-Workspace mit
+  `unsafe_code = "forbid"`. Ausgenommen nur das Entwicklungswerkzeug `goose-bridge/holen` (`git`).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

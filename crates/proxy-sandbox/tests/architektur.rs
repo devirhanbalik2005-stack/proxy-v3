@@ -4,6 +4,10 @@
 //!   `proxy-policy/src/fs.rs` und `proxy-sandbox/src/win.rs`.
 //! * Prozesse startet nur `proxy-sandbox/src/launcher.rs` (der Broker); sonst kein
 //!   `std::process::Command` im Produktionscode (`src/`). Tests duerfen Prozesse starten.
+//! * Beide Regeln gelten auch fuer die Goose-Bridge (`goose-bridge/crates/*/src`, AP 4.C G-4,
+//!   ADR-018): dort weder `unsafe` noch ein Prozessstart. Ausgenommen ist nur das
+//!   Entwicklungswerkzeug `goose-bridge/holen` (ruft `git` beim Holen von Goose, gehoert nicht
+//!   zum Proxy zur Laufzeit).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -29,27 +33,55 @@ fn rs_dateien(ordner: &Path, aus: &mut Vec<PathBuf>) {
     }
 }
 
-/// Alle .rs-Dateien unter `crates/*/src`, als `crate/src/...` mit `/`.
-fn quellen() -> Vec<(String, String)> {
-    let basis = crates();
+/// Bridge-Crates (eigener Workspace neben `crates/`).
+fn bridge_crates() -> PathBuf {
+    crates()
+        .parent()
+        .expect("Repository")
+        .join("goose-bridge")
+        .join("crates")
+}
+
+/// Alle .rs-Dateien unter `<basis>/*/src`, als `<praefix>crate/src/...` mit `/`.
+fn quellen_unter(basis: &Path, praefix: &str) -> Vec<(String, String)> {
     let mut v = Vec::new();
-    for c in fs::read_dir(&basis).expect("crates/") {
+    for c in fs::read_dir(basis).expect("Crate-Ordner") {
         let src = c.expect("crate").path().join("src");
         if src.is_dir() {
             rs_dateien(&src, &mut v);
         }
     }
-    assert!(v.len() > 10, "zu wenige Quellen gefunden: {}", v.len());
     v.into_iter()
         .map(|p| {
             let name = p
-                .strip_prefix(&basis)
-                .expect("unter crates/")
+                .strip_prefix(basis)
+                .expect("unter dem Crate-Ordner")
                 .to_string_lossy()
                 .replace('\\', "/");
-            (name, fs::read_to_string(&p).expect("lesen"))
+            (
+                format!("{praefix}{name}"),
+                fs::read_to_string(&p).expect("lesen"),
+            )
         })
         .collect()
+}
+
+/// Alle .rs-Dateien unter `crates/*/src` (als `crate/src/...`) und
+/// `goose-bridge/crates/*/src` (als `goose-bridge/crate/src/...`).
+fn quellen() -> Vec<(String, String)> {
+    let kern = quellen_unter(&crates(), "");
+    assert!(
+        kern.len() > 10,
+        "zu wenige Quellen gefunden: {}",
+        kern.len()
+    );
+    let bridge = quellen_unter(&bridge_crates(), "goose-bridge/");
+    assert!(
+        bridge.len() >= 3,
+        "zu wenige Bridge-Quellen gefunden: {}",
+        bridge.len()
+    );
+    kern.into_iter().chain(bridge).collect()
 }
 
 /// Code ohne Zeilenkommentare (`//`, `///`, `//!`). Reicht hier: die gesuchten Woerter stehen in
@@ -125,6 +157,27 @@ fn prozesse_startet_nur_der_launcher() {
             );
         }
     }
+}
+
+#[test]
+fn bridge_verbietet_unsafe_im_workspace() {
+    let toml = fs::read_to_string(
+        bridge_crates()
+            .parent()
+            .expect("goose-bridge")
+            .join("Cargo.toml"),
+    )
+    .expect("goose-bridge/Cargo.toml");
+    assert!(toml.contains("unsafe_code = \"forbid\""));
+    let namen: Vec<String> = quellen()
+        .into_iter()
+        .map(|(n, _)| n)
+        .filter(|n| n.starts_with("goose-bridge/"))
+        .collect();
+    assert!(
+        namen.contains(&"goose-bridge/proxy-goose-bridge/src/inspector.rs".to_owned()),
+        "{namen:?}"
+    );
 }
 
 #[test]
