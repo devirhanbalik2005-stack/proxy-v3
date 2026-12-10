@@ -331,6 +331,10 @@ fn bench_k1_hilfsbefehle() {
         "3",
         "--ram-spitze-mb",
         "512",
+        "--vram-spitze-mb",
+        "10240.5,8192",
+        "--modellzeit-s",
+        "9.25",
         "--modellaufrufe",
         "2",
         "--doppelte-schritte",
@@ -344,6 +348,8 @@ fn bench_k1_hilfsbefehle() {
     assert_eq!(v["aufgabe"], "D01");
     assert_eq!(v["wanduhr_s"], 12.5);
     assert_eq!(v["doppelte_schritte"], 1);
+    assert_eq!(v["vram_spitze_mb"], serde_json::json!([10240.5, 8192.0]));
+    assert_eq!(v["modellzeit_s"], 9.25);
     assert!(v["review_hoch"].is_null());
     std::fs::write(protokolle.join("k1.jsonl"), &zeile).expect("write");
     let pr = protokolle.to_string_lossy().into_owned();
@@ -359,6 +365,10 @@ fn bench_k1_hilfsbefehle() {
         &["--ergebnis", "PASS", "--wanduhr-s", "-1"],
         &["--ergebnis", "PASS", "--wanduhr-s", "NaN"],
         &["--ergebnis", "PASS", "--tokens-ein", "-3"],
+        &["--ergebnis", "PASS", "--modellzeit-s", "-0.5"],
+        &["--ergebnis", "PASS", "--vram-spitze-mb", "100,x"],
+        &["--ergebnis", "PASS", "--vram-spitze-mb", "100,-1"],
+        &["--ergebnis", "PASS", "--vram-spitze-mb", "inf"],
     ] {
         assert_eq!(satz_args(falsch).0, 1, "{falsch:?}");
     }

@@ -48,6 +48,15 @@
   Broker den Ordner (nur Quellen, Header, `.s`, `.o`, keine Reparse Points, sonst `E_SETUP`).
 
 ### Geändert
+- AP 4.D-6 (Vorbereitung): `bench/ablauf/k1_lauf.sh` mit Modus `K1_NETZ=lokal`: `llama-server`
+  als eigener Benutzer in einem Netz-Namensraum nur mit Loopback, Agent ohne GPU-Zugriff (Geräte
+  an `/dev/null` gebunden, auch für den Prüfer in allen Modi), Ladezeit in der Bemerkung,
+  VRAM-Spitze je GPU über `nvidia-smi`, Modellzeit aus dem Serverlog. Neu
+  `bench/ablauf/k1_serie.sh` (eine Wiederholung über alle Aufgaben, feste Konfigurationsdatei mit
+  SHA-256, fertige Läufe übersprungen, nichts überschrieben) und Entwurf
+  `bench/ablauf/konfiguration/K1-qwen3-coder-30b.toml`. `proxy bench satz` nimmt
+  `--vram-spitze-mb` (Liste je GPU) und `--modellzeit-s`. Neu `bench/ablauf/wsl_abbild.sh`
+  (Wurzeldateisystem der WSL2-Distribution `k1-bench`, gehärtet, ohne Modelldatei).
 - AP 4.D-5: `proxy bench ausgabe` liest im Modus `json` das Objekt auch nach dem Startbanner,
   das Goose 1.62.0 auf stdout schreibt (vorher: keine Kennzahlen). Gefunden in der Funktionsprobe
   mit einem lokalen Modell; der Ablauf nutzt `stream-json` und war nicht betroffen. Test

@@ -40,7 +40,8 @@ usage:
   proxy bench antwort --paket <dir> --id <ID> --datei <file>
   proxy bench satz --paket <dir> --konfiguration <K> --aufgabe <ID> --wiederholung <n>
                    --ergebnis PASS|FAIL|ABGEBROCHEN|NOT_EXECUTED [--regression true|false]
-                   [--wanduhr-s <s>] [--tokens-ein <n>] [--tokens-aus <n>] [--ram-spitze-mb <mb>]
+                   [--wanduhr-s <s>] [--modellzeit-s <s>] [--tokens-ein <n>] [--tokens-aus <n>]
+                   [--ram-spitze-mb <mb>] [--vram-spitze-mb <mb>[,<mb>…]]
                    [--modellaufrufe <n>] [--doppelte-schritte <n>] [--bemerkung <text>]
   proxy --version | --help
 
@@ -382,9 +383,11 @@ fn bench_satz(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
             "ergebnis",
             "regression",
             "wanduhr-s",
+            "modellzeit-s",
             "tokens-ein",
             "tokens-aus",
             "ram-spitze-mb",
+            "vram-spitze-mb",
             "modellaufrufe",
             "doppelte-schritte",
             "bemerkung",
@@ -427,15 +430,28 @@ fn bench_satz(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
         Some(v) => return Err(format!("invalid --regression {v:?}")),
     };
     s.wanduhr_s = zahl_arg(&opts, "wanduhr-s")?;
+    s.modellzeit_s = zahl_arg(&opts, "modellzeit-s")?;
     s.tokens_ein = zahl_arg(&opts, "tokens-ein")?;
     s.tokens_aus = zahl_arg(&opts, "tokens-aus")?;
     s.ram_spitze_mb = zahl_arg(&opts, "ram-spitze-mb")?;
+    if let Some(liste) = get(&opts, "vram-spitze-mb") {
+        s.vram_spitze_mb = liste
+            .split(',')
+            .map(|v| {
+                v.trim()
+                    .parse::<f64>()
+                    .map_err(|_| format!("invalid --vram-spitze-mb {liste:?}"))
+            })
+            .collect::<Result<_, _>>()?;
+    }
     s.modellaufrufe = zahl_arg(&opts, "modellaufrufe")?;
     s.doppelte_schritte = zahl_arg(&opts, "doppelte-schritte")?;
     s.bemerkung = get(&opts, "bemerkung").map(str::to_owned);
-    if s.wanduhr_s.is_some_and(|w: f64| !w.is_finite() || w < 0.0)
-        || s.ram_spitze_mb
-            .is_some_and(|w: f64| !w.is_finite() || w < 0.0)
+    let ungueltig = |w: f64| !w.is_finite() || w < 0.0;
+    if s.wanduhr_s.is_some_and(ungueltig)
+        || s.modellzeit_s.is_some_and(ungueltig)
+        || s.ram_spitze_mb.is_some_and(ungueltig)
+        || s.vram_spitze_mb.iter().copied().any(ungueltig)
     {
         return Err("measurements must be finite and not negative".into());
     }

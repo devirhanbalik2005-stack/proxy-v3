@@ -36,7 +36,7 @@ Die Arbeitskopie einer Aufgabe enthält `bench/` nie.
 | `proxy bench auftrag --paket <dir> --id <ID>` | sichtbarer Auftrag einer Aufgabe, unverändert | 0, 5 Paket ungültig oder ID unbekannt |
 | `proxy bench ausgabe --datei <file>` | Kennzahlen aus der Ausgabe eines Goose-Laufs (`--output-format json` oder `stream-json`): `status`, `tokens_ein`, `tokens_aus`, `antworten`, `schritte`, `teilaufgaben`, `fehler` als Zeilen `schluessel=wert` (leer = fehlt) | 0, 1 Lesefehler |
 | `proxy bench antwort --paket <dir> --id <ID> --datei <file>` | letzte Modellantwort gegen den Antwortschlüssel (Gruppe D): `{"richtig", "fehlend"}` | 0 richtig, 3 falsch, 1 ohne Antwortschlüssel, 5 Paket ungültig |
-| `proxy bench satz --paket <dir> --konfiguration <K> --aufgabe <ID> --wiederholung <n> --ergebnis <E> [Messwerte]` | ein Protokollsatz als JSON-Zeile, gebunden an den Paket-Hash; nur für ein eingefrorenes Paket, bekannte Aufgaben und Wiederholungen im Paket; Messwerte endlich und nicht negativ | 0, 1 ungültige Angabe oder Paket nicht eingefroren, 5 Paket ungültig |
+| `proxy bench satz --paket <dir> --konfiguration <K> --aufgabe <ID> --wiederholung <n> --ergebnis <E> [Messwerte]` | ein Protokollsatz als JSON-Zeile, gebunden an den Paket-Hash; nur für ein eingefrorenes Paket, bekannte Aufgaben und Wiederholungen im Paket; Messwerte endlich und nicht negativ (`--vram-spitze-mb` als Liste je GPU, durch Komma getrennt; `--modellzeit-s`) | 0, 1 ungültige Angabe oder Paket nicht eingefroren, 5 Paket ungültig |
 
 ## Auswertung
 
@@ -125,8 +125,10 @@ Skripts.
   Summe der Sitzung); `modellaufrufe` = Antworten des Modells (Nachrichten mit Text, Werkzeugaufruf
   oder Denken; Meldungen von Goose zählen nicht); RAM-Spitze = größte Summe der RSS aller Prozesse
   des Agenten, einmal je Sekunde abgetastet; `doppelte_schritte` (Gruppe E) = mehrfach gemeldete
-  Schritte über beide Teile. Korrekturschleifen, Modellzeit, VRAM und Review bleiben leer
-  (werden nicht geschätzt).
+  Schritte über beide Teile. Im Modus `lokal` zählt zur RAM-Spitze auch der Modellserver;
+  Modellzeit = Summe aus Prompt- und Erzeugungszeit aller abgeschlossenen Anfragen laut Serverlog;
+  VRAM-Spitze je GPU = größter Wert von `nvidia-smi` (alle 500 ms) minus Grundwert vor dem Laden
+  des Modells. Korrekturschleifen und Review bleiben leer (werden nicht geschätzt).
 - Ausgabe je Lauf: Auftrag, Agentenausgabe, Kennzahlen, Änderungen gegen den Basisstand,
   Prüfprotokoll, Satz; der Satz wird an `protokolle/<konfiguration>.jsonl` angehängt. Ein Lauf wird
   nie überschrieben.
@@ -140,3 +142,48 @@ im eigenen Prozess (Netz bleibt aus). Goose begrenzt den Kontext nach dem freien
 (Probe: 57.199 statt 262.144 Token); auf dem Messrechner deshalb Kontextlänge und freien Speicher
 je Konfiguration festhalten. Goose schreibt vor der Ausgabe ein Banner auf stdout; `bench ausgabe`
 übergeht es. Bei `ABGEBROCHEN` fehlt das Ereignis `complete`, die Tokenzahlen bleiben dann leer.
+
+## Modus lokal und Serie (4.D-6)
+
+Entscheidungen D6-1 bis D6-6 vom 10.12.2026 (Projektdatei `ap4/AP4_4D6_VORLAGE.md`).
+
+**Modus `K1_NETZ=lokal`.** Das Modell rechnet nicht im Goose-Prozess, sondern in `llama-server`
+(llama.cpp `e21cdc1`, derselbe Stand, den Goose `9cb35ed` über `llama-cpp-2 0.1.146` einbindet).
+
+- Das Skript legt je Lauf einen Netz-Namensraum an, der nur Loopback hat (`ip netns`), startet
+  den Server darin als dritten Benutzer (`K1_SERVER_BENUTZER`, Standard `k1modell`) und wartet auf
+  `/health`. Der Agent läuft im selben Namensraum und erreicht nur `127.0.0.1:<port>`; der Prüfer
+  bleibt ohne Netz. Vor dem Lauf prüft das Skript, dass der Agent nur `lo` sieht.
+- GPU-Geräte (`K1_GPU_GERAETE`, Standard `/dev/dxg /dev/nvidia*`) sind für den Prüfer immer und im
+  Modus `lokal` auch für den Agenten an `/dev/null` gebunden; geprüft vor dem Lauf.
+- Modell, Adresse, Kontext (`K1_KONTEXT`), ein Slot und `--seed <wiederholung>` setzt das Skript;
+  `K1_SERVER_ARGS` enthält nur Sampling und GPU-Aufteilung. Goose: Provider `openai`,
+  `OPENAI_BASE_URL=http://127.0.0.1:<port>/v1`, `GOOSE_CONTEXT_LIMIT=K1_KONTEXT`.
+- Der Server wird je Lauf neu gestartet; kein Zwischenspeicher geht in den nächsten Lauf. Bei
+  Gruppe E läuft er über Abbruch und `--resume` weiter (nur Goose wird beendet). Die Ladezeit zählt
+  nicht zur Wanduhr; sie steht in der Bemerkung. Ist der Server in `K1_SERVER_START_S` nicht
+  bereit, wird der Satz `NOT_EXECUTED`.
+- Ausgabe je Lauf zusätzlich: `server.cmd`, `server.log`, `vram-grund.csv`, `vram.csv`.
+
+**Serie.** `bench/ablauf/k1_serie.sh <paket> <klone> <ausgabe> <konfiguration.toml> <wiederholung>
+[ID…]` führt eine Wiederholung über alle (oder die genannten) Aufgaben aus.
+
+- Die Konfigurationsdatei enthält nur `schluessel = "wert"`; unbekannte Schlüssel brechen ab. Sie wird
+  beim ersten Lauf in den Ergebnisordner kopiert; eine abweichende Datei für dieselbe Konfiguration
+  wird abgewiesen. Ihr SHA-256 steht in jedem Satz (Bemerkung). Mit `modell_sha256` prüft die Serie
+  vor dem ersten Lauf die Modelldatei.
+- Fertige Läufe (mit `satz.json`) werden übersprungen. Ein Lauf ohne Satz wird nach
+  `<konfiguration>/unvollstaendig/` verschoben und neu ausgeführt. Ein Fehler im Ablauf beendet die
+  Serie. Protokoll: `<konfiguration>/serie-<wiederholung>.log`.
+- Entwurf der Konfiguration für 4.D-6: `bench/ablauf/konfiguration/K1-qwen3-coder-30b.toml`
+  (wird nach der Vorprüfung auf der GPU festgeschrieben).
+
+**Abbild für WSL2.** `bench/ablauf/wsl_abbild.sh <arbeitsordner> <abbild.tar.gz>` baut in der
+Cloud-Umgebung das Wurzeldateisystem der Distribution `k1-bench`: Ubuntu 24.04 aus dem
+Ubuntu-Archiv (mit `noble-updates` und `noble-security`), CMake, Ninja, GCC, Git, iproute2; die
+Benutzer `k1agent`, `k1pruef`, `k1modell` mit festen UIDs; `/etc/wsl.conf` ohne Windows-Laufwerke
+und ohne Windows-Programme; unter `/opt/k1` Goose, `proxy`, `llama-server` (mit `SERVER_LIB`
+z. B. die CUDA-Laufzeit), Rust-Toolchain, Cargo-Registry für Offline-Builds, Ablaufskripte,
+eingefrorenes Paket und Klone (Paket, Klone und `/var/k1/ausgabe` nur für root). Ohne Modelldatei;
+sie wird auf dem Zielrechner nach `/opt/k1/modelle/` kopiert. Import: `wsl --import k1-bench
+<ordner> <abbild.tar.gz>` (eigene Freigabe).

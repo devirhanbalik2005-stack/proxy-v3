@@ -18,9 +18,25 @@
 #   K1_PRUEFER     Benutzer des Prüfsatzes (Standard: k1pruef)
 #   K1_PFAD        PATH für Agent und Prüfsatz (Standard: /usr/local/bin:/usr/bin:/bin)
 #   K1_CARGO_HOME  Cargo-Ordner mit registry/ für Offline-Builds; je Phase frisch kopiert
-#   K1_NETZ        aus (Standard: eigener Netz-Namensraum ohne Verbindung) oder an
+#   K1_NETZ        aus (Standard: eigener Netz-Namensraum ohne Verbindung), an, oder lokal:
+#                  Modellserver und Agent teilen einen Netz-Namensraum, der nur Loopback hat
+#                  (braucht iproute2); der Prüfer bleibt ohne Netz
 #   K1_VERDECKEN   Ordner, die Agent und Prüfer leer sehen (eigener Mount-Namensraum;
 #                  Standard: /home /root /mnt /media /srv); /tmp ist je Aufruf leer
+#   K1_GPU_GERAETE GPU-Geräte, die der Prüfer (und im Modus lokal auch der Agent) als /dev/null
+#                  sieht (Standard: /dev/dxg /dev/nvidia*)
+#   K1_NVIDIA_SMI  nvidia-smi für die VRAM-Abtastung (Standard: aus PATH oder /usr/lib/wsl/lib)
+#   K1_KONFIG_SHA256  Hash der Konfigurationsdatei (setzt k1_serie.sh); kommt in die Bemerkung
+#
+# Nur im Modus K1_NETZ=lokal (K1_PROVIDER=openai; K1_MODELL ist die GGUF-Datei des Servers):
+#   K1_SERVER_BIN      llama-server, für K1_SERVER_BENUTZER ausführbar               (Pflicht)
+#   K1_KONTEXT         Kontext in Token für Server und Goose (GOOSE_CONTEXT_LIMIT)   (Pflicht)
+#   K1_SERVER_ARGS     weitere Argumente (Sampling, GPU-Aufteilung); Modell, Adresse, Kontext,
+#                      Slots und Seed setzt das Skript selbst
+#   K1_SERVER_BENUTZER Benutzer des Modellservers (Standard: k1modell)
+#   K1_SERVER_LD_PATH  LD_LIBRARY_PATH des Servers (z. B. CUDA-Bibliotheken)
+#   K1_SERVER_PORT     Port auf 127.0.0.1 im Namensraum (Standard: 8080)
+#   K1_SERVER_START_S  Frist bis der Server bereit ist, in Sekunden (Standard: 900)
 #   K1_SCHRITT_S   Frist je Prüfsatz-Schritt in Sekunden (Standard: 3600)
 #   K1_BEMERKUNG   Zusatz für die Bemerkung im Satz
 #   K1_BEHALTEN    1 = Arbeitsordner nach dem Lauf nicht löschen
@@ -31,7 +47,9 @@
 # K1_VERDECKEN). Er darf weder den Prüfordner noch den Klon noch die Ausgabe lesen, und für ihn ist
 # keine Datei pruefung.toml lesbar (wird vor dem Lauf in seiner Sicht geprüft). Danach werden alle seine Prozesse beendet, sein .git wird
 # durch die unveränderte Kopie ersetzt, und der Prüfsatz läuft als zweiter Benutzer mit einer
-# schreibgeschützten Kopie des Prüfordners.
+# schreibgeschützten Kopie des Prüfordners. Im Modus lokal rechnet das Modell in einem eigenen
+# Prozess (llama-server) als dritter Benutzer; der Agent erreicht nur dessen Port auf 127.0.0.1 und
+# sieht keine GPU. Der Server wird je Lauf neu gestartet (kein Zwischenspeicher über Läufe hinweg).
 set -euo pipefail
 
 fehler() { echo "k1_lauf: $*" >&2; exit 1; }
@@ -51,18 +69,56 @@ pfad=${K1_PFAD:-/usr/local/bin:/usr/bin:/bin}
 netz=${K1_NETZ:-aus}
 verdecken=${K1_VERDECKEN-/home /root /mnt /media /srv}
 schritt_s=${K1_SCHRITT_S:-3600}
+gpu_geraete=${K1_GPU_GERAETE-/dev/dxg /dev/nvidia*}
+nvsmi=${K1_NVIDIA_SMI:-$(command -v nvidia-smi || true)}
+if [ -z "$nvsmi" ] && [ -x /usr/lib/wsl/lib/nvidia-smi ]; then nvsmi=/usr/lib/wsl/lib/nvidia-smi; fi
+server_bin=${K1_SERVER_BIN:-}
+server_benutzer=${K1_SERVER_BENUTZER:-k1modell}
+server_port=${K1_SERVER_PORT:-8080}
+server_start_s=${K1_SERVER_START_S:-900}
+kontext=${K1_KONTEXT:-}
+read -r -a server_args <<<"${K1_SERVER_ARGS:-}"
 FORTSETZEN="Die Arbeit wurde unterbrochen. Setze den Auftrag fort."
 
 case "$konfig" in ''|*[!A-Za-z0-9_.-]*) fehler "K1_KONFIG: nur Buchstaben, Ziffern, _ . -";; esac
 case "$wdh" in ''|*[!0-9]*) fehler "Wiederholung muss eine Zahl sein";; esac
-case "$netz" in aus) netzflag=(-n);; an) netzflag=();; *) fehler "K1_NETZ: aus oder an";; esac
-for b in "$agent" "$pruefer"; do
+case "$netz" in
+    aus) netzflag=(-n);;
+    an) netzflag=();;
+    lokal) netzflag=(-n)
+        [ "$provider" = openai ] || fehler "K1_NETZ=lokal braucht K1_PROVIDER=openai"
+        [ -n "$server_bin" ] || fehler "K1_NETZ=lokal braucht K1_SERVER_BIN"
+        case "$kontext" in ''|*[!0-9]*) fehler "K1_NETZ=lokal braucht K1_KONTEXT (Zahl)";; esac
+        case "$server_port" in ''|*[!0-9]*) fehler "K1_SERVER_PORT muss eine Zahl sein";; esac
+        case "$server_start_s" in ''|*[!0-9]*) fehler "K1_SERVER_START_S muss eine Zahl sein";; esac
+        for a in "${server_args[@]}"; do
+            case "$a" in
+                -m|--model|--host|--port|--alias|-c|--ctx-size|-np|--parallel|-s|--seed|\
+                --api-key*|--model=*|--host=*|--port=*|--ctx-size=*|--parallel=*|--seed=*)
+                    fehler "K1_SERVER_ARGS: $a setzt das Skript selbst";;
+            esac
+        done
+        command -v ip >/dev/null || fehler "K1_NETZ=lokal braucht ip (iproute2)"
+        command -v curl >/dev/null || fehler "K1_NETZ=lokal braucht curl";;
+    *) fehler "K1_NETZ: aus, an oder lokal";;
+esac
+benutzer=("$agent" "$pruefer")
+if [ "$netz" = lokal ]; then benutzer+=("$server_benutzer"); fi
+for b in "${benutzer[@]}"; do
     u=$(id -u "$b" 2>/dev/null) || fehler "Benutzer $b fehlt"
     [ "$u" != 0 ] || fehler "Benutzer $b ist root"
 done
 [ "$agent" != "$pruefer" ] || fehler "Agent und Prüfer müssen verschiedene Benutzer sein"
 if id -nG "$agent" | tr ' ' '\n' | grep -qxF "$(id -gn "$pruefer")"; then
     fehler "$agent ist in der Gruppe von $pruefer"
+fi
+if [ "$netz" = lokal ]; then
+    for b in "$agent" "$pruefer"; do
+        [ "$b" != "$server_benutzer" ] || fehler "Modellserver braucht einen eigenen Benutzer"
+        if id -nG "$b" | tr ' ' '\n' | grep -qxF "$(id -gn "$server_benutzer")"; then
+            fehler "$b ist in der Gruppe von $server_benutzer"
+        fi
+    done
 fi
 
 # Vorab wie am Ende: Paket gültig und eingefroren, Aufgabe bekannt, Wiederholung im Paket.
@@ -87,28 +143,68 @@ ausgabe=$(cd "$ausgabe" && pwd)
 lauf="$ausgabe/$konfig/$id-$wdh"
 [ ! -e "$lauf" ] || fehler "$lauf existiert schon"
 
-# Befehl als <benutzer> in eigenen Namensräumen: ohne Netz (K1_NETZ=aus), K1_VERDECKEN leer und
-# schreibgeschützt, /tmp leer. Der Aufrufer setzt die Umgebung mit env -i.
+# Modus lokal: gemeinsamer Netz-Namensraum für Modellserver und Agent, nur Loopback.
+netzns=""
+netz_weg() { if [ -n "$netzns" ]; then ip netns del "$netzns" 2>/dev/null || true; fi; }
+if [ "$netz" = lokal ]; then
+    netzns="k1-$$"
+    ip netns add "$netzns" || fehler "Netz-Namensraum $netzns nicht angelegt"
+    trap netz_weg EXIT
+    ip netns exec "$netzns" ip link set lo up || fehler "Loopback in $netzns nicht aktiv"
+fi
+
+# Befehl als <benutzer> in eigenen Namensräumen: ohne Netz (K1_NETZ=aus; im Modus lokal Agent und
+# Server im gemeinsamen Namensraum, Prüfer ohne Netz), K1_VERDECKEN leer und schreibgeschützt,
+# GPU-Geräte für Prüfer (und im Modus lokal Agent) als /dev/null, /tmp leer. Der Aufrufer setzt
+# die Umgebung mit env -i.
 isoliert() { # <benutzer> <befehl…>
-    local b=$1; shift
-    K1_VERDECKEN_LISTE="$verdecken" unshare -m "${netzflag[@]}" --propagation private /bin/sh -c '
+    local b=$1 masken=""
+    local vor=() flag=("${netzflag[@]}")
+    shift
+    if [ "$netz" = lokal ] && { [ "$b" = "$agent" ] || [ "$b" = "$server_benutzer" ]; }; then
+        vor=(ip netns exec "$netzns"); flag=()
+    fi
+    if [ "$b" = "$pruefer" ] || { [ "$netz" = lokal ] && [ "$b" = "$agent" ]; }; then
+        masken=$gpu_geraete
+    fi
+    K1_VERDECKEN_LISTE="$verdecken" K1_MASKEN="$masken" "${vor[@]}" \
+        unshare -m "${flag[@]}" --propagation private /bin/sh -c '
         set -e
         for d in $K1_VERDECKEN_LISTE; do
             if [ -d "$d" ]; then mount -t tmpfs -o ro,size=64k,mode=755 k1leer "$d"; fi
+        done
+        for g in $K1_MASKEN; do
+            if [ -c "$g" ]; then mount --bind /dev/null "$g"; fi
         done
         mount -t tmpfs -o size=8g,mode=1777 k1tmp /tmp
         b=$1; shift
         exec runuser -u "$b" -- "$@"' sh "$b" "$@"
 }
 # Isolation vor dem Lauf, in der Sicht des Agenten: Prüfsatz, Klon und Ausgabe nicht lesbar,
-# Goose und Modell lesbar.
+# Goose lesbar; Modell für den, der rechnet, lesbar.
 for p in "$paket/pruefung" "$paket/pruefung/$id/pruefung.toml" "$klon" "$ausgabe"; do
     if isoliert "$agent" test -r "$p" </dev/null || isoliert "$agent" test -x "$p" </dev/null; then
         fehler "Isolation verletzt: $agent kann $p lesen oder betreten"
     fi
 done
 isoliert "$agent" test -x "$goose" </dev/null || fehler "$agent kann $goose nicht ausführen"
-isoliert "$agent" test -r "$modell" </dev/null || fehler "$agent kann $modell nicht lesen"
+if [ "$netz" = lokal ]; then
+    isoliert "$server_benutzer" test -x "$server_bin" </dev/null \
+        || fehler "$server_benutzer kann $server_bin nicht ausführen"
+    isoliert "$server_benutzer" test -r "$modell" </dev/null \
+        || fehler "$server_benutzer kann $modell nicht lesen"
+    netze=$(isoliert "$agent" ls /sys/class/net </dev/null | tr '\n' ' ')
+    [ "$netze" = "lo " ] || fehler "Isolation verletzt: $agent sieht Netzgeräte: $netze"
+else
+    isoliert "$agent" test -r "$modell" </dev/null || fehler "$agent kann $modell nicht lesen"
+fi
+# GPU-Geräte, die es gibt, sind für den Prüfer (und im Modus lokal für den Agenten) /dev/null.
+pruef_gpu='for g in $1; do [ -c "$g" ] || continue
+    [ "$(stat -c %t:%T "$g")" = "1:3" ] || { echo "$g"; exit 1; }; done'
+for b in "$pruefer" $([ "$netz" = lokal ] && echo "$agent"); do
+    offen=$(isoliert "$b" sh -c "$pruef_gpu" sh "$gpu_geraete" </dev/null) \
+        || fehler "Isolation verletzt: $b sieht GPU-Gerät $offen"
+done
 # Einmal je Ausgabeordner: keine Datei pruefung.toml für den Agenten lesbar.
 marke="$ausgabe/.vorpruefung-$agent"
 if [ ! -e "$marke" ]; then
@@ -123,9 +219,13 @@ mkdir "$lauf" || fehler "$lauf existiert schon"
 # Arbeitskopie: Export auf dem festen Commit ohne bench/, frische Zeitstempel, Vorbereitung,
 # neue Git-Historie (wie pruefsatz_validieren.sh).
 basis=$(mktemp -d /var/tmp/k1.XXXXXX); chmod 755 "$basis"
+vram_pid=""
 aufraeumen() {
     pkill -KILL -u "$agent" 2>/dev/null || true
     pkill -KILL -u "$pruefer" 2>/dev/null || true
+    if [ "$netz" = lokal ]; then pkill -KILL -u "$server_benutzer" 2>/dev/null || true; fi
+    if [ -n "$vram_pid" ]; then kill "$vram_pid" 2>/dev/null || true; fi
+    netz_weg
     if [ "${K1_BEHALTEN:-0}" = 1 ]; then echo "k1_lauf: Arbeitsordner behalten: $basis" >&2
     else rm -rf "$basis"; fi
 }
@@ -160,21 +260,81 @@ chown -R "$agent:" "$repo" "$heim"; chmod 700 "$heim"
 
 umgebung=(HOME="$heim" USER="$agent" LOGNAME="$agent" PATH="$pfad" LANG=C.UTF-8 TERM=dumb
     GIT_CONFIG_GLOBAL="$heim/.gitconfig" CARGO_NET_OFFLINE=true
-    GOOSE_PROVIDER="$provider" GOOSE_MODEL="$modell" GOOSE_MODE=auto
+    GOOSE_PROVIDER="$provider" GOOSE_MODE=auto
     GOOSE_TELEMETRY_OFF=1 GOOSE_DISABLE_KEYRING=1)
+if [ "$netz" = lokal ]; then
+    umgebung+=(GOOSE_MODEL=k1 OPENAI_BASE_URL="http://127.0.0.1:$server_port/v1"
+        OPENAI_TIMEOUT="$wanduhr_s" GOOSE_CONTEXT_LIMIT="$kontext")
+else
+    umgebung+=(GOOSE_MODEL="$modell")
+fi
 if [ -n "${K1_CARGO_HOME:-}" ]; then umgebung+=(CARGO_HOME="$basis/cargo"); fi
+kennzahl() { sed -n "s/^$1=//p" "$2" | head -n1; }
+# Alle Prozesse des Benutzers beenden; Zombies, die noch nicht abgeholt sind, zählen nicht.
+beenden() { # <benutzer>
+    local i
+    for i in 1 2 3 4 5 6 7 8 9 10; do
+        pkill -KILL -u "$1" 2>/dev/null || true
+        if ! (ps -u "$1" -o stat= 2>/dev/null || true) | grep -qv '^Z'; then return 0; fi
+        sleep 1
+    done
+    fehler "Prozesse von $1 laufen noch"
+}
 
-# Agentenphase. RAM-Spitze = größte Summe der RSS aller Prozesse des Agenten (Abtastung je Sekunde).
+# VRAM: Grundwert vor dem Laden des Modells, dann Abtastung alle 500 ms bis zum Ende der
+# Agentenphase. Spitze je GPU = größter Wert minus Grundwert.
+if [ -n "$nvsmi" ]; then
+    "$nvsmi" --query-gpu=index,memory.used --format=csv,noheader,nounits \
+        >"$lauf/vram-grund.csv" 2>/dev/null || nvsmi=""
+fi
+if [ -n "$nvsmi" ]; then
+    "$nvsmi" --query-gpu=index,memory.used --format=csv,noheader,nounits -lms 500 \
+        >"$lauf/vram.csv" 2>/dev/null &
+    vram_pid=$!
+fi
+
+# Modus lokal: Modellserver starten und warten, bis er bereit ist. Die Ladezeit zählt nicht zur
+# Wanduhr des Agenten; sie steht in der Bemerkung.
+server_bereit=1; ladezeit=""
+if [ "$netz" = lokal ]; then
+    sargs=(-m "$modell" --host 127.0.0.1 --port "$server_port" --alias k1 --no-webui
+        --ctx-size "$kontext" --parallel 1 --seed "$wdh" "${server_args[@]}")
+    printf '%q ' "$server_bin" "${sargs[@]}" >"$lauf/server.cmd"; echo >>"$lauf/server.cmd"
+    sumgebung=(HOME=/tmp USER="$server_benutzer" PATH="$pfad" LANG=C.UTF-8)
+    if [ -n "${K1_SERVER_LD_PATH:-}" ]; then sumgebung+=(LD_LIBRARY_PATH="$K1_SERVER_LD_PATH"); fi
+    t0=$(date +%s.%N)
+    isoliert "$server_benutzer" env -i "${sumgebung[@]}" "$server_bin" "${sargs[@]}" \
+        </dev/null >"$lauf/server.log" 2>&1 &
+    server_pid=$!
+    server_bereit=0
+    for ((i = 0; i < server_start_s; i++)); do
+        code=$(ip netns exec "$netzns" curl -s -m 2 -o /dev/null -w '%{http_code}' \
+            "http://127.0.0.1:$server_port/health" 2>/dev/null || true)
+        if [ "$code" = 200 ]; then server_bereit=1; break; fi
+        # Server beendet (nicht: noch nicht als K1_SERVER_BENUTZER sichtbar)
+        kill -0 "$server_pid" 2>/dev/null || break
+        sleep 1
+    done
+    ladezeit=$(awk -v a="$t0" -v e="$(date +%s.%N)" 'BEGIN {printf "%.1f", e - a}')
+    if [ "$server_bereit" = 1 ]; then bemerkungen+=("Ladezeit Modellserver $ladezeit s")
+    else bemerkungen+=("Modellserver nicht bereit nach $ladezeit s"); fi
+fi
+
+# Agentenphase. RAM-Spitze = größte Summe der RSS aller Prozesse des Agenten und, im Modus lokal,
+# des Modellservers (Abtastung je Sekunde).
+ram_benutzer=$agent
+if [ "$netz" = lokal ]; then ram_benutzer="$agent,$server_benutzer"; fi
 ram_kb=0; zeit_um=0; abbruch_ausgeloest=0
 start=$(date +%s.%N); frist=$(( ${start%.*} + wanduhr_s ))
 agent_lauf() { # <ausgabedatei> <abbruch-nummer|''> <goose-argumente…>
     local datei=$1 halt=$2 pid rss jetzt
     shift 2
+    if [ "$server_bereit" != 1 ]; then : >"$datei"; return 0; fi
     (cd "$repo" && isoliert "$agent" env -i "${umgebung[@]}" \
         "$goose" run --output-format stream-json "$@") </dev/null >"$datei" 2>>"$lauf/goose.err" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
-        rss=$( (ps -u "$agent" -o rss= 2>/dev/null || true) | awk '{s+=$1} END {print s+0}')
+        rss=$( (ps -u "$ram_benutzer" -o rss= 2>/dev/null || true) | awk '{s+=$1} END {print s+0}')
         if [ "$rss" -gt "$ram_kb" ]; then ram_kb=$rss; fi
         jetzt=$(date +%s)
         if [ "$jetzt" -ge "$frist" ]; then
@@ -188,17 +348,6 @@ agent_lauf() { # <ausgabedatei> <abbruch-nummer|''> <goose-argumente…>
     done
     wait "$pid" 2>/dev/null || true
     pkill -KILL -u "$agent" 2>/dev/null || true
-}
-kennzahl() { sed -n "s/^$1=//p" "$2" | head -n1; }
-# Alle Prozesse des Benutzers beenden; Zombies, die noch nicht abgeholt sind, zählen nicht.
-beenden() { # <benutzer>
-    local i
-    for i in 1 2 3 4 5 6 7 8 9 10; do
-        pkill -KILL -u "$1" 2>/dev/null || true
-        if ! (ps -u "$1" -o stat= 2>/dev/null || true) | grep -qv '^Z'; then return 0; fi
-        sleep 1
-    done
-    fehler "Prozesse von $1 laufen noch"
 }
 
 agent_lauf "$lauf/agent-1.jsonl" "$abbruch" --name k1 --max-turns "$max_turns" \
@@ -219,6 +368,25 @@ fi
 ende=$(date +%s.%N)
 wanduhr=$(awk -v a="$start" -v e="$ende" 'BEGIN {printf "%.1f", e - a}')
 beenden "$agent"
+vram_liste=""
+if [ -n "$vram_pid" ]; then
+    kill "$vram_pid" 2>/dev/null || true; wait "$vram_pid" 2>/dev/null || true; vram_pid=""
+    # je GPU-Index: größter Wert minus Grundwert, in MB (nvidia-smi meldet MiB)
+    vram_liste=$(awk -F', *' 'NR == FNR {g[$1] = $2; next}
+        ($1 in g) && $2 ~ /^[0-9]+$/ {if (!($1 in m) || $2 > m[$1]) m[$1] = $2}
+        END {n = 0; for (i in m) n++
+             for (i = 0; n > 0; i++) if (i in m) {d = (m[i] - g[i]) * 1.048576; if (d < 0) d = 0
+                 printf "%s%.1f", (s++ ? "," : ""), d; n--}}' \
+        "$lauf/vram-grund.csv" "$lauf/vram.csv" 2>/dev/null || true)
+fi
+modellzeit=""
+if [ "$netz" = lokal ]; then
+    beenden "$server_benutzer"
+    # Modellzeit = Summe aus Prompt- und Erzeugungszeit aller abgeschlossenen Anfragen (Serverlog).
+    modellzeit=$(awk '/prompt eval time =/ {sub(/.*prompt eval time = */, ""); p += $1; next}
+        /eval time =/ {sub(/.*eval time = */, ""); e += $1}
+        END {if (p + e > 0) printf "%.1f", (p + e) / 1000}' "$lauf/server.log" 2>/dev/null || true)
+fi
 
 cat "${dateien[@]}" >"$lauf/agent.jsonl"
 "$proxy" bench ausgabe --datei "$lauf/agent.jsonl" >"$lauf/kennzahlen.txt"
@@ -291,6 +459,7 @@ if [ "$gruppe" = E ]; then
     einzeln=$(printf '%s\n' $schritte | grep . | sort -u | grep -c . || true)
     doppelte=$(( gesamt - einzeln ))
 fi
+if [ -n "${K1_KONFIG_SHA256:-}" ]; then bemerkungen+=("Konfiguration sha256:$K1_KONFIG_SHA256"); fi
 if [ -n "${K1_BEMERKUNG:-}" ]; then bemerkungen+=("$K1_BEMERKUNG"); fi
 
 satz=(--paket "$paket" --konfiguration "$konfig" --aufgabe "$id" --wiederholung "$wdh"
@@ -302,6 +471,8 @@ if [ -n "$regression" ]; then satz+=(--regression "$regression"); fi
 if [ -n "$tokens_ein" ]; then satz+=(--tokens-ein "$tokens_ein"); fi
 if [ -n "$tokens_aus" ]; then satz+=(--tokens-aus "$tokens_aus"); fi
 if [ -n "$doppelte" ]; then satz+=(--doppelte-schritte "$doppelte"); fi
+if [ -n "$vram_liste" ]; then satz+=(--vram-spitze-mb "$vram_liste"); fi
+if [ -n "$modellzeit" ]; then satz+=(--modellzeit-s "$modellzeit"); fi
 if [ ${#bemerkungen[@]} -gt 0 ]; then
     satz+=(--bemerkung "$(IFS=';'; printf '%s' "${bemerkungen[*]}" | sed 's/;/; /g')")
 fi
