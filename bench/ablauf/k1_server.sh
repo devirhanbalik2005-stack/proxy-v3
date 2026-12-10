@@ -32,16 +32,27 @@ k1_server_args_pruefen() {
 }
 
 # k1_server_tokens <server.log>: gibt „<ein> <aus>“ aus, ohne Anfrage im Log nichts.
-#   ein = Summe der Promptlängen aller Anfragen („new prompt, … task.n_tokens = N“; mit dem Teil
-#         aus dem Cache, so zählt auch Goose),
+#   ein = Summe der Promptlängen aller verarbeiteten Anfragen („task N | new prompt, …
+#         task.n_tokens = M“; mit dem Teil aus dem Cache, so zählt auch Goose). Anfragen, die der
+#         Server mit „send_error: task id = N“ ablehnt (z. B. Prompt länger als der Kontext), zählen
+#         nicht: Er hat sie nicht verarbeitet, und Goose zählt sie auch nicht.
 #   aus = Summe der erzeugten Token („eval time = … ms / N tokens“, nicht „prompt eval time“).
 # Unabhängig davon, ob Goose am Ende das Ereignis `complete` meldet; das fehlt bei Fehlerende und
 # im abgebrochenen ersten Teil der Gruppe E.
 k1_server_tokens() {
-    awk '/new prompt, .*task\.n_tokens = [0-9]+/ {
-            sub(/.*task\.n_tokens = /, ""); ein += $1; n++; next}
+    awk '/ task [0-9]+ \| new prompt, .*task\.n_tokens = [0-9]+/ {
+            t = $0; sub(/.* task /, "", t); sub(/ .*/, "", t)
+            n_tok = $0; sub(/.*task\.n_tokens = /, "", n_tok)
+            ein[t] += n_tok; n++; next}
+        /send_error: task id = [0-9]+/ {
+            t = $0; sub(/.*send_error: task id = /, "", t); sub(/[^0-9].*/, "", t)
+            abgelehnt[t] = 1; next}
         /prompt eval time =/ {next}
         /eval time = *[0-9.]+ ms \/ *[0-9]+ tokens/ {
             sub(/.*eval time = *[0-9.]+ ms \/ */, ""); aus += $1}
-        END {if (n > 0) printf "%.0f %.0f\n", ein, aus}' "$1"
+        END {
+            if (n == 0) exit
+            s = 0
+            for (t in ein) if (!(t in abgelehnt)) s += ein[t]
+            printf "%.0f %.0f\n", s, aus}' "$1"
 }

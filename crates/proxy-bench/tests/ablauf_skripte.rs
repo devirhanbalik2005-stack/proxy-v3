@@ -169,6 +169,20 @@ fn tokens_aus_dem_serverlog() {
     let b = funktion("k1_server_tokens", &[pfad]);
     assert_eq!(text(&b.stdout), "13857 238\n");
 
+    // Vom Server abgelehnte Anfrage (Prompt länger als der Kontext, Vorprüfung 4.D-6 D01-3):
+    // nicht verarbeitet, zählt nicht; die folgende, verarbeitete Anfrage zählt.
+    let abgelehnt = format!(
+        "{SERVERLOG}slot update_slots: id  0 | task 1119 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 42103
+srv    send_error: task id = 1119, error: request (42103 tokens) exceeds the available context size (32768 tokens), try increasing it
+srv          stop: cancel task, id_task = 1119
+slot update_slots: id  0 | task 1128 | new prompt, n_ctx_slot = 32768, n_keep = 0, task.n_tokens = 31451
+       eval time =     100.00 ms /    10 tokens (   10.00 ms per token,   100.00 tokens per second)
+"
+    );
+    fs::write(&log, abgelehnt).expect("write");
+    let d = funktion("k1_server_tokens", &[pfad]);
+    assert_eq!(text(&d.stdout), "40308 248\n");
+
     // Ohne Anfrage (Server nicht bereit): keine Ausgabe, der Wert bleibt leer.
     fs::write(
         &log,

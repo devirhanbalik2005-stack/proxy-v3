@@ -169,8 +169,9 @@ Entscheidungen D6-1 bis D6-6 vom 10.12.2026 (Projektdatei `ap4/AP4_4D6_VORLAGE.m
   nicht zur Wanduhr; sie steht in der Bemerkung. Ist der Server in `K1_SERVER_START_S` nicht
   bereit, wird der Satz `NOT_EXECUTED`.
 - Tokens im Modus `lokal` aus dem Serverlog (`k1_server_tokens`): ein = Summe der Promptlängen aller
-  Anfragen (`task.n_tokens`, mit dem Teil aus dem Cache, wie Goose zählt), aus = Summe der erzeugten
-  Token. So fehlen sie nicht, wenn Goose ohne `complete` endet (Fehlerende, abgebrochener erster
+  verarbeiteten Anfragen (`task.n_tokens`, mit dem Teil aus dem Cache, wie Goose zählt; Anfragen, die
+  der Server mit `send_error` ablehnt, etwa weil der Prompt länger als der Kontext ist, zählen nicht),
+  aus = Summe der erzeugten Token. So fehlen sie nicht, wenn Goose ohne `complete` endet (Fehlerende, abgebrochener erster
   Teil der Gruppe E), und das Tokenbudget wird immer geprüft. Weicht Goose ab, steht sein Wert in der
   Bemerkung. In der Vorprüfung stimmten beide für A01 und D01 genau überein.
 - Ausgabe je Lauf zusätzlich: `server.cmd`, `server.log`, `vram-grund.csv`, `vram.csv`.
