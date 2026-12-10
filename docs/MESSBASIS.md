@@ -1,6 +1,6 @@
 # Messbasis AP 4.D: Aufgabenpaket und Auswertung
 
-Stand 09.12.2026. Plan und Festlegungen: Projektdatei `ap4/AP4_4D_MESSBASIS.md`. Werkzeug: Crate
+Stand 10.12.2026. Plan und Festlegungen: Projektdatei `ap4/AP4_4D_MESSBASIS.md`. Werkzeug: Crate
 `proxy-bench`, Befehle `proxy bench …`. Die Bibliothek liest und schreibt nur Dateien; Agentenläufe,
 Builds und Prüfsätze laufen ausschließlich in einer Wegwerf-Umgebung (Entscheidung E-B1), nie in
 `crates/*/src` (`architektur.rs`).
@@ -134,3 +134,9 @@ Skripts.
 **Trockenlauf.** `bench/ablauf/trockenlauf_agent.sh` ersetzt Goose, um nur den Ablauf zu prüfen
 (kein Modell, keine Messung). Konfigurationen `TROCKEN*` sind dafür reserviert; nur dort ist
 `K1_TEST_WANDUHR_S` erlaubt. Ihre Sätze gehören nie in die K1-Protokolle.
+
+**Lokales Modell (Befunde der Funktionsprobe).** Mit `K1_PROVIDER=local` lädt Goose die GGUF-Datei
+im eigenen Prozess (Netz bleibt aus). Goose begrenzt den Kontext nach dem freien Arbeitsspeicher
+(Probe: 57.199 statt 262.144 Token); auf dem Messrechner deshalb Kontextlänge und freien Speicher
+je Konfiguration festhalten. Goose schreibt vor der Ausgabe ein Banner auf stdout; `bench ausgabe`
+übergeht es. Bei `ABGEBROCHEN` fehlt das Ereignis `complete`, die Tokenzahlen bleiben dann leer.

@@ -103,10 +103,16 @@ fn zahl(v: &Value, name: &str) -> Option<u64> {
 }
 
 /// Liest die Ausgabe eines Goose-Laufs: ein JSON-Objekt (`--output-format json`) oder
-/// JSON-Zeilen (`stream-json`). Zeilen, die kein JSON sind, werden übergangen.
+/// JSON-Zeilen (`stream-json`). Zeilen, die kein JSON sind (z. B. das Startbanner von Goose auf
+/// stdout), werden übergangen.
 pub fn ausgabe_lesen(text: &str) -> LaufAusgabe {
     let mut aus = LaufAusgabe::default();
-    if let Ok(v) = serde_json::from_str::<Value>(text) {
+    // `json`: das Objekt beginnt am Anfang oder, nach dem Banner, am Anfang einer Zeile.
+    let nach_banner = text.find("\n{").map(|i| &text[i + 1..]);
+    for kandidat in std::iter::once(text).chain(nach_banner) {
+        let Ok(v) = serde_json::from_str::<Value>(kandidat) else {
+            continue;
+        };
         if let Some(ms) = v.get("messages").and_then(Value::as_array) {
             for m in ms {
                 nachricht(m, &mut aus);
@@ -241,6 +247,16 @@ mod tests {
         );
         assert_eq!(a.letzte_antwort(), Some("Fertig.\nSCHRITT 2 ERLEDIGT"));
         assert_eq!(meldungen(&a.texte, "SCHRITT"), vec![1, 2]);
+    }
+
+    #[test]
+    fn json_nach_banner() {
+        // Goose schreibt vor dem JSON-Objekt ein Banner auf stdout (Upstream 9cb35ed).
+        let t = "\n    __( O)>  \u{25cf} new session \u{b7} local x.gguf\n   \\____)    20261210_1\n     L L     goose is ready\n{\n  \"messages\": [\n    {\"id\": \"m\", \"role\": \"assistant\", \"content\": [{\"type\": \"text\", \"text\": \"OK\"}]}\n  ],\n  \"metadata\": {\"input_tokens\": 5, \"output_tokens\": 1, \"status\": \"completed\"}\n}\n";
+        let a = ausgabe_lesen(t);
+        assert_eq!(a.status.as_deref(), Some("completed"));
+        assert_eq!((a.antworten, a.tokens_ein), (1, Some(5)));
+        assert_eq!(a.letzte_antwort(), Some("OK"));
     }
 
     #[test]

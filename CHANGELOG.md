@@ -48,6 +48,10 @@
   Broker den Ordner (nur Quellen, Header, `.s`, `.o`, keine Reparse Points, sonst `E_SETUP`).
 
 ### Geändert
+- AP 4.D-5: `proxy bench ausgabe` liest im Modus `json` das Objekt auch nach dem Startbanner,
+  das Goose 1.62.0 auf stdout schreibt (vorher: keine Kennzahlen). Gefunden in der Funktionsprobe
+  mit einem lokalen Modell; der Ablauf nutzt `stream-json` und war nicht betroffen. Test
+  `json_nach_banner`.
 - P-2: Ein Abbruch wird vor jedem Kettenschritt geprüft; danach startet kein Prozess mehr.
 - Abgleich nach einem Neustart des Harness: eine offene GCC-Kette führt zu
   `sandbox.kette_abgebrochen` und `RECOVERY_REQUIRED` (Lücke S7), auch ohne offenen Auftrag.
