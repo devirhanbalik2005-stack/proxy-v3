@@ -5,6 +5,8 @@
 //! - [`client`]: psb/2-Client über einen austauschbaren Transport.
 //! - [`journal`]: Zeilen des Broker-Journals und ihre Hash-Kette.
 //! - [`abgleich`]: Anker im Event Store, Abgleich nach Neustart, gebundene Freigaben (S3-1).
+//! - [`ablage`]: Event Store fuer das Harness oeffnen (R-2): Rechte von Ordner und Datei,
+//!   Sperre `harness.lock` (ein Harness-Prozess je Event Store).
 //! - [`harness`]: Kopplung an den Aufgabenzustand (proxy-tasks).
 //! - [`gcc`]: GCC-Einzelschritt-Controller (ADR-015): jeder Compiler-, Assembler- und
 //!   Linker-Aufruf als eigener Broker-Auftrag in einer Kette.
@@ -17,6 +19,7 @@
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod abgleich;
+pub mod ablage;
 pub mod client;
 pub mod garantien;
 pub mod gcc;

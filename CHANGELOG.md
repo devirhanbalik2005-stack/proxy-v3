@@ -10,6 +10,13 @@
   `SandboxDienst::garantien`, `Client::gegenstelle` (Version aus `hello`). Additives Feld `garantien`
   in `sandbox.angefordert`. Tests T-1 bis T-4 (12 neue Modelltests) und CI-Prüfung T-5
   (`garantien/Belege-Pruefen.ps1` in den Jobs `broker (MSVC)`, `broker e2e`, `gcc einzelschritte`).
+- AP 4.C, R-2 (Teil ohne `unsafe`, Spezifikation `ap4/R2_SPEZIFIKATION.md`): Modul
+  `proxy-sandbox::ablage` mit `oeffnen` (Event Store für ein Harness, das Läufe steuert): Sperre
+  `harness.lock` im Ordner des Event Store (Windows exklusiv ohne Freigabe und gelöscht beim
+  Schließen wie `broker.lock`, sonst `flock`), Prüfung von Ordner, Datei, `-wal`, `-shm` unter Linux
+  und macOS (keine Links, kein Schreibrecht für Gruppe und Andere, ein Besitzer; neue Datei 0600),
+  Regel für Besitzer und DACL als Modell. Unter Windows lehnt `oeffnen` bis zur DACL-Prüfung (F-1)
+  ab. Tests R2-1 bis R2-4 und R2-6.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

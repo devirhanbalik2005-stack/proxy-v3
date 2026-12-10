@@ -256,3 +256,41 @@ fn kill_during_writes_keeps_store_consistent() {
     from_proj.sort_unstable();
     assert_eq!(from_events, from_proj);
 }
+
+/// R-2 c: Two connections (as two processes would have) append concurrently. `BEGIN IMMEDIATE`
+/// serialises the writers and each reads the previous hash inside its transaction, so the chain
+/// stays one gap-free line.
+#[test]
+fn two_connections_append_concurrently_and_keep_one_chain() {
+    let (_d, p) = tmp_db();
+    Store::open(&p).expect("create");
+    let schreiber: Vec<_> = (0..2)
+        .map(|w| {
+            let p = p.clone();
+            std::thread::spawn(move || {
+                let mut s = Store::open(&p).expect("open");
+                for i in 0..250 {
+                    s.append(NewEvent::new(None, "r2.test", json!({ "w": w, "i": i })))
+                        .expect("append");
+                }
+            })
+        })
+        .collect();
+    for t in schreiber {
+        t.join().expect("thread");
+    }
+    let s = Store::open(&p).expect("open");
+    assert_eq!(s.verify_chain().expect("chain"), 500);
+    let ev = s.events().expect("events");
+    assert_eq!(ev.len(), 500);
+    for (i, e) in ev.iter().enumerate() {
+        assert_eq!(e.seq, i as i64 + 1);
+    }
+    for w in 0..2 {
+        let n = ev
+            .iter()
+            .filter(|e| e.payload_value().expect("json")["w"] == w)
+            .count();
+        assert_eq!(n, 250);
+    }
+}
