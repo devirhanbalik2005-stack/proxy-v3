@@ -14,7 +14,9 @@ proxy-store.workspace = true
 proxy-tasks.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
+rusqlite.workspace = true
 serde_json.workspace = true
+thiserror.workspace = true
 
 [dev-dependencies]
 rmcp.workspace = true

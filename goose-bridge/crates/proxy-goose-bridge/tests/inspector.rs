@@ -2,184 +2,18 @@
 //! Prozessstart). Event Store über `proxy_sandbox::ablage::oeffnen` (R-2),
 //! Dateisystem simuliert (`FakeFs`), Pfade nach Art des Betriebssystems.
 
-use std::path::PathBuf;
+mod gemeinsam;
 
-use goose::config::GooseMode;
+use gemeinsam::{anfrage, aufbau, erlaubt, pruefen, unter, wurzel};
 use goose::conversation::message::ToolRequest;
 use goose::permission::permission_judge::PermissionCheckResult;
-use goose::tool_inspection::{
-    apply_inspection_results_to_permissions, InspectionAction, InspectionResult, ToolInspector,
-};
+use goose::tool_inspection::apply_inspection_results_to_permissions;
 use proxy_goose_bridge::inspector::NAME;
 use proxy_goose_bridge::{Bridge, Sitzung};
 use proxy_policy::fs::FakeFs;
-use proxy_policy::path::PathFlavor;
-use proxy_policy::Policy;
-use proxy_tasks::{Principal, TaskManager, TaskState, TransitionInput};
-use rmcp::model::{CallToolRequestParams, ErrorData};
+use proxy_tasks::Principal;
+use rmcp::model::ErrorData;
 use serde_json::{json, Value};
-
-fn wurzel() -> PathBuf {
-    PathBuf::from(if cfg!(windows) {
-        r"E:\work\proj"
-    } else {
-        "/work/proj"
-    })
-}
-
-/// Pfad unter dem Projekt, mit den Trennzeichen des Betriebssystems.
-fn unter(rel: &str) -> String {
-    rel.split('/')
-        .fold(wurzel(), |p, teil| p.join(teil))
-        .to_string_lossy()
-        .into_owned()
-}
-
-fn regeln() -> String {
-    let w = wurzel().to_string_lossy().into_owned();
-    format!(
-        r#"
-version = 1
-
-# Absichtlich auch shell und execute_javascript: die Invariante der Bridge gilt trotzdem.
-[[rule]]
-id = "werkzeuge"
-effect = "allow"
-categories = ["mcp"]
-tools = ["write", "edit", "tree", "read_image", "developer__write", "lookup", "shell", "execute_javascript"]
-
-[[rule]]
-id = "deploy-freigabe"
-effect = "require_approval"
-categories = ["mcp"]
-tools = ["deploy"]
-
-[[rule]]
-id = "proj-read"
-effect = "allow"
-categories = ["read"]
-paths = ['{w}']
-
-[[rule]]
-id = "proj-write"
-effect = "allow"
-categories = ["write"]
-paths = ['{w}']
-task_states = ["RUNNING"]
-
-[[rule]]
-id = "git-write-deny"
-effect = "deny"
-categories = ["write"]
-paths = ['{git}']
-
-[[rule]]
-id = "secrets-deny"
-effect = "deny"
-categories = ["read", "write"]
-paths = ['{secrets}']
-"#,
-        git = unter(".git"),
-        secrets = unter("secrets"),
-    )
-}
-
-fn bis_running(tm: &mut TaskManager, id: &str) {
-    let sys = Principal::System;
-    let eingabe = || TransitionInput {
-        reason: "test".into(),
-        ..Default::default()
-    };
-    tm.create(id, "goose", None, &[], &sys).expect("create");
-    for s in [
-        TaskState::Analyzing,
-        TaskState::Planning,
-        TaskState::AwaitingApproval,
-    ] {
-        tm.transition(id, s, eingabe(), &sys).expect("transition");
-    }
-    let a = tm.request_approval(id, "run", &sys).expect("request");
-    tm.decide(a.id, true, &Principal::User("tester".into()))
-        .expect("grant");
-    tm.transition(
-        id,
-        TaskState::Ready,
-        TransitionInput {
-            reason: "approved".into(),
-            approval_id: Some(a.id),
-            ..Default::default()
-        },
-        &sys,
-    )
-    .expect("ready");
-    tm.transition(id, TaskState::Running, eingabe(), &sys)
-        .expect("running");
-}
-
-struct Aufbau {
-    _ordner: tempfile::TempDir,
-    bridge: Bridge<FakeFs>,
-}
-
-fn aufbau(fs: FakeFs) -> Aufbau {
-    let ordner = tempfile::tempdir().expect("tempdir");
-    let mut ablage =
-        proxy_sandbox::ablage::oeffnen(&ordner.path().join("events.db")).expect("ablage");
-    bis_running(ablage.tm(), "t1");
-    let policy = Policy::from_toml(&regeln(), PathFlavor::native()).expect("regeln");
-    let bridge = Bridge::new(policy, fs, ablage);
-    bridge.sitzung_anmelden(
-        "s1",
-        Sitzung {
-            task_id: "t1".into(),
-            rolle: "coder".into(),
-            projekt: Some("p".into()),
-            arbeitsordner: wurzel(),
-        },
-    );
-    Aufbau {
-        _ordner: ordner,
-        bridge,
-    }
-}
-
-fn anfrage(id: &str, name: &str, argumente: Value) -> ToolRequest {
-    let Value::Object(argumente) = argumente else {
-        panic!("Argumente müssen ein Objekt sein");
-    };
-    ToolRequest {
-        id: id.into(),
-        tool_call: Ok(CallToolRequestParams::new(name.to_owned()).with_arguments(argumente)),
-        metadata: None,
-        tool_meta: None,
-    }
-}
-
-async fn pruefen(
-    bridge: &Bridge<FakeFs>,
-    sitzung: &str,
-    anfragen: &[ToolRequest],
-) -> Vec<InspectionResult> {
-    let ergebnisse = bridge
-        .inspector()
-        .inspect(sitzung, anfragen, &[], GooseMode::Auto)
-        .await
-        .expect("der Inspector meldet nie einen Fehler");
-    assert_eq!(ergebnisse.len(), anfragen.len(), "ein Ergebnis je Aufruf");
-    for (e, a) in ergebnisse.iter().zip(anfragen) {
-        assert_eq!(e.tool_request_id, a.id);
-        assert_eq!(e.inspector_name, NAME);
-    }
-    ergebnisse
-}
-
-fn erlaubt(e: &InspectionResult) -> bool {
-    match e.action {
-        InspectionAction::Allow => true,
-        InspectionAction::Deny => false,
-        InspectionAction::RequireApproval(_) => panic!("der Inspector fragt nie nach"),
-    }
-}
 
 fn policy_ereignisse(bridge: &Bridge<FakeFs>) -> Vec<(Option<String>, Value)> {
     bridge
@@ -461,7 +295,7 @@ async fn unbekannte_sitzung_und_fehlerhafte_aufrufe_werden_abgelehnt() {
     assert!(erlaubt(&e[1]), "{}", e[1].reason);
 
     // nach dem Abmelden ist auch die bekannte Sitzung gesperrt
-    a.bridge.sitzung_abmelden("s1");
+    a.bridge.sitzung_abmelden("s1").expect("abmelden");
     let e = pruefen(&a.bridge, "s1", &[ok]).await;
     assert!(!erlaubt(&e[0]));
     // alle Ablehnungen stehen im Store (unbekannte Sitzung ohne Task)
@@ -481,15 +315,17 @@ async fn schreiben_nur_im_zustand_running() {
                 .expect("create");
         })
         .expect("ablage");
-    a.bridge.sitzung_anmelden(
-        "s2",
-        Sitzung {
-            task_id: "t2".into(),
-            rolle: "coder".into(),
-            projekt: None,
-            arbeitsordner: wurzel(),
-        },
-    );
+    a.bridge
+        .sitzung_anmelden(
+            "s2",
+            Sitzung {
+                task_id: "t2".into(),
+                rolle: "coder".into(),
+                projekt: None,
+                arbeitsordner: wurzel(),
+            },
+        )
+        .expect("anmelden");
     let e = pruefen(
         &a.bridge,
         "s2",

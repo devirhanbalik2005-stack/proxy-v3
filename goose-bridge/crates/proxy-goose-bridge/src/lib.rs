@@ -17,10 +17,15 @@
 //! `policy.decision` im Event Store, geöffnet über
 //! `proxy_sandbox::ablage::oeffnen` (R-2).
 //!
+//! G-3: Welche Goose-Sitzung zu welchem Task gehört, steht als Ereignis mit
+//! dünner Projektion im selben Event Store ([`verknuepfung`]); nach einem
+//! Neustart lädt [`Bridge::new`] die aktiven Verknüpfungen.
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
 pub mod inspector;
+pub mod verknuepfung;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
@@ -34,6 +39,7 @@ use proxy_sandbox::ablage::Ablage;
 pub use abbildung::Sitzung;
 pub use goose::agents::{ExtraInspectors, StateMachineServicesConfig, TurnSettings};
 pub use inspector::PolicyInspector;
+pub use verknuepfung::{Verknuepfung, VerknuepfungsFehler};
 
 /// Gemeinsamer Zustand von Bridge und Inspector.
 pub(crate) struct Innen<F: FsCheck> {
@@ -66,29 +72,63 @@ impl<F: FsCheck> Clone for Bridge<F> {
 
 impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
     /// `ablage` kommt aus `proxy_sandbox::ablage::oeffnen` (Sperre und Rechte, R-2).
-    pub fn new(policy: Policy, fs: F, ablage: Ablage) -> Self {
-        Bridge {
+    /// Legt bei Bedarf die Verknüpfungstabelle an und lädt die aktiven Sitzungen.
+    pub fn new(policy: Policy, fs: F, mut ablage: Ablage) -> Result<Self, VerknuepfungsFehler> {
+        verknuepfung::einrichten(ablage.tm())?;
+        let aktiv = verknuepfung::lesen(ablage.tm(), None)?
+            .into_iter()
+            .filter(|v| v.aktiv)
+            .map(|v| (v.session_id, v.sitzung))
+            .collect();
+        Ok(Bridge {
             innen: Arc::new(Innen {
                 engine: Engine::new(policy, fs),
                 ablage: Mutex::new(ablage),
-                sitzungen: RwLock::new(HashMap::new()),
+                sitzungen: RwLock::new(aktiv),
             }),
-        }
+        })
     }
 
-    /// Ordnet eine Goose-Sitzung einem Task zu. Aufrufe aus Sitzungen ohne
-    /// Zuordnung lehnt der Inspector ab.
-    pub fn sitzung_anmelden(&self, session_id: &str, sitzung: Sitzung) {
-        if let Ok(mut s) = self.innen.sitzungen.write() {
-            s.insert(session_id.to_owned(), sitzung);
-        }
+    fn mit_tm<T>(
+        &self,
+        f: impl FnOnce(&mut proxy_tasks::TaskManager) -> Result<T, VerknuepfungsFehler>,
+    ) -> Result<T, VerknuepfungsFehler> {
+        let mut ablage =
+            self.innen.ablage.lock().map_err(|_| {
+                VerknuepfungsFehler::Ungueltig("Event Store nicht verfügbar".into())
+            })?;
+        f(ablage.tm())
     }
 
-    /// Hebt die Zuordnung auf; danach wird jeder Aufruf der Sitzung abgelehnt.
-    pub fn sitzung_abmelden(&self, session_id: &str) {
+    /// Ordnet eine Goose-Sitzung einem Task zu und hält das im Event Store fest.
+    /// Aufrufe aus Sitzungen ohne Zuordnung lehnt der Inspector ab.
+    pub fn sitzung_anmelden(
+        &self,
+        session_id: &str,
+        sitzung: Sitzung,
+    ) -> Result<(), VerknuepfungsFehler> {
+        self.mit_tm(|tm| verknuepfung::anmelden(tm, session_id, &sitzung))?;
+        let mut s =
+            self.innen.sitzungen.write().map_err(|_| {
+                VerknuepfungsFehler::Ungueltig("Sitzungsliste nicht verfügbar".into())
+            })?;
+        s.insert(session_id.to_owned(), sitzung);
+        Ok(())
+    }
+
+    /// Hebt die Zuordnung auf (Ereignis im Event Store); danach wird jeder
+    /// Aufruf der Sitzung abgelehnt.
+    pub fn sitzung_abmelden(&self, session_id: &str) -> Result<(), VerknuepfungsFehler> {
+        // Zuerst aus der Liste: auch wenn das Festhalten scheitert, ist die Sitzung gesperrt.
         if let Ok(mut s) = self.innen.sitzungen.write() {
             s.remove(session_id);
         }
+        self.mit_tm(|tm| verknuepfung::abmelden(tm, session_id))
+    }
+
+    /// Alle Verknüpfungen aus dem Event Store (aktive und abgemeldete).
+    pub fn verknuepfungen(&self) -> Result<Vec<Verknuepfung>, VerknuepfungsFehler> {
+        self.mit_tm(|tm| verknuepfung::lesen(tm, None))
     }
 
     /// Der Inspector für Goose (P-A).

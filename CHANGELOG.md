@@ -37,6 +37,13 @@
   System; `proxy_policy::decision_payload`). Kern-`Cargo.toml`: `exclude = ["goose-bridge"]`.
   Tests: 4 Einheitentests, 8 Modelltests mit 25 bzw. 21 Angriffs- und Regelfällen (GB-01 bis GB-20,
   Windows GB-W1 bis GB-W5, Unix GB-U1).
+- AP 4.C, Goose G-3: Verknüpfung Goose-Sitzung ↔ Task (`proxy-goose-bridge::verknuepfung`):
+  Ereignisse `goose.sitzung_angemeldet`/`goose.sitzung_abgemeldet` in der Hash-Kette und dünne
+  Projektion `goose_sitzungen` (Komponente `proxy-goose-bridge`, gleiche Transaktion), keine zweite
+  Sitzungsdatenbank. Eine Sitzung gehört genau einem Task, ein Task kann mehrere Sitzungen haben,
+  abgemeldete `session_id` werden nicht wieder vergeben; `Bridge::new` lädt die aktiven Sitzungen
+  nach einem Neustart; `pruefen` baut die Tabelle aus den Ereignissen nach. Neu in `proxy-tasks`:
+  `record_goose` (nur `goose.*`, nur System). 4 Tests.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

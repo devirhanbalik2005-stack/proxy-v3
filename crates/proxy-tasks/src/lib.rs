@@ -385,6 +385,19 @@ impl TaskManager {
         self.atomic(|t| t.record_policy(task_id, payload, by))
     }
 
+    /// Appends an event of the Goose bridge (`goose.*`, AP 4.C G-3) to an existing task, for
+    /// example the link between a Goose session and the task. Only [`Principal::System`]; the
+    /// task projection does not change (the bridge keeps its own table, see [`Self::atomic`]).
+    pub fn record_goose(
+        &mut self,
+        task_id: &str,
+        kind: &str,
+        payload: serde_json::Value,
+        by: &Principal,
+    ) -> Result<proxy_store::Event> {
+        self.atomic(|t| t.record_goose(task_id, kind, payload, by))
+    }
+
     /// Runs the projection migrations of another component (for example `proxy-sandbox`).
     pub fn migrate_component(&mut self, component: &str, migrations: &[&str]) -> Result<i64> {
         Ok(self.store.migrate_component(component, migrations)?)
@@ -436,9 +449,14 @@ pub struct TaskTx<'a, 'b> {
 }
 
 fn sandbox_kind(kind: &str) -> bool {
-    kind.len() > "sandbox.".len()
+    component_kind("sandbox.", kind)
+}
+
+/// `<prefix><name>` with a non-empty name of lowercase letters, `_` and `.`, at most 64 bytes.
+fn component_kind(prefix: &str, kind: &str) -> bool {
+    kind.len() > prefix.len()
         && kind.len() <= 64
-        && kind.starts_with("sandbox.")
+        && kind.starts_with(prefix)
         && kind
             .bytes()
             .all(|b| b.is_ascii_lowercase() || b == b'_' || b == b'.')
@@ -631,6 +649,38 @@ impl TaskTx<'_, '_> {
                 reason: "task is in a final state".into(),
             });
         }
+        map.insert("by".into(), json!(by));
+        Ok(self.tx.append(NewEvent::new(
+            Some(task_id),
+            kind,
+            serde_json::Value::Object(map),
+        ))?)
+    }
+
+    /// See [`TaskManager::record_goose`].
+    pub fn record_goose(
+        &mut self,
+        task_id: &str,
+        kind: &str,
+        payload: serde_json::Value,
+        by: &Principal,
+    ) -> Result<proxy_store::Event> {
+        if *by != Principal::System {
+            return Err(TaskError::NotAuthorized(by.label()));
+        }
+        if !component_kind("goose.", kind) {
+            return Err(TaskError::GuardFailed {
+                to: TaskState::RecoveryRequired,
+                reason: format!("event kind {kind:?} is not a goose event"),
+            });
+        }
+        let serde_json::Value::Object(mut map) = payload else {
+            return Err(TaskError::GuardFailed {
+                to: TaskState::RecoveryRequired,
+                reason: "goose event payload must be an object".into(),
+            });
+        };
+        self.get(task_id)?;
         map.insert("by".into(), json!(by));
         Ok(self.tx.append(NewEvent::new(
             Some(task_id),

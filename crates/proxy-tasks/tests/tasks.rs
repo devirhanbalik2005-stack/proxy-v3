@@ -690,6 +690,42 @@ fn policy_decisions_are_recorded_only_by_system() {
 }
 
 #[test]
+fn goose_events_are_recorded_only_by_system() {
+    let (_d, mut m) = manager();
+    bis_ready(&mut m, "g1");
+    let sys = Principal::System;
+    let ev = m
+        .record_goose(
+            "g1",
+            "goose.sitzung_angemeldet",
+            serde_json::json!({"session_id": "s"}),
+            &sys,
+        )
+        .expect("record");
+    assert_eq!(ev.kind, "goose.sitzung_angemeldet");
+    assert_eq!(ev.task_id.as_deref(), Some("g1"));
+    assert!(m.projection_matches_events().expect("rebuild"));
+    for kind in ["goose.", "sandbox.x", "policy.decision", "goose.X", "other"] {
+        assert!(
+            m.record_goose("g1", kind, serde_json::json!({}), &sys)
+                .is_err(),
+            "{kind}"
+        );
+    }
+    assert!(matches!(
+        m.record_goose("g1", "goose.x", serde_json::json!({}), &user()),
+        Err(TaskError::NotAuthorized(_))
+    ));
+    assert!(m
+        .record_goose("g1", "goose.x", serde_json::json!([]), &sys)
+        .is_err());
+    assert!(m
+        .record_goose("nope", "goose.x", serde_json::json!({}), &sys)
+        .is_err());
+    m.store().verify_chain().expect("chain");
+}
+
+#[test]
 fn ready_approval_is_only_the_latest_one() {
     let (_d, mut m) = manager();
     let sys = Principal::System;
