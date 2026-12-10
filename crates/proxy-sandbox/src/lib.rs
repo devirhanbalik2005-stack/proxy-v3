@@ -8,6 +8,8 @@
 //! - [`harness`]: Kopplung an den Aufgabenzustand (proxy-tasks).
 //! - [`gcc`]: GCC-Einzelschritt-Controller (ADR-015): jeder Compiler-, Assembler- und
 //!   Linker-Aufruf als eigener Broker-Auftrag in einer Kette.
+//! - [`garantien`]: Garantietabelle (B-2, ADR-016): je Backend, Protokoll- und Broker-Version
+//!   `ENFORCED` mit CI-Beleg oder `NOT_SUPPORTED` mit Grund; Gate vor jedem Lauf (fail closed).
 //! - `launcher` (nur Windows): startet den Broker als Kindprozess (PE-1),
 //!   prüft die Pipe-Identität und koppelt die Lebensdauer per Job-Objekt.
 //!
@@ -16,6 +18,7 @@
 
 pub mod abgleich;
 pub mod client;
+pub mod garantien;
 pub mod gcc;
 pub mod harness;
 pub mod journal;

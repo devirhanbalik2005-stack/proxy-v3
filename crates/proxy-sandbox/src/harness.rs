@@ -28,6 +28,7 @@ use serde_json::{json, Value};
 
 use crate::abgleich::{anker_lesen, verankern, AnkerStand, Verankerung};
 use crate::client::{Ausgabe, Client, SandboxFehler, Transport};
+use crate::garantien::{self, Garantie, Garantien, MINDESTGARANTIEN};
 use crate::protokoll::{
     Abbruch, Anker, Bindung, BrokerFehler, Ende, Ergebnis, FehlerCode, Grenzen, HelloErgebnis,
     JobId, JournalPos, ModusErgebnis, Programmname, RecoverErgebnis, Sha256Hex, StartAuftrag,
@@ -70,6 +71,9 @@ pub trait SandboxDienst {
         name: &str,
     ) -> Result<(Vec<u8>, Sha256Hex), SandboxFehler>;
     fn kette_schliessen(&mut self, kette: &JobId) -> Result<(), SandboxFehler>;
+    /// B-2 (ADR-016): Garantietabelle fuer die verbundene Gegenstelle. Ohne Verbindung,
+    /// ohne Backend oder bei unbekannter Version ist alles `NOT_SUPPORTED` (fail closed).
+    fn garantien(&self) -> Garantien;
 }
 
 impl<T: Transport> SandboxDienst for Client<T> {
@@ -141,6 +145,13 @@ impl<T: Transport> SandboxDienst for Client<T> {
     }
     fn kette_schliessen(&mut self, kette: &JobId) -> Result<(), SandboxFehler> {
         Client::kette_schliessen(self, kette).map(|_| ())
+    }
+    fn garantien(&self) -> Garantien {
+        let backend = garantien::backend_aktuell();
+        match self.gegenstelle() {
+            Some((proto, broker)) => garantien::garantien(backend, proto, broker),
+            None => Garantien::unbekannt(backend, 0, "-", "nicht verbunden"),
+        }
     }
 }
 
@@ -501,12 +512,15 @@ pub(crate) fn auftrag_ausfuehren(
     Ok((ergebnis, ausgabe, abgebrochen))
 }
 
-/// Vorbedingungen eines Laufs: `READY`, Freigabe des READY-Uebergangs, Broker abgeglichen.
+/// Vorbedingungen eines Laufs: `READY`, Freigabe des READY-Uebergangs, Broker abgeglichen,
+/// alle verlangten Garantien `ENFORCED` (B-2, ADR-016). Scheitert eine Vorbedingung, aendert
+/// sich nichts: kein Ereignis, kein Uebergang, kein Auftrag an den Broker (fail closed).
 pub(crate) fn lauf_vorpruefen(
     tm: &TaskManager,
     task_id: &str,
     dienst: &dyn SandboxDienst,
-) -> Result<(i64, AnkerStand), HarnessFehler> {
+    verlangt: &[Garantie],
+) -> Result<(i64, AnkerStand, Garantien), HarnessFehler> {
     let task = tm.get(task_id)?;
     if task.state != TaskState::Ready {
         return Err(HarnessFehler::NichtZulaessig(format!(
@@ -530,7 +544,15 @@ pub(crate) fn lauf_vorpruefen(
             "Journal des Brokers nicht abgeglichen: zuerst verbinden".into(),
         ));
     };
-    Ok((approval, anker))
+    // B-2: Garantien der Gegenstelle (F-2)
+    let g = dienst.garantien();
+    if let Err(fehlend) = garantien::pruefen(&g, verlangt) {
+        return Err(HarnessFehler::NichtZulaessig(format!(
+            "Garantien nicht erfuellt (Broker {}/psb {}, Tabelle {}): {fehlend}",
+            g.broker, g.proto, g.tabelle_version
+        )));
+    }
+    Ok((approval, anker, g))
 }
 
 pub(crate) fn warten_text(w: Warten) -> &'static str {
@@ -549,7 +571,7 @@ pub fn im_sandbox_ausfuehren(
     broker: &BrokerInfo,
     abbruch: &AtomicBool,
 ) -> Result<LaufBericht, HarnessFehler> {
-    let (approval, anker) = lauf_vorpruefen(tm, task_id, dienst)?;
+    let (approval, anker, g) = lauf_vorpruefen(tm, task_id, dienst, MINDESTGARANTIEN)?;
     let auftrag = StartAuftrag {
         job_id: lauf.job_id.clone(),
         approval_id: approval.to_string(),
@@ -573,6 +595,7 @@ pub fn im_sandbox_ausfuehren(
                 "warten": warten_text(lauf.warten),
                 "broker": broker.version,
                 "konfig_sha256": broker.konfig_sha256,
+                "garantien": g.nachweis(MINDESTGARANTIEN),
             }),
             &Principal::System,
         )?;
@@ -830,6 +853,113 @@ pub(crate) mod tests {
         assert!(matches!(r, Err(HarnessFehler::NichtZulaessig(_))));
     }
 
+    fn angefordert(tm: &TaskManager, id: &str) -> Vec<Value> {
+        tm.store()
+            .task_events(id)
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "sandbox.angefordert")
+            .map(|e| serde_json::from_str(&e.payload).expect("json"))
+            .collect()
+    }
+
+    /// B-2 T-4: Fehlt eine Mindestgarantie oder kennt die Tabelle die Broker-Version nicht, lehnt
+    /// das Gate vor jedem Zustandswechsel ab: Aufgabe bleibt READY, kein Ereignis, kein Auftrag
+    /// an den Broker. Mit voller Tabelle laeuft derselbe Auftrag, und `sandbox.angefordert`
+    /// traegt den Nachweis (F-3).
+    #[test]
+    fn t4_gate_lehnt_ohne_mindestgarantie_ab() {
+        use crate::garantien::{Status, BACKEND_WINDOWS};
+        let (_d, mut tm) = manager();
+        let mut b = bereiter_broker(&mut tm);
+        bis_ready(&mut tm, "g");
+        let voll = b.garantien();
+        assert_eq!(voll.tabelle_version, 1);
+        let zeilen = b.zeilen.len();
+        for (g, erwartet) in [
+            (
+                voll.clone()
+                    .mit_status(Garantie::SpeicherJob, Status::NotSupported, Some("Test")),
+                "Garantie SpeicherJob: NOT_SUPPORTED (Test)",
+            ),
+            (
+                garantien::garantien(BACKEND_WINDOWS, 2, "0.6.0"),
+                "Tabelle kennt Broker 0.6.0/psb 2 nicht",
+            ),
+            (
+                garantien::garantien(garantien::BACKEND_KEINS, 2, "0.5.0"),
+                "NOT_SUPPORTED (kein Backend)",
+            ),
+        ] {
+            b.garantien = Some(g);
+            let r = im_sandbox_ausfuehren(
+                &mut tm,
+                "g",
+                &mut b,
+                &lauf(),
+                &info(),
+                &AtomicBool::new(false),
+            );
+            match r {
+                Err(HarnessFehler::NichtZulaessig(t)) => assert!(t.contains(erwartet), "{t}"),
+                x => panic!("{x:?}"),
+            }
+            assert_eq!(tm.get("g").expect("task").state, TaskState::Ready);
+            assert!(arten(&tm, "g").is_empty());
+            assert_eq!(b.starts, 0);
+            assert_eq!(b.zeilen.len(), zeilen);
+        }
+        // Tabelle passt: derselbe Auftrag laeuft
+        b.garantien = None;
+        im_sandbox_ausfuehren(
+            &mut tm,
+            "g",
+            &mut b,
+            &lauf(),
+            &info(),
+            &AtomicBool::new(false),
+        )
+        .expect("lauf");
+        assert_eq!(b.starts, 1);
+        let p = angefordert(&tm, "g");
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0]["garantien"], voll.nachweis(MINDESTGARANTIEN));
+        assert_eq!(p[0]["garantien"]["tabelle_version"], 1);
+        assert_eq!(p[0]["garantien"]["broker"], "0.5.0");
+        assert_eq!(p[0]["garantien"]["sha256"], voll.sha256.as_str());
+    }
+
+    /// B-2: Der echte Client ist ohne `hello` fail closed (alles NOT_SUPPORTED), nach `hello`
+    /// gilt die Tabelle des Backends dieses Rechners (Linux und macOS: kein Backend).
+    #[test]
+    fn garantien_des_clients() {
+        let mut c = Client::neu(crate::client::tests::Attrappe::neu(&[&String::from_utf8(
+            std::fs::read(
+                std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../broker/protocol/beispiele/antworten/gueltig/hello__bereit.json"),
+            )
+            .expect("Beispiel"),
+        )
+        .expect("utf8")]));
+        let g = SandboxDienst::garantien(&c);
+        assert_eq!(g.tabelle_version, 0);
+        assert!(garantien::pruefen(&g, MINDESTGARANTIEN)
+            .expect_err("ohne hello")
+            .contains("nicht verbunden"));
+        c.hello("00", None).expect("hello");
+        let g = SandboxDienst::garantien(&c);
+        assert_eq!((g.proto, g.broker.as_str()), (2, "0.5.0"));
+        if cfg!(windows) {
+            assert_eq!(g.tabelle_version, 1);
+            assert_eq!(garantien::pruefen(&g, MINDESTGARANTIEN), Ok(()));
+        } else {
+            assert_eq!(g.tabelle_version, 0);
+            assert!(garantien::pruefen(&g, MINDESTGARANTIEN)
+                .expect_err("kein Backend")
+                .contains("kein Backend"));
+        }
+    }
+
     #[test]
     fn ablehnungen_werden_verankert() {
         // E_START: der Broker schreibt start, ende (startfehler), release
@@ -1051,6 +1181,9 @@ pub(crate) mod tests {
             }
             fn kette_schliessen(&mut self, k: &JobId) -> Result<(), SandboxFehler> {
                 self.0.kette_schliessen(k)
+            }
+            fn garantien(&self) -> Garantien {
+                self.0.garantien()
             }
         }
         let vorher = anker_lesen(&tm).expect("anker");

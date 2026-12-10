@@ -270,3 +270,41 @@ nicht anders angegeben.
 - **Keine Schutzwirkung behauptet fuer:** Code in Plugins/DLLs der Toolchain selbst (laeuft im
   jeweiligen Schritt mit, ohne Kinder); die Toolchain gilt als vertrauenswuerdig und liegt ausserhalb
   des Schreibbereichs des Containers. Das gebaute Programm fuehrt nur die CI ausserhalb aus.
+
+## ADR-016: Garantietabelle im Harness, gebunden an Backend, Protokoll- und Broker-Version (B-2)
+
+- **Entscheidung (AP 4.C, 10.12.2026; Spezifikation `ap3/B2_GARANTIETABELLE_SPEZIFIKATION.md`,
+  Variante B, F-1 bis F-4):** Das Harness fuehrt eine feste Tabelle `crates/proxy-sandbox/garantien/tabellen.json`
+  (Modul `proxy-sandbox::garantien`). Je Kombination aus Backend, Protokollversion und Broker-Version
+  meldet sie fuer G-01 bis G-26 `ENFORCED` (mit Bedingung und CI-Belegen `e2e:`, `gcc:`, `ctest:`) oder
+  `NOT_SUPPORTED` (mit Grund). Keine Protokollaenderung, keine neue Pipe-Operation, nichts im Broker.
+- **Gate (F-2, fail closed):** `lauf_vorpruefen` prueft nach READY, Freigabe und Abgleich die
+  verlangten Garantien: `MINDESTGARANTIEN` (G-01, G-03..G-07, G-10..G-12, G-14..G-18, G-21, G-23) fuer
+  jeden Lauf, bei GCC-Ketten zusaetzlich G-22. Fehlt eine, gilt `HarnessFehler::NichtZulaessig`
+  („Garantie <Name>: NOT_SUPPORTED (<Grund>)“) ohne Ereignis, ohne Uebergang und ohne Auftrag an den
+  Broker. Unbekannte Broker- oder Protokollversion, ein anderes Backend (Linux, macOS: „kein Backend“)
+  oder keine Verbindung: alles `NOT_SUPPORTED`.
+- **Quelle der Version:** die Gegenstelle selbst (`proto` und `broker` aus dem letzten erfolgreichen
+  `hello` des Clients, `SandboxDienst::garantien`), nicht die vom Aufrufer gelieferte `BrokerInfo`.
+  Abweichung von der Spezifikation (dort `garantien(proto, broker)` ohne Angabe der Quelle): Die
+  `BrokerInfo` ist frei gesetzt (Tests „0.4.0“, E2E „e2e“) und belegt nichts ueber den verbundenen
+  Broker. Die Daten stehen in einer JSON-Datei statt im Rust-Code, damit die CI (T-5) dieselbe Quelle liest.
+- **Nachweis (F-3):** `sandbox.angefordert` (Einzellauf und jeder Schritt einer Kette) bekommt das
+  additive Feld `garantien` mit `backend`, `proto`, `broker`, `tabelle_version`, `sha256` (ueber die
+  kanonische JSON-Form der Tabelle) und `verlangt`. Bestehende Ereignisse bleiben gueltig; der Abgleich
+  liest die Felder einzeln und ignoriert das neue Feld.
+- **F-4:** G-02 (IPv6 extern) bleibt `NOT_SUPPORTED`, bis T3 auf dem Zielrechner IPv6 aussagekraeftig
+  geprueft ist; dann nur mit neuer `tabelle_version`.
+- **Gegen Abweichung:** T-1 (Tabelle kennt `PSB_BROKER_VERSION` aus `broker/include/psb.h` und
+  `protokoll::VERSION`), T-2 (jede Garantie genau einmal, `ENFORCED` mit Beleg, `NOT_SUPPORTED` mit
+  Grund; T-2b: jeder Beleg steht im Testcode), T-3 (fail closed), T-4 (Gate im Modell mit `TestBroker`:
+  Aufgabe bleibt READY, 0 Starts, keine Journalzeile, kein Ereignis; Kette ohne G-22 abgelehnt), T-5
+  (CI: `garantien/Belege-Pruefen.ps1` in `broker e2e`, `gcc einzelschritte` und `broker (MSVC)`; jede
+  Zeile `<ID> ok` eines Belegs im Log desselben Laufs, C-Belege: CTest bestanden und kein Fall als
+  `NICHT AUSGEFUEHRT` gemeldet; Gegenprobe ohne `E2E-T7 ok` muss scheitern).
+- **Regel:** Jede Aenderung an Durchsetzungs-Code im Broker erhoeht `PSB_BROKER_VERSION` und braucht
+  einen neuen Tabelleneintrag mit Belegen (sonst scheitert T-1). Hochstufen von `NOT_SUPPORTED` auf
+  `ENFORCED` nur mit neuer `tabelle_version` und Beleg.
+- **Keine Schutzwirkung behauptet fuer:** die Werte der Grenzen (der Harness weiss nur, dass sie
+  gesetzt sind; ihr Hash steht in jedem Lauf, RB-4); einen ausgetauschten Broker, der „0.5.0“ meldet
+  (S-4, RB-2); `ENFORCED` heisst in der CI belegt, nicht auf dem Zielrechner (RB-3, dort T0 bis T11).

@@ -24,6 +24,7 @@ use proxy_tasks::{Principal, TaskManager, TaskState, TransitionInput};
 use serde_json::{json, Value};
 
 use crate::client::SandboxFehler;
+use crate::garantien::{Garantie, KETTE_ZUSAETZLICH, MINDESTGARANTIEN};
 use crate::harness::{
     auftrag_ausfuehren, ende_name, lauf_vorpruefen, warten_text, Ablauf, BrokerInfo, HarnessFehler,
     SandboxDienst,
@@ -528,6 +529,8 @@ struct Kette<'a, 'b> {
     frist: Option<Instant>,
     abbruch: &'b AtomicBool,
     schritte: Vec<SchrittBericht>,
+    /// B-2: Nachweis der Garantietabelle fuer jedes `sandbox.angefordert` (F-3).
+    garantien: Value,
 }
 
 impl Kette<'_, '_> {
@@ -648,6 +651,7 @@ impl Kette<'_, '_> {
                 "kette_id": self.kette.as_str(),
                 "schritt": nr,
                 "rolle": rolle,
+                "garantien": self.garantien,
             }),
         )?;
         let kette = self.kette.clone();
@@ -792,7 +796,13 @@ pub fn gcc_kette_ausfuehren(
     abbruch: &AtomicBool,
 ) -> Result<GccBericht, HarnessFehler> {
     auftrag_pruefen(a, programme).map_err(HarnessFehler::NichtZulaessig)?;
-    let (approval, anker) = lauf_vorpruefen(tm, task_id, dienst)?;
+    // B-2: Mindestgarantien und Pruefung des Kettenordners (G-22)
+    let verlangt: Vec<Garantie> = MINDESTGARANTIEN
+        .iter()
+        .chain(KETTE_ZUSAETZLICH)
+        .copied()
+        .collect();
+    let (approval, anker, g) = lauf_vorpruefen(tm, task_id, dienst, &verlangt)?;
     // Eine Freigabe gilt fuer genau eine Kette (keine Wiederholung mit derselben Freigabe)
     let schon = tm
         .store()
@@ -867,6 +877,7 @@ pub fn gcc_kette_ausfuehren(
         frist: a.max_dauer_kette.map(|d| Instant::now() + d),
         abbruch,
         schritte: Vec::new(),
+        garantien: g.nachweis(&verlangt),
     };
 
     // Kette oeffnen und Dateien bereitstellen
@@ -1560,6 +1571,56 @@ mod tests {
         assert!(arten(&tm, "v").is_empty());
     }
 
+    /// B-2 T-4 fuer Ketten: Ohne Pruefung des Kettenordners (G-22) beginnt keine Kette, auch
+    /// wenn alle Mindestgarantien gelten. Mit voller Tabelle traegt jeder Schritt den Nachweis
+    /// mit den verlangten Garantien der Kette (F-3).
+    #[test]
+    fn t4_kette_verlangt_kettenordnerpruefung() {
+        use crate::garantien::{Garantie, Status, KETTE_ZUSAETZLICH, MINDESTGARANTIEN};
+        let (_d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        bis_ready(&mut tm, "k");
+        let voll = b.garantien();
+        b.garantien = Some(voll.clone().mit_status(
+            Garantie::KettenordnerPruefung,
+            Status::NotSupported,
+            Some("Test"),
+        ));
+        let p = programme(&b);
+        let r = ausfuehren(&mut tm, "k", &mut b, &auftrag_c(), &p);
+        match r {
+            Err(HarnessFehler::NichtZulaessig(t)) => assert!(
+                t.contains("Garantie KettenordnerPruefung: NOT_SUPPORTED (Test)"),
+                "{t}"
+            ),
+            x => panic!("{x:?}"),
+        }
+        assert_eq!(tm.get("k").expect("t").state, TaskState::Ready);
+        assert_eq!(b.starts, 0);
+        assert!(b.ketten.is_empty());
+        assert!(arten(&tm, "k").is_empty());
+        // volle Tabelle: Kette laeuft, jeder Schritt mit Nachweis
+        b.garantien = None;
+        ausfuehren(&mut tm, "k", &mut b, &auftrag_c(), &p).expect("kette");
+        let verlangt: Vec<Garantie> = MINDESTGARANTIEN
+            .iter()
+            .chain(KETTE_ZUSAETZLICH)
+            .copied()
+            .collect();
+        let schritte: Vec<Value> = tm
+            .store()
+            .task_events("k")
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "sandbox.angefordert")
+            .map(|e| serde_json::from_str(&e.payload).expect("json"))
+            .collect();
+        assert!(!schritte.is_empty());
+        for s in &schritte {
+            assert_eq!(s["garantien"], voll.nachweis(&verlangt));
+        }
+    }
+
     #[test]
     fn manipulierte_sonde_scheitert_geschlossen() {
         let (_d, mut tm) = manager();
@@ -1865,6 +1926,9 @@ mod tests {
             }
             fn kette_schliessen(&mut self, k: &JobId) -> Result<(), SandboxFehler> {
                 self.0.kette_schliessen(k)
+            }
+            fn garantien(&self) -> crate::garantien::Garantien {
+                self.0.garantien()
             }
         }
         let (_d, mut tm) = manager();

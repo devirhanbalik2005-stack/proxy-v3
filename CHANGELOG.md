@@ -3,6 +3,13 @@
 ## [Unveröffentlicht] – AP 4, GCC-Einzelschritt-Controller
 
 ### Hinzugefügt
+- AP 4.C, B-2 (Integrationskriterium 4, ADR-016): Garantietabelle `crates/proxy-sandbox/garantien/tabellen.json`
+  und Modul `proxy-sandbox::garantien` (G-01 bis G-26 für Windows-AppContainer, psb/2, Broker 0.5.0,
+  `tabelle_version` 1). Gate in `lauf_vorpruefen` vor jedem Zustandswechsel (Mindestgarantien, bei
+  GCC-Ketten zusätzlich G-22; unbekannte Version, kein Backend oder keine Verbindung: abgelehnt).
+  `SandboxDienst::garantien`, `Client::gegenstelle` (Version aus `hello`). Additives Feld `garantien`
+  in `sandbox.angefordert`. Tests T-1 bis T-4 (12 neue Modelltests) und CI-Prüfung T-5
+  (`garantien/Belege-Pruefen.ps1` in den Jobs `broker (MSVC)`, `broker e2e`, `gcc einzelschritte`).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

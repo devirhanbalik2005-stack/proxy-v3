@@ -108,6 +108,8 @@ pub struct Client<T: Transport> {
     transport: Option<T>,
     naechste_id: u64,
     position: Option<JournalPos>,
+    /// Protokoll- und Broker-Version aus dem letzten erfolgreichen `hello` (B-2).
+    gegenstelle: Option<(u32, String)>,
 }
 
 impl<T: Transport> Client<T> {
@@ -117,7 +119,17 @@ impl<T: Transport> Client<T> {
             transport: Some(transport),
             naechste_id: 1,
             position: None,
+            gegenstelle: None,
         }
+    }
+
+    /// Protokoll- und Broker-Version der Gegenstelle aus dem letzten erfolgreichen
+    /// [`Client::hello`]; `None` vor dem ersten `hello` oder nach Verbindungsverlust.
+    pub fn gegenstelle(&self) -> Option<(u32, &str)> {
+        if !self.verbunden() {
+            return None;
+        }
+        self.gegenstelle.as_ref().map(|(p, b)| (*p, b.as_str()))
     }
 
     /// Journal-Position aus der letzten Antwort des Brokers.
@@ -236,7 +248,9 @@ impl<T: Transport> Client<T> {
                 anker,
             },
         );
-        self.austausch(a, id, ANTWORT_FRIST)
+        let r: HelloErgebnis = self.austausch(a, id, ANTWORT_FRIST)?;
+        self.gegenstelle = Some((r.proto, r.broker.clone()));
+        Ok(r)
     }
 
     /// Ein Stueck des Journals ab Zeile `ab`.
@@ -723,6 +737,21 @@ pub(crate) mod tests {
         assert_eq!(a.daten, b"Hallo");
         assert_eq!(c.position().map(|p| p.n), Some(8));
         assert!(c.verbunden());
+    }
+
+    /// B-2: Die Gegenstelle steht erst nach einem erfolgreichen `hello` fest und verfaellt mit
+    /// der Verbindung.
+    #[test]
+    fn gegenstelle_aus_hello() {
+        let mut c = Client::neu(Attrappe::neu(&[&hello_text()]));
+        assert_eq!(c.gegenstelle(), None);
+        c.hello("00", None).expect("hello");
+        assert_eq!(c.gegenstelle(), Some((2, "0.5.0")));
+        // keine Antwort mehr: Verbindung verloren
+        let job = JobId::neu(JOB).expect("ok");
+        assert!(c.status(&job).is_err());
+        assert!(!c.verbunden());
+        assert_eq!(c.gegenstelle(), None);
     }
 
     #[test]

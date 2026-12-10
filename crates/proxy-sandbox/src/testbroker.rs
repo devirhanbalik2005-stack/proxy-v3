@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 use serde_json::{json, Value};
 
 use crate::client::{Ausgabe, SandboxFehler};
+use crate::garantien::{self, Garantien};
 use crate::harness::SandboxDienst;
 use crate::journal::tests::zeile;
 use crate::journal::{zeile_lesen, Zeile};
@@ -21,6 +22,9 @@ use crate::protokoll::{
 
 pub(crate) const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 pub(crate) const KONFIG: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+/// Broker- und Protokollversion, die das Modell in `hello` meldet.
+pub(crate) const BROKER: &str = "0.5.0";
+pub(crate) const PROTO: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum M {
@@ -84,6 +88,9 @@ pub(crate) struct TestBroker {
     gekuerzt: bool,
     exit_code: u32,
     ausgabe_daten: Vec<u8>,
+    /// B-2: Garantien, die das Modell meldet; `None` = Tabelle des Windows-Backends fuer die
+    /// Version aus `hello`.
+    pub garantien: Option<Garantien>,
 }
 
 fn fehl(code: FehlerCode, detail: &str) -> SandboxFehler {
@@ -135,6 +142,7 @@ impl TestBroker {
             geschlossen: 0,
             exit_code: 0,
             ausgabe_daten: b"Hallo".to_vec(),
+            garantien: None,
         };
         let Some(zeilen) = journal else {
             return b;
@@ -411,8 +419,8 @@ impl SandboxDienst for TestBroker {
         }
         let m = self.modus_ergebnis();
         let h = HelloErgebnis {
-            proto: 2,
-            broker: "0.5.0".into(),
+            proto: PROTO,
+            broker: BROKER.into(),
             konfig_sha256: Sha256Hex::neu(KONFIG).expect("sha"),
             modus: m.modus,
             broker_id: m.broker_id,
@@ -803,5 +811,11 @@ impl SandboxDienst for TestBroker {
         self.kette = None;
         self.geschlossen += 1;
         self.antwort(Ok(()))
+    }
+
+    fn garantien(&self) -> Garantien {
+        self.garantien
+            .clone()
+            .unwrap_or_else(|| garantien::garantien(garantien::BACKEND_WINDOWS, PROTO, BROKER))
     }
 }

@@ -75,7 +75,11 @@ jobs:
       - name: Tests (Unit und AppContainer mit Wegwerfprofil)
         env:
           SB_CI_WEGWERFPROFIL: "1"
-        run: ctest --test-dir build-broker -C Release --output-on-failure -V --output-junit junit-broker-msvc.xml
+        run: |
+          ctest --test-dir build-broker -C Release --output-on-failure -V --output-junit junit-broker-msvc.xml 2>&1 | Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          # B-2 T-5 (ADR-016): C-Belege der Garantietabelle (K-, W-Faelle) in diesem Lauf bestanden
+          & .\crates\proxy-sandbox\garantien\Belege-Pruefen.ps1 -Art ctest -Ausgabe $aus
       - name: Upload JUnit report
         if: always()
         uses: actions/upload-artifact@v7
@@ -186,6 +190,14 @@ jobs:
           cargo test -p proxy-sandbox --test e2e --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($aus | Select-String 'E2E-14 ok')) { throw "E2E nicht vollstaendig ausgefuehrt" }
+          # B-2 T-5 (ADR-016): jeder E2E-Beleg der Garantietabelle in diesem Lauf bestanden
+          $skript = '.\crates\proxy-sandbox\garantien\Belege-Pruefen.ps1'
+          & $skript -Art e2e -Ausgabe $aus
+          # Gegenprobe: fehlt die Zeile eines Belegs, muss die Pruefung scheitern
+          $ohne = @($aus | Where-Object { "$_" -notmatch 'E2E-T7 ok' })
+          $erkannt = $false
+          try { & $skript -Art e2e -Ausgabe $ohne } catch { $erkannt = $true; Write-Host "Gegenprobe: $_" }
+          if (-not $erkannt) { throw "T-5 Gegenprobe: fehlender Beleg E2E-T7 nicht erkannt" }
       - name: Journal anzeigen
         if: always()
         run: |
@@ -327,6 +339,8 @@ jobs:
           cargo test -p proxy-sandbox --test e2e_gcc --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($aus | Select-String 'G-ENDE ok')) { throw "GCC-E2E nicht vollstaendig ausgefuehrt" }
+          # B-2 T-5 (ADR-016): jeder GCC-Beleg der Garantietabelle in diesem Lauf bestanden
+          & .\crates\proxy-sandbox\garantien\Belege-Pruefen.ps1 -Art gcc -Ausgabe $aus
       - name: Abnahmelauf B-3 (T1, T2 ueber den Harness)
         env:
           PSB_ABN_FREIGABE: ja

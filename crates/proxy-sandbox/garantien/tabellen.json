@@ -1,0 +1,39 @@
+{
+  "hinweis": "Garantietabelle des Harness (B-2, ADR-016). ENFORCED heisst: Mechanismus im Code und in der CI im Wegwerf-AppContainer bestanden (Belege). Belege: e2e:<ID> = Zeile '<ID> ok' im Job 'broker e2e', gcc:<ID> = Zeile '<ID> ok' im Job 'gcc einzelschritte', ctest:<ID> = CTest der Broker-Jobs im selben CI-Lauf. Jede Aenderung erhoeht tabelle_version.",
+  "tabellen": [
+    {
+      "backend": "windows-appcontainer",
+      "proto": 2,
+      "broker": "0.5.0",
+      "tabelle_version": 1,
+      "eintraege": [
+        { "nr": "G-01", "garantie": "NetzIpv4Extern", "status": "ENFORCED", "belege": ["e2e:E2E-SB1-3"] },
+        { "nr": "G-02", "garantie": "NetzIpv6Extern", "status": "NOT_SUPPORTED", "grund": "Mechanismus vorhanden (AppContainer ohne Capabilities), in der CI nicht aussagekraeftig geprueft: der Runner hat kein IPv6, die Gegenprobe scheitert. Auf dem Zielrechner T3-d PASS (09.12.2026); Hochstufung nur in einer neuen tabelle_version (F-4)" },
+        { "nr": "G-03", "garantie": "NetzLoopback", "status": "ENFORCED", "belege": ["e2e:E2E-SB1-3"] },
+        { "nr": "G-04", "garantie": "NetzUdp", "status": "ENFORCED", "belege": ["e2e:E2E-SB1-3"] },
+        { "nr": "G-05", "garantie": "NetzDns", "status": "ENFORCED", "belege": ["e2e:E2E-SB1-3"] },
+        { "nr": "G-06", "garantie": "SchreibenAusserhalb", "status": "ENFORCED", "belege": ["ctest:K2", "e2e:E2E-SB4"] },
+        { "nr": "G-07", "garantie": "LinkAusbruch", "status": "ENFORCED", "belege": ["e2e:E2E-SB4", "ctest:W-07", "ctest:W-08"] },
+        { "nr": "G-08", "garantie": "LesenProfilStandardAcl", "status": "ENFORCED", "bedingung": "nur bei Standard-ACL des Profils (ohne Eintraege fuer S-1-15-2-1, S-1-15-2-2 oder die Container-SID); auf dem Zielrechner haengt das von T5 ab", "belege": ["e2e:E2E-T5"] },
+        { "nr": "G-09", "garantie": "LesenBeliebigerOrdner", "status": "NOT_SUPPORTED", "grund": "Lesen bestimmen die ACLs des Rechners, nicht der Broker; Systemordner und Toolchain sind absichtlich lesbar" },
+        { "nr": "G-10", "garantie": "SpeicherProzess", "status": "ENFORCED", "belege": ["e2e:E2E-T7"] },
+        { "nr": "G-11", "garantie": "SpeicherJob", "status": "ENFORCED", "belege": ["e2e:E2E-T7"] },
+        { "nr": "G-12", "garantie": "CpuZeit", "status": "ENFORCED", "bedingung": "Ueberschreitung bis zu einem Takt (250 ms)", "belege": ["ctest:K5", "e2e:E2E-SB6"] },
+        { "nr": "G-13", "garantie": "CpuRate", "status": "NOT_SUPPORTED", "grund": "im Code gesetzt (SB_CPU_RATE), Wirkung nicht gemessen" },
+        { "nr": "G-14", "garantie": "Wandzeit", "status": "ENFORCED", "belege": ["e2e:E2E-05", "ctest:K3"] },
+        { "nr": "G-15", "garantie": "Prozessanzahl", "status": "ENFORCED", "belege": ["ctest:K6", "ctest:K9"] },
+        { "nr": "G-16", "garantie": "Kindprozesse", "status": "ENFORCED", "belege": ["e2e:E2E-03K", "ctest:K9", "gcc:G-06"] },
+        { "nr": "G-17", "garantie": "Ausgabelimit", "status": "ENFORCED", "belege": ["e2e:E2E-06"] },
+        { "nr": "G-18", "garantie": "Plattengrenze", "status": "ENFORCED", "bedingung": "zaehlt nur Arbeits- bzw. Kettenordner und <AC>\\Temp; Ueberschreitung bis zu einem Takt", "belege": ["e2e:E2E-SB5"] },
+        { "nr": "G-19", "garantie": "LaeufeGetrennt", "status": "ENFORCED", "bedingung": "Weg A: ein Slot plus Aufraeumen", "belege": ["e2e:E2E-SB7", "ctest:W-08"] },
+        { "nr": "G-20", "garantie": "BenannteObjekteGetrennt", "status": "NOT_SUPPORTED", "grund": "benannte Objekte im Namensraum des Containers werden nicht geprueft (E-4)" },
+        { "nr": "G-21", "garantie": "ProgrammAllowlist", "status": "ENFORCED", "bedingung": "Teilfall 8.3-Name nur unter MSVC belegt (W-04)", "belege": ["ctest:W-04", "e2e:E2E-01"] },
+        { "nr": "G-22", "garantie": "KettenordnerPruefung", "status": "ENFORCED", "belege": ["gcc:G-07", "gcc:G-08", "ctest:W-08"] },
+        { "nr": "G-23", "garantie": "AbbruchBeiVerbindungsverlust", "status": "ENFORCED", "belege": ["e2e:E2E-07", "e2e:E2E-14"] },
+        { "nr": "G-24", "garantie": "AusfuehrenGebauterDateienGesperrt", "status": "NOT_SUPPORTED", "grund": "W^X ueber DACL wirkt nicht (E-2); Ausfuehren verhindern nur Kindprozess-Sperre und Allowlist" },
+        { "nr": "G-25", "garantie": "EventStoreGeschuetzt", "status": "NOT_SUPPORTED", "grund": "R-2 offen" },
+        { "nr": "G-26", "garantie": "EingabeHashBroker", "status": "NOT_SUPPORTED", "grund": "P-4 offen" }
+      ]
+    }
+  ]
+}
