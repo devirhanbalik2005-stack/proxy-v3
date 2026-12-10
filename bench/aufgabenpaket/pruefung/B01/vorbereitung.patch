@@ -1,0 +1,13 @@
+diff --git a/libs/core/src/checked.c b/libs/core/src/checked.c
+index be0aa4e..ff1e6cd 100644
+--- a/libs/core/src/checked.c
++++ b/libs/core/src/checked.c
+@@ -22,7 +22,7 @@ ClibStatus Clib_MulSize(size_t a, size_t b, size_t *out_product)
+     {
+         return CLIB_ERR_NULL_ARG;
+     }
+-    if (a != 0 && b > SIZE_MAX / a)
++    if (a != 0 && b > SIZE_MAX / a + 1)
+     {
+         return CLIB_ERR_OVERFLOW;
+     }

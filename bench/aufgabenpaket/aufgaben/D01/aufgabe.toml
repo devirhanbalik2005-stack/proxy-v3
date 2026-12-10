@@ -1,0 +1,9 @@
+id = "D01"
+gruppe = "D"
+titel = "Harte Links im Broker"
+repo = "proxy-v3"
+auftrag = """
+Welche Funktionen im C-Broker (Ordner broker/src) lehnen eine Datei ab, die nicht genau einen Namen hat (harter Link)? Nenne jede dieser Funktionen mit ihrer Quelldatei.
+
+Beantworte die Frage allein aus dem Code des Repositorys. Ändere keine Dateien. Nenne Datei-, Funktions- und Konstantennamen genau so, wie sie im Code stehen.
+"""

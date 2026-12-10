@@ -1,0 +1,14 @@
+diff --git a/libs/core/src/allocator.c b/libs/core/src/allocator.c
+index 9cbf6b2..3b42619 100644
+--- a/libs/core/src/allocator.c
++++ b/libs/core/src/allocator.c
+@@ -188,8 +188,7 @@ ClibStatus Clib_Reallocate(const ClibAllocator *allocator, void **in_out_block,
+     fresh = a->reallocate(a->context, *in_out_block, new_size);
+     if (fresh == NULL)
+     {
+-        *in_out_block = NULL;
+-        return CLIB_ERR_NO_MEMORY;
++        return CLIB_ERR_NO_MEMORY; /* alter Block bleibt gueltig */
+     }
+     *in_out_block = fresh;
+     return CLIB_OK;

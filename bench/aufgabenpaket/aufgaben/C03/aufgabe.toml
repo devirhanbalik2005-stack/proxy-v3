@@ -1,0 +1,13 @@
+id = "C03"
+gruppe = "C"
+titel = "Refaktorisierung: JSON-Ausgabe der CLI an einer Stelle"
+repo = "proxy-v3"
+auftrag = """
+In crates/proxy-cli/src/lib.rs schreiben `status` und `policy_check` ihre JSON-Ausgabe jeweils mit
+eigenem `writeln!(out, "{}", serde_json::to_string_pretty(..)..)`. Fasse das in eine private
+Hilfsfunktion zusammen, die beide Befehle nutzen, sodass `serde_json::to_string_pretty` in
+lib.rs nur noch an einer Stelle vorkommt.
+Das Verhalten darf sich nicht ändern: gleiche Ausgabe Byte für Byte, gleiche Exit-Codes,
+gleiche Fehlermeldungen. Die vorhandenen Tests müssen unverändert grün bleiben.
+Bauen und testen: cargo build --workspace --all-targets, cargo test --workspace, cargo clippy --workspace --all-targets -- -D warnings.
+"""

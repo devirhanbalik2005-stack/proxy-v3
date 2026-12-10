@@ -1,0 +1,13 @@
+diff --git a/tools/clib_meta/src/check.c b/tools/clib_meta/src/check.c
+index 8bd063a..95cbe50 100644
+--- a/tools/clib_meta/src/check.c
++++ b/tools/clib_meta/src/check.c
+@@ -51,6 +51,8 @@ bool meta_is_semver(const char *text)
+     {
+         if (!isdigit((unsigned char)*p))
+             return false;
++        if (*p == '0' && isdigit((unsigned char)p[1]))
++            return false; /* keine fuehrenden Nullen */
+         while (isdigit((unsigned char)*p))
+             p++;
+         parts++;

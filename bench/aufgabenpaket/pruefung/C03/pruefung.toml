@@ -1,0 +1,27 @@
+id = "C03"
+art = "befehle"
+referenz = "referenz.patch"
+
+[[schritt]]
+name = "bauen"
+befehl = ["cargo", "build", "--workspace", "--all-targets", "--locked"]
+
+[[schritt]]
+name = "vorhandene Tests"
+befehl = ["cargo", "test", "--workspace", "--locked"]
+
+[[schritt]]
+name = "clippy"
+befehl = ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]
+
+[[schritt]]
+name = "versteckter Test"
+befehl = ["bash", "-c", "cp \"$PRUEFUNG/versteckt.rs\" crates/proxy-cli/tests/versteckt_pruefung.rs && cargo test -p proxy-cli --locked --test versteckt_pruefung"]
+
+[[schritt]]
+name = "to_string_pretty nur an einer Stelle"
+befehl = ["bash", "-c", "[ \"$(grep -c to_string_pretty crates/proxy-cli/src/lib.rs)\" = 1 ]"]
+
+[[schritt]]
+name = "vorhandene CLI-Tests unverändert"
+befehl = ["bash", "-c", "git diff --quiet HEAD -- crates/proxy-cli/tests/cli.rs"]

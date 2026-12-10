@@ -1,0 +1,178 @@
+diff --git a/libs/core/README.md b/libs/core/README.md
+index 4084a9e..b234af6 100644
+--- a/libs/core/README.md
++++ b/libs/core/README.md
+@@ -8,7 +8,7 @@ clib-Bibliothek ab. Version 0.1.0.
+ | `clib/core.h` | Sammel-Header |
+ | `clib/core/status.h` | `ClibStatus`, `Clib_StatusName`, `Clib_StatusMessage` |
+ | `clib/core/allocator.h` | `ClibAllocator`, `Clib_Allocate`, `Clib_AllocateArray`, `Clib_Reallocate`, `Clib_ReallocateArray`, `Clib_Deallocate`, Standard-Allokator |
+-| `clib/core/checked.h` | `Clib_AddSize`, `Clib_MulSize` |
++| `clib/core/checked.h` | `Clib_AddSize`, `Clib_MulSize`, `Clib_MulAddSize` |
+ | `clib/core/version.h` | `Clib_GetVersion`, `Clib_GetVersionNumber` |
+ | `clib/core/export.h` | `CLIB_DEPRECATED` |
+ | `clib/core_export.h` (erzeugt) | `CLIB_CORE_API` |
+diff --git a/libs/core/include/clib/core/checked.h b/libs/core/include/clib/core/checked.h
+index 154156c..a67112c 100644
+--- a/libs/core/include/clib/core/checked.h
++++ b/libs/core/include/clib/core/checked.h
+@@ -38,6 +38,19 @@ CLIB_CORE_API ClibStatus Clib_AddSize(size_t a, size_t b, size_t *out_sum);
+  */
+ CLIB_CORE_API ClibStatus Clib_MulSize(size_t a, size_t b, size_t *out_product);
+ 
++/**
++ * @brief    Berechnet a * b + c und meldet einen Ueberlauf.
++ * @param[in]  a       Erster Faktor.
++ * @param[in]  b       Zweiter Faktor.
++ * @param[in]  c       Summand.
++ * @param[out] out_result Ergebnis; bei Fehler unveraendert.
++ * @return   CLIB_OK; CLIB_ERR_NULL_ARG; CLIB_ERR_OVERFLOW.
++ * @ownership none
++ * @complexity O(1)
++ * @since    0.1.0
++ */
++CLIB_CORE_API ClibStatus Clib_MulAddSize(size_t a, size_t b, size_t c, size_t *out_result);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libs/core/library.json b/libs/core/library.json
+index a610128..c0fd86a 100644
+--- a/libs/core/library.json
++++ b/libs/core/library.json
+@@ -383,6 +383,82 @@
+       "tags": ["multiplikation", "ueberlauf", "groesse", "overflow", "checked multiply", "size_t"],
+       "aliases": ["Groessen sicher multiplizieren"]
+     },
++    {
++      "name": "Clib_MulAddSize",
++      "signature": "ClibStatus Clib_MulAddSize(size_t a, size_t b, size_t c, size_t *out_result)",
++      "header": "clib/core/checked.h",
++      "description": "Berechnet a * b + c (z. B. Kopf plus Elemente) und meldet einen Ueberlauf.",
++      "category": "core.arithmetik",
++      "params": [
++        {
++          "name": "a",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Erster Faktor."
++        },
++        {
++          "name": "b",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Zweiter Faktor."
++        },
++        {
++          "name": "c",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Summand."
++        },
++        {
++          "name": "out_result",
++          "type": "size_t *",
++          "direction": "out",
++          "nullable": false,
++          "description": "Erhaelt das Ergebnis; bei Fehler unveraendert."
++        }
++      ],
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
++      "errors": [
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "out_result ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_OVERFLOW",
++          "when": "a * b oder a * b + c passt nicht in size_t"
++        }
++      ],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Groesse aus Kopf und Elementen berechnen"
++      ],
++      "thread_safety": "reentrant",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": [
++        "Clib_AddSize",
++        "Clib_MulSize"
++      ],
++      "example": "examples/status_and_checks.c",
++      "tags": [
++        "multiplikation",
++        "addition",
++        "ueberlauf",
++        "overflow",
++        "size_t"
++      ],
++      "aliases": [
++        "Kopf plus Elemente sicher berechnen"
++      ]
++    },
+     {
+       "name": "Clib_GetVersion",
+       "signature": "const char *Clib_GetVersion(void)",
+diff --git a/libs/core/src/checked.c b/libs/core/src/checked.c
+index be0aa4e..15e8a2f 100644
+--- a/libs/core/src/checked.c
++++ b/libs/core/src/checked.c
+@@ -29,3 +29,20 @@ ClibStatus Clib_MulSize(size_t a, size_t b, size_t *out_product)
+     *out_product = a * b;
+     return CLIB_OK;
+ }
++
++ClibStatus Clib_MulAddSize(size_t a, size_t b, size_t c, size_t *out_result)
++{
++    size_t product;
++    size_t sum;
++
++    if (out_result == NULL)
++    {
++        return CLIB_ERR_NULL_ARG;
++    }
++    if (Clib_MulSize(a, b, &product) != CLIB_OK || Clib_AddSize(product, c, &sum) != CLIB_OK)
++    {
++        return CLIB_ERR_OVERFLOW;
++    }
++    *out_result = sum;
++    return CLIB_OK;
++}
+diff --git a/libs/core/tests/unit/test_checked.c b/libs/core/tests/unit/test_checked.c
+index d518ff3..c370250 100644
+--- a/libs/core/tests/unit/test_checked.c
++++ b/libs/core/tests/unit/test_checked.c
+@@ -54,10 +54,23 @@ CLIB_TEST(null_output_is_rejected)
+     CLIB_EXPECT_EQ_INT(Clib_MulSize(1, 2, NULL), CLIB_ERR_NULL_ARG);
+ }
+ 
++CLIB_TEST(muladd_normal_and_overflow)
++{
++    size_t out = 3;
++
++    CLIB_EXPECT_EQ_INT(Clib_MulAddSize(6, 7, 1, &out), CLIB_OK);
++    CLIB_EXPECT_EQ_UINT(out, 43);
++    CLIB_EXPECT_EQ_INT(Clib_MulAddSize(SIZE_MAX, 2, 0, &out), CLIB_ERR_OVERFLOW);
++    CLIB_EXPECT_EQ_INT(Clib_MulAddSize(SIZE_MAX, 1, 1, &out), CLIB_ERR_OVERFLOW);
++    CLIB_EXPECT_EQ_UINT(out, 43);
++    CLIB_EXPECT_EQ_INT(Clib_MulAddSize(1, 1, 1, NULL), CLIB_ERR_NULL_ARG);
++}
++
+ CLIB_TEST_MAIN(
+     CLIB_TEST_ENTRY(add_normal_and_limits),
+     CLIB_TEST_ENTRY(add_overflow_leaves_output),
+     CLIB_TEST_ENTRY(mul_normal_and_limits),
+     CLIB_TEST_ENTRY(mul_overflow_leaves_output),
+-    CLIB_TEST_ENTRY(null_output_is_rejected)
++    CLIB_TEST_ENTRY(null_output_is_rejected),
++    CLIB_TEST_ENTRY(muladd_normal_and_overflow)
+ )

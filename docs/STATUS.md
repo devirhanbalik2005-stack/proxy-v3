@@ -1,8 +1,9 @@
 # Umsetzungsstand
 
-Stand 09.12.2026, 23:00. Branch `claude/gcc-einzelschritte`, Merge per Fast-Forward nach
-`claude/project-thread-copkba` am 09.12.2026, 22:55 freigegeben. Maßgeblicher Code- und Paketstand: 9a18fea;
-danach nur Doku-Commits (3bc7f4f, b9d8e4f und dieser Abschluss-Commit).
+Stand 10.12.2026, 22:20 (Zeile AP 4.D); AP-3-Angaben Stand 09.12.2026, 23:30. AP 3: `claude/gcc-einzelschritte` per Fast-Forward nach
+`claude/project-thread-copkba` gemergt am 09.12.2026, 22:56 (Freigabe 22:55; e32301c). Maßgeblicher
+AP-3-Code- und Paketstand: 9a18fea; danach nur Doku-Commits (3bc7f4f, b9d8e4f, e32301c). Die
+frühere Angabe „Stand 23:00“ in e32301c meinte 22:56.
 
 **AP 3 ABGENOMMEN** am 09.12.2026, 22:20, mit den dokumentierten Abweichungen D-1 bis D-5
 (Projektdatei `ap3/AP3_ABSCHLUSSBERICHT_TECHNISCHE_ABNAHME.md`, Abschnitt 5.1). B-2 (`capabilities`,
@@ -16,6 +17,14 @@ unten, „Abschluss-CI“).
 
 In AP 4: B-2, R-2, P-4 und W-04 unter MinGW. AP 4 am 09.12.2026, 22:55 freigegeben; Reihenfolge
 4.B → 4.D → 4.C → 4.E → 4.F → 4.G → 4.H → 4.I → 4.J → 4.K, 4.C erst nach dem AP-3-Merge.
+
+## AP 4 – Proxy-Harness auf Goose (begonnen 09.12.2026)
+
+| Paket | Stand | Nachweis |
+|---|---|---|
+| 4.B Entscheidungen | abgeschlossen 09.12.2026, 23:03: E-4 Goose Upstream 9cb35ed + Patches P-A/P-B (Fork nicht erreichbar), E-1 eigene Sitzung je Strang, E-2 Proxy-Launcher, E-3 Freigabe je Workflow, E-5 freigegebener Startweg für Modellserver, E-B1 Wegwerf-Umgebung, E-B3 Gruppenplan, B-2 erster Punkt von 4.C; E-B2 vor 4.K | Projektdatei `ap4/AP4_4B_ENTSCHEIDUNGEN.md` |
+| 4.D Messbasis K1 | **abgenommen am 10.12.2026, 22:19**. 4.D-2: Crate `proxy-bench` und `proxy bench pruefen/einfrieren/auswerten` (`docs/MESSBASIS.md`); lokal (Linux) `cargo test --workspace` 114 bestanden, 0 fehlgeschlagen, 1 ignoriert; Clippy Linux und `x86_64-pc-windows-gnu` sowie `cargo deny` PASS. 4.D-3: Aufgabenpaket `bench/aufgabenpaket` mit 30 Aufgaben (A 8, B 6, C 6, D 5, E 3, F 2) und Prüfsätzen; jeder Prüfsatz mit `bench/ablauf/pruefsatz_validieren.sh` validiert (Basisstand rot, Referenz grün, C02 mit Mutation rot; D am Code bestätigt). 4.D-4: nach Freigabe eingefroren, Paket-Hash `7145e7d05a565533425a17b7f60e48927b2f1ca2d8d1fa6eb201d9820700b5c6`. 4.D-5 in Arbeit: `proxy bench auftrag/ausgabe/antwort/satz` und Ablauf `bench/ablauf/k1_lauf.sh` (Agent und Prüfer als eigene Benutzer, ohne Netz, verdeckte Ordner); lokal `cargo test --workspace` 121 bestanden, 0 fehlgeschlagen, 1 ignoriert, Clippy Linux und `x86_64-pc-windows-gnu` PASS; Trockenlauf mit Platzhalter-Agent (keine Messung) durchgelaufen. Funktionsprobe mit dem vorhandenen Modell qwen3:4b (Q4_K_M, nur CPU, keine Messung): D01 und A01 `ABGEBROCHEN` an der Wanduhrgrenze 1800 s, echte Werkzeugaufrufe im isolierten Agenten, Protokolle mit `bench auswerten` auswertbar (Exit 0); E01 durch Neustart der Umgebung unterbrochen, Abbruch und Fortsetzen nur im Trockenlauf geprüft. 4.D-5 abgenommen am 10.12.2026, 12:42, mit diesen Einschränkungen; Abbruch und Fortsetzen sowie die Prüfphase werden in der Vorprüfung von 4.D-6 mit GPU nachgeholt. 4.D-6: Modus `lokal`, Serie, Vorprüfung und WSL-Abbild (`31713a6`, `b163c1b`); Vorprüfung auf der GPU am 10.12.2026 (keine Messung): Ladetest PASS, VRAM-Spitze 12.754 / 10.636 MiB, Proben A01 PASS, D01 FAIL, E01 FAIL. Danach K1 festgeschrieben (Kontext 32.768, `--tensor-split 1,1`), Tokens im Modus `lokal` aus dem Serverlog, Sperrliste der Serverargumente erweitert (`bench/ablauf/k1_server.sh`), Abbruchgrund in `vorpruefung.log`; lokal `cargo test --workspace` 125 bestanden, 0 fehlgeschlagen, 1 ignoriert. Messlauf K1 am 10.12.2026 (3 Wiederholungen, 90/90 Läufe, Paket-Hash `7145e7d0…b5c6`): Erfolg 0,411 ± 0,107; PASS 37, FAIL 13, ABGEBROCHEN 40 (Tokenbudget). Erratum: D01 in Wiederholung 3 als ABGEBROCHEN protokolliert, richtig FAIL (vom Server abgelehnte Anfragen mitgezählt; Zählung korrigiert in `21c20c2`). Bericht und Rohdaten: Projektdateien `ap4/AP4_4D_MESSBASIS.md` Abschnitte 13 bis 15, `ap4/messlauf-4d6/` | Projektdatei `ap4/AP4_4D_MESSBASIS.md`, `docs/MESSBASIS.md` |
+| 4.C–4.K | nicht begonnen | – |
 
 ## AP 1 – Abnahmekriterien
 

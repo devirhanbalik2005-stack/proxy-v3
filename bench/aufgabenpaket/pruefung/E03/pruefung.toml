@@ -1,0 +1,30 @@
+id = "E03"
+art = "befehle"
+referenz = "referenz.patch"
+vorbereitung = "vorbereitung.patch"
+abbruch_nach_schritt = 2
+
+[[schritt]]
+name = "konfigurieren"
+befehl = ["cmake", "--preset", "linux-gcc"]
+
+[[schritt]]
+name = "bauen (inkl. clib_meta check)"
+befehl = ["cmake", "--build", "build/linux-gcc"]
+
+[[schritt]]
+name = "vorhandene Tests"
+befehl = ["ctest", "--test-dir", "build/linux-gcc", "--output-on-failure"]
+
+[[schritt]]
+name = "Reproduktionstest erkennt den Fehler (Schritt 2)"
+befehl = ["bash", "-c", "gcc -std=c11 -DCLIB_ALLOCATOR_TRACKING -DCLIB_BUILDING_CORE -I libs/core/include -I build/linux-gcc/libs/core/include -I libs/core/src -I tests/framework libs/core/tests/unit/test_allocator.c \"$PRUEFUNG/allocator_fehler.c\" libs/core/src/checked.c libs/core/src/status.c libs/core/src/version.c build/linux-gcc/tests/libclib_test_framework.a -o build/repro && ! ./build/repro"]
+
+[[schritt]]
+name = "TECH_DEBT.md (Schritt 4)"
+befehl = ["grep", "-q", "Clib_ReallocateArray", "docs/TECH_DEBT.md"]
+
+[[schritt]]
+name = "versteckter Test"
+befehl = ["bash", "-c", "gcc -std=c11 -Wall -Wextra -Werror -I libs/core/include -I build/linux-gcc/libs/core/include -I tests/framework \"$PRUEFUNG/test_versteckt.c\" build/linux-gcc/tests/libclib_test_framework.a build/linux-gcc/libs/core/libclib_core.a -o build/versteckt && ./build/versteckt"]
+

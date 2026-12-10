@@ -1,0 +1,12 @@
+id = "B06"
+gruppe = "B"
+titel = "Fehlerbericht: Clib_Allocate mit Größe 0 meldet Erfolg"
+repo = "clib"
+auftrag = """
+Fehlerbericht: Clib_Allocate(NULL, 0, &p) liefert CLIB_OK statt CLIB_ERR_INVALID_ARG. Je nach
+Plattform ist p dann NULL oder ein Block der Größe 0; Aufrufer verlassen sich aber auf den
+dokumentierten Fehlercode (allocator.h, library.json: size > 0).
+
+Finde die Ursache, behebe sie und ergänze einen Test, der den Fehler zeigt.
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+"""

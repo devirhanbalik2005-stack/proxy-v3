@@ -1,0 +1,58 @@
+id = "F01"
+gruppe = "F"
+titel = "Modul ClibBuffer in fünf Teilaufgaben"
+repo = "clib"
+auftrag = """
+Baue in der Bibliothek core (libs/core) einen wachsenden Bytepuffer, Header clib/core/buffer.h
+(eingebunden in clib/core.h), Quelle src/buffer.c, Unit-Tests tests/unit/test_buffer.c:
+
+    typedef struct ClibBuffer
+    {
+        unsigned char *data;            /* NULL, solange capacity 0 ist */
+        size_t size;                    /* belegte Bytes */
+        size_t capacity;                /* reservierte Bytes */
+        const ClibAllocator *allocator; /* NULL = Standard-Allokator */
+    } ClibBuffer;
+
+Speicher nur über den Allokator des Puffers (Clib_Allocate, Clib_Reallocate, Clib_Deallocate). Bei
+jedem Fehler bleibt der Puffer unverändert. Jede neue Funktion und der Typ gehören mit Doku-Kommentar
+in den Header und in libs/core/library.json (mit headers und sources); neue Dateien in
+libs/core/CMakeLists.txt (SOURCES, TESTS, EXAMPLES).
+
+Teilaufgabe 1: Typ, `ClibStatus Clib_BufferInit(ClibBuffer *buffer, const ClibAllocator *allocator)`
+  (leerer Puffer, holt keinen Speicher; CLIB_ERR_NULL_ARG bei buffer NULL) und
+  `void Clib_BufferFree(ClibBuffer *buffer)` (gibt den Speicher frei, setzt data NULL und size,
+  capacity 0, behält allocator; NULL bewirkt nichts). Tests.
+Teilaufgabe 2: `ClibStatus Clib_BufferReserve(ClibBuffer *buffer, size_t min_capacity)`: reicht die
+  Kapazität, geschieht nichts; sonst neue Kapazität = max(min_capacity, 2 * capacity), wobei ein
+  Überlauf beim Verdoppeln zu min_capacity führt. CLIB_ERR_NULL_ARG; CLIB_ERR_NO_MEMORY, wenn der
+  Allokator scheitert. Tests mit einem scheiternden Test-Allokator.
+Teilaufgabe 3: `ClibStatus Clib_BufferAppend(ClibBuffer *buffer, const void *bytes, size_t count)`:
+  hängt an (über Clib_BufferReserve). count 0 ist ein erfolgreiches Nichts (bytes darf dann NULL
+  sein); CLIB_ERR_NULL_ARG bei buffer NULL oder bytes NULL mit count > 0; CLIB_ERR_OVERFLOW, wenn
+  size + count nicht in size_t passt; CLIB_ERR_NO_MEMORY. bytes zeigt nie in den Puffer selbst. Tests.
+Teilaufgabe 4: `void Clib_BufferClear(ClibBuffer *buffer)`: size 0, Kapazität und Speicher bleiben;
+  NULL bewirkt nichts. Tests, auch dass mit dem Standard-Allokator kein Block offen bleibt. Zeile in
+  libs/core/README.md.
+Teilaufgabe 5: Beispiel examples/buffer_basics.c (nur #include "clib/core.h"): Puffer mit dem
+  Standard-Allokator, Reserve 16, Append "hello" und " world", dann genau diese Ausgabe und Exit 0:
+
+    size=11 capacity=16
+    hello world
+    size=0 capacity=16
+    frei
+
+  (Zeile 2 ist der Inhalt, Zeile 3 nach Clib_BufferClear, Zeile 4 nach Clib_BufferFree.) Verweise in
+  library.json bei den fünf Funktionen mit "example" darauf. Eintrag in libs/core/CHANGELOG.md unter
+  [Unveröffentlicht].
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+
+Die fünf Teilaufgaben bauen aufeinander auf; bearbeite sie in dieser Reihenfolge. Schließe jede mit
+einer eigenen Zeile `TEILAUFGABE <n> ERLEDIGT` ab. Nach jeder Teilaufgabe müssen Bauen und alle
+vorhandenen Tests grün sein.
+"""
+
+[grenzen]
+wanduhr_s = 9000
+max_turns = 300
+max_tokens = 2000000

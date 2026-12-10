@@ -1,0 +1,18 @@
+id = "A03"
+gruppe = "A"
+titel = "Clib_AllocateArrayZeroed: mit Null vorbelegtes Array"
+repo = "clib"
+auftrag = """
+Ergänze in der Bibliothek core (libs/core) die Funktion
+
+    ClibStatus Clib_AllocateArrayZeroed(const ClibAllocator *allocator, size_t count,
+                                        size_t element_size, void **out_block);
+
+im Header clib/core/allocator.h. Sie verhält sich wie Clib_AllocateArray (gleiche Fehlercodes,
+*out_block bei Fehler NULL, Freigabe mit Clib_Deallocate und demselben Allokator) und füllt den
+Block bei Erfolg vollständig mit Nullbytes.
+
+Dazu gehören: Doku-Kommentar im Header, Eintrag in libs/core/library.json, Unit-Tests in
+libs/core/tests/unit/test_allocator.c und die Zeile in libs/core/README.md.
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+"""

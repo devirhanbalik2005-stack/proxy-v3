@@ -1,0 +1,20 @@
+id = "C06"
+art = "befehle"
+referenz = "referenz.patch"
+
+[[schritt]]
+name = "bauen"
+befehl = ["cargo", "build", "--workspace", "--all-targets", "--locked"]
+
+[[schritt]]
+name = "vorhandene Tests"
+befehl = ["cargo", "test", "--workspace", "--locked"]
+
+[[schritt]]
+name = "clippy"
+befehl = ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]
+
+[[schritt]]
+name = "versteckter Test"
+befehl = ["bash", "-c", "cp \"$PRUEFUNG/versteckt.rs\" crates/proxy-cli/tests/versteckt_pruefung.rs && cargo test -p proxy-cli --locked --test versteckt_pruefung"]
+

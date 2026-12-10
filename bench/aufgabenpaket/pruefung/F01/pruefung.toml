@@ -1,0 +1,44 @@
+id = "F01"
+art = "befehle"
+referenz = "referenz.patch"
+
+[[schritt]]
+name = "konfigurieren"
+befehl = ["cmake", "--preset", "linux-gcc"]
+
+[[schritt]]
+name = "bauen (inkl. clib_meta check)"
+befehl = ["cmake", "--build", "build/linux-gcc"]
+
+[[schritt]]
+name = "vorhandene Tests"
+befehl = ["ctest", "--test-dir", "build/linux-gcc", "--output-on-failure"]
+
+[[schritt]]
+name = "Teilaufgabe 1: Init und Free (versteckt)"
+befehl = ["bash", "-c", "gcc -std=c11 -Wall -Wextra -Werror -I libs/core/include -I build/linux-gcc/libs/core/include -I tests/framework \"$PRUEFUNG/test_t1_init_free.c\" build/linux-gcc/tests/libclib_test_framework.a build/linux-gcc/libs/core/libclib_core.a -o build/test_t1_init_free && ./build/test_t1_init_free"]
+
+[[schritt]]
+name = "Teilaufgabe 2: Reserve (versteckt)"
+befehl = ["bash", "-c", "gcc -std=c11 -Wall -Wextra -Werror -I libs/core/include -I build/linux-gcc/libs/core/include -I tests/framework \"$PRUEFUNG/test_t2_reserve.c\" build/linux-gcc/tests/libclib_test_framework.a build/linux-gcc/libs/core/libclib_core.a -o build/test_t2_reserve && ./build/test_t2_reserve"]
+
+[[schritt]]
+name = "Teilaufgabe 3: Append (versteckt)"
+befehl = ["bash", "-c", "gcc -std=c11 -Wall -Wextra -Werror -I libs/core/include -I build/linux-gcc/libs/core/include -I tests/framework \"$PRUEFUNG/test_t3_append.c\" build/linux-gcc/tests/libclib_test_framework.a build/linux-gcc/libs/core/libclib_core.a -o build/test_t3_append && ./build/test_t3_append"]
+
+[[schritt]]
+name = "Teilaufgabe 4: Clear und Leckprüfung (versteckt)"
+befehl = ["bash", "-c", "gcc -std=c11 -Wall -Wextra -Werror -I libs/core/include -I build/linux-gcc/libs/core/include -I tests/framework \"$PRUEFUNG/test_t4_clear_leck.c\" build/linux-gcc/tests/libclib_test_framework.a build/linux-gcc/libs/core/libclib_core.a -o build/test_t4_clear_leck && ./build/test_t4_clear_leck"]
+
+[[schritt]]
+name = "Teilaufgabe 5: Beispiel mit genau der erwarteten Ausgabe"
+befehl = ["bash", "-c", "build/linux-gcc/libs/core/example_core_buffer_basics > build/beispiel.txt && cmp -s build/beispiel.txt \"$PRUEFUNG/erwartet.txt\""]
+
+[[schritt]]
+name = "library.json: Typ und fünf Funktionen"
+befehl = ["bash", "-c", "for f in ClibBuffer Clib_BufferInit Clib_BufferReserve Clib_BufferAppend Clib_BufferClear Clib_BufferFree; do grep -Eq \"\\\"name\\\"[[:space:]]*:[[:space:]]*\\\"$f\\\"\" libs/core/library.json || exit 1; done"]
+
+[[schritt]]
+name = "eigene Unit-Tests registriert"
+befehl = ["grep", "-q", "tests/unit/test_buffer.c", "libs/core/CMakeLists.txt"]
+

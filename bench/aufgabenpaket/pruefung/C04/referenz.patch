@@ -1,0 +1,16 @@
+diff --git a/crates/proxy-store/src/lib.rs b/crates/proxy-store/src/lib.rs
+index 4aacf18..6d9eb51 100644
+--- a/crates/proxy-store/src/lib.rs
++++ b/crates/proxy-store/src/lib.rs
+@@ -302,6 +302,11 @@ impl Store {
+         self.events_where("1 = 1", &[])
+     }
+ 
++    /// Events of one kind in order; an unknown kind yields an empty list.
++    pub fn events_of_kind(&self, kind: &str) -> Result<Vec<Event>> {
++        self.events_where("kind = ?1", &[&kind])
++    }
++
+     /// Events of one task in order.
+     pub fn task_events(&self, task_id: &str) -> Result<Vec<Event>> {
+         self.events_where("task_id = ?1", &[&task_id])

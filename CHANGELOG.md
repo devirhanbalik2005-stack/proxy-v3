@@ -3,6 +3,22 @@
 ## [Unveröffentlicht] – AP 4, GCC-Einzelschritt-Controller
 
 ### Hinzugefügt
+- AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
+  Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
+  `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
+- AP 4.D-3: Aufgabenpaket `bench/aufgabenpaket` (30 Aufgaben gegen `clib` db1a0e0 und `proxy-v3` e32301c)
+  mit Prüfsätzen, Referenzlösungen und Vorbereitungs-Patches; `proxy bench ablauf` und
+  `bench/ablauf/pruefsatz_validieren.sh` (Basisstand rot, Referenz grün, Mutation rot,
+  Antwortschlüssel am Code bestätigt). Nach Freigabe eingefroren: `MANIFEST.sha256`, Paket-Hash
+  `7145e7d05a565533425a17b7f60e48927b2f1ca2d8d1fa6eb201d9820700b5c6`.
+- AP 4.D-5 (Vorbereitung): Modul `proxy_bench::lauf` und Befehle `proxy bench auftrag`, `ausgabe`
+  (Kennzahlen aus Goose `json`/`stream-json`, Teilstücke einer Nachricht zusammengeführt, Meldungen
+  von Goose nicht als Modellantwort gezählt), `antwort` (Antwortschlüssel, Exit 3 bei falscher
+  Antwort) und `satz` (Protokollsatz, an den Paket-Hash gebunden). Ablauf
+  `bench/ablauf/k1_lauf.sh` für K1 in der Wegwerf-Umgebung: Agent und Prüfer als eigene Benutzer,
+  eigene Netz- und Mount-Namensräume, Isolationsprüfung vor dem Lauf, Abbruch und Fortsetzen für
+  Gruppe E, Grenzen, Prüfsatz und Protokollsatz; Platzhalter `bench/ablauf/trockenlauf_agent.sh`
+  nur für Trockenläufe.
 - Broker 0.5.0 (psb/2, additiv): Operationen `kette_oeffnen`, `datei_schreiben`, `datei_lesen`,
   `kette_schliessen`; `start` mit optionaler `kette_id`; `argv` bis 128 Einträge,
   Befehlszeile bis 32.767 Zeichen (`broker/protocol/PROTOCOL.md` Abschnitt 8a).
@@ -32,6 +48,21 @@
   Broker den Ordner (nur Quellen, Header, `.s`, `.o`, keine Reparse Points, sonst `E_SETUP`).
 
 ### Geändert
+- AP 4.D-6 (Vorbereitung): `bench/ablauf/k1_lauf.sh` mit Modus `K1_NETZ=lokal`: `llama-server`
+  als eigener Benutzer in einem Netz-Namensraum nur mit Loopback, Agent ohne GPU-Zugriff (Geräte
+  an `/dev/null` gebunden, auch für den Prüfer in allen Modi), Ladezeit in der Bemerkung,
+  VRAM-Spitze je GPU über `nvidia-smi`, Modellzeit aus dem Serverlog. Neu
+  `bench/ablauf/k1_serie.sh` (eine Wiederholung über alle Aufgaben, feste Konfigurationsdatei mit
+  SHA-256, fertige Läufe übersprungen, nichts überschrieben) und Entwurf
+  `bench/ablauf/konfiguration/K1-qwen3-coder-30b.toml`. `proxy bench satz` nimmt
+  `--vram-spitze-mb` (Liste je GPU) und `--modellzeit-s`. Neu `bench/ablauf/wsl_abbild.sh`
+  (Wurzeldateisystem der WSL2-Distribution `k1-bench`, gehärtet, ohne Modelldatei, als
+  `.tar.gz` für `wsl --import`) und `bench/ablauf/k1_vorpruefung.sh` (GPU, Ladetest, Probe
+  A01/D01/E01 unter `PROBE-GPU`, keine Messung).
+- AP 4.D-5: `proxy bench ausgabe` liest im Modus `json` das Objekt auch nach dem Startbanner,
+  das Goose 1.62.0 auf stdout schreibt (vorher: keine Kennzahlen). Gefunden in der Funktionsprobe
+  mit einem lokalen Modell; der Ablauf nutzt `stream-json` und war nicht betroffen. Test
+  `json_nach_banner`.
 - P-2: Ein Abbruch wird vor jedem Kettenschritt geprüft; danach startet kein Prozess mehr.
 - Abgleich nach einem Neustart des Harness: eine offene GCC-Kette führt zu
   `sandbox.kette_abgebrochen` und `RECOVERY_REQUIRED` (Lücke S7), auch ohne offenen Auftrag.

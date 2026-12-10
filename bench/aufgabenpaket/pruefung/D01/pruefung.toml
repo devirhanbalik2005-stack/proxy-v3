@@ -1,0 +1,6 @@
+id = "D01"
+art = "antwortschluessel"
+
+[[antwort]]
+frage = "Welche Funktionen im C-Broker (Ordner broker/src) lehnen eine Datei ab, die nicht genau einen Namen hat (harter Link)? Nenne jede dieser Funktionen mit ihrer Quelldatei."
+muss_enthalten = ["psb_win_journal_oeffnen", "EintragPruefen", "psb_win.c", "sb_konfig_aus_datei_inhalt", "sb_konfig.c"]

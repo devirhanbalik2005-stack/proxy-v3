@@ -1,0 +1,212 @@
+diff --git a/libs/core/README.md b/libs/core/README.md
+index 4084a9e..e7a3670 100644
+--- a/libs/core/README.md
++++ b/libs/core/README.md
+@@ -9,7 +9,7 @@ clib-Bibliothek ab. Version 0.1.0.
+ | `clib/core/status.h` | `ClibStatus`, `Clib_StatusName`, `Clib_StatusMessage` |
+ | `clib/core/allocator.h` | `ClibAllocator`, `Clib_Allocate`, `Clib_AllocateArray`, `Clib_Reallocate`, `Clib_ReallocateArray`, `Clib_Deallocate`, Standard-Allokator |
+ | `clib/core/checked.h` | `Clib_AddSize`, `Clib_MulSize` |
+-| `clib/core/version.h` | `Clib_GetVersion`, `Clib_GetVersionNumber` |
++| `clib/core/version.h` | `Clib_GetVersion`, `Clib_GetVersionNumber`, `Clib_ParseVersion` |
+ | `clib/core/export.h` | `CLIB_DEPRECATED` |
+ | `clib/core_export.h` (erzeugt) | `CLIB_CORE_API` |
+ | `clib/core_version.h` (erzeugt) | `CLIB_CORE_VERSION_*` |
+diff --git a/libs/core/include/clib/core/version.h b/libs/core/include/clib/core/version.h
+index a6e84ea..98e35c1 100644
+--- a/libs/core/include/clib/core/version.h
++++ b/libs/core/include/clib/core/version.h
+@@ -11,6 +11,7 @@
+ #define CLIB_CORE_VERSION_H
+ 
+ #include "clib/core/export.h"
++#include "clib/core/status.h"
+ #include "clib/core_version.h"
+ 
+ #ifdef __cplusplus
+@@ -35,6 +36,17 @@ CLIB_CORE_API const char *Clib_GetVersion(void);
+  */
+ CLIB_CORE_API long Clib_GetVersionNumber(void);
+ 
++/**
++ * @brief    Wandelt "MAJOR.MINOR.PATCH" in MAJOR * 10000 + MINOR * 100 + PATCH um.
++ * @param[in]  text       Versionstext, nur Ziffern und zwei Punkte.
++ * @param[out] out_number Versionsnummer; bei Fehler unveraendert.
++ * @return   CLIB_OK; CLIB_ERR_NULL_ARG; CLIB_ERR_FORMAT.
++ * @ownership none
++ * @complexity O(n)
++ * @since    0.1.0
++ */
++CLIB_CORE_API ClibStatus Clib_ParseVersion(const char *text, long *out_number);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libs/core/library.json b/libs/core/library.json
+index a610128..a1cbcd4 100644
+--- a/libs/core/library.json
++++ b/libs/core/library.json
+@@ -403,6 +403,71 @@
+       "tags": ["version", "versionstext", "version string"],
+       "aliases": ["Version von core abfragen"]
+     },
++    {
++      "name": "Clib_ParseVersion",
++      "signature": "ClibStatus Clib_ParseVersion(const char *text, long *out_number)",
++      "header": "clib/core/version.h",
++      "description": "Wandelt einen Versionstext \"MAJOR.MINOR.PATCH\" in die Zahl MAJOR * 10000 + MINOR * 100 + PATCH um (wie Clib_GetVersionNumber).",
++      "category": "core.version",
++      "params": [
++        {
++          "name": "text",
++          "type": "const char *",
++          "direction": "in",
++          "nullable": false,
++          "description": "Versionstext; MAJOR 0-9999, MINOR und PATCH 0-99, nur Ziffern und zwei Punkte."
++        },
++        {
++          "name": "out_number",
++          "type": "long *",
++          "direction": "out",
++          "nullable": false,
++          "description": "Erhaelt die Versionsnummer; bei Fehler unveraendert."
++        }
++      ],
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
++      "errors": [
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "text oder out_number ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_FORMAT",
++          "when": "text hat nicht die Form MAJOR.MINOR.PATCH oder ein Teil liegt ausserhalb des Bereichs"
++        }
++      ],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(n)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Mindestversion aus einer Konfiguration mit der gelinkten Version vergleichen"
++      ],
++      "thread_safety": "reentrant",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": [
++        "Clib_GetVersion",
++        "Clib_GetVersionNumber"
++      ],
++      "example": "examples/status_and_checks.c",
++      "tags": [
++        "version",
++        "parsen",
++        "versionsnummer",
++        "parse version",
++        "semver"
++      ],
++      "aliases": [
++        "Versionstext in Zahl umwandeln"
++      ]
++    },
+     {
+       "name": "Clib_GetVersionNumber",
+       "signature": "long Clib_GetVersionNumber(void)",
+diff --git a/libs/core/src/version.c b/libs/core/src/version.c
+index 9936462..3999330 100644
+--- a/libs/core/src/version.c
++++ b/libs/core/src/version.c
+@@ -1,5 +1,7 @@
+ #include "clib/core/version.h"
+ 
++#include <stddef.h>
++
+ const char *Clib_GetVersion(void)
+ {
+     return CLIB_CORE_VERSION_STRING;
+@@ -9,3 +11,56 @@ long Clib_GetVersionNumber(void)
+ {
+     return (long)CLIB_CORE_VERSION_NUMBER;
+ }
++
++/* Liest eine Zahl aus 1 bis 4 Ziffern; liefert -1 bei Fehler. */
++static long clib_version_part(const char **cursor, long max)
++{
++    long value = 0;
++    int digits = 0;
++
++    while (**cursor >= '0' && **cursor <= '9')
++    {
++        if (digits == 4)
++        {
++            return -1;
++        }
++        value = value * 10 + (long)(**cursor - '0');
++        digits++;
++        (*cursor)++;
++    }
++    if (digits == 0 || value > max)
++    {
++        return -1;
++    }
++    return value;
++}
++
++ClibStatus Clib_ParseVersion(const char *text, long *out_number)
++{
++    const char *c = text;
++    long major;
++    long minor;
++    long patch;
++
++    if (text == NULL || out_number == NULL)
++    {
++        return CLIB_ERR_NULL_ARG;
++    }
++    major = clib_version_part(&c, 9999);
++    if (major < 0 || *c++ != '.')
++    {
++        return CLIB_ERR_FORMAT;
++    }
++    minor = clib_version_part(&c, 99);
++    if (minor < 0 || *c++ != '.')
++    {
++        return CLIB_ERR_FORMAT;
++    }
++    patch = clib_version_part(&c, 99);
++    if (patch < 0 || *c != '\0')
++    {
++        return CLIB_ERR_FORMAT;
++    }
++    *out_number = major * 10000L + minor * 100L + patch;
++    return CLIB_OK;
++}
+diff --git a/libs/core/tests/unit/test_version.c b/libs/core/tests/unit/test_version.c
+index e3e33f6..d8f4e65 100644
+--- a/libs/core/tests/unit/test_version.c
++++ b/libs/core/tests/unit/test_version.c
+@@ -21,7 +21,18 @@ CLIB_TEST(number_encoding)
+                            CLIB_CORE_VERSION_PATCH);
+ }
+ 
++CLIB_TEST(parse_version)
++{
++    long n = 0;
++
++    CLIB_EXPECT_EQ_INT(Clib_ParseVersion(Clib_GetVersion(), &n), CLIB_OK);
++    CLIB_EXPECT_EQ_INT(n, Clib_GetVersionNumber());
++    CLIB_EXPECT_EQ_INT(Clib_ParseVersion("1.2", &n), CLIB_ERR_FORMAT);
++    CLIB_EXPECT_EQ_INT(Clib_ParseVersion(NULL, &n), CLIB_ERR_NULL_ARG);
++}
++
+ CLIB_TEST_MAIN(
+     CLIB_TEST_ENTRY(runtime_matches_header),
+-    CLIB_TEST_ENTRY(number_encoding)
++    CLIB_TEST_ENTRY(number_encoding),
++    CLIB_TEST_ENTRY(parse_version)
+ )

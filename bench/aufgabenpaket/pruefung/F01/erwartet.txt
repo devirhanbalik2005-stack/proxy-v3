@@ -1,0 +1,4 @@
+size=11 capacity=16
+hello world
+size=0 capacity=16
+frei

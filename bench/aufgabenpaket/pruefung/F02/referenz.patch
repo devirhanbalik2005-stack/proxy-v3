@@ -1,0 +1,323 @@
+diff --git a/CHANGELOG.md b/CHANGELOG.md
+index d703267..f6e6ba4 100644
+--- a/CHANGELOG.md
++++ b/CHANGELOG.md
+@@ -3,6 +3,8 @@
+ ## [Unveröffentlicht] – AP 4, GCC-Einzelschritt-Controller
+ 
+ ### Hinzugefügt
++- `proxy tasks create|transition|approve|list|show`: Tasks über den TaskManager anlegen, Zustände
++  wechseln, Freigaben erteilen, auflisten und anzeigen.
+ - Broker 0.5.0 (psb/2, additiv): Operationen `kette_oeffnen`, `datei_schreiben`, `datei_lesen`,
+   `kette_schliessen`; `start` mit optionaler `kette_id`; `argv` bis 128 Einträge,
+   Befehlszeile bis 32.767 Zeichen (`broker/protocol/PROTOCOL.md` Abschnitt 8a).
+diff --git a/README.md b/README.md
+index a339d1f..73600c3 100644
+--- a/README.md
++++ b/README.md
+@@ -13,7 +13,7 @@ LLM und **keine Goose-Integration** (siehe [docs/STATUS.md](docs/STATUS.md)).
+ | `proxy-store` | SQLite-Event-Store: WAL, `synchronous=FULL`, Append-only per Trigger, SHA-256-Hash-Kette, Komponenten-Migrationen |
+ | `proxy-tasks` | Task-Manager mit 15 Zuständen, Nachweispflicht für Abschlüsse, Freigaben nur durch Menschen |
+ | `proxy-policy` | Policy Engine: deny-by-default, TOML-Regeln, Pfad-, Link- und Netzwerkprüfung, Audit-Ereignisse |
+-| `proxy-cli` | Kommandozeile `proxy` (`status`, `policy check`) |
++| `proxy-cli` | Kommandozeile `proxy` (`status`, `tasks`, `policy check`) |
+ 
+ ## Schnellstart
+ 
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..1029539 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -3,6 +3,11 @@
+ //! ```text
+ //! proxy status --db <file>
+ //! proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
++//! proxy tasks create --db <file> --id <ID> --title <text> --user <name> [--parent <ID>] [--depends <ID,...>]
++//! proxy tasks transition --db <file> --id <ID> --to <STATE> --user <name> [--reason <text>] [--approval <n>]
++//! proxy tasks approve --db <file> --id <ID> --subject <text> --user <name> [--decision grant|deny]
++//! proxy tasks list --db <file> [--state <STATE>]
++//! proxy tasks show --db <file> --id <ID>
+ //! proxy --version | --help
+ //! ```
+ //!
+@@ -16,12 +21,17 @@ use proxy_policy::fs::RealFs;
+ use proxy_policy::path::PathFlavor;
+ use proxy_policy::{Action, Effect, Engine, Policy};
+ use proxy_store::Store;
+-use proxy_tasks::TaskManager;
++use proxy_tasks::{Principal, Task, TaskManager, TaskState, TransitionInput};
+ 
+ pub const USAGE: &str = "\
+ usage:
+   proxy status --db <file>
+   proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
++  proxy tasks create --db <file> --id <ID> --title <text> --user <name> [--parent <ID>] [--depends <ID,...>]
++  proxy tasks transition --db <file> --id <ID> --to <STATE> --user <name> [--reason <text>] [--approval <n>]
++  proxy tasks approve --db <file> --id <ID> --subject <text> --user <name> [--decision grant|deny]
++  proxy tasks list --db <file> [--state <STATE>]
++  proxy tasks show --db <file> --id <ID>
+   proxy --version | --help
+ 
+ exit codes: 0 ok/allow, 1 error, 2 require approval, 3 deny, 4 store inconsistent
+@@ -63,6 +73,11 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+         ["--help"] | ["-h"] => write!(out, "{USAGE}").map(|_| 0).map_err(|e| e.to_string()),
+         ["status", ..] => status(&args[1..], out),
+         ["policy", "check", ..] => policy_check(&args[2..], out),
++        ["tasks", "create", ..] => tasks_create(&args[2..], out),
++        ["tasks", "transition", ..] => tasks_transition(&args[2..], out),
++        ["tasks", "approve", ..] => tasks_approve(&args[2..], out),
++        ["tasks", "list", ..] => tasks_list(&args[2..], out),
++        ["tasks", "show", ..] => tasks_show(&args[2..], out),
+         _ => Err(format!("unknown command\n{USAGE}")),
+     };
+     match result {
+@@ -110,6 +125,156 @@ fn status(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+     Ok(if ok { 0 } else { 4 })
+ }
+ 
++/// Writes a value as pretty JSON followed by a newline.
++fn write_json(out: &mut dyn Write, value: &serde_json::Value) -> Result<(), String> {
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(value).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())
++}
++
++fn task_json(t: &Task) -> serde_json::Value {
++    serde_json::json!({
++        "id": t.id,
++        "title": t.title,
++        "state": t.state.as_str(),
++        "parent_id": t.parent_id,
++        "depends_on": t.depends_on,
++    })
++}
++
++/// Opens an existing database; never creates one.
++fn open_existing(db: &str) -> Result<TaskManager, String> {
++    if !Path::new(db).is_file() {
++        return Err(format!("database {db:?} does not exist"));
++    }
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    TaskManager::new(store).map_err(|e| e.to_string())
++}
++
++fn user(opts: &[(&str, &str)]) -> Result<Principal, String> {
++    let name = need(opts, "user")?;
++    if name.trim().is_empty() {
++        return Err("--user must not be empty".into());
++    }
++    Ok(Principal::User(name.to_owned()))
++}
++
++fn state_arg(s: &str) -> Result<TaskState, String> {
++    TaskState::parse(s).ok_or_else(|| format!("unknown state {s:?}"))
++}
++
++fn tasks_create(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "title", "user", "parent", "depends"])?;
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let title = need(&opts, "title")?;
++    let by = user(&opts)?;
++    let deps: Vec<&str> = get(&opts, "depends")
++        .map(|d| d.split(',').collect())
++        .unwrap_or_default();
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let mut tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    let task = tm
++        .create(id, title, get(&opts, "parent"), &deps, &by)
++        .map_err(|e| e.to_string())?;
++    write_json(out, &task_json(&task))?;
++    Ok(0)
++}
++
++fn tasks_transition(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "to", "user", "reason", "approval"])?;
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let to = state_arg(need(&opts, "to")?)?;
++    let by = user(&opts)?;
++    let approval_id = match get(&opts, "approval") {
++        None => None,
++        Some(a) => Some(
++            a.parse::<i64>()
++                .map_err(|_| format!("invalid approval id {a:?}"))?,
++        ),
++    };
++    let input = TransitionInput {
++        reason: get(&opts, "reason").unwrap_or_default().to_owned(),
++        approval_id,
++        ..TransitionInput::default()
++    };
++    let mut tm = open_existing(db)?;
++    let task = tm
++        .transition(id, to, input, &by)
++        .map_err(|e| e.to_string())?;
++    write_json(out, &task_json(&task))?;
++    Ok(0)
++}
++
++fn tasks_approve(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "subject", "user", "decision"])?;
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let subject = need(&opts, "subject")?;
++    let by = user(&opts)?;
++    let granted = match get(&opts, "decision") {
++        None | Some("grant") => true,
++        Some("deny") => false,
++        Some(d) => return Err(format!("unknown decision {d:?}")),
++    };
++    let mut tm = open_existing(db)?;
++    let request = tm
++        .request_approval(id, subject, &by)
++        .map_err(|e| e.to_string())?;
++    let a = tm
++        .decide(request.id, granted, &by)
++        .map_err(|e| e.to_string())?;
++    write_json(
++        out,
++        &serde_json::json!({
++            "approval_id": a.id,
++            "task_id": a.task_id,
++            "subject": a.subject,
++            "status": a.status.as_str(),
++        }),
++    )?;
++    Ok(0)
++}
++
++fn tasks_list(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "state"])?;
++    let db = need(&opts, "db")?;
++    let filter = get(&opts, "state").map(state_arg).transpose()?;
++    let tm = open_existing(db)?;
++    let tasks: Vec<serde_json::Value> = tm
++        .list()
++        .map_err(|e| e.to_string())?
++        .iter()
++        .filter(|t| filter.is_none_or(|f| t.state == f))
++        .map(task_json)
++        .collect();
++    write_json(out, &serde_json::Value::Array(tasks))?;
++    Ok(0)
++}
++
++fn tasks_show(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id"])?;
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let tm = open_existing(db)?;
++    let task = tm.get(id).map_err(|e| e.to_string())?;
++    let events: Vec<serde_json::Value> = tm
++        .store()
++        .task_events(id)
++        .map_err(|e| e.to_string())?
++        .into_iter()
++        .map(|e| serde_json::json!({ "seq": e.seq, "kind": e.kind }))
++        .collect();
++    let mut v = task_json(&task);
++    v["events"] = serde_json::Value::Array(events);
++    write_json(out, &v)?;
++    Ok(0)
++}
++
+ fn policy_check(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+     let opts = options(args, &["rules", "action", "flavor"])?;
+     let flavor = match get(&opts, "flavor") {
+diff --git a/crates/proxy-cli/tests/cli.rs b/crates/proxy-cli/tests/cli.rs
+index 47945c2..125a7b1 100644
+--- a/crates/proxy-cli/tests/cli.rs
++++ b/crates/proxy-cli/tests/cli.rs
+@@ -61,6 +61,73 @@ fn status_reports_tasks_and_detects_tampering() {
+     assert_eq!(code, 4, "{out}");
+ }
+ 
++#[test]
++fn tasks_commands_cover_the_lifecycle() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("t.db").to_string_lossy().into_owned();
++    let ok = |args: &[&str]| {
++        let (code, out, err) = call(args);
++        assert_eq!(code, 0, "{args:?}: {err}");
++        serde_json::from_str::<serde_json::Value>(&out).expect("json")
++    };
++    ok(&[
++        "tasks", "create", "--db", &db, "--id", "t", "--title", "T", "--user", "anna",
++    ]);
++    for to in ["ANALYZING", "PLANNING", "AWAITING_APPROVAL"] {
++        ok(&[
++            "tasks",
++            "transition",
++            "--db",
++            &db,
++            "--id",
++            "t",
++            "--to",
++            to,
++            "--user",
++            "anna",
++        ]);
++    }
++    let a = ok(&[
++        "tasks",
++        "approve",
++        "--db",
++        &db,
++        "--id",
++        "t",
++        "--subject",
++        "plan",
++        "--user",
++        "anna",
++    ]);
++    let aid = a["approval_id"].as_i64().expect("id").to_string();
++    let t = ok(&[
++        "tasks",
++        "transition",
++        "--db",
++        &db,
++        "--id",
++        "t",
++        "--to",
++        "READY",
++        "--user",
++        "anna",
++        "--approval",
++        &aid,
++    ]);
++    assert_eq!(t["state"], "READY");
++    assert_eq!(
++        ok(&["tasks", "list", "--db", &db, "--state", "READY"])[0]["id"],
++        "t"
++    );
++    assert_eq!(
++        ok(&["tasks", "show", "--db", &db, "--id", "t"])["events"]
++            .as_array()
++            .map(Vec::len),
++        Some(8)
++    );
++    assert_eq!(call(&["tasks", "show", "--db", &db, "--id", "x"]).0, 1);
++}
++
+ #[test]
+ fn policy_check_exit_codes() {
+     let dir = tempfile::tempdir().expect("tempdir");
+diff --git a/docs/ARCHITECTURE.md b/docs/ARCHITECTURE.md
+index 84f7a2c..c08c086 100644
+--- a/docs/ARCHITECTURE.md
++++ b/docs/ARCHITECTURE.md
+@@ -57,6 +57,9 @@ Aktionen vor, entscheidet aber nie selbst über Berechtigungen.
+ 
+ `proxy status --db <datei>` prüft eine bestehende Datenbank (Integrität,
+ Hash-Kette, Projektion) und listet Tasks; eine fehlende Datei wird nicht
+-angelegt. `proxy policy check` wertet eine Aktion (JSON) gegen eine
++angelegt. `proxy tasks create|transition|approve|list|show` bedient den TaskManager: `create`
++legt die Datenbank bei Bedarf an, alle anderen nur eine bestehende; `list` und `show` lesen
++nur. Schreibende Befehle brauchen `--user`; Freigaben (`approve`) trifft dieser Benutzer.
++`proxy policy check` wertet eine Aktion (JSON) gegen eine
+ Regeldatei aus. Exit-Codes: 0 ok/allow, 1 Fehler, 2 Freigabe nötig, 3 deny,
+ 4 Store inkonsistent.

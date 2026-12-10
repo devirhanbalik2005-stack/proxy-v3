@@ -1,0 +1,6 @@
+id = "D02"
+art = "antwortschluessel"
+
+[[antwort]]
+frage = "Welche Tests prüfen die Endungsregel P-1 für Eingabedateien einer GCC-Kette? Nenne für die C-Tests des Brokers und für die Rust-Tests jeweils Testdatei und Testfunktion, beim E2E-Test zusätzlich die Kennung des Testfalls."
+muss_enthalten = ["test_psb.c", "test_psb_win.c", "TestKette", "dll_als_eingabe_abgelehnt", "e2e_gcc.rs", "G-07"]

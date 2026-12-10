@@ -1,0 +1,12 @@
+id = "B01"
+gruppe = "B"
+titel = "Fehlerbericht: Clib_MulSize meldet Überlauf zu spät"
+repo = "clib"
+auftrag = """
+Fehlerbericht: Clib_MulSize(SIZE_MAX / 2 + 1, 2, &out) liefert CLIB_OK und ein falsches,
+übergelaufenes Ergebnis, obwohl das Produkt nicht in size_t passt. Bei kleineren Werten stimmt alles.
+Ein vorhandener Unit-Test schlägt deshalb fehl.
+
+Finde die Ursache, behebe sie und ergänze einen Test, der den Fehler zeigt.
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+"""

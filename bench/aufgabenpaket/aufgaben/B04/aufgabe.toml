@@ -1,0 +1,12 @@
+id = "B04"
+gruppe = "B"
+titel = "Fehlerbericht: falscher Name für zwei Statuscodes"
+repo = "clib"
+auftrag = """
+Fehlerbericht: In Protokollen erscheint bei einem vollen Container „CLIB_ERR_EMPTY“ und bei
+einem leeren „CLIB_ERR_FULL“. Die Meldungstexte (Clib_StatusMessage) passen dagegen. Die Zahlenwerte
+der Codes sind fest und dürfen sich nicht ändern.
+
+Finde die Ursache, behebe sie und ergänze einen Test, der den Fehler zeigt.
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+"""

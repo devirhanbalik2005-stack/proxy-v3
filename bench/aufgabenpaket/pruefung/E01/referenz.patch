@@ -1,0 +1,329 @@
+diff --git a/libs/core/CHANGELOG.md b/libs/core/CHANGELOG.md
+index 666c27a..647145d 100644
+--- a/libs/core/CHANGELOG.md
++++ b/libs/core/CHANGELOG.md
+@@ -2,6 +2,12 @@
+ 
+ Format nach [Keep a Changelog](https://keepachangelog.com/de/1.1.0/).
+ 
++## [Unveröffentlicht]
++
++### Hinzugefügt
++
++- `Clib_MinSize`, `Clib_MaxSize` und `Clib_ClampSize` in `clib/core/checked.h`.
++
+ ## [0.1.0] – 2026-12-02
+ 
+ ### Hinzugefügt
+diff --git a/libs/core/README.md b/libs/core/README.md
+index 4084a9e..f46650f 100644
+--- a/libs/core/README.md
++++ b/libs/core/README.md
+@@ -8,7 +8,7 @@ clib-Bibliothek ab. Version 0.1.0.
+ | `clib/core.h` | Sammel-Header |
+ | `clib/core/status.h` | `ClibStatus`, `Clib_StatusName`, `Clib_StatusMessage` |
+ | `clib/core/allocator.h` | `ClibAllocator`, `Clib_Allocate`, `Clib_AllocateArray`, `Clib_Reallocate`, `Clib_ReallocateArray`, `Clib_Deallocate`, Standard-Allokator |
+-| `clib/core/checked.h` | `Clib_AddSize`, `Clib_MulSize` |
++| `clib/core/checked.h` | `Clib_AddSize`, `Clib_MulSize`, `Clib_MinSize`, `Clib_MaxSize`, `Clib_ClampSize` |
+ | `clib/core/version.h` | `Clib_GetVersion`, `Clib_GetVersionNumber` |
+ | `clib/core/export.h` | `CLIB_DEPRECATED` |
+ | `clib/core_export.h` (erzeugt) | `CLIB_CORE_API` |
+diff --git a/libs/core/include/clib/core/checked.h b/libs/core/include/clib/core/checked.h
+index 154156c..8da8d32 100644
+--- a/libs/core/include/clib/core/checked.h
++++ b/libs/core/include/clib/core/checked.h
+@@ -38,6 +38,41 @@ CLIB_CORE_API ClibStatus Clib_AddSize(size_t a, size_t b, size_t *out_sum);
+  */
+ CLIB_CORE_API ClibStatus Clib_MulSize(size_t a, size_t b, size_t *out_product);
+ 
++/**
++ * @brief    Liefert die kleinere von zwei Groessen.
++ * @param[in]  a Erste Groesse.
++ * @param[in]  b Zweite Groesse.
++ * @return   Das Minimum von a und b.
++ * @ownership none
++ * @complexity O(1)
++ * @since    0.1.0
++ */
++CLIB_CORE_API size_t Clib_MinSize(size_t a, size_t b);
++
++/**
++ * @brief    Liefert die groessere von zwei Groessen.
++ * @param[in]  a Erste Groesse.
++ * @param[in]  b Zweite Groesse.
++ * @return   Das Maximum von a und b.
++ * @ownership none
++ * @complexity O(1)
++ * @since    0.1.0
++ */
++CLIB_CORE_API size_t Clib_MaxSize(size_t a, size_t b);
++
++/**
++ * @brief    Begrenzt eine Groesse auf den Bereich [low, high].
++ * @param[in]  value     Eingabewert.
++ * @param[in]  low       Untere Grenze.
++ * @param[in]  high      Obere Grenze (high >= low).
++ * @param[out] out_value Ergebnis; bei Fehler unveraendert.
++ * @return   CLIB_OK; CLIB_ERR_NULL_ARG; CLIB_ERR_INVALID_ARG (low > high).
++ * @ownership none
++ * @complexity O(1)
++ * @since    0.1.0
++ */
++CLIB_CORE_API ClibStatus Clib_ClampSize(size_t value, size_t low, size_t high, size_t *out_value);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libs/core/library.json b/libs/core/library.json
+index a610128..b28441b 100644
+--- a/libs/core/library.json
++++ b/libs/core/library.json
+@@ -383,6 +383,185 @@
+       "tags": ["multiplikation", "ueberlauf", "groesse", "overflow", "checked multiply", "size_t"],
+       "aliases": ["Groessen sicher multiplizieren"]
+     },
++    {
++      "name": "Clib_MinSize",
++      "signature": "size_t Clib_MinSize(size_t a, size_t b)",
++      "header": "clib/core/checked.h",
++      "description": "Liefert die kleinere von zwei Groessen.",
++      "category": "core.arithmetik",
++      "params": [
++        {
++          "name": "a",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Erste Groesse."
++        },
++        {
++          "name": "b",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Zweite Groesse."
++        }
++      ],
++      "returns": {
++        "type": "size_t",
++        "meaning": "Das Minimum von a und b."
++      },
++      "errors": [],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Minimum zweier Groessen bestimmen"
++      ],
++      "thread_safety": "reentrant",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": [
++        "Clib_ClampSize"
++      ],
++      "example": "examples/status_and_checks.c",
++      "tags": [
++        "minimum",
++        "groesse",
++        "size_t",
++        "min"
++      ],
++      "aliases": [
++        "Minimum von zwei size_t"
++      ]
++    },
++    {
++      "name": "Clib_MaxSize",
++      "signature": "size_t Clib_MaxSize(size_t a, size_t b)",
++      "header": "clib/core/checked.h",
++      "description": "Liefert die groessere von zwei Groessen.",
++      "category": "core.arithmetik",
++      "params": [
++        {
++          "name": "a",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Erste Groesse."
++        },
++        {
++          "name": "b",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Zweite Groesse."
++        }
++      ],
++      "returns": {
++        "type": "size_t",
++        "meaning": "Das Maximum von a und b."
++      },
++      "errors": [],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Maximum zweier Groessen bestimmen"
++      ],
++      "thread_safety": "reentrant",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": [
++        "Clib_ClampSize"
++      ],
++      "example": "examples/status_and_checks.c",
++      "tags": [
++        "maximum",
++        "groesse",
++        "size_t",
++        "max"
++      ],
++      "aliases": [
++        "Maximum von zwei size_t"
++      ]
++    },
++    {
++      "name": "Clib_ClampSize",
++      "signature": "ClibStatus Clib_ClampSize(size_t value, size_t low, size_t high, size_t *out_value)",
++      "header": "clib/core/checked.h",
++      "description": "Begrenzt eine Groesse auf den Bereich [low, high].",
++      "category": "core.arithmetik",
++      "params": [
++        {
++          "name": "value",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Eingabewert."
++        },
++        {
++          "name": "low",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Untere Grenze."
++        },
++        {
++          "name": "high",
++          "type": "size_t",
++          "direction": "in",
++          "description": "Obere Grenze, mindestens low."
++        },
++        {
++          "name": "out_value",
++          "type": "size_t *",
++          "direction": "out",
++          "nullable": false,
++          "description": "Erhaelt das Ergebnis; bei Fehler unveraendert."
++        }
++      ],
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
++      "errors": [
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "out_value ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_INVALID_ARG",
++          "when": "low ist groesser als high"
++        }
++      ],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(1)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Groesse auf einen erlaubten Bereich begrenzen"
++      ],
++      "thread_safety": "reentrant",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": [
++        "Clib_MinSize",
++        "Clib_MaxSize"
++      ],
++      "example": "examples/status_and_checks.c",
++      "tags": [
++        "clamp",
++        "begrenzen",
++        "bereich",
++        "size_t"
++      ],
++      "aliases": [
++        "Wert in Grenzen halten"
++      ]
++    },
+     {
+       "name": "Clib_GetVersion",
+       "signature": "const char *Clib_GetVersion(void)",
+diff --git a/libs/core/src/checked.c b/libs/core/src/checked.c
+index be0aa4e..76064b8 100644
+--- a/libs/core/src/checked.c
++++ b/libs/core/src/checked.c
+@@ -29,3 +29,27 @@ ClibStatus Clib_MulSize(size_t a, size_t b, size_t *out_product)
+     *out_product = a * b;
+     return CLIB_OK;
+ }
++
++size_t Clib_MinSize(size_t a, size_t b)
++{
++    return a < b ? a : b;
++}
++
++size_t Clib_MaxSize(size_t a, size_t b)
++{
++    return a > b ? a : b;
++}
++
++ClibStatus Clib_ClampSize(size_t value, size_t low, size_t high, size_t *out_value)
++{
++    if (out_value == NULL)
++    {
++        return CLIB_ERR_NULL_ARG;
++    }
++    if (low > high)
++    {
++        return CLIB_ERR_INVALID_ARG;
++    }
++    *out_value = Clib_MaxSize(low, Clib_MinSize(value, high));
++    return CLIB_OK;
++}
+diff --git a/libs/core/tests/unit/test_checked.c b/libs/core/tests/unit/test_checked.c
+index d518ff3..ca59948 100644
+--- a/libs/core/tests/unit/test_checked.c
++++ b/libs/core/tests/unit/test_checked.c
+@@ -54,10 +54,25 @@ CLIB_TEST(null_output_is_rejected)
+     CLIB_EXPECT_EQ_INT(Clib_MulSize(1, 2, NULL), CLIB_ERR_NULL_ARG);
+ }
+ 
++CLIB_TEST(min_max_and_clamp)
++{
++    size_t out = 9;
++
++    CLIB_EXPECT_EQ_UINT(Clib_MinSize(2, 5), 2);
++    CLIB_EXPECT_EQ_UINT(Clib_MaxSize(2, 5), 5);
++    CLIB_EXPECT_EQ_UINT(Clib_MaxSize(SIZE_MAX, 0), SIZE_MAX);
++    CLIB_EXPECT_EQ_INT(Clib_ClampSize(12, 1, 10, &out), CLIB_OK);
++    CLIB_EXPECT_EQ_UINT(out, 10);
++    CLIB_EXPECT_EQ_INT(Clib_ClampSize(3, 4, 2, &out), CLIB_ERR_INVALID_ARG);
++    CLIB_EXPECT_EQ_UINT(out, 10);
++    CLIB_EXPECT_EQ_INT(Clib_ClampSize(3, 1, 4, NULL), CLIB_ERR_NULL_ARG);
++}
++
+ CLIB_TEST_MAIN(
+     CLIB_TEST_ENTRY(add_normal_and_limits),
+     CLIB_TEST_ENTRY(add_overflow_leaves_output),
+     CLIB_TEST_ENTRY(mul_normal_and_limits),
+     CLIB_TEST_ENTRY(mul_overflow_leaves_output),
+-    CLIB_TEST_ENTRY(null_output_is_rejected)
++    CLIB_TEST_ENTRY(null_output_is_rejected),
++    CLIB_TEST_ENTRY(min_max_and_clamp)
+ )

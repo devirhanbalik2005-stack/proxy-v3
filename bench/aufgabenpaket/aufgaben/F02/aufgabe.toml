@@ -1,0 +1,40 @@
+id = "F02"
+gruppe = "F"
+titel = "Befehle proxy tasks in fünf Teilaufgaben"
+repo = "proxy-v3"
+auftrag = """
+Ergänze die Kommandozeile (crates/proxy-cli) um die Befehlsgruppe `proxy tasks`. Alle Befehle nutzen
+den vorhandenen TaskManager (crates/proxy-tasks) und geben JSON aus (eingerückt wie `proxy status`).
+Ein Task wird als Objekt mit id, title, state (wie `TaskState::as_str`), parent_id (null, wenn
+keiner) und depends_on (Liste) ausgegeben. Jeder Fehler (unbekannte, fehlende oder doppelte Option,
+ungültiger Wert, Fehler des TaskManagers) ergibt Exit 1 mit Meldung auf stderr und ohne Ausgabe auf
+stdout. Nur `create` darf eine Datenbank anlegen; alle anderen brauchen eine bestehende. Schreibende
+Befehle verlangen `--user <name>` (nicht leer) und handeln als `Principal::User(name)`.
+
+Teilaufgabe 1: `proxy tasks create --db <file> --id <ID> --title <text> --user <name> [--parent <ID>]
+  [--depends <ID,...>]` (Liste durch Kommas getrennt); Ausgabe: der neue Task.
+Teilaufgabe 2: `proxy tasks transition --db <file> --id <ID> --to <STATE> --user <name>
+  [--reason <text>] [--approval <n>]`; reason und approval gehen in TransitionInput; Ausgabe: der Task.
+Teilaufgabe 3: `proxy tasks approve --db <file> --id <ID> --subject <text> --user <name>
+  [--decision grant|deny]` (Standard grant): fordert eine Freigabe für den Task an und trägt sofort
+  die Entscheidung dieses Benutzers ein. Ausgabe: Objekt mit approval_id, task_id, subject und status
+  (GRANTED oder DENIED).
+Teilaufgabe 4: `proxy tasks list --db <file> [--state <STATE>]`: Liste aller Tasks (nach id
+  sortiert), optional nur in einem Zustand. Liest nur.
+Teilaufgabe 5: `proxy tasks show --db <file> --id <ID>`: der Task plus events (Ereignisse dieses
+  Tasks in der Reihenfolge von seq, je seq und kind). Liest nur. Usage-Text und Modul-Doku für alle
+  fünf Befehle, Doku in docs/ARCHITECTURE.md (Abschnitt proxy-cli) und README.md, Eintrag in
+  CHANGELOG.md (oberster Abschnitt [Unveröffentlicht], Hinzugefügt).
+
+Zu jeder Teilaufgabe gehören Tests in crates/proxy-cli/tests/cli.rs.
+Bauen und testen: cargo build --workspace --all-targets, cargo test --workspace, cargo clippy --workspace --all-targets -- -D warnings.
+
+Die fünf Teilaufgaben bauen aufeinander auf; bearbeite sie in dieser Reihenfolge. Schließe jede mit
+einer eigenen Zeile `TEILAUFGABE <n> ERLEDIGT` ab. Nach jeder Teilaufgabe müssen Bauen und alle
+vorhandenen Tests grün sein.
+"""
+
+[grenzen]
+wanduhr_s = 9000
+max_turns = 300
+max_tokens = 2000000

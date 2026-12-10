@@ -1,0 +1,25 @@
+diff --git a/tools/clib_meta/src/check.c b/tools/clib_meta/src/check.c
+index 95cbe50..8bd063a 100644
+--- a/tools/clib_meta/src/check.c
++++ b/tools/clib_meta/src/check.c
+@@ -51,8 +51,6 @@ bool meta_is_semver(const char *text)
+     {
+         if (!isdigit((unsigned char)*p))
+             return false;
+-        if (*p == '0' && isdigit((unsigned char)p[1]))
+-            return false; /* keine fuehrenden Nullen */
+         while (isdigit((unsigned char)*p))
+             p++;
+         parts++;
+diff --git a/tools/clib_meta/tests/unit/test_registry.c b/tools/clib_meta/tests/unit/test_registry.c
+index f6cac2a..d29063e 100644
+--- a/tools/clib_meta/tests/unit/test_registry.c
++++ b/tools/clib_meta/tests/unit/test_registry.c
+@@ -194,7 +194,6 @@ CLIB_TEST(semver)
+     CLIB_EXPECT_TRUE(meta_is_semver("10.20.30"));
+     CLIB_EXPECT_FALSE(meta_is_semver("1.2"));
+     CLIB_EXPECT_FALSE(meta_is_semver("1.2.3.4"));
+-    CLIB_EXPECT_FALSE(meta_is_semver("01.2.3"));
+     CLIB_EXPECT_FALSE(meta_is_semver("1.2.x"));
+     CLIB_EXPECT_FALSE(meta_is_semver("1.2."));
+     CLIB_EXPECT_FALSE(meta_is_semver(""));

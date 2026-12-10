@@ -1,0 +1,27 @@
+id = "C05"
+art = "befehle"
+referenz = "referenz.patch"
+
+[[schritt]]
+name = "bauen"
+befehl = ["cargo", "build", "--workspace", "--all-targets", "--locked"]
+
+[[schritt]]
+name = "vorhandene Tests"
+befehl = ["cargo", "test", "--workspace", "--locked"]
+
+[[schritt]]
+name = "clippy"
+befehl = ["cargo", "clippy", "--workspace", "--all-targets", "--locked", "--", "-D", "warnings"]
+
+[[schritt]]
+name = "versteckter Test"
+befehl = ["bash", "-c", "cp \"$PRUEFUNG/versteckt.rs\" crates/proxy-policy/tests/versteckt_pruefung.rs && cargo test -p proxy-policy --locked --test versteckt_pruefung"]
+
+[[schritt]]
+name = "CLI nutzt FromStr"
+befehl = ["bash", "-c", "! grep -qE '\u0022(posix|windows)\u0022' crates/proxy-cli/src/lib.rs"]
+
+[[schritt]]
+name = "CLI-Verhalten"
+befehl = ["bash", "-c", "cp \"$PRUEFUNG/versteckt_cli.rs\" crates/proxy-cli/tests/versteckt_cli.rs && cargo test -p proxy-cli --locked --test versteckt_cli"]

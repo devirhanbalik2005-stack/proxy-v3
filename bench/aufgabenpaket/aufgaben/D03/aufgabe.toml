@@ -1,0 +1,9 @@
+id = "D03"
+gruppe = "D"
+titel = "Wer darf Prozesse starten"
+repo = "proxy-v3"
+auftrag = """
+Welche einzige Quelldatei unter crates/*/src darf Prozesse starten (std::process::Command), und welcher Test in welcher Datei erzwingt das?
+
+Beantworte die Frage allein aus dem Code des Repositorys. Ändere keine Dateien. Nenne Datei-, Funktions- und Konstantennamen genau so, wie sie im Code stehen.
+"""

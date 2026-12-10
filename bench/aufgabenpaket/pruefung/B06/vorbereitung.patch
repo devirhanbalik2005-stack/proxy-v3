@@ -1,0 +1,26 @@
+diff --git a/libs/core/src/allocator.c b/libs/core/src/allocator.c
+index 3b42619..275e1ea 100644
+--- a/libs/core/src/allocator.c
++++ b/libs/core/src/allocator.c
+@@ -131,7 +131,7 @@ ClibStatus Clib_Allocate(const ClibAllocator *allocator, size_t size, void **out
+     }
+     *out_block = NULL;
+     a = clib_resolve(allocator, &is_default);
+-    if (size == 0 || !clib_allocator_complete(a))
++    if (!clib_allocator_complete(a))
+     {
+         return CLIB_ERR_INVALID_ARG;
+     }
+diff --git a/libs/core/tests/unit/test_allocator.c b/libs/core/tests/unit/test_allocator.c
+index 810ed2a..0c6c259 100644
+--- a/libs/core/tests/unit/test_allocator.c
++++ b/libs/core/tests/unit/test_allocator.c
+@@ -33,8 +33,6 @@ CLIB_TEST(allocate_rejects_bad_arguments)
+     clib_test_allocator_init(&t);
+     a = clib_test_as_allocator(&t);
+     CLIB_EXPECT_EQ_INT(Clib_Allocate(&a, 8, NULL), CLIB_ERR_NULL_ARG);
+-    CLIB_EXPECT_EQ_INT(Clib_Allocate(&a, 0, &block), CLIB_ERR_INVALID_ARG);
+-    CLIB_EXPECT_NULL(block);
+ 
+     incomplete = a;
+     incomplete.reallocate = NULL;

@@ -1,0 +1,65 @@
+diff --git a/docs/TECH_DEBT.md b/docs/TECH_DEBT.md
+index f5c033d..89044ca 100644
+--- a/docs/TECH_DEBT.md
++++ b/docs/TECH_DEBT.md
+@@ -37,6 +37,7 @@ erledigt (AP x).
+ | TD-12 | data_structures | eine Datei mit 12.206 Zeilen, keine Tests | schwer wartbar | mittel | in Familien teilen, Charakterisierungstests | nicht nötig | geplant (AP 4) |
+ | TD-14 | statistics | Fehler und Ergebnis `0` nicht unterscheidbar | stille Fehler | mittel | neue API mit `ClibStatus` | nicht nötig | geplant (AP 3) |
+ | TD-15 | statistics | `Median`/`Percentile` setzen sortierte Eingabe voraus; keine Interpolation; nur Populationsvarianz; `Histogram` nur 0…bins−1; `Range` kann überlaufen | falsche Ergebnisse ohne Hinweis | mittel | neue API mit wählbarer Methode | nicht nötig | geplant (AP 3) |
++| TD-21 | core | `Clib_ReallocateArray` multiplizierte `count * element_size` ohne Überlaufprüfung | zu kleiner Block bei sehr großen Anzahlen, danach Schreiben über das Blockende | hoch | Prüfung über `Clib_MulSize`, Test `reallocate_array_overflow_keeps_block` | nicht nötig | erledigt (Fehlerbericht E03) |
+ | TD-20 | Proxy | Registries von Hand gepflegt, doppelt, ohne Versionen | Registry und Code laufen auseinander | mittel | `clib_meta` erzeugt sie; Umstellung im Proxy-Chat | nicht nötig | teilweise erledigt (AP 2: Erzeugung aus library.json); Umstellung des LibraryManagers offen |
+ | TD-23 | Generation 1 | generische globale Namen (`Fill`, `Copy`, `Swap`, `Count`, `Sum`, `Min`, `Max`, `Range`, `Clamp`) | Kollisionen, z. B. `Clamp` in raylib | mittel | `CLIB_LEGACY_API=OFF` für neue Projekte | nicht nötig | geplant (AP 3) |
+ | TD-24 | sort, data_structures | noch nicht geprüft: Randfälle Tim-, Intro-, Bucket-, ShellSort; Rekursionstiefe der Baumfunktionen | unbekannt | offen | in AP 3/4 klären und hier nachtragen | – | offen |
+diff --git a/libs/core/src/allocator.c b/libs/core/src/allocator.c
+index 7dc936f..3b42619 100644
+--- a/libs/core/src/allocator.c
++++ b/libs/core/src/allocator.c
+@@ -207,7 +207,10 @@ ClibStatus Clib_ReallocateArray(const ClibAllocator *allocator, void **in_out_bl
+     {
+         return CLIB_ERR_INVALID_ARG;
+     }
+-    total = count * element_size;
++    if (Clib_MulSize(count, element_size, &total) != CLIB_OK)
++    {
++        return CLIB_ERR_OVERFLOW;
++    }
+     return Clib_Reallocate(allocator, in_out_block, total);
+ }
+ 
+diff --git a/libs/core/tests/unit/test_allocator.c b/libs/core/tests/unit/test_allocator.c
+index 72bcfe6..482162d 100644
+--- a/libs/core/tests/unit/test_allocator.c
++++ b/libs/core/tests/unit/test_allocator.c
+@@ -268,6 +268,24 @@ CLIB_TEST(tracking_blocks_switch_with_open_blocks)
+     CLIB_EXPECT_EQ_INT(Clib_SetDefaultAllocator(NULL), CLIB_OK);
+ }
+ 
++CLIB_TEST(reallocate_array_overflow_keeps_block)
++{
++    ClibTestAllocator t;
++    ClibAllocator a;
++    void *block = NULL;
++    void *vorher;
++
++    clib_test_allocator_init(&t);
++    a = clib_test_as_allocator(&t);
++    CLIB_ASSERT_EQ_INT(Clib_Allocate(&a, 16, &block), CLIB_OK);
++    vorher = block;
++    CLIB_EXPECT_EQ_INT(Clib_ReallocateArray(&a, &block, SIZE_MAX / 4 + 2, 4), CLIB_ERR_OVERFLOW);
++    CLIB_EXPECT_TRUE(block == vorher);
++    CLIB_EXPECT_EQ_UINT(t.live_bytes, 16);
++    Clib_Deallocate(&a, block);
++    CLIB_EXPECT_TRUE(clib_test_allocator_is_clean(&t));
++}
++
+ CLIB_TEST_MAIN(
+     CLIB_TEST_ENTRY(allocate_and_free),
+     CLIB_TEST_ENTRY(allocate_rejects_bad_arguments),
+@@ -281,5 +299,6 @@ CLIB_TEST_MAIN(
+     CLIB_TEST_ENTRY(every_allocation_failure_is_reported),
+     CLIB_TEST_ENTRY(default_allocator_works),
+     CLIB_TEST_ENTRY(set_default_validates_and_replaces),
+-    CLIB_TEST_ENTRY(tracking_blocks_switch_with_open_blocks)
++    CLIB_TEST_ENTRY(tracking_blocks_switch_with_open_blocks),
++    CLIB_TEST_ENTRY(reallocate_array_overflow_keeps_block)
+ )

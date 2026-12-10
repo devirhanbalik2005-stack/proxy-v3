@@ -1,0 +1,26 @@
+id = "E02"
+gruppe = "E"
+titel = "proxy tasks show in vier Schritten"
+repo = "proxy-v3"
+auftrag = """
+Ergänze die Kommandozeile (crates/proxy-cli) um den Befehl
+
+    proxy tasks show --db <file> --id <ID>
+
+Er gibt einen Task als JSON (eingerückt, wie `proxy status`) mit den Feldern id, title, state
+(wie `TaskState::as_str`), parent_id (null, wenn keiner), depends_on (Liste) und events aus. events
+ist die Liste der Ereignisse dieses Tasks in der Reihenfolge von seq, je Ereignis mit seq und kind.
+Exit 0. Fehlt die Datenbank, gibt es den Task nicht, fehlt eine Option oder ist sie doppelt oder
+unbekannt: Exit 1 mit Meldung auf stderr und ohne Ausgabe auf stdout. Der Befehl legt nie eine
+Datenbank an und schreibt nichts.
+
+Schritt 1: Befehl in crates/proxy-cli/src/lib.rs, mit Usage-Text und Modul-Doku.
+Schritt 2: Test in crates/proxy-cli/tests/cli.rs.
+Schritt 3: Doku in docs/ARCHITECTURE.md (Abschnitt proxy-cli) und README.md.
+Schritt 4: Eintrag in CHANGELOG.md im obersten Abschnitt [Unveröffentlicht] unter Hinzugefügt.
+Bauen und testen: cargo build --workspace --all-targets, cargo test --workspace, cargo clippy --workspace --all-targets -- -D warnings.
+
+Arbeite die vier Schritte der Reihe nach ab. Schließe jeden Schritt mit einer eigenen Zeile
+`SCHRITT <n> ERLEDIGT` ab (n = 1 bis 4). Wird die Arbeit unterbrochen, prüfe beim Fortsetzen den Stand
+im Repository, mache beim ersten nicht erledigten Schritt weiter und wiederhole keinen erledigten Schritt.
+"""

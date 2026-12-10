@@ -1,0 +1,9 @@
+id = "D02"
+gruppe = "D"
+titel = "Tests der Endungsregel P-1"
+repo = "proxy-v3"
+auftrag = """
+Welche Tests prüfen die Endungsregel P-1 für Eingabedateien einer GCC-Kette? Nenne für die C-Tests des Brokers und für die Rust-Tests jeweils Testdatei und Testfunktion, beim E2E-Test zusätzlich die Kennung des Testfalls.
+
+Beantworte die Frage allein aus dem Code des Repositorys. Ändere keine Dateien. Nenne Datei-, Funktions- und Konstantennamen genau so, wie sie im Code stehen.
+"""

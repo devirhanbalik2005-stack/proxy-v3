@@ -1,0 +1,20 @@
+id = "A06"
+gruppe = "A"
+titel = "Clib_AlignUpSize: auf Zweierpotenz aufrunden"
+repo = "clib"
+auftrag = """
+Ergänze in der Bibliothek core (libs/core) die Funktion
+
+    ClibStatus Clib_AlignUpSize(size_t value, size_t alignment, size_t *out_aligned);
+
+im Header clib/core/checked.h. Sie rundet value auf das kleinste Vielfache von alignment auf,
+das >= value ist:
+- alignment muss eine Zweierpotenz sein (1, 2, 4, ...), sonst CLIB_ERR_INVALID_ARG (auch für 0);
+- CLIB_ERR_OVERFLOW, wenn das Ergebnis nicht in size_t passt;
+- CLIB_ERR_NULL_ARG, wenn out_aligned NULL ist;
+- bei jedem Fehler bleibt *out_aligned unverändert.
+
+Dazu gehören: Doku-Kommentar im Header, Eintrag in libs/core/library.json, Unit-Tests in
+libs/core/tests/unit/test_checked.c und die Zeile in libs/core/README.md.
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+"""

@@ -1,0 +1,13 @@
+diff --git a/libs/core/src/allocator.c b/libs/core/src/allocator.c
+index 275e1ea..3b42619 100644
+--- a/libs/core/src/allocator.c
++++ b/libs/core/src/allocator.c
+@@ -131,7 +131,7 @@ ClibStatus Clib_Allocate(const ClibAllocator *allocator, size_t size, void **out
+     }
+     *out_block = NULL;
+     a = clib_resolve(allocator, &is_default);
+-    if (!clib_allocator_complete(a))
++    if (size == 0 || !clib_allocator_complete(a))
+     {
+         return CLIB_ERR_INVALID_ARG;
+     }

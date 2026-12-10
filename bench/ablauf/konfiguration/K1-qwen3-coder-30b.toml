@@ -1,0 +1,18 @@
+# K1 für AP 4.D-6 (Entscheidungen D6-1 bis D6-4 vom 10.12.2026). FESTGESCHRIEBEN am 10.12.2026 nach
+# der Vorprüfung auf der GPU (16:00 bis 16:08 Uhr; Spitze GPU 0 12.754 von 16.303 MiB, GPU 1 10.636
+# von 16.311 MiB): Kontext 32.768, --tensor-split 1,1. Danach nicht mehr ändern; k1_serie.sh weist
+# jede abweichende Datei für dieselbe Konfiguration ab.
+# Pfade: Abbild der WSL2-Distribution k1-bench (Ordner /opt/k1).
+konfiguration = "K1"
+provider = "openai"
+netz = "lokal"
+modell = "/opt/k1/modelle/qwen3-coder-30b-a3b-instruct-q4_k_m.gguf"
+modell_sha256 = "1194192cf2a187eb02722edcc3f77b11d21f537048ce04b67ccf8ba78863006a"
+goose_bin = "/opt/k1/bin/goose"
+proxy_bin = "/opt/k1/bin/proxy"
+server_bin = "/opt/k1/bin/llama-server"
+server_ld_path = "/opt/k1/lib:/usr/lib/wsl/lib"
+server_args = "--fit off --n-gpu-layers 99 --split-mode layer --tensor-split 1,1 --temp 0.7 --top-p 0.8 --top-k 20 --min-p 0 --repeat-penalty 1.05"
+kontext = "32768"
+cargo_home = "/opt/k1/cargo"
+pfad = "/opt/k1/rust/bin:/usr/local/bin:/usr/bin:/bin"

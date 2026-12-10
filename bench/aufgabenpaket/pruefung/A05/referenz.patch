@@ -1,0 +1,209 @@
+diff --git a/libs/core/README.md b/libs/core/README.md
+index 4084a9e..e216b1d 100644
+--- a/libs/core/README.md
++++ b/libs/core/README.md
+@@ -7,7 +7,7 @@ clib-Bibliothek ab. Version 0.1.0.
+ | --- | --- |
+ | `clib/core.h` | Sammel-Header |
+ | `clib/core/status.h` | `ClibStatus`, `Clib_StatusName`, `Clib_StatusMessage` |
+-| `clib/core/allocator.h` | `ClibAllocator`, `Clib_Allocate`, `Clib_AllocateArray`, `Clib_Reallocate`, `Clib_ReallocateArray`, `Clib_Deallocate`, Standard-Allokator |
++| `clib/core/allocator.h` | `ClibAllocator`, `Clib_Allocate`, `Clib_AllocateArray`, `Clib_Reallocate`, `Clib_ReallocateArray`, `Clib_Deallocate`, `Clib_DuplicateBytes`, Standard-Allokator |
+ | `clib/core/checked.h` | `Clib_AddSize`, `Clib_MulSize` |
+ | `clib/core/version.h` | `Clib_GetVersion`, `Clib_GetVersionNumber` |
+ | `clib/core/export.h` | `CLIB_DEPRECATED` |
+diff --git a/libs/core/include/clib/core/allocator.h b/libs/core/include/clib/core/allocator.h
+index 124a501..62bc4c4 100644
+--- a/libs/core/include/clib/core/allocator.h
++++ b/libs/core/include/clib/core/allocator.h
+@@ -158,6 +158,20 @@ CLIB_CORE_API ClibStatus Clib_ReallocateArray(const ClibAllocator *allocator,
+  */
+ CLIB_CORE_API void Clib_Deallocate(const ClibAllocator *allocator, void *block);
+ 
++/**
++ * @brief    Kopiert size Bytes in einen neuen Block.
++ * @param[in]  allocator Allokator oder NULL fuer den Standard-Allokator.
++ * @param[in]  source    Quelle (size Bytes lesbar).
++ * @param[in]  size      Anzahl Bytes (> 0).
++ * @param[out] out_block Erhaelt die Kopie; bei Fehler NULL.
++ * @return   CLIB_OK; CLIB_ERR_NULL_ARG; CLIB_ERR_INVALID_ARG; CLIB_ERR_NO_MEMORY.
++ * @ownership transfer (freigeben mit Clib_Deallocate)
++ * @complexity O(size)
++ * @since    0.1.0
++ */
++CLIB_CORE_API ClibStatus Clib_DuplicateBytes(const ClibAllocator *allocator, const void *source,
++                                             size_t size, void **out_block);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libs/core/library.json b/libs/core/library.json
+index a610128..c936703 100644
+--- a/libs/core/library.json
++++ b/libs/core/library.json
+@@ -329,6 +329,96 @@
+       "tags": ["speicher", "freigeben", "memory", "free", "deallocate"],
+       "aliases": ["Speicher freigeben"]
+     },
++    {
++      "name": "Clib_DuplicateBytes",
++      "signature": "ClibStatus Clib_DuplicateBytes(const ClibAllocator *allocator, const void *source, size_t size, void **out_block)",
++      "header": "clib/core/allocator.h",
++      "description": "Kopiert size Bytes in einen neuen Block des angegebenen oder des Standard-Allokators.",
++      "category": "core.speicher",
++      "params": [
++        {
++          "name": "allocator",
++          "type": "const ClibAllocator *",
++          "direction": "in",
++          "nullable": true,
++          "ownership": "borrowed",
++          "description": "Allokator oder NULL fuer den Standard-Allokator."
++        },
++        {
++          "name": "source",
++          "type": "const void *",
++          "direction": "in",
++          "nullable": false,
++          "ownership": "borrowed",
++          "description": "Quelle mit mindestens size lesbaren Bytes."
++        },
++        {
++          "name": "size",
++          "type": "size_t",
++          "direction": "in",
++          "constraints": "size > 0",
++          "description": "Anzahl Bytes."
++        },
++        {
++          "name": "out_block",
++          "type": "void **",
++          "direction": "out",
++          "nullable": false,
++          "ownership": "transfer",
++          "description": "Erhaelt die Kopie; bei Fehler NULL."
++        }
++      ],
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
++      "errors": [
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "source oder out_block ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_INVALID_ARG",
++          "when": "size ist 0 oder der Allokator ist unvollstaendig"
++        },
++        {
++          "code": "CLIB_ERR_NO_MEMORY",
++          "when": "der Allokator liefert keinen Speicher"
++        }
++      ],
++      "side_effects": [
++        "allocates"
++      ],
++      "complexity": {
++        "time": "O(size)",
++        "space": "size Bytes"
++      },
++      "use_when": [
++        "Eigene Kopie eines Puffers anlegen"
++      ],
++      "thread_safety": "reentrant",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": [
++        "Clib_Allocate",
++        "Clib_Deallocate"
++      ],
++      "example": "examples/allocator_basics.c",
++      "tags": [
++        "speicher",
++        "kopie",
++        "duplizieren",
++        "memory",
++        "duplicate",
++        "memdup"
++      ],
++      "aliases": [
++        "Speicherblock kopieren"
++      ],
++      "lifecycle": {
++        "release_with": "Clib_Deallocate"
++      }
++    },
+     {
+       "name": "Clib_AddSize",
+       "signature": "ClibStatus Clib_AddSize(size_t a, size_t b, size_t *out_sum)",
+diff --git a/libs/core/src/allocator.c b/libs/core/src/allocator.c
+index 3b42619..d37bbf6 100644
+--- a/libs/core/src/allocator.c
++++ b/libs/core/src/allocator.c
+@@ -6,6 +6,7 @@
+ 
+ #include <stdint.h>
+ #include <stdlib.h>
++#include <string.h>
+ 
+ #include "clib/core/checked.h"
+ 
+@@ -231,3 +232,25 @@ void Clib_Deallocate(const ClibAllocator *allocator, void *block)
+     a->deallocate(a->context, block);
+     clib_track(is_default, -1);
+ }
++
++ClibStatus Clib_DuplicateBytes(const ClibAllocator *allocator, const void *source, size_t size,
++                               void **out_block)
++{
++    ClibStatus status;
++
++    if (out_block == NULL)
++    {
++        return CLIB_ERR_NULL_ARG;
++    }
++    *out_block = NULL;
++    if (source == NULL)
++    {
++        return CLIB_ERR_NULL_ARG;
++    }
++    status = Clib_Allocate(allocator, size, out_block);
++    if (status == CLIB_OK)
++    {
++        memcpy(*out_block, source, size);
++    }
++    return status;
++}
+diff --git a/libs/core/tests/unit/test_allocator.c b/libs/core/tests/unit/test_allocator.c
+index 810ed2a..d02bbea 100644
+--- a/libs/core/tests/unit/test_allocator.c
++++ b/libs/core/tests/unit/test_allocator.c
+@@ -269,6 +269,19 @@ CLIB_TEST(tracking_blocks_switch_with_open_blocks)
+     CLIB_EXPECT_EQ_INT(Clib_SetDefaultAllocator(NULL), CLIB_OK);
+ }
+ 
++CLIB_TEST(duplicate_bytes)
++{
++    const char text[] = "clib";
++    char *copy = NULL;
++
++    CLIB_ASSERT_EQ_INT(Clib_DuplicateBytes(NULL, text, sizeof text, (void **)&copy), CLIB_OK);
++    CLIB_EXPECT_EQ_STR(copy, "clib");
++    CLIB_EXPECT_TRUE(copy != text);
++    Clib_Deallocate(NULL, copy);
++    CLIB_EXPECT_EQ_INT(Clib_DuplicateBytes(NULL, text, 0, (void **)&copy), CLIB_ERR_INVALID_ARG);
++    CLIB_EXPECT_EQ_INT(Clib_DuplicateBytes(NULL, NULL, 4, (void **)&copy), CLIB_ERR_NULL_ARG);
++}
++
+ CLIB_TEST_MAIN(
+     CLIB_TEST_ENTRY(allocate_and_free),
+     CLIB_TEST_ENTRY(allocate_rejects_bad_arguments),
+@@ -282,5 +295,6 @@ CLIB_TEST_MAIN(
+     CLIB_TEST_ENTRY(every_allocation_failure_is_reported),
+     CLIB_TEST_ENTRY(default_allocator_works),
+     CLIB_TEST_ENTRY(set_default_validates_and_replaces),
+-    CLIB_TEST_ENTRY(tracking_blocks_switch_with_open_blocks)
++    CLIB_TEST_ENTRY(tracking_blocks_switch_with_open_blocks),
++    CLIB_TEST_ENTRY(duplicate_bytes)
+ )

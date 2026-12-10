@@ -1,0 +1,173 @@
+diff --git a/libs/core/README.md b/libs/core/README.md
+index 4084a9e..8b25560 100644
+--- a/libs/core/README.md
++++ b/libs/core/README.md
+@@ -6,7 +6,7 @@ clib-Bibliothek ab. Version 0.1.0.
+ | Header | Inhalt |
+ | --- | --- |
+ | `clib/core.h` | Sammel-Header |
+-| `clib/core/status.h` | `ClibStatus`, `Clib_StatusName`, `Clib_StatusMessage` |
++| `clib/core/status.h` | `ClibStatus`, `Clib_StatusName`, `Clib_StatusMessage`, `Clib_StatusFromName` |
+ | `clib/core/allocator.h` | `ClibAllocator`, `Clib_Allocate`, `Clib_AllocateArray`, `Clib_Reallocate`, `Clib_ReallocateArray`, `Clib_Deallocate`, Standard-Allokator |
+ | `clib/core/checked.h` | `Clib_AddSize`, `Clib_MulSize` |
+ | `clib/core/version.h` | `Clib_GetVersion`, `Clib_GetVersionNumber` |
+diff --git a/libs/core/include/clib/core/status.h b/libs/core/include/clib/core/status.h
+index 6eae28f..9c8d87d 100644
+--- a/libs/core/include/clib/core/status.h
++++ b/libs/core/include/clib/core/status.h
+@@ -69,6 +69,17 @@ CLIB_CORE_API const char *Clib_StatusName(ClibStatus status);
+  */
+ CLIB_CORE_API const char *Clib_StatusMessage(ClibStatus status);
+ 
++/**
++ * @brief    Sucht den Statuscode zu einem Namen (Umkehrung von Clib_StatusName).
++ * @param[in]  name       Name wie "CLIB_ERR_NO_MEMORY" (gross, exakt).
++ * @param[out] out_status Statuscode; bei Fehler unveraendert.
++ * @return   CLIB_OK; CLIB_ERR_NULL_ARG; CLIB_ERR_NOT_FOUND.
++ * @ownership none
++ * @complexity O(n)
++ * @since    0.1.0
++ */
++CLIB_CORE_API ClibStatus Clib_StatusFromName(const char *name, ClibStatus *out_status);
++
+ #ifdef __cplusplus
+ }
+ #endif
+diff --git a/libs/core/library.json b/libs/core/library.json
+index a610128..34fed43 100644
+--- a/libs/core/library.json
++++ b/libs/core/library.json
+@@ -87,6 +87,70 @@
+       "tags": ["status", "fehlercode", "name", "error code", "status name"],
+       "aliases": ["Namen eines Fehlercodes ermitteln", "Statuscode als Text"]
+     },
++    {
++      "name": "Clib_StatusFromName",
++      "signature": "ClibStatus Clib_StatusFromName(const char *name, ClibStatus *out_status)",
++      "header": "clib/core/status.h",
++      "description": "Sucht den Statuscode zu einem Namen wie \"CLIB_ERR_NO_MEMORY\" (Umkehrung von Clib_StatusName).",
++      "category": "core.status",
++      "params": [
++        {
++          "name": "name",
++          "type": "const char *",
++          "direction": "in",
++          "nullable": false,
++          "description": "Name des Statuscodes, exakt wie von Clib_StatusName geliefert."
++        },
++        {
++          "name": "out_status",
++          "type": "ClibStatus *",
++          "direction": "out",
++          "nullable": false,
++          "description": "Erhaelt den Statuscode; bei Fehler unveraendert."
++        }
++      ],
++      "returns": {
++        "type": "ClibStatus",
++        "meaning": "CLIB_OK bei Erfolg."
++      },
++      "errors": [
++        {
++          "code": "CLIB_ERR_NULL_ARG",
++          "when": "name oder out_status ist NULL"
++        },
++        {
++          "code": "CLIB_ERR_NOT_FOUND",
++          "when": "kein Statuscode hat diesen Namen"
++        }
++      ],
++      "side_effects": [
++        "none"
++      ],
++      "complexity": {
++        "time": "O(n)",
++        "space": "O(1)"
++      },
++      "use_when": [
++        "Statuscodes aus Konfiguration oder Protokollen zuruecklesen"
++      ],
++      "thread_safety": "reentrant",
++      "stability": "stable",
++      "since": "0.1.0",
++      "see_also": [
++        "Clib_StatusName"
++      ],
++      "example": "examples/status_and_checks.c",
++      "tags": [
++        "status",
++        "name",
++        "suchen",
++        "parse",
++        "status from name"
++      ],
++      "aliases": [
++        "Statuscode zu einem Namen finden"
++      ]
++    },
+     {
+       "name": "Clib_StatusMessage",
+       "signature": "const char *Clib_StatusMessage(ClibStatus status)",
+diff --git a/libs/core/src/status.c b/libs/core/src/status.c
+index 934af22..810f140 100644
+--- a/libs/core/src/status.c
++++ b/libs/core/src/status.c
+@@ -1,6 +1,7 @@
+ #include "clib/core/status.h"
+ 
+ #include <stddef.h>
++#include <string.h>
+ 
+ typedef struct ClibStatusInfo
+ {
+@@ -59,3 +60,22 @@ const char *Clib_StatusMessage(ClibStatus status)
+     const ClibStatusInfo *info = clib_status_find(status);
+     return info != NULL ? info->message : "Unbekannter Statuscode";
+ }
++
++ClibStatus Clib_StatusFromName(const char *name, ClibStatus *out_status)
++{
++    size_t i;
++
++    if (name == NULL || out_status == NULL)
++    {
++        return CLIB_ERR_NULL_ARG;
++    }
++    for (i = 0; i < sizeof clib_status_table / sizeof clib_status_table[0]; i++)
++    {
++        if (strcmp(clib_status_table[i].name, name) == 0)
++        {
++            *out_status = clib_status_table[i].status;
++            return CLIB_OK;
++        }
++    }
++    return CLIB_ERR_NOT_FOUND;
++}
+diff --git a/libs/core/tests/unit/test_status.c b/libs/core/tests/unit/test_status.c
+index 8dc78b7..c627e92 100644
+--- a/libs/core/tests/unit/test_status.c
++++ b/libs/core/tests/unit/test_status.c
+@@ -85,10 +85,22 @@ CLIB_TEST(unknown_codes_have_fallback)
+     CLIB_EXPECT_EQ_STR(Clib_StatusMessage((ClibStatus)9999), "Unbekannter Statuscode");
+ }
+ 
++CLIB_TEST(status_from_name)
++{
++    ClibStatus s = CLIB_OK;
++
++    CLIB_EXPECT_EQ_INT(Clib_StatusFromName("CLIB_ERR_NO_MEMORY", &s), CLIB_OK);
++    CLIB_EXPECT_EQ_INT(s, CLIB_ERR_NO_MEMORY);
++    CLIB_EXPECT_EQ_INT(Clib_StatusFromName("CLIB_ERR_GIBT_ES_NICHT", &s), CLIB_ERR_NOT_FOUND);
++    CLIB_EXPECT_EQ_INT(s, CLIB_ERR_NO_MEMORY);
++    CLIB_EXPECT_EQ_INT(Clib_StatusFromName(NULL, &s), CLIB_ERR_NULL_ARG);
++}
++
+ CLIB_TEST_MAIN(
+     CLIB_TEST_ENTRY(numbers_are_fixed),
+     CLIB_TEST_ENTRY(every_code_has_name_and_message),
+     CLIB_TEST_ENTRY(names_are_unique),
+     CLIB_TEST_ENTRY(names_match_identifiers),
+-    CLIB_TEST_ENTRY(unknown_codes_have_fallback)
++    CLIB_TEST_ENTRY(unknown_codes_have_fallback),
++    CLIB_TEST_ENTRY(status_from_name)
+ )

@@ -1,0 +1,9 @@
+id = "D04"
+gruppe = "D"
+titel = "Task nach einem Absturz in RUNNING"
+repo = "proxy-v3"
+auftrag = """
+Ein Task steht in RUNNING, als das Harness abstürzt. In welchen Zustand setzt ihn der Abgleich nach dem Neustart? Was braucht ein Übergang von dort nach READY, welche Funktion prüft das beim Übergang, welche Funktion nimmt die nötige Entscheidung entgegen, und welcher Principal darf sie treffen?
+
+Beantworte die Frage allein aus dem Code des Repositorys. Ändere keine Dateien. Nenne Datei-, Funktions- und Konstantennamen genau so, wie sie im Code stehen.
+"""

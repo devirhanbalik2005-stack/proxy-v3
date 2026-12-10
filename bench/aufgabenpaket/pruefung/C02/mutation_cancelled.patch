@@ -1,0 +1,14 @@
+diff --git a/crates/proxy-tasks/src/state.rs b/crates/proxy-tasks/src/state.rs
+index 1a8ea07..3a6e60c 100644
+--- a/crates/proxy-tasks/src/state.rs
++++ b/crates/proxy-tasks/src/state.rs
+@@ -109,7 +109,8 @@ impl TaskState {
+             NeedsReview => &[Planning, Ready, Validating, Failed, Cancelled],
+             NotVerified => &[Validating, NeedsReview, Cancelled],
+             RecoveryRequired => &[Ready, Validating, NeedsReview, Failed, Cancelled],
+-            Completed | CompletedWithWarnings | Failed | Cancelled => &[],
++            Completed | CompletedWithWarnings | Failed => &[],
++            Cancelled => &[Ready],
+         }
+     }
+ 

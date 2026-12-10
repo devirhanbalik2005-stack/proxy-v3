@@ -1,0 +1,17 @@
+diff --git a/libs/core/src/checked.c b/libs/core/src/checked.c
+index a4a2c75..be0aa4e 100644
+--- a/libs/core/src/checked.c
++++ b/libs/core/src/checked.c
+@@ -8,11 +8,11 @@ ClibStatus Clib_AddSize(size_t a, size_t b, size_t *out_sum)
+     {
+         return CLIB_ERR_NULL_ARG;
+     }
+-    *out_sum = a + b;
+     if (a > SIZE_MAX - b)
+     {
+         return CLIB_ERR_OVERFLOW;
+     }
++    *out_sum = a + b;
+     return CLIB_OK;
+ }
+ 

@@ -1,0 +1,21 @@
+id = "A05"
+gruppe = "A"
+titel = "Clib_DuplicateBytes: Kopie eines Speicherblocks"
+repo = "clib"
+auftrag = """
+Ergänze in der Bibliothek core (libs/core) die Funktion
+
+    ClibStatus Clib_DuplicateBytes(const ClibAllocator *allocator, const void *source,
+                                   size_t size, void **out_block);
+
+im Header clib/core/allocator.h. Sie holt über den angegebenen Allokator (NULL = Standard) einen
+neuen Block von size Bytes und kopiert source hinein. Freigabe mit Clib_Deallocate.
+- CLIB_ERR_NULL_ARG, wenn source oder out_block NULL ist;
+- CLIB_ERR_INVALID_ARG, wenn size 0 ist;
+- CLIB_ERR_NO_MEMORY, wenn der Allokator keinen Speicher liefert;
+- bei jedem Fehler ist *out_block NULL (sofern out_block nicht NULL ist).
+
+Dazu gehören: Doku-Kommentar im Header, Eintrag in libs/core/library.json, Unit-Tests in
+libs/core/tests/unit/test_allocator.c und die Zeile in libs/core/README.md.
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+"""

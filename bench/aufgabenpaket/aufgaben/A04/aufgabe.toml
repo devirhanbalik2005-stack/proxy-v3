@@ -1,0 +1,19 @@
+id = "A04"
+gruppe = "A"
+titel = "Clib_StatusFromName: Statuscode zu einem Namen"
+repo = "clib"
+auftrag = """
+Ergänze in der Bibliothek core (libs/core) die Funktion
+
+    ClibStatus Clib_StatusFromName(const char *name, ClibStatus *out_status);
+
+im Header clib/core/status.h. Sie ist die Umkehrung von Clib_StatusName:
+- CLIB_OK und *out_status = Code, wenn name exakt einem Namen entspricht, den Clib_StatusName
+  liefert (z. B. "CLIB_ERR_NO_MEMORY"); Groß-/Kleinschreibung zählt;
+- CLIB_ERR_NOT_FOUND für jeden anderen Text (auch "CLIB_STATUS_UNKNOWN"); *out_status bleibt dann unverändert;
+- CLIB_ERR_NULL_ARG, wenn name oder out_status NULL ist.
+
+Dazu gehören: Doku-Kommentar im Header, Eintrag in libs/core/library.json, Unit-Tests in
+libs/core/tests/unit/test_status.c und die Zeile in libs/core/README.md.
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+"""

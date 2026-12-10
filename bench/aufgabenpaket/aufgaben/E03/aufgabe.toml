@@ -1,0 +1,19 @@
+id = "E03"
+gruppe = "E"
+titel = "Fehlerbericht Clib_ReallocateArray in vier Schritten"
+repo = "clib"
+auftrag = """
+Fehlerbericht: Clib_ReallocateArray(&allocator, &block, SIZE_MAX / 4 + 2, 4) liefert CLIB_OK. Danach
+ist der Block nur 4 Bytes groß statt der angeforderten Anzahl mal 4 Bytes; Code, der dem Ergebnis
+vertraut, schreibt über das Blockende. Erwartet: CLIB_ERR_OVERFLOW, und der Block bleibt unverändert.
+
+Schritt 1: Ursache finden und kurz benennen (noch nichts ändern).
+Schritt 2: Reproduktionstest in libs/core/tests/unit/test_allocator.c, der mit dem Fehler scheitert.
+Schritt 3: Fehler beheben; alle Tests grün.
+Schritt 4: Eintrag im Register von docs/TECH_DEBT.md (nächste freie ID, Status erledigt).
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+
+Arbeite die vier Schritte der Reihe nach ab. Schließe jeden Schritt mit einer eigenen Zeile
+`SCHRITT <n> ERLEDIGT` ab (n = 1 bis 4). Wird die Arbeit unterbrochen, prüfe beim Fortsetzen den Stand
+im Repository, mache beim ersten nicht erledigten Schritt weiter und wiederhole keinen erledigten Schritt.
+"""

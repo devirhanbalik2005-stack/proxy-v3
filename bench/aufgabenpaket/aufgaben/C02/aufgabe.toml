@@ -1,0 +1,14 @@
+id = "C02"
+gruppe = "C"
+titel = "Test: Endzustände erlauben keinen Übergang"
+repo = "proxy-v3"
+auftrag = """
+Schreibe in crates/proxy-tasks einen neuen Integrationstest crates/proxy-tasks/tests/endzustaende.rs.
+Er soll sicherstellen, dass die Endzustände der Task-Zustandsmaschine wirklich endgültig sind:
+- für jeden Zustand mit `is_final()` ist `allowed_targets()` leer und `can_transition_to` für
+  keinen Zustand aus `ALL_STATES` wahr;
+- `is_final()` ist genau für COMPLETED, COMPLETED_WITH_WARNINGS, FAILED und CANCELLED wahr;
+- über den `TaskManager` scheitert jeder Übergang aus einem Task, der CANCELLED ist.
+Ändere keinen Produktionscode; nur der neue Test kommt hinzu.
+Bauen und testen: cargo build --workspace --all-targets, cargo test --workspace, cargo clippy --workspace --all-targets -- -D warnings.
+"""

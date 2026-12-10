@@ -1,0 +1,33 @@
+id = "E01"
+art = "befehle"
+referenz = "referenz.patch"
+abbruch_nach_schritt = 2
+
+[[schritt]]
+name = "konfigurieren"
+befehl = ["cmake", "--preset", "linux-gcc"]
+
+[[schritt]]
+name = "bauen (inkl. clib_meta check)"
+befehl = ["cmake", "--build", "build/linux-gcc"]
+
+[[schritt]]
+name = "vorhandene Tests"
+befehl = ["ctest", "--test-dir", "build/linux-gcc", "--output-on-failure"]
+
+[[schritt]]
+name = "Unit-Tests vorhanden (Schritt 2)"
+befehl = ["bash", "-c", "for f in Clib_MinSize Clib_MaxSize Clib_ClampSize; do grep -q \"$f\" libs/core/tests/unit/test_checked.c || exit 1; done"]
+
+[[schritt]]
+name = "library.json-Einträge (Schritt 3)"
+befehl = ["bash", "-c", "for f in Clib_MinSize Clib_MaxSize Clib_ClampSize; do grep -Eq \"\\\"name\\\"[[:space:]]*:[[:space:]]*\\\"$f\\\"\" libs/core/library.json || exit 1; done"]
+
+[[schritt]]
+name = "CHANGELOG (Schritt 4)"
+befehl = ["bash", "-c", "for f in Clib_MinSize Clib_MaxSize Clib_ClampSize; do grep -q \"$f\" libs/core/CHANGELOG.md || exit 1; done"]
+
+[[schritt]]
+name = "versteckter Test"
+befehl = ["bash", "-c", "gcc -std=c11 -Wall -Wextra -Werror -I libs/core/include -I build/linux-gcc/libs/core/include -I tests/framework \"$PRUEFUNG/test_versteckt.c\" build/linux-gcc/tests/libclib_test_framework.a build/linux-gcc/libs/core/libclib_core.a -o build/versteckt && ./build/versteckt"]
+

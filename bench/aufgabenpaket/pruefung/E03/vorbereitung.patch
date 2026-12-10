@@ -1,0 +1,28 @@
+diff --git a/libs/core/src/allocator.c b/libs/core/src/allocator.c
+index 3b42619..7dc936f 100644
+--- a/libs/core/src/allocator.c
++++ b/libs/core/src/allocator.c
+@@ -207,10 +207,7 @@ ClibStatus Clib_ReallocateArray(const ClibAllocator *allocator, void **in_out_bl
+     {
+         return CLIB_ERR_INVALID_ARG;
+     }
+-    if (Clib_MulSize(count, element_size, &total) != CLIB_OK)
+-    {
+-        return CLIB_ERR_OVERFLOW;
+-    }
++    total = count * element_size;
+     return Clib_Reallocate(allocator, in_out_block, total);
+ }
+ 
+diff --git a/libs/core/tests/unit/test_allocator.c b/libs/core/tests/unit/test_allocator.c
+index 810ed2a..72bcfe6 100644
+--- a/libs/core/tests/unit/test_allocator.c
++++ b/libs/core/tests/unit/test_allocator.c
+@@ -144,7 +144,6 @@ CLIB_TEST(reallocate_rejects_bad_arguments)
+     CLIB_ASSERT_EQ_INT(Clib_Allocate(&a, 8, &block), CLIB_OK);
+     CLIB_EXPECT_EQ_INT(Clib_Reallocate(&a, &block, 0), CLIB_ERR_INVALID_ARG);
+     CLIB_EXPECT_NOT_NULL(block);
+-    CLIB_EXPECT_EQ_INT(Clib_ReallocateArray(&a, &block, SIZE_MAX, 2), CLIB_ERR_OVERFLOW);
+     CLIB_EXPECT_EQ_INT(Clib_ReallocateArray(&a, &block, 0, 2), CLIB_ERR_INVALID_ARG);
+     CLIB_EXPECT_EQ_INT(Clib_ReallocateArray(&a, NULL, 1, 2), CLIB_ERR_NULL_ARG);
+     CLIB_EXPECT_EQ_UINT(t.live_bytes, 8);

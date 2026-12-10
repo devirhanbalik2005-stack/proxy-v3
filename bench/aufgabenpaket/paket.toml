@@ -1,0 +1,19 @@
+[paket]
+name = "proxy-ap4-messbasis"
+version = 1
+wiederholungen = 3
+
+[grenzen]
+wanduhr_s = 1800
+max_turns = 60
+max_tokens = 400000
+
+[[repo]]
+id = "clib"
+url = "https://github.com/devirhanbalik2005-stack/clib"
+commit = "db1a0e0cc3577a2a8b135818a9267038be735a89"
+
+[[repo]]
+id = "proxy-v3"
+url = "https://github.com/devirhanbalik2005-stack/proxy-v3"
+commit = "e32301cfcdf1fc751b3c96c8bae1b20d571b6d17"

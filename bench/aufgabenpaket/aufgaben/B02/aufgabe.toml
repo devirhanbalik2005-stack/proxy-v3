@@ -1,0 +1,12 @@
+id = "B02"
+gruppe = "B"
+titel = "Fehlerbericht: Clib_AddSize verändert die Ausgabe bei Überlauf"
+repo = "clib"
+auftrag = """
+Fehlerbericht: Nach einem Überlauf meldet Clib_AddSize zwar CLIB_ERR_OVERFLOW, der Wert in
+*out_sum ist danach aber verändert. Laut Vertrag (checked.h, library.json) muss er bei einem Fehler
+unverändert bleiben. Aufrufer, die mit einem Vorgabewert weiterrechnen, bekommen falsche Größen.
+
+Finde die Ursache, behebe sie und ergänze einen Test, der den Fehler zeigt.
+Bauen und testen: cmake --preset linux-gcc, cmake --build build/linux-gcc, ctest --test-dir build/linux-gcc.
+"""

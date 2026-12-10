@@ -1,0 +1,6 @@
+id = "D05"
+art = "antwortschluessel"
+
+[[antwort]]
+frage = "Wie viele argv-Einträge erlaubt der Befehl start im Broker-Protokoll psb/2, und wo ist diese Grenze festgelegt? Nenne das Protokolldokument, die C-Konstante mit ihrem Header und die Rust-Konstante mit ihrer Datei."
+muss_enthalten = ["128", "PROTOCOL.md", "PSB_MAX_ARGV", "psb.h", "MAX_ARGV", "protokoll.rs"]
