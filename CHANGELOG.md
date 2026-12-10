@@ -56,7 +56,9 @@
   SHA-256, fertige Läufe übersprungen, nichts überschrieben) und Entwurf
   `bench/ablauf/konfiguration/K1-qwen3-coder-30b.toml`. `proxy bench satz` nimmt
   `--vram-spitze-mb` (Liste je GPU) und `--modellzeit-s`. Neu `bench/ablauf/wsl_abbild.sh`
-  (Wurzeldateisystem der WSL2-Distribution `k1-bench`, gehärtet, ohne Modelldatei).
+  (Wurzeldateisystem der WSL2-Distribution `k1-bench`, gehärtet, ohne Modelldatei, als
+  `.tar.gz` für `wsl --import`) und `bench/ablauf/k1_vorpruefung.sh` (GPU, Ladetest, Probe
+  A01/D01/E01 unter `PROBE-GPU`, keine Messung).
 - AP 4.D-5: `proxy bench ausgabe` liest im Modus `json` das Objekt auch nach dem Startbanner,
   das Goose 1.62.0 auf stdout schreibt (vorher: keine Kennzahlen). Gefunden in der Funktionsprobe
   mit einem lokalen Modell; der Ablauf nutzt `stream-json` und war nicht betroffen. Test

@@ -187,3 +187,10 @@ z. B. die CUDA-Laufzeit), Rust-Toolchain, Cargo-Registry für Offline-Builds, Ab
 eingefrorenes Paket und Klone (Paket, Klone und `/var/k1/ausgabe` nur für root). Ohne Modelldatei;
 sie wird auf dem Zielrechner nach `/opt/k1/modelle/` kopiert. Import: `wsl --import k1-bench
 <ordner> <abbild.tar.gz>` (eigene Freigabe).
+
+**Vorprüfung auf der GPU.** `bench/ablauf/k1_vorpruefung.sh <paket> <klone> <ausgabe>
+<konfiguration.toml>` läuft in `k1-bench` vor dem ersten Messlauf, **ohne Messung**: GPUs und
+Treiber (`nvidia-smi`), Ladetest mit den Serverargumenten der Konfiguration (VRAM je GPU nach dem
+Laden, Werkzeugaufruf erkannt, Token je Sekunde), dann A01, D01 und E01 unter der abgeleiteten
+Konfiguration `PROBE-GPU` (Prüfphase nach echten Änderungen, Abbruch und `--resume`) und
+`proxy bench auswerten` über die Probesätze. Ergebnisse unter `<ausgabe>/vorpruefung/`.
