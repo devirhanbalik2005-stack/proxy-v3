@@ -365,8 +365,10 @@ nicht anders angegeben.
   deshalb nie einen Fehler, sondern lehnt ab. Deny-by-default, `require_approval` wird `Deny`
   (Freigaben nur über den Proxy, Goose läuft mit `GooseMode::Auto`), erlaubt wird nur eine im
   Event Store festgehaltene Entscheidung (`policy.decision`). Unabhängig von Regeln gesperrt:
-  `shell`, `execute_javascript`, `read_image` mit URL (Invarianten) sowie IK-5 `read_image` auf
-  Nicht-Bilder und `analyze` auf C/C++. Plugin-Hooks sind aus (leerer `HookManager`).
+  `shell`, `execute_javascript`, `read_image` mit URL, `manage_extensions` und `manage_schedule`
+  (Invarianten; die beiden letzten seit der Abnahme von 4.C am 11.12.2026, 01:50: Erweiterungen
+  mit eigenem Prozess bzw. Aufträge außerhalb des Task) sowie IK-5 `read_image` auf Nicht-Bilder
+  und `analyze` auf C/C++. Plugin-Hooks sind aus (leerer `HookManager`).
 - **Hinweis an das Modell (IK-5):** Goose antwortet auf jede Ablehnung mit demselben festen Text;
   zu den Sperren oben spielt `HinweisOperation` (P-B) danach einen Hinweis nur für das Modell ein.
   Gründe aus Policy-Regeln bleiben intern.
@@ -380,6 +382,6 @@ nicht anders angegeben.
 - **Grenzen (offen):** Noch kein Zug mit einem Modell (Profile 4.G). Ohne `shell` hat Goose
   `9cb35ed` kein Werkzeug, das Textdateien liest (`lesen` folgt mit IK-5 in 4.F). Große
   Werkzeugausgaben legt Goose im System-Temp-Ordner ab, außerhalb des Arbeitsordners (IK-1, 4.H).
-  Ohne feste Zugeinstellungen fehlen die Hinweise (die Sperren gelten). `manage_extensions` und
-  `manage_schedule` sperrt nur deny-by-default, keine Invariante. Stdio-MCP-Server über den
+  Ohne feste Zugeinstellungen fehlen die Hinweise (die Sperren gelten). Stdio-MCP-Server über den
   Launcher: E-2, 4.F.
+- **Status:** angenommen; 4.C abgenommen am 11.12.2026, 01:50.

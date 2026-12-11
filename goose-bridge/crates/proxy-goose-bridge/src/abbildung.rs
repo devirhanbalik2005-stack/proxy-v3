@@ -16,7 +16,11 @@
 //!     laufen nur über den Broker (ADR-012, Architektur Abschnitt 1.4);
 //!   - `execute_javascript` (Code-Modus): ruft andere Werkzeuge innerhalb von
 //!     Goose auf, an den Inspectors vorbei;
-//!   - `read_image` mit einer URL statt eines Pfades (Netzzugriff).
+//!   - `read_image` mit einer URL statt eines Pfades (Netzzugriff);
+//!   - `manage_extensions` (Erweiterungsverwaltung): aktiviert Erweiterungen,
+//!     darunter Stdio-Server mit eigenem Prozess (Abnahme 4.C, 11.12.2026);
+//!   - `manage_schedule` (Zeitplaner): legt Aufträge an, die außerhalb des
+//!     Task und seiner Sitzung laufen (Abnahme 4.C, 11.12.2026).
 //! - Werkzeugregeln aus den K1-Fehlbedienungen (IK-5, Analyse 4.C-1 M-03, M-05):
 //!   - `read_image` auf Dateien, die keine Bilder sind (K1: 34 Aufrufe);
 //!   - `analyze` auf C/C++-Dateien, die Goose `9cb35ed` nicht kennt (K1: 41 Fehler).
@@ -90,6 +94,11 @@ policy blocks it, so every further shell call is denied as well. Work with the o
 in your tool list.";
 const HINWEIS_CODE_MODUS: &str = "execute_javascript is not available in this session: the \
 proxy policy blocks it. Call the tools directly instead.";
+const HINWEIS_ERWEITERUNGEN: &str = "manage_extensions is not available in this session: the \
+proxy policy blocks it, extensions cannot be enabled or disabled here. Work with the tools \
+in your tool list.";
+const HINWEIS_ZEITPLAN: &str = "manage_schedule is not available in this session: the proxy \
+policy blocks it, no scheduled jobs can be created. Finish the task within this session.";
 const HINWEIS_URL: &str = "read_image cannot load URLs in this session: network access is \
 blocked. Only image files inside the working directory can be read.";
 
@@ -146,6 +155,18 @@ pub fn werkzeugregel(name: &str, argumente: Option<&Map<String, Value>>) -> Opti
         return Some(Werkzeugregel::neu(
             "invariant: Goose-Werkzeug execute_javascript ist in Proxy-Sitzungen gesperrt",
             HINWEIS_CODE_MODUS,
+        ));
+    }
+    if basis.eq_ignore_ascii_case("manage_extensions") {
+        return Some(Werkzeugregel::neu(
+            "invariant: Goose-Werkzeug manage_extensions ist in Proxy-Sitzungen gesperrt",
+            HINWEIS_ERWEITERUNGEN,
+        ));
+    }
+    if basis.eq_ignore_ascii_case("manage_schedule") {
+        return Some(Werkzeugregel::neu(
+            "invariant: Goose-Werkzeug manage_schedule ist in Proxy-Sitzungen gesperrt",
+            HINWEIS_ZEITPLAN,
         ));
     }
     let (_, feld) = datei_werkzeug(name)?;
@@ -264,6 +285,11 @@ mod tests {
             "andere__shell",
             "execute_javascript",
             "code_execution__execute_javascript",
+            "manage_extensions",
+            "extensionmanager__manage_extensions",
+            "manage_schedule",
+            "scheduler__manage_schedule",
+            "Scheduler__Manage_Schedule",
         ] {
             let plan = planen(
                 name,
@@ -423,6 +449,14 @@ mod tests {
         assert!(r.hinweis.contains("shell tool is not available"));
         let r = werkzeugregel("execute_javascript", None).expect("code");
         assert!(r.hinweis.contains("Call the tools directly"));
+        let a = args(json!({ "action": "enable", "extension_name": "x" }));
+        let r = werkzeugregel("extensionmanager__manage_extensions", Some(&a)).expect("erw");
+        assert!(r.grund.starts_with("invariant:"));
+        assert!(r.hinweis.contains("extensions cannot be enabled"));
+        let r = werkzeugregel("scheduler__manage_schedule", None).expect("zeitplan");
+        assert!(r.hinweis.contains("no scheduled jobs"));
+        // Nur lesend und ohne Prozess: keine Invariante, die Policy entscheidet.
+        assert_eq!(werkzeugregel("search_available_extensions", None), None);
         let a = args(json!({ "source": "https://example.invalid/a.png" }));
         let r = werkzeugregel("read_image", Some(&a)).expect("url");
         assert_eq!(r.grund, "invariant: read_image mit URL ist gesperrt");

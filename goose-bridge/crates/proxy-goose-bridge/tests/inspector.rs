@@ -175,6 +175,18 @@ fn faelle() -> Vec<(&'static str, &'static str, Value, bool)> {
             json!({"path": "secrets/k.py"}),
             false,
         ),
+        (
+            "GB-27 Erweiterung aktivieren trotz Regel",
+            "extensionmanager__manage_extensions",
+            json!({"action": "enable", "extension_name": "fremd"}),
+            false,
+        ),
+        (
+            "GB-28 Zeitplan anlegen trotz Regel",
+            "scheduler__manage_schedule",
+            json!({"action": "create", "recipe_path": "r.yaml", "cron_expression": "* * * * *"}),
+            false,
+        ),
     ];
     if cfg!(windows) {
         f.extend([

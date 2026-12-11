@@ -37,12 +37,13 @@ pub fn regeln() -> String {
         r#"
 version = 1
 
-# Absichtlich auch shell und execute_javascript: die Invariante der Bridge gilt trotzdem.
+# Absichtlich auch shell, execute_javascript, manage_extensions und manage_schedule:
+# die Invarianten der Bridge gelten trotzdem.
 [[rule]]
 id = "werkzeuge"
 effect = "allow"
 categories = ["mcp"]
-tools = ["write", "edit", "tree", "read_image", "analyze", "developer__write", "lookup", "shell", "execute_javascript"]
+tools = ["write", "edit", "tree", "read_image", "analyze", "developer__write", "lookup", "shell", "execute_javascript", "extensionmanager__manage_extensions", "scheduler__manage_schedule"]
 
 [[rule]]
 id = "deploy-freigabe"

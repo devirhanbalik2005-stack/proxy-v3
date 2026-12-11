@@ -58,6 +58,9 @@
   spielt zu diesen Sperren und zu `shell`, Code-Modus und URL nach der Ablehnung einen Hinweis nur
   für das Modell ein (Goose selbst meldet nur den festen Ablehnungstext). `Bridge::zugeinstellungen`,
   `Bridge::operationen`; `dienste` ergänzt feste Zugeinstellungen. 19 neue Tests (GB-21 bis GB-26).
+- AP 4.C, Abnahme (11.12.2026, 01:50): `manage_extensions` (Erweiterungsverwaltung, kann Stdio-Server
+  mit eigenem Prozess aktivieren) und `manage_schedule` (Zeitplaner) sind in Proxy-Sitzungen
+  unabhängig von Regeln gesperrt, mit Hinweis an das Modell. Tests GB-27, GB-28.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
