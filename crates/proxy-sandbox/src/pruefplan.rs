@@ -473,10 +473,10 @@ impl Pruefplan {
 
     /// Kanonische Form: JSON mit sortierten Schlüsseln, ohne Leerraum.
     pub fn kanonisch(&self) -> String {
-        // serde_json ohne `preserve_order`: Objekte sind sortiert (wie FreigabeInhalt::json)
-        serde_json::to_value(self)
-            .expect("Pruefplan ist serialisierbar")
-            .to_string()
+        // ausdruecklich sortiert, auch im Bridge-Build mit `preserve_order` (ADR-019, Befund)
+        proxy_store::canonical_json(
+            &serde_json::to_value(self).expect("Pruefplan ist serialisierbar"),
+        )
     }
 
     /// SHA-256 der kanonischen Form.
@@ -702,6 +702,16 @@ mod tests {
         );
         assert_eq!(p.gegenstand(), format!("pruefplan:{}", p.sha256().as_str()));
         assert_eq!(gegenstand_hash(&p.gegenstand()), Some(p.sha256()));
+    }
+
+    /// Fester Hash des Beispielplans; derselbe Wert steht im Test des Bridge-Builds
+    /// (`goose-bridge/crates/proxy-goose-bridge/tests/kanonisch.rs`), Befund kanonisches JSON.
+    pub(crate) const BEISPIEL_SHA256: &str =
+        "5efd085f86a4b251cccaf9cc1cdba61656b1b836463054de9548d88ce034ca4e";
+
+    #[test]
+    fn hash_des_beispiels_ist_fest() {
+        assert_eq!(beispiel().sha256().as_str(), BEISPIEL_SHA256);
     }
 
     #[test]

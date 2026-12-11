@@ -7,6 +7,8 @@
 //! * Components (task manager, policy audit, ...) add their own projection
 //!   tables through [`Store::migrate_component`] and update them inside the
 //!   same transaction as the event ([`Store::transaction`]).
+//! * Payloads are stored in canonical JSON ([`canonical_json`]): object keys sorted,
+//!   no whitespace, independent of the `serde_json` features of the build.
 
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -20,6 +22,48 @@ pub const STORE_SCHEMA_VERSION: i64 = 1;
 
 /// Hash used as `prev_hash` of the first event.
 pub const GENESIS_HASH: &str = "0000000000000000000000000000000000000000000000000000000000000000";
+
+/// Canonical JSON text of a value: objects with keys sorted (byte order, recursively), no
+/// whitespace; strings and numbers as `serde_json` writes them.
+///
+/// Does not rely on the map type of `serde_json`: a build in which another crate enables
+/// `serde_json/preserve_order` (the Goose bridge, ADR-019) writes the same text as the core
+/// build. Without that feature the result is byte for byte `serde_json::to_string`.
+pub fn canonical_json(v: &Value) -> String {
+    let mut out = String::new();
+    write_canonical(v, &mut out);
+    out
+}
+
+fn write_canonical(v: &Value, out: &mut String) {
+    match v {
+        Value::Object(m) => {
+            let mut keys: Vec<&String> = m.keys().collect();
+            keys.sort();
+            out.push('{');
+            for (i, k) in keys.into_iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                out.push_str(&Value::String(k.clone()).to_string());
+                out.push(':');
+                write_canonical(&m[k], out);
+            }
+            out.push('}');
+        }
+        Value::Array(a) => {
+            out.push('[');
+            for (i, x) in a.iter().enumerate() {
+                if i > 0 {
+                    out.push(',');
+                }
+                write_canonical(x, out);
+            }
+            out.push(']');
+        }
+        other => out.push_str(&other.to_string()),
+    }
+}
 
 /// Errors of the event store.
 #[derive(Debug, thiserror::Error)]
@@ -392,7 +436,7 @@ fn row_to_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<Event> {
 
 fn canonical_json_text(text: &str) -> Result<String> {
     let v: Value = serde_json::from_str(text)?;
-    Ok(serde_json::to_string(&v)?)
+    Ok(canonical_json(&v))
 }
 
 fn valid_kind(kind: &str) -> bool {
@@ -424,7 +468,7 @@ impl StoreTx<'_> {
             }
         }
         // serde_json without `preserve_order` keeps object keys sorted.
-        let payload = serde_json::to_string(&event.payload)?;
+        let payload = canonical_json(&event.payload);
         let last: Option<(i64, String)> = self
             .tx
             .query_row(

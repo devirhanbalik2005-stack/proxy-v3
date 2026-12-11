@@ -66,7 +66,8 @@ Freigegeben am 11.12.2026 (F-E1 bis F-E4). Code: `crates/proxy-tasks/src/check_p
 
 1. Das System legt für einen Task einen Prüfplan vor (`present_check_plan`, nur
    `Principal::System`): Ereignis `pruefplan.vorgelegt` mit Plan und SHA-256 und im selben
-   Schritt eine Freigabe mit dem Gegenstand `pruefplan:<sha256>`. Der Plan nennt
+   Schritt eine Freigabe mit dem Gegenstand `pruefplan:<sha256>`. Der Hash muss der SHA-256 der
+   kanonischen Form des Plans sein (`check_plan_sha256`). Der Plan nennt
    `max_laeufe` (1 bis 8) und `gueltig_bis_ms` (höchstens 24 Stunden nach dem Vorlegen) und
    mindestens ein Rezept. Andere Wege zu so einem Gegenstand (`request_approval`) sind gesperrt.
 2. Ein Mensch erteilt die Freigabe wie jede andere. Sie ist ein Kontingent von `max_laeufe`

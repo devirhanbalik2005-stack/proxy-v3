@@ -6,15 +6,14 @@ use std::sync::Arc;
 
 use proxy_store::{Clock, Store};
 use proxy_tasks::{
-    ApprovalStatus, CheckStatus, Evidence, Principal, TaskError, TaskManager, TaskState,
-    TransitionInput, CHECK_PLAN_EVIDENCE, FILE_STATE_EVIDENCE, MAX_CHECK_PLAN_VALIDITY_MS,
-    RECIPE_EVIDENCE,
+    check_plan_sha256, ApprovalStatus, CheckStatus, Evidence, Principal, TaskError, TaskManager,
+    TaskState, TransitionInput, CHECK_PLAN_EVIDENCE, FILE_STATE_EVIDENCE,
+    MAX_CHECK_PLAN_VALIDITY_MS, RECIPE_EVIDENCE,
 };
 use serde_json::{json, Value};
 
 const T0: i64 = 1_765_400_000_000;
 const STUNDE: i64 = 60 * 60 * 1000;
-const SHA1: &str = "1111111111111111111111111111111111111111111111111111111111111111";
 const SHA2: &str = "2222222222222222222222222222222222222222222222222222222222222222";
 const D1: &str = "d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1d1";
 const D2: &str = "d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2d2";
@@ -92,11 +91,19 @@ fn haupt(m: &mut TaskManager, id: &str) {
 }
 
 /// Prüfplan vorlegen und freigeben.
-fn plan_frei(m: &mut TaskManager, parent: &str, sha: &str, max: u32) -> i64 {
-    let a = m
-        .present_check_plan(parent, sha, &plan(max, T0 + 4 * STUNDE), &sys())
-        .expect("vorlegen");
-    assert_eq!(a.subject, format!("pruefplan:{sha}"));
+/// Plan mit seinem kanonischen Hash vorlegen.
+fn vorlegen(
+    m: &mut TaskManager,
+    parent: &str,
+    p: &Value,
+) -> Result<proxy_tasks::Approval, TaskError> {
+    m.present_check_plan(parent, &check_plan_sha256(p), p, &sys())
+}
+
+fn plan_frei(m: &mut TaskManager, parent: &str, max: u32) -> i64 {
+    let p = plan(max, T0 + 4 * STUNDE);
+    let a = vorlegen(m, parent, &p).expect("vorlegen");
+    assert_eq!(a.subject, format!("pruefplan:{}", check_plan_sha256(&p)));
     assert_eq!(a.status, ApprovalStatus::Pending);
     m.decide(a.id, true, &user()).expect("freigeben");
     a.id
@@ -167,14 +174,14 @@ fn ziehungen_bis_zum_kontingent_dann_verbraucht() {
     let mut u = umgebung();
     let m = &mut u.m;
     haupt(m, "h");
-    let aid = plan_frei(m, "h", SHA1, 8);
+    let aid = plan_frei(m, "h", 8);
     for k in 1..=8_u32 {
         let c = format!("c{k}");
         pruef_task(m, "h", &c);
         let d = ziehen(m, &c, aid).expect("ziehung");
         assert_eq!((d.k, d.max_runs, d.approval_id), (k, 8, aid));
         assert_eq!(d.parent_id, "h");
-        assert_eq!(d.plan_sha256, SHA1);
+        assert_eq!(d.plan_sha256, check_plan_sha256(&plan(8, T0 + 4 * STUNDE)));
         assert_eq!(m.ready_approval(&c).expect("ra"), Some(aid));
         assert_eq!(m.ready_draw(&c).expect("rd"), Some(d));
         let status = m.approval(aid).expect("a").status;
@@ -204,7 +211,7 @@ fn a14_manipulierte_projektion_setzt_den_zaehler_nicht_zurueck() {
     let mut u = umgebung();
     let m = &mut u.m;
     haupt(m, "h");
-    let aid = plan_frei(m, "h", SHA1, 2);
+    let aid = plan_frei(m, "h", 2);
     for c in ["c1", "c2"] {
         pruef_task(m, "h", c);
         ziehen(m, c, aid).expect("ziehung");
@@ -234,7 +241,7 @@ fn w4_zaehlt_ziehungen_aus_den_ereignissen() {
     let mut u = umgebung();
     let m = &mut u.m;
     haupt(m, "h");
-    let aid = plan_frei(m, "h", SHA1, 3);
+    let aid = plan_frei(m, "h", 3);
     pruef_task(m, "h", "c1");
     ziehen(m, "c1", aid).expect("1");
     pruef_task(m, "h", "c2");
@@ -251,7 +258,7 @@ fn a2_nur_kinder_des_freigabe_tasks_ziehen() {
     let m = &mut u.m;
     haupt(m, "h");
     haupt(m, "anderer");
-    let aid = plan_frei(m, "h", SHA1, 8);
+    let aid = plan_frei(m, "h", 8);
     pruef_task(m, "anderer", "fremd");
     guard(ziehen(m, "fremd", aid), "belongs to task h");
     // Task ohne Eltern
@@ -272,14 +279,16 @@ fn a3_plan_nach_der_freigabe_geaendert() {
     let mut u = umgebung();
     let m = &mut u.m;
     haupt(m, "h");
-    let aid1 = plan_frei(m, "h", SHA1, 8);
+    let aid1 = plan_frei(m, "h", 8);
     pruef_task(m, "h", "c1");
     ziehen(m, "c1", aid1).expect("vorher gueltig");
     // neuer Plan: alte Freigabe passt nicht mehr, neue ist noch nicht erteilt
-    let a2 = m
-        .present_check_plan("h", SHA2, &plan(8, T0 + STUNDE), &sys())
-        .expect("neuer plan");
-    assert_eq!(m.check_plan("h").expect("cp").expect("plan").sha256, SHA2);
+    let neu = plan(8, T0 + STUNDE);
+    let a2 = vorlegen(m, "h", &neu).expect("neuer plan");
+    assert_eq!(
+        m.check_plan("h").expect("cp").expect("plan").sha256,
+        check_plan_sha256(&neu)
+    );
     pruef_task(m, "h", "c2");
     guard(ziehen(m, "c2", aid1), "the latest plan is");
     let r = ziehen(m, "c2", a2.id);
@@ -296,7 +305,7 @@ fn a4_ziehung_nach_ablauf() {
     let mut u = umgebung();
     let m = &mut u.m;
     haupt(m, "h");
-    let aid = plan_frei(m, "h", SHA1, 8);
+    let aid = plan_frei(m, "h", 8);
     pruef_task(m, "h", "c1");
     u.zeit.store(T0 + 4 * STUNDE - 1, Ordering::SeqCst);
     ziehen(m, "c1", aid).expect("1 ms vorher");
@@ -310,7 +319,7 @@ fn a5_agenten_und_benutzer_ziehen_nicht() {
     let mut u = umgebung();
     let m = &mut u.m;
     haupt(m, "h");
-    let aid = plan_frei(m, "h", SHA1, 8);
+    let aid = plan_frei(m, "h", 8);
     pruef_task(m, "h", "c1");
     for p in [Principal::Agent("coder".into()), user()] {
         let r = m.draw_check_run("c1", aid, "x", &p);
@@ -324,7 +333,7 @@ fn a6_ziehung_nach_zurueckziehen() {
     let mut u = umgebung();
     let m = &mut u.m;
     haupt(m, "h");
-    let aid = plan_frei(m, "h", SHA1, 8);
+    let aid = plan_frei(m, "h", 8);
     pruef_task(m, "h", "c1");
     ziehen(m, "c1", aid).expect("1");
     m.cancel_approval(aid, &user()).expect("zurueckziehen");
@@ -342,7 +351,7 @@ fn a7_haupt_task_nicht_running_oder_validating() {
     let m = &mut u.m;
     // VALIDATING erlaubt
     haupt(m, "v");
-    let av = plan_frei(m, "v", SHA1, 8);
+    let av = plan_frei(m, "v", 8);
     m.transition("v", TaskState::Validating, ein("pruefen"), &sys())
         .expect("validating");
     pruef_task(m, "v", "cv");
@@ -350,7 +359,7 @@ fn a7_haupt_task_nicht_running_oder_validating() {
     // BLOCKED und FAILED
     for (h, ziel) in [("b", TaskState::Blocked), ("f", TaskState::Failed)] {
         haupt(m, h);
-        let aid = plan_frei(m, h, SHA1, 8);
+        let aid = plan_frei(m, h, 8);
         pruef_task(m, h, &format!("c{h}"));
         m.transition(h, ziel, ein("x"), &sys()).expect("ziel");
         guard(
@@ -381,7 +390,7 @@ fn w7_nur_frische_pruef_tasks_des_systems() {
     let mut u = umgebung();
     let m = &mut u.m;
     haupt(m, "h");
-    let aid = plan_frei(m, "h", SHA1, 8);
+    let aid = plan_frei(m, "h", 8);
     // vom Agenten angelegt
     m.create(
         "agent",
@@ -462,7 +471,7 @@ fn a9_pruefplan_freigabe_nicht_fuer_den_eigenen_task() {
     ] {
         m.transition("h", s, ein("x"), &user()).expect("s");
     }
-    let aid = plan_frei(m, "h", SHA1, 8);
+    let aid = plan_frei(m, "h", 8);
     let r = m.transition(
         "h",
         TaskState::Ready,
@@ -492,7 +501,7 @@ fn a10_normale_freigabe_ist_keine_pruefplan_freigabe() {
     let mut u = umgebung();
     let m = &mut u.m;
     haupt(m, "h");
-    plan_frei(m, "h", SHA1, 8);
+    plan_frei(m, "h", 8);
     let normal = m.request_approval("h", "lauf:x", &sys()).expect("req");
     m.decide(normal.id, true, &user()).expect("decide");
     pruef_task(m, "h", "c1");
@@ -505,7 +514,7 @@ fn a11_abschluss_nur_mit_pass_zum_dateistand() {
     let mut u = umgebung();
     let m = &mut u.m;
     haupt(m, "h");
-    let aid = plan_frei(m, "h", SHA1, 8);
+    let aid = plan_frei(m, "h", 8);
     pruef_task(m, "h", "c1");
     ziehen(m, "c1", aid).expect("z");
     bestanden(m, "c1", D1, "lib");
@@ -562,7 +571,7 @@ fn a11_abschluss_nur_mit_pass_zum_dateistand() {
     ));
     // PASS eines anderen Haupt-Task
     haupt(m, "h2");
-    let a2 = plan_frei(m, "h2", SHA1, 8);
+    let a2 = plan_frei(m, "h2", 8);
     pruef_task(m, "h2", "f1");
     ziehen(m, "f1", a2).expect("z");
     bestanden(m, "f1", D1, "lib");
@@ -582,12 +591,11 @@ fn a11_pass_eines_alten_plans_reicht_nicht() {
     let mut u = umgebung();
     let m = &mut u.m;
     haupt(m, "h");
-    let aid = plan_frei(m, "h", SHA1, 8);
+    let aid = plan_frei(m, "h", 8);
     pruef_task(m, "h", "c1");
     ziehen(m, "c1", aid).expect("z");
     bestanden(m, "c1", D1, "lib");
-    m.present_check_plan("h", SHA2, &plan(8, T0 + STUNDE), &sys())
-        .expect("neuer plan");
+    vorlegen(m, "h", &plan(8, T0 + STUNDE)).expect("neuer plan");
     m.transition("h", TaskState::Validating, ein("pruefen"), &sys())
         .expect("v");
     let r = m.transition(
@@ -623,7 +631,7 @@ fn vorlegen_prueft_kontingent_gueltigkeit_und_hash() {
     haupt(m, "h");
     let ok = plan(8, T0 + STUNDE);
     for p in [Principal::Agent("coder".into()), user()] {
-        let r = m.present_check_plan("h", SHA1, &ok, &p);
+        let r = m.present_check_plan("h", &check_plan_sha256(&ok), &ok, &p);
         assert!(matches!(r, Err(TaskError::NotAuthorized(_))), "{r:?}");
     }
     let falsch = |m: &mut TaskManager, sha: &str, p: Value| {
@@ -633,31 +641,39 @@ fn vorlegen_prueft_kontingent_gueltigkeit_und_hash() {
             "{sha} {p}: {r:?}"
         );
     };
-    falsch(m, &SHA1.to_uppercase().replace('1', "A"), ok.clone());
-    falsch(m, &SHA1[..63], ok.clone());
-    falsch(m, SHA1, plan(0, T0 + STUNDE));
-    falsch(m, SHA1, plan(9, T0 + STUNDE));
-    falsch(m, SHA1, plan(8, T0));
-    falsch(m, SHA1, plan(8, T0 + MAX_CHECK_PLAN_VALIDITY_MS + 1));
-    falsch(
-        m,
-        SHA1,
+    let ok_sha = check_plan_sha256(&ok);
+    falsch(m, &ok_sha.to_uppercase(), ok.clone());
+    falsch(m, &ok_sha[..63], ok.clone());
+    // richtige Form, aber Hash eines anderen Plans
+    falsch(m, &check_plan_sha256(&plan(7, T0 + STUNDE)), ok.clone());
+    falsch(m, SHA2, ok.clone());
+    for p in [
+        plan(0, T0 + STUNDE),
+        plan(9, T0 + STUNDE),
+        plan(8, T0),
+        plan(8, T0 + MAX_CHECK_PLAN_VALIDITY_MS + 1),
+    ] {
+        falsch(m, &check_plan_sha256(&p), p.clone());
+    }
+    for p in [
         json!({ "max_laeufe": 8, "gueltig_bis_ms": T0 + STUNDE, "rezepte": [] }),
-    );
-    falsch(
-        m,
-        SHA1,
         json!({ "max_laeufe": 8, "gueltig_bis_ms": T0 + STUNDE,
                 "rezepte": [{ "name": "a" }, { "name": "a" }] }),
-    );
-    let a = m
-        .present_check_plan("h", SHA1, &plan(8, T0 + MAX_CHECK_PLAN_VALIDITY_MS), &sys())
-        .expect("genau 24 Stunden");
+    ] {
+        falsch(m, &check_plan_sha256(&p), p.clone());
+    }
+    let p24 = plan(8, T0 + MAX_CHECK_PLAN_VALIDITY_MS);
+    let a = vorlegen(m, "h", &p24).expect("genau 24 Stunden");
     let cp = m.check_plan("h").expect("cp").expect("plan");
     assert_eq!(
         (cp.sha256.as_str(), cp.max_runs, cp.valid_until_ms),
-        (SHA1, 8, T0 + MAX_CHECK_PLAN_VALIDITY_MS)
+        (
+            check_plan_sha256(&p24).as_str(),
+            8,
+            T0 + MAX_CHECK_PLAN_VALIDITY_MS
+        )
     );
+    assert_eq!(cp.plan, p24);
     assert_eq!(cp.plan["projekt"], "clib");
     let kinds: Vec<String> = m
         .store()
@@ -673,7 +689,7 @@ fn vorlegen_prueft_kontingent_gueltigkeit_und_hash() {
     // abgeschlossener Task
     m.transition("h", TaskState::Failed, ein("x"), &sys())
         .expect("f");
-    let r = m.present_check_plan("h", SHA1, &ok, &sys());
+    let r = vorlegen(m, "h", &ok);
     assert!(matches!(r, Err(TaskError::GuardFailed { .. })), "{r:?}");
     assert!(m.projection_matches_events().expect("proj"));
 }

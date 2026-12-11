@@ -2191,12 +2191,12 @@ mod tests {
         assert_eq!(b.starts, 0);
     }
 
-    /// Der Hash im Ereignis gehoert nicht zum vorgelegten Plan (Fehler des Systems): kein Lauf.
+    /// Ein Hash, der nicht zum vorgelegten Plan gehoert, wird schon beim Vorlegen abgelehnt
+    /// (`proxy-tasks` rechnet ihn nach); `ziehung_pruefen` prueft ihn zur Laufzeit noch einmal.
     #[test]
     fn plan_und_hash_muessen_zusammenpassen() {
         let (_d, mut tm) = manager();
-        let mut b = broker_mit_gcc(&mut tm);
-        let p = programme(&b);
+        let b = broker_mit_gcc(&mut tm);
         let plan = plan_fuer(&b, 8);
         let anderer = plan_fuer(&b, 7);
         bis_ready(&mut tm, "h");
@@ -2208,18 +2208,16 @@ mod tests {
         )
         .expect("running");
         let wert = serde_json::to_value(&plan).expect("json");
-        let a = tm
-            .present_check_plan("h", anderer.sha256().as_str(), &wert, &Principal::System)
-            .expect("vorlegen");
-        tm.decide(a.id, true, &crate::harness::tests::mensch())
-            .expect("freigeben");
-        ziehen(&mut tm, "c1", a.id);
-        let r = ausfuehren(&mut tm, "c1", &mut b, &auftrag_c(), &p);
+        let r = tm.present_check_plan("h", anderer.sha256().as_str(), &wert, &Principal::System);
         assert!(
-            matches!(&r, Err(HarnessFehler::NichtZulaessig(g)) if g.contains("Hash")),
+            matches!(&r, Err(proxy_tasks::TaskError::GuardFailed { reason, .. }) if reason.contains("hash")),
             "{r:?}"
         );
-        assert_eq!(b.starts, 0);
+        // derselbe Hash in beiden Crates
+        assert_eq!(
+            plan.sha256().as_str(),
+            proxy_tasks::check_plan_sha256(&wert)
+        );
     }
 
     /// Spezifikation 4.E-1, Abschnitt 1: eine Ziehung startet keine beliebigen Programme.

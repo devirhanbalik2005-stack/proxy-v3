@@ -14,6 +14,8 @@
 //! presented plan completes only with a passed check run of its latest plan for every recipe, at
 //! the file state named in the evidence (F-E4, A-11).
 
+use sha2::{Digest, Sha256};
+
 use super::*;
 
 /// F-E2: at most 8 check runs per check-plan approval.
@@ -58,6 +60,14 @@ fn sha256_hex(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+/// SHA-256 (lowercase hex) of the canonical JSON of a plan ([`proxy_store::canonical_json`]).
+pub fn check_plan_sha256(plan: &serde_json::Value) -> String {
+    Sha256::digest(proxy_store::canonical_json(plan).as_bytes())
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
 }
 
 fn guard(to: TaskState, reason: impl Into<String>) -> TaskError {
@@ -304,8 +314,8 @@ pub(crate) fn check_plan_completion(
 
 impl TaskTx<'_, '_> {
     /// Presents a check plan for `task_id` (event `pruefplan.vorgelegt` with the plan) and
-    /// requests the approval `pruefplan:<sha256>`. Only [`Principal::System`]. `sha256` is the
-    /// hash of the canonical plan (computed by `proxy-sandbox::pruefplan`); the plan must name
+    /// requests the approval `pruefplan:<sha256>`. Only [`Principal::System`]. `sha256` must be
+    /// the hash of the canonical plan ([`check_plan_sha256`]); the plan must name
     /// `max_laeufe` (1 to 8), `gueltig_bis_ms` (in the future, at most 24 hours from now) and at
     /// least one recipe with a unique name.
     pub fn present_check_plan(
@@ -325,6 +335,13 @@ impl TaskTx<'_, '_> {
         }
         if !sha256_hex(sha256) {
             return Err(guard(to, "check plan hash must be 64 lowercase hex digits"));
+        }
+        // the approved hash belongs to exactly the plan recorded in the event
+        if check_plan_sha256(plan) != sha256 {
+            return Err(guard(
+                to,
+                "check plan hash does not match the canonical plan",
+            ));
         }
         let max_runs = plan["max_laeufe"]
             .as_u64()

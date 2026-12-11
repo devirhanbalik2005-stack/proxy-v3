@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use proxy_store::{event_hash, NewEvent, Store, StoreError, GENESIS_HASH};
+use proxy_store::{canonical_json, event_hash, NewEvent, Store, StoreError, GENESIS_HASH};
 use serde_json::json;
 
 fn tmp_db() -> (tempfile::TempDir, PathBuf) {
@@ -292,5 +292,81 @@ fn two_connections_append_concurrently_and_keep_one_chain() {
             .filter(|e| e.payload_value().expect("json")["w"] == w)
             .count();
         assert_eq!(n, 250);
+    }
+}
+
+/// Befund kanonisches JSON (ADR-019): ohne `preserve_order` (Kern-Build) schreibt
+/// `canonical_json` Byte für Byte dasselbe wie `serde_json::to_string`, also bleiben bestehende
+/// Event Stores, Hashes und Freigaben gültig.
+#[test]
+fn canonical_json_is_byte_identical_to_serde_json_in_the_core_build() {
+    let werte = [
+        json!(null),
+        json!(true),
+        json!(-17),
+        json!(18_446_744_073_709_551_615_u64),
+        json!(1.5),
+        json!("a\"b\\c\n\t\u{1}é€😀"),
+        json!([]),
+        json!({}),
+        json!({ "b": 1, "a": [3, { "z": null, "y": "x" }], "ä": { "c": [], "B": {} } }),
+        json!({ "title": "Befund", "parent_id": null, "depends_on": [], "by": { "type": "system" } }),
+    ];
+    for v in &werte {
+        assert_eq!(
+            canonical_json(v),
+            serde_json::to_string(v).expect("json"),
+            "{v}"
+        );
+    }
+}
+
+#[test]
+fn canonical_json_sorts_keys_recursively() {
+    let mut innen = serde_json::Map::new();
+    innen.insert("d".into(), json!(1));
+    innen.insert("c".into(), json!([{ "z": 1, "y": 2 }]));
+    let mut aussen = serde_json::Map::new();
+    aussen.insert("b".into(), serde_json::Value::Object(innen));
+    aussen.insert("a".into(), json!("x"));
+    aussen.insert("B".into(), json!(0));
+    assert_eq!(
+        canonical_json(&serde_json::Value::Object(aussen)),
+        r#"{"B":0,"a":"x","b":{"c":[{"y":2,"z":1}],"d":1}}"#
+    );
+}
+
+/// Eine Zeile mit unsortierten Schlüsseln (wie sie `proxy-goose` vor der Behebung schrieb) gilt
+/// als nicht kanonisch, auch wenn ihr Hash stimmt.
+#[test]
+fn unsorted_payload_is_not_canonical_even_with_a_valid_hash() {
+    let (_d, p) = tmp_db();
+    let mut s = Store::open(&p).expect("open");
+    s.append(NewEvent::new(None, "x", json!({ "a": 1, "b": 2 })))
+        .expect("append");
+    let stored: String = s
+        .conn()
+        .query_row("SELECT payload FROM events WHERE seq = 1", [], |r| r.get(0))
+        .expect("payload");
+    assert_eq!(stored, r#"{"a":1,"b":2}"#);
+    let payload = r#"{"b":2,"a":1}"#;
+    let prev: String = s
+        .conn()
+        .query_row("SELECT hash FROM events WHERE seq = 1", [], |r| r.get(0))
+        .expect("hash");
+    let h = event_hash(2, 5, None, "x", payload, &prev);
+    s.conn()
+        .execute(
+            "INSERT INTO events(seq, ts_ms, task_id, kind, payload, prev_hash, hash)
+             VALUES (2, 5, NULL, 'x', ?1, ?2, ?3)",
+            rusqlite::params![payload, prev, h],
+        )
+        .expect("insert");
+    match s.verify_chain() {
+        Err(StoreError::ChainBroken { seq, reason }) => {
+            assert_eq!(seq, 2);
+            assert!(reason.contains("not canonical"), "{reason}");
+        }
+        other => panic!("expected non-canonical payload, got {other:?}"),
     }
 }

@@ -407,9 +407,14 @@ nicht anders angegeben.
   wiederverwendbar; Garantie-Gate (B-2), Journal-Abgleich (S3-1) und Sperre des Event Store (R-2)
   gelten für jeden Prüflauf.
 - **Annahme:** Ein Prüflauf baut ein Rezept (eine Kette je Ziehung); ein Plan hat 1 bis 4 Rezepte.
-- **Offen:** Befund zur kanonischen JSON-Form im Bridge-Build (Goose schaltet
-  `serde_json/preserve_order` ein); bis zur Entscheidung rechnet `proxy-tasks` den Plan-Hash nicht
-  nach, nur `gcc_kette_ausfuehren` (Kern-Build).
+- **Kanonische Form (Befund, Option A am 11.12.2026, 13:48):** Im Workspace `goose-bridge/`
+  schalten Goose-Abhängigkeiten `serde_json/preserve_order` ein; `serde_json` sortiert dort
+  Objekte nicht mehr. `proxy_store::canonical_json` schreibt deshalb ausdrücklich mit rekursiv
+  sortierten Schlüsseln; Event Store (`append`, `verify_chain`), Broker-Freigaben
+  (`FreigabeInhalt`) und Prüfplan nutzen sie. Im Kern-Build ist die Ausgabe Byte für Byte wie
+  zuvor (Test), im Bridge-Build jetzt dieselbe (Test `goose-bridge/.../tests/kanonisch.rs` mit
+  festem Plan-Hash). `present_check_plan` rechnet den Plan-Hash nach (`check_plan_sha256`), und
+  `gcc_kette_ausfuehren` noch einmal vor dem ersten Schritt.
 - **Tests:** `crates/proxy-tasks/tests/check_plan.rs` (A-1 bis A-7, A-9 bis A-11, A-14, W-7),
   `proxy-sandbox` `pruefplan` (A-12, W-8 als Planprüfung) und `gcc` (A-8, A-13, Rezeptbindung,
   Plan nach der Ziehung geändert, kein Einzellauf aus einer Ziehung).

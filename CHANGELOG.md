@@ -80,6 +80,14 @@
   das Rezept vor dem ersten Schritt und hält `pruefplan` in `sandbox.kette_begonnen` fest;
   `im_sandbox_ausfuehren` lehnt Ziehungen ab. `docs/TASK_STATES.md`, ADR-019. 21 neue Tests
   (A-1 bis A-11, A-13, A-14, W-7).
+- Befund kanonisches JSON (Entscheidung Option A, 11.12.2026): `proxy_store::canonical_json`
+  sortiert Schlüssel ausdrücklich, unabhängig von `serde_json/preserve_order` (im Bridge-Build
+  durch Goose-Abhängigkeiten aktiv). `append` und `verify_chain` nutzen sie, ebenso
+  `FreigabeInhalt::json` und `Pruefplan::kanonisch`. Kern-Build: Ausgabe Byte für Byte
+  unverändert, bestehende Event Stores, Hashes und Freigaben bleiben gültig. Vorher meldete
+  `proxy status` Ereignisse von `proxy-goose` als „hash chain broken“. `present_check_plan` rechnet
+  den Plan-Hash nach (`proxy_tasks::check_plan_sha256`, neue Abhängigkeit `sha2` aus dem
+  Workspace). Tests in `proxy-store` und im Bridge-Build (`tests/kanonisch.rs`).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

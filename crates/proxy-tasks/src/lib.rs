@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub use check_plan::{
-    CheckDraw, CheckPlan, CHECK_PLAN_EVIDENCE, CHECK_PLAN_SUBJECT_PREFIX, FILE_STATE_EVIDENCE,
-    MAX_CHECK_PLAN_VALIDITY_MS, MAX_CHECK_RUNS, RECIPE_EVIDENCE,
+    check_plan_sha256, CheckDraw, CheckPlan, CHECK_PLAN_EVIDENCE, CHECK_PLAN_SUBJECT_PREFIX,
+    FILE_STATE_EVIDENCE, MAX_CHECK_PLAN_VALIDITY_MS, MAX_CHECK_RUNS, RECIPE_EVIDENCE,
 };
 pub use state::{TaskState, ALL_STATES};
 

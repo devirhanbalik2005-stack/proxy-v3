@@ -137,8 +137,8 @@ impl FreigabeInhalt {
         if let (Some(j), Value::Object(m)) = (&self.job_id, &mut v) {
             m.insert("job_id".into(), json!(j.as_str()));
         }
-        // serde_json ohne preserve_order sortiert die Schluessel: kanonisch
-        v.to_string()
+        // kanonisch unabhaengig von den serde_json-Merkmalen des Builds (ADR-019, Befund)
+        proxy_store::canonical_json(&v)
     }
 
     fn lesen(subject: &str) -> Option<Self> {
