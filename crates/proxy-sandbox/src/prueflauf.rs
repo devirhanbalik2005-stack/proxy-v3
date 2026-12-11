@@ -23,8 +23,8 @@ use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
 use proxy_tasks::{
-    ApprovalStatus, CheckStatus, Evidence, Principal, TaskManager, TaskState, TransitionInput,
-    FILE_STATE_EVIDENCE, RECIPE_EVIDENCE,
+    ApprovalStatus, CheckStatus, Evidence, Principal, Task, TaskManager, TaskState,
+    TransitionInput, FILE_STATE_EVIDENCE, RECIPE_EVIDENCE,
 };
 use serde_json::Value;
 
@@ -227,7 +227,7 @@ fn kind_kennung(tm: &TaskManager, haupt: &str) -> Result<String, String> {
 }
 
 /// Auszug der Ausgabe des gescheiterten Schritts (letztes `sandbox.kette_ausgabe` des Prüf-Task).
-fn letzte_ausgabe(tm: &TaskManager, kind: &str) -> String {
+pub fn letzte_ausgabe(tm: &TaskManager, kind: &str) -> String {
     tm.store()
         .task_events(kind)
         .ok()
@@ -253,6 +253,146 @@ fn abbrechen(tm: &mut TaskManager, kind: &str, grund: &str) {
             );
         }
     }
+}
+
+/// Nummer eines Prüf-Task von `haupt` (`<haupt>.pruef-<n>`).
+fn kind_nummer(haupt: &str, id: &str) -> Option<u32> {
+    id.strip_prefix(haupt)?
+        .strip_prefix(KIND_PRAEFIX)?
+        .parse()
+        .ok()
+}
+
+/// Die Prüf-Tasks von `haupt` (Kinder mit `<haupt>.pruef-<n>`), nach `n` geordnet.
+pub fn pruef_tasks(tm: &TaskManager, haupt: &str) -> Result<Vec<Task>, String> {
+    let mut v: Vec<(u32, Task)> = tm
+        .list()
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|t| t.parent_id.as_deref() == Some(haupt))
+        .filter_map(|t| kind_nummer(haupt, &t.id).map(|n| (n, t)))
+        .collect();
+    v.sort_by_key(|(n, _)| *n);
+    Ok(v.into_iter().map(|(_, t)| t).collect())
+}
+
+/// Ein bestandener Prüflauf von `rezept` aus dem freigegebenen Plan zum Dateistand `stand`, als
+/// Referenz für den Nachweis `pruefplan` (`<prüf-task>:<dateistand>`); der neueste, falls mehrere.
+/// Die Regel ist die des Abschlusswächters (F-E4).
+pub fn bestandener_lauf(
+    tm: &TaskManager,
+    haupt: &str,
+    frei: &Freigegeben,
+    rezept: &str,
+    stand: &Sha256Hex,
+) -> Result<Option<String>, String> {
+    let sha = frei.plan.sha256();
+    for t in pruef_tasks(tm, haupt)?.into_iter().rev() {
+        if t.state != TaskState::Completed {
+            continue;
+        }
+        let referenz = format!("{}:{}", t.id, stand.as_str());
+        if tm
+            .check_run_passed(haupt, sha.as_str(), rezept, &referenz)
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(Some(referenz));
+        }
+    }
+    Ok(None)
+}
+
+/// Ein Prüflauf mit Kette (`sandbox.kette_begonnen` mit Ziehung aus einem Prüfplan).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Kettenlauf {
+    /// Der Prüf-Task (Zustand, wie die Kette ihn hinterließ).
+    pub task: Task,
+    pub rezept: String,
+    pub dateistand: String,
+    /// Hash des Prüfplans, aus dem gezogen wurde.
+    pub plan_sha256: String,
+    /// Ziehung `k` von `max_laeufe`.
+    pub k: u32,
+    pub max_laeufe: u32,
+}
+
+/// Die Prüfläufe von `haupt` mit Kette, ältester zuerst. Prüf-Tasks ohne Kette (Ziehung
+/// gescheitert, vor der Kette abgebrochen) fehlen.
+pub fn kettenlaeufe(tm: &TaskManager, haupt: &str) -> Result<Vec<Kettenlauf>, String> {
+    let mut aus = Vec::new();
+    for t in pruef_tasks(tm, haupt)? {
+        let begonnen = tm
+            .store()
+            .task_events(&t.id)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .find(|e| e.kind == "sandbox.kette_begonnen");
+        let Some(e) = begonnen else { continue };
+        let p: Value = serde_json::from_str(&e.payload).map_err(|e| e.to_string())?;
+        let z = &p["pruefplan"];
+        let text = |k: &str| z[k].as_str().map(str::to_owned);
+        let zahl = |k: &str| z[k].as_u64().and_then(|n| u32::try_from(n).ok());
+        let (Some(rezept), Some(dateistand), Some(plan_sha256), Some(k), Some(max_laeufe)) = (
+            text("rezept"),
+            text("dateistand"),
+            text("sha256"),
+            zahl("k"),
+            zahl("max_laeufe"),
+        ) else {
+            return Err(format!("{}: Kette ohne Angaben zum Prüfplan", t.id));
+        };
+        aus.push(Kettenlauf {
+            task: t,
+            rezept,
+            dateistand,
+            plan_sha256,
+            k,
+            max_laeufe,
+        });
+    }
+    Ok(aus)
+}
+
+/// Folge gleicher Fehler am Ende der Prüfläufe (IK-2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Fehlerfolge {
+    /// Fingerabdruck der Fehler ([`crate::diagnose::fingerabdruck`]).
+    pub fingerabdruck: Sha256Hex,
+    /// Prüf-Tasks der Folge, ältester zuerst: gescheitert mit gleichem Fingerabdruck, ohne einen
+    /// anderen Lauf mit Kette dazwischen.
+    pub kinder: Vec<String>,
+}
+
+/// Die Folge gleicher Fehler am Ende der Prüfläufe von `haupt` aus dem Prüfplan `plan_sha256`,
+/// wenn der letzte Lauf mit Kette mit Compiler-Fehlern scheiterte. Läufe ohne Kette zählen nicht;
+/// ein bestandener, anders gescheiterter oder aus einem anderen Plan gezogener Lauf beendet die
+/// Folge.
+pub fn fehlerfolge(
+    tm: &TaskManager,
+    haupt: &str,
+    plan_sha256: &Sha256Hex,
+) -> Result<Option<Fehlerfolge>, String> {
+    let mut folge: Option<Fehlerfolge> = None;
+    for l in kettenlaeufe(tm, haupt)?.into_iter().rev() {
+        let fp = if l.task.state == TaskState::Failed && l.plan_sha256 == plan_sha256.as_str() {
+            crate::diagnose::fingerabdruck(&crate::diagnose::zerlegen(&letzte_ausgabe(
+                tm, &l.task.id,
+            )))
+        } else {
+            None
+        };
+        match (fp, &mut folge) {
+            (Some(fp), None) => {
+                folge = Some(Fehlerfolge {
+                    fingerabdruck: fp,
+                    kinder: vec![l.task.id],
+                })
+            }
+            (Some(fp), Some(f)) if fp == f.fingerabdruck => f.kinder.insert(0, l.task.id),
+            _ => break,
+        }
+    }
+    Ok(folge)
 }
 
 /// Führt einen Prüflauf für den Haupt-Task `haupt` aus (siehe Modul). `vorhanden`: Dateien aus dem
@@ -766,5 +906,96 @@ mod tests {
         assert_ne!(alt, neu);
         assert_eq!(freigegebener_plan(&tm, "h").expect("frei").approval_id, neu);
         lauf(&mut tm, &mut b, None, &dateien(false)).expect("lauf");
+    }
+
+    #[test]
+    fn bestandener_lauf_nur_zum_selben_dateistand() {
+        let (_d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        let p = plan(&tm, &b, 8, vec![rezept("lib", &["src/*.c"])]);
+        vorlegen(&mut tm, &p, true);
+        let frei = freigegebener_plan(&tm, "h").expect("frei");
+        let l = lauf(&mut tm, &mut b, None, &dateien(false)).expect("lauf");
+        assert_eq!(
+            bestandener_lauf(&tm, "h", &frei, "lib", &l.dateistand).expect("q"),
+            Some(format!("h.pruef-1:{}", l.dateistand.as_str()))
+        );
+        let anders = dateistand(&dateien(true));
+        assert_eq!(
+            bestandener_lauf(&tm, "h", &frei, "lib", &anders).expect("q"),
+            None
+        );
+        assert_eq!(
+            bestandener_lauf(&tm, "h", &frei, "x", &l.dateistand).expect("q"),
+            None
+        );
+        // ein neuer Plan: alte Laeufe gelten nicht mehr
+        let p2 = plan(&tm, &b, 3, vec![rezept("lib", &["src/*.c"])]);
+        vorlegen(&mut tm, &p2, true);
+        let frei2 = freigegebener_plan(&tm, "h").expect("frei");
+        assert_eq!(
+            bestandener_lauf(&tm, "h", &frei2, "lib", &l.dateistand).expect("q"),
+            None
+        );
+    }
+
+    #[test]
+    fn fehlerfolge_zaehlt_gleiche_fehler_am_ende() {
+        let (_d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        let p = plan(&tm, &b, 8, vec![rezept("lib", &["src/*.c"])]);
+        vorlegen(&mut tm, &p, true);
+        let sha = p.sha256();
+        assert_eq!(fehlerfolge(&tm, "h", &sha).expect("f"), None);
+        let mut a_fehler = dateien(false);
+        a_fehler[0].1 = b"int a(void){ FEHLER }".to_vec();
+        let folge = |tm: &TaskManager| {
+            fehlerfolge(tm, "h", &p.sha256())
+                .expect("f")
+                .map(|f| f.kinder)
+                .unwrap_or_default()
+        };
+        lauf(&mut tm, &mut b, None, &dateien(true)).expect("1");
+        assert_eq!(folge(&tm), vec![s("h.pruef-1")]);
+        // gleicher Fehler: die Folge waechst
+        lauf(&mut tm, &mut b, None, &dateien(true)).expect("2");
+        assert_eq!(folge(&tm), vec![s("h.pruef-1"), s("h.pruef-2")]);
+        // anderer Fehler (andere Datei) beginnt eine neue Folge
+        lauf(&mut tm, &mut b, None, &a_fehler).expect("3");
+        assert_eq!(folge(&tm), vec![s("h.pruef-3")]);
+        lauf(&mut tm, &mut b, None, &a_fehler).expect("4");
+        // ein Pruef-Task ohne Kette (etwa nach gescheiterter Ziehung) zaehlt nicht
+        tm.create(
+            "h.pruef-5",
+            "ohne Kette",
+            Some("h"),
+            &[],
+            &Principal::System,
+        )
+        .expect("ohne Kette");
+        let l6 = lauf(&mut tm, &mut b, None, &a_fehler).expect("6");
+        let l = kettenlaeufe(&tm, "h").expect("l");
+        assert_eq!(l.len(), 5, "{l:?}");
+        assert_eq!(
+            (
+                l[4].task.id.as_str(),
+                l[4].k,
+                l[4].max_laeufe,
+                l[4].rezept.as_str()
+            ),
+            ("h.pruef-6", 5, 8, "lib")
+        );
+        assert_eq!(l[4].dateistand, l6.dateistand.as_str());
+        assert_eq!(l[4].plan_sha256, sha.as_str());
+        assert_eq!(
+            folge(&tm),
+            vec![s("h.pruef-3"), s("h.pruef-4"), s("h.pruef-6")]
+        );
+        // Folgen gelten je Plan
+        let anderer = plan(&tm, &b, 3, vec![rezept("lib", &["src/*.c"])]);
+        assert_eq!(fehlerfolge(&tm, "h", &anderer.sha256()).expect("f"), None);
+        // PASS beendet jede Folge
+        lauf(&mut tm, &mut b, None, &dateien(false)).expect("7");
+        assert_eq!(fehlerfolge(&tm, "h", &sha).expect("f"), None);
     }
 }

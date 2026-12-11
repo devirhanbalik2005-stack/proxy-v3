@@ -1,0 +1,341 @@
+//! Aufbau der Prüftests (V-4 Werkzeug `build`, V-5 Stop-Gate): Event Store, Bridge mit Sitzung,
+//! echter Arbeitsordner, Testbroker mit nachgebautem GCC, Prüfplan mit Freigabe.
+
+use std::path::{Path, PathBuf};
+
+use proxy_goose_bridge::pruefung::{
+    Antwort, BrokerZugang, Pruefung, Verbindung, ERWEITERUNG, META_AUFRUF, META_SITZUNG, WERKZEUG,
+    WERKZEUG_VOLL,
+};
+use proxy_goose_bridge::{Bridge, Sitzung};
+use proxy_policy::fs::FakeFs;
+use proxy_policy::path::PathFlavor;
+use proxy_policy::Policy;
+use proxy_sandbox::harness::{BrokerInfo, SandboxDienst};
+use proxy_sandbox::prueflauf::Fristen;
+use proxy_sandbox::pruefplan::{BrokerBindung, PlanSprache, PlanZiel, Pruefplan, Rezept};
+use proxy_sandbox::testbroker::{self, TestBroker, KONFIG};
+use proxy_tasks::{
+    CheckStatus, Evidence, Principal, TaskManager, TaskState, TransitionInput, CHECK_PLAN_EVIDENCE,
+};
+use rmcp::model::{CallToolRequestParams, MetaObject, RequestMetaObject};
+use rmcp::service::RunningService;
+use rmcp::{RoleClient, ServiceExt};
+use serde_json::{json, Map, Value};
+
+use super::bis_running;
+
+pub fn mensch() -> Principal {
+    Principal::User("mensch".into())
+}
+
+pub fn info() -> BrokerInfo {
+    BrokerInfo {
+        version: testbroker::BROKER.into(),
+        konfig_sha256: KONFIG.into(),
+    }
+}
+
+/// Broker für die Prüfläufe: das Modell aus `proxy-sandbox`.
+pub struct TestZugang {
+    pub broker: TestBroker,
+    pub verbindungen: usize,
+}
+
+impl BrokerZugang for TestZugang {
+    fn verbinden(&mut self, _tm: &mut TaskManager) -> Result<Verbindung<'_>, String> {
+        self.verbindungen += 1;
+        Ok(Verbindung {
+            programme: self.broker.programmnamen(),
+            dienst: &mut self.broker,
+            info: info(),
+        })
+    }
+}
+
+pub fn s(x: &str) -> String {
+    x.to_owned()
+}
+
+pub fn regeln(proj: &Path) -> String {
+    let p = proj.to_string_lossy();
+    let geheim = proj.join("geheim").to_string_lossy().into_owned();
+    format!(
+        r#"
+version = 1
+
+[[rule]]
+id = "pruefen"
+effect = "allow"
+categories = ["mcp"]
+tools = ["{WERKZEUG_VOLL}"]
+
+[[rule]]
+id = "proj-read"
+effect = "allow"
+categories = ["read"]
+paths = ['{p}']
+
+[[rule]]
+id = "geheim-deny"
+effect = "deny"
+categories = ["read"]
+paths = ['{geheim}']
+"#
+    )
+}
+
+pub fn schreiben(proj: &Path, rel: &str, inhalt: &str) {
+    let pfad = rel.split('/').fold(proj.to_path_buf(), |p, t| p.join(t));
+    std::fs::create_dir_all(pfad.parent().expect("Ordner")).expect("mkdir");
+    std::fs::write(pfad, inhalt).expect("schreiben");
+}
+
+pub fn rezept(dateien: &[&str]) -> Rezept {
+    Rezept {
+        name: s("lib"),
+        sprache: PlanSprache::C,
+        dateien: dateien.iter().map(|d| s(d)).collect(),
+        quellen: vec![s("src/*.c")],
+        optionen: vec![s("-std=c11"), s("-Wall"), s("-Iinclude")],
+        link_optionen: Vec::new(),
+        ziel: PlanZiel::Objekte(true),
+    }
+}
+
+pub struct Aufbau {
+    pub _ordner: tempfile::TempDir,
+    pub proj: PathBuf,
+    pub bridge: Bridge<FakeFs>,
+    pub sitzung: String,
+}
+
+/// Event Store, Task `t1` RUNNING, Projekt mit zwei Quellen und einem Header, Sitzung (Name je
+/// Test eindeutig: der Server ist prozessweit).
+/// Kanonische Langform des temporären Ordners (wie `proxy-policy/tests/real_fs.rs`): löst
+/// `RUNNER~1` (8.3, lehnt die Richtlinie ab) und `/var` -> `/private/var` auf, ohne `\\?\`.
+pub fn real(p: &Path) -> PathBuf {
+    let c = std::fs::canonicalize(p).expect("canonicalize");
+    let t = c.to_string_lossy();
+    PathBuf::from(t.strip_prefix(r"\\?\").unwrap_or(&t).to_owned())
+}
+
+pub fn aufbau(name: &str, fs: impl FnOnce(&Path) -> FakeFs) -> Aufbau {
+    let ordner = tempfile::tempdir().expect("tempdir");
+    let proj = real(ordner.path()).join("proj");
+    let fs = fs(&proj);
+    schreiben(
+        &proj,
+        "src/a.c",
+        "#include \"a.h\"\nint a(void){return 1;}\n",
+    );
+    schreiben(&proj, "src/b.c", "int b(void){return 2;}\n");
+    schreiben(&proj, "include/a.h", "int a(void);\n");
+    schreiben(&proj, "README.md", "nicht im Rezept\n");
+    let ablage = proxy_sandbox::ablage::oeffnen(&ordner.path().join("events.db")).expect("ablage");
+    let policy = Policy::from_toml(&regeln(&proj), PathFlavor::native()).expect("regeln");
+    let bridge = Bridge::new(policy, fs, ablage).expect("bridge");
+    bridge
+        .mit_ablage(|a| bis_running(a.tm(), "t1"))
+        .expect("ablage");
+    let sitzung = format!("pruefung-{name}");
+    bridge
+        .sitzung_anmelden(
+            &sitzung,
+            Sitzung {
+                task_id: s("t1"),
+                rolle: s("coder"),
+                projekt: Some(s("clib")),
+                arbeitsordner: proj.clone(),
+            },
+        )
+        .expect("anmelden");
+    Aufbau {
+        _ordner: ordner,
+        proj,
+        bridge,
+        sitzung,
+    }
+}
+
+impl Aufbau {
+    /// Abgeglichener Testbroker mit GCC-Modell über demselben Event Store.
+    pub fn broker(&self) -> TestBroker {
+        self.bridge
+            .mit_ablage(|a| {
+                let mut b = testbroker::bereit(a.tm(), &mensch());
+                b.mit_gcc();
+                b
+            })
+            .expect("ablage")
+    }
+
+    /// Plan für den Arbeitsordner `ordner` vorlegen; `frei`: ein Mensch erteilt die Freigabe.
+    pub fn plan(
+        &self,
+        b: &TestBroker,
+        ordner: &Path,
+        r: Rezept,
+        max: u32,
+        frei: bool,
+    ) -> Pruefplan {
+        self.bridge
+            .mit_ablage(|a| {
+                let tm = a.tm();
+                let jetzt = tm.store().now_ms();
+                let p = Pruefplan {
+                    version: 1,
+                    projekt: s("clib"),
+                    arbeitsordner: ordner.to_str().expect("utf8").to_owned(),
+                    rezepte: vec![r],
+                    max_laeufe: max,
+                    gueltig_bis_ms: jetzt + 3_600_000,
+                    broker: BrokerBindung::from(&info()),
+                    tabelle_version: b.garantien().tabelle_version,
+                };
+                p.pruefen(jetzt).expect("Plan gueltig");
+                let wert = serde_json::to_value(&p).expect("json");
+                let ap = tm
+                    .present_check_plan("t1", p.sha256().as_str(), &wert, &Principal::System)
+                    .expect("vorlegen");
+                if frei {
+                    tm.decide(ap.id, true, &mensch()).expect("freigeben");
+                }
+                p
+            })
+            .expect("ablage")
+    }
+
+    pub fn pruefung(&self, b: TestBroker) -> Pruefung {
+        self.bridge.pruefung(
+            Box::new(TestZugang {
+                broker: b,
+                verbindungen: 0,
+            }),
+            Fristen::default(),
+        )
+    }
+
+    pub fn tm<T>(&self, f: impl FnOnce(&mut TaskManager) -> T) -> T {
+        self.bridge.mit_ablage(|a| f(a.tm())).expect("ablage")
+    }
+}
+
+/// Lesende Entscheidungen von `werkzeug` (Dateiname aus `goose.datei`).
+pub fn gelesen(a: &Aufbau, werkzeug: &str) -> Vec<(String, String)> {
+    a.tm(|tm| {
+        tm.store()
+            .events()
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "policy.decision")
+            .filter_map(|e| serde_json::from_str::<Value>(&e.payload).ok())
+            .filter(|p| p["goose"]["werkzeug"] == werkzeug && p["goose"]["datei"].is_string())
+            .map(|p| {
+                (
+                    p["goose"]["datei"].as_str().unwrap_or_default().to_owned(),
+                    p["decision"]["effect"]
+                        .as_str()
+                        .unwrap_or_default()
+                        .to_owned(),
+                )
+            })
+            .collect()
+    })
+}
+
+pub fn kinder(a: &Aufbau) -> Vec<(String, TaskState)> {
+    a.tm(|tm| {
+        tm.list()
+            .expect("list")
+            .into_iter()
+            .filter(|t| t.parent_id.as_deref() == Some("t1"))
+            .map(|t| (t.id, t.state))
+            .collect()
+    })
+}
+
+pub fn dateien_von(proj: &Path, namen: &[&str]) -> Vec<(String, Vec<u8>)> {
+    namen
+        .iter()
+        .map(|n| {
+            let p = n.split('/').fold(proj.to_path_buf(), |p, t| p.join(t));
+            (s(n), std::fs::read(p).expect("lesen"))
+        })
+        .collect()
+}
+
+pub fn abschliessen(a: &Aufbau, nachweis: &str) -> Result<(), proxy_tasks::TaskError> {
+    a.tm(|tm| {
+        let sys = Principal::System;
+        if tm.get("t1").expect("t1").state == TaskState::Running {
+            tm.transition(
+                "t1",
+                TaskState::Validating,
+                TransitionInput {
+                    reason: s("pruefen"),
+                    ..Default::default()
+                },
+                &sys,
+            )
+            .expect("validating");
+        }
+        tm.transition(
+            "t1",
+            TaskState::Completed,
+            TransitionInput {
+                reason: s("fertig"),
+                evidence: vec![Evidence {
+                    check: s(CHECK_PLAN_EVIDENCE),
+                    status: CheckStatus::Passed,
+                    reference: s(nachweis),
+                }],
+                ..Default::default()
+            },
+            &sys,
+        )
+        .map(|_| ())
+    })
+}
+
+/// Verbindet einen MCP-Client mit `proxy_verify`, so wie Goose eine eingebaute Erweiterung startet
+/// (`agents/extension_manager/builtin.rs`: zwei Duplex-Ströme, Server aus der Registry).
+pub async fn client() -> RunningService<RoleClient, ()> {
+    let starten = goose::builtin_extension::get_builtin_extension(ERWEITERUNG)
+        .expect("proxy_verify ist angemeldet");
+    let (server_lesen, client_schreiben) = tokio::io::duplex(65536);
+    let (client_lesen, server_schreiben) = tokio::io::duplex(65536);
+    starten(server_lesen, server_schreiben);
+    ().serve((client_lesen, client_schreiben))
+        .await
+        .expect("MCP-Verbindung")
+}
+
+/// Ruft `build` wie Goose: Sitzung und Aufrufkennung im `_meta`.
+pub async fn bauen(
+    c: &RunningService<RoleClient, ()>,
+    sitzung: Option<&str>,
+    argumente: Value,
+) -> Antwort {
+    let Value::Object(argumente) = argumente else {
+        panic!("Objekt erwartet");
+    };
+    let mut meta = Map::new();
+    if let Some(sitzung) = sitzung {
+        meta.insert(META_SITZUNG.into(), json!(sitzung));
+    }
+    meta.insert(META_AUFRUF.into(), json!("aufruf-1"));
+    let mut p = CallToolRequestParams::new(WERKZEUG).with_arguments(argumente);
+    p.meta = Some(RequestMetaObject(MetaObject(meta)));
+    let r = c.call_tool(p).await.expect("Antwort");
+    let text = r
+        .content
+        .iter()
+        .filter_map(|b| b.as_text().map(|t| t.text.clone()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    Antwort {
+        text,
+        fehler: r.is_error == Some(true),
+    }
+}

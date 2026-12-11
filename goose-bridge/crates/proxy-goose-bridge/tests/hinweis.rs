@@ -201,12 +201,14 @@ fn zugeinstellungen() -> TurnSettings {
 }
 
 #[test]
-fn bridge_traegt_die_operation_einmal_ein() {
+fn bridge_traegt_die_operationen_einmal_ein() {
+    // Hinweise (IK-5) und Stop-Gate (V-5), in dieser Reihenfolge
+    let erwartet = [NAME, proxy_goose_bridge::stopgate::NAME];
     let a = gemeinsam::aufbau(FakeFs::default());
     let s = a.bridge.zugeinstellungen(zugeinstellungen());
     let s = a.bridge.zugeinstellungen(s);
     let namen: Vec<&str> = s.extra_operations.iter().map(|o| o.name()).collect();
-    assert_eq!(namen, [NAME]);
+    assert_eq!(namen, erwartet);
 
     let ordner = tempfile::tempdir().expect("tempdir");
     let basis = || {
@@ -222,7 +224,7 @@ fn bridge_traegt_die_operation_einmal_ein() {
             goose::agents::GoosePlatform::GooseCli,
         )
     };
-    // Mit festen Zugeinstellungen ergänzt dienste() die Operation ...
+    // Mit festen Zugeinstellungen ergänzt dienste() die Operationen ...
     let mut mit = basis();
     mit.turn_settings = Some(zugeinstellungen());
     let mit = a.bridge.dienste(mit);
@@ -234,7 +236,7 @@ fn bridge_traegt_die_operation_einmal_ein() {
         .iter()
         .map(|o| o.name())
         .collect();
-    assert_eq!(namen, [NAME]);
+    assert_eq!(namen, erwartet);
     // ... ohne bleiben sie offen (Goose liest sie dann je Zug aus der Konfiguration).
     assert!(a.bridge.dienste(basis()).turn_settings.is_none());
 }

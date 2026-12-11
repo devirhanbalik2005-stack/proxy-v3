@@ -30,6 +30,10 @@
 //! `build` ([`pruefung`], [`Bridge::pruefung`]): Prüflauf aus dem freigegebenen
 //! Prüfplan des Task über den Broker.
 //!
+//! AP 4.E-a, V-5: Stop-Gate als P-B-Operation ([`stopgate::StopGate`]): kein
+//! Zugende ohne bestandenen Prüflauf zu den aktuellen Dateien; Diagnosen zurück an
+//! das Modell, Lagemeldung und Ende mit `NOT_VERIFIED` (IK-2).
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
@@ -37,6 +41,7 @@ pub mod cli;
 pub mod hinweis;
 pub mod inspector;
 pub mod pruefung;
+pub mod stopgate;
 pub mod umgebung;
 pub mod verknuepfung;
 
@@ -173,9 +178,12 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
     }
 
     /// Operationen der Bridge für `TurnSettings::extra_operations` (P-B):
-    /// [`hinweis::HinweisOperation`] (IK-5).
+    /// [`hinweis::HinweisOperation`] (IK-5) und [`stopgate::StopGate`] (V-5).
     pub fn operationen(&self) -> Vec<Arc<dyn Operation<Session, GooseEffect>>> {
-        vec![Arc::new(hinweis::HinweisOperation)]
+        vec![
+            Arc::new(hinweis::HinweisOperation),
+            Arc::new(stopgate::StopGate::new(self.clone())),
+        ]
     }
 
     /// Ergänzt Zugeinstellungen um die Operationen der Bridge (je einmal).

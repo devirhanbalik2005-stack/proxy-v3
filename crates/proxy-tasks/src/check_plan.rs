@@ -538,6 +538,19 @@ impl TaskManager {
         self.atomic(|t| t.draw_check_run(child_id, approval_id, reason, by))
     }
 
+    /// Whether `reference` (`<check task>:<file state>`) names a passed check run of `recipe` from
+    /// the check plan `sha256` of `parent`: the rule of the completion guard (F-E4), without a
+    /// transition.
+    pub fn check_run_passed(
+        &self,
+        parent: &str,
+        sha256: &str,
+        recipe: &str,
+        reference: &str,
+    ) -> Result<bool> {
+        passed_check_run(self.store.conn(), parent, sha256, recipe, reference)
+    }
+
     /// The latest check plan presented for a task, if any.
     pub fn check_plan(&self, task_id: &str) -> Result<Option<CheckPlan>> {
         latest_plan(self.store.conn(), task_id)

@@ -19,6 +19,9 @@
 //!
 //! Während eines Laufs hält die Bridge den Event Store gesperrt (eine Kette braucht ihn für jeden
 //! Schritt); Aufrufe anderer Sitzungen warten so lange.
+//!
+//! V-5: Derselbe Prüfdienst entscheidet für das Stop-Gate ([`crate::stopgate`], [`Tor`]); die
+//! Stillstandserkennung (IK-2, Lagemeldung, [`STILLSTAND_LAEUFE`]) gilt für Läufe beider Wege.
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -31,10 +34,13 @@ use proxy_policy::fs::FsCheck;
 use proxy_policy::{decision_payload, Action, Category, Effect};
 use proxy_sandbox::diagnose;
 use proxy_sandbox::harness::{BrokerInfo, SandboxDienst};
+use proxy_sandbox::protokoll::Sha256Hex;
 use proxy_sandbox::protokoll::{Programmname, MAX_DATEI_BYTES, MAX_KETTE_BYTES, MAX_KETTE_DATEIEN};
-use proxy_sandbox::prueflauf::{self, Fristen, PruefErgebnis, Prueflauf};
-use proxy_sandbox::pruefplan::{muster_passt, Rezept};
-use proxy_tasks::{Principal, TaskManager};
+use proxy_sandbox::prueflauf::{self, Fehlerfolge, Freigegeben, Fristen, PruefErgebnis, Prueflauf};
+use proxy_sandbox::pruefplan::{dateistand, muster_passt, Rezept};
+use proxy_tasks::{
+    CheckStatus, Evidence, Principal, TaskManager, TaskState, TransitionInput, CHECK_PLAN_EVIDENCE,
+};
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     InitializeResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
@@ -59,6 +65,22 @@ pub const META_SITZUNG: &str = "agent-session-id";
 pub const META_AUFRUF: &str = "agent-tool-call-request-id";
 /// Zeilen der Diagnose an das Modell.
 pub const MAX_DIAGNOSE_ZEILEN: usize = 40;
+/// Name, unter dem das Stop-Gate Dateien liest (Aktion `read`, Entscheidung im Event Store).
+pub const TOR_WERKZEUG: &str = "proxy_stop_gate";
+/// Ereignis des Stop-Gate im Event Store (`ergebnis`: `PASS`, `FAIL`, `ANGEHALTEN`,
+/// `NOT_VERIFIED`).
+pub const EREIGNIS_TOR: &str = "goose.stop_gate";
+/// Ereignis einer Lagemeldung an das Modell (IK-2; `anlass`: `stillstand` oder `rundengrenze`).
+pub const EREIGNIS_LAGE: &str = "goose.lagemeldung";
+/// IK-2: so viele Prüfläufe in Folge mit denselben Fehlern lösen die Lagemeldung aus; kommen sie
+/// danach noch einmal, endet der Task mit `NOT_VERIFIED`.
+pub const STILLSTAND_LAEUFE: usize = 3;
+/// So oft in Folge darf das Stop-Gate den Zug ohne neuen Prüflauf anhalten (Dateien unverändert
+/// seit einem gescheiterten Lauf, nicht lesbar, Auftrag ungültig); beim nächsten Mal endet der Task
+/// mit `NOT_VERIFIED`.
+pub const MAX_OHNE_ZIEHUNG: usize = 2;
+/// Anfang jeder Nachricht des Stop-Gate an das Modell.
+pub const TOR_PRAEFIX: &str = "[proxy check]";
 
 const BESCHREIBUNG: &str = "Build the project with the approved check plan of this task: \
 compile (and link, if the plan says so) with GCC inside the proxy sandbox. Nothing is executed. \
@@ -264,8 +286,8 @@ pub fn dateien_sammeln(
 // ---------------------------------------------------------------------------------------------
 // Dienst je Bridge und Anmeldung beim Server
 
-/// Ein Prüfdienst (je Bridge), wie ihn der Server sieht.
-trait Pruefer: Send + Sync {
+/// Ein Prüfdienst (je Bridge), wie ihn der Server und das Stop-Gate sehen.
+pub(crate) trait Pruefer: Send + Sync {
     fn kennt(&self, session_id: &str) -> bool;
     fn bauen(
         &self,
@@ -274,6 +296,8 @@ trait Pruefer: Send + Sync {
         rezept: Option<&str>,
         abbruch: &AtomicBool,
     ) -> Antwort;
+    /// Entscheidung des Stop-Gate am Ende eines Zuges (V-5).
+    fn tor(&self, session_id: &str, abbruch: &AtomicBool) -> Tor;
 }
 
 struct Dienst<F: FsCheck> {
@@ -285,12 +309,14 @@ struct Dienst<F: FsCheck> {
 impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
     /// Richtlinie für eine gelesene Datei (Aktion `read` wie bei den Datei-Werkzeugen); jede
     /// Entscheidung steht im Event Store.
+    #[allow(clippy::too_many_arguments)]
     fn lesen_erlaubt(
         &self,
         tm: &mut TaskManager,
         sitzung: &Sitzung,
         zustand: &str,
         goose: &Value,
+        werkzeug: &str,
         rel: &str,
         pfad: &Path,
     ) -> Result<(), String> {
@@ -302,7 +328,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             task_id: Some(sitzung.task_id.clone()),
             task_state: Some(zustand.to_owned()),
             path: Some(pfad_text.to_owned()),
-            tool: Some(WERKZEUG_VOLL.to_owned()),
+            tool: Some(werkzeug.to_owned()),
             ..Action::new(Principal::Agent(sitzung.rolle.clone()), Category::Read)
         };
         let d = self.bridge.innen.engine.evaluate(&aktion);
@@ -353,6 +379,11 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
             Ok(r) => r.clone(),
             Err(g) => return Antwort::nicht(&g, None),
         };
+        match stillstand(tm, haupt, &frei.plan.sha256()) {
+            Ok(Stillstand::Erschoepft(_)) => return Antwort::nicht(STILLSTAND_ENDE, None),
+            Ok(_) => {}
+            Err(g) => return Antwort::nicht(&g, None),
+        }
         let zustand = match tm.get(haupt) {
             Ok(t) => t.state.as_str().to_owned(),
             Err(e) => return Antwort::nicht(&e.to_string(), None),
@@ -360,7 +391,7 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
         let goose = json!({ "session_id": session_id, "tool_request_id": aufruf,
                             "werkzeug": WERKZEUG_VOLL });
         let dateien = match dateien_sammeln(ordner, &r, |rel, pfad| {
-            self.lesen_erlaubt(tm, &sitzung, &zustand, &goose, rel, pfad)
+            self.lesen_erlaubt(tm, &sitzung, &zustand, &goose, WERKZEUG_VOLL, rel, pfad)
         }) {
             Ok(d) => d,
             Err(g) => return Antwort::nicht(&g, None),
@@ -384,10 +415,591 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
             self.fristen,
             abbruch,
         ) {
-            Ok(l) => antwort(&l),
+            Ok(l) => {
+                let mut a = antwort(&l);
+                if matches!(l.ergebnis, PruefErgebnis::Gescheitert { .. }) {
+                    let goose = json!({ "session_id": session_id, "tool_request_id": aufruf,
+                                        "werkzeug": WERKZEUG_VOLL });
+                    match stillstand(tm, haupt, &frei.plan.sha256()) {
+                        Ok(Stillstand::Melden(f)) => {
+                            match lagemeldung(tm, haupt, &goose, "stillstand", Some(&f), &l) {
+                                Ok(text) => a.text = format!("{text}\n{}", a.text),
+                                Err(g) => a.text = format!("{}\n({g})", a.text),
+                            }
+                        }
+                        Ok(Stillstand::Erschoepft(_)) => {
+                            a.text = format!("{}\n{TOR_PRAEFIX} {STILLSTAND_ENDE}.", a.text)
+                        }
+                        Ok(_) => {}
+                        Err(g) => a.text = format!("{}\n({g})", a.text),
+                    }
+                }
+                a
+            }
             Err(e) => Antwort::nicht(&e.grund, e.ziehung.as_ref()),
         }
     }
+
+    fn tor(&self, session_id: &str, abbruch: &AtomicBool) -> Tor {
+        let Some(sitzung) = self.bridge.innen.sitzung(session_id) else {
+            return Tor::Frei;
+        };
+        let Ok(mut ablage) = self.bridge.innen.ablage.lock() else {
+            return Tor::Gestoert {
+                grund: "event store not available".into(),
+            };
+        };
+        let goose = json!({ "session_id": session_id, "werkzeug": TOR_WERKZEUG });
+        self.tor_in(ablage.tm(), &sitzung, &goose, abbruch)
+            .unwrap_or_else(|grund| Tor::Gestoert { grund })
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Stop-Gate (V-5) und Stillstand (IK-2)
+
+/// Entscheidung des Stop-Gate am Ende eines Zuges.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Tor {
+    /// Das Gate greift nicht: Sitzung ohne Task, Task nicht `RUNNING` oder ohne Prüfplan.
+    Frei,
+    /// Alle Rezepte des Plans sind für die aktuellen Dateien bestanden; der Zug endet. Nachweise
+    /// `<prüf-task>:<dateistand>` je Rezept (für `pruefplan`, F-E4).
+    Bestanden { nachweise: Vec<String> },
+    /// Der Zug geht weiter: `text` an das Modell, `hinweis` für den Benutzer. `ziehung`: dafür
+    /// wurde ein Prüflauf gezogen.
+    Weiter {
+        text: String,
+        hinweis: String,
+        ziehung: bool,
+    },
+    /// Der Task endete mit `NOT_VERIFIED` (mit Nachweis); der Zug endet.
+    NichtVerifiziert { grund: String },
+    /// Das Gate konnte nicht prüfen (Event Store); der Zug endet, der Task bleibt offen und kann
+    /// ohne bestandenen Lauf nicht abschließen.
+    Gestoert { grund: String },
+}
+
+const STILLSTAND_ENDE: &str = "the same errors came back after the status report; no further \
+builds, the task ends as NOT VERIFIED when you finish";
+
+/// Stand der Fehlerfolge (IK-2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Stillstand {
+    Keiner,
+    /// [`STILLSTAND_LAEUFE`] oder mehr gleiche Fehler in Folge, noch keine Lagemeldung dazu.
+    Melden(Fehlerfolge),
+    /// Lagemeldung zum letzten Lauf der Folge gegeben.
+    Gemeldet(Fehlerfolge),
+    /// Nach der Lagemeldung kamen dieselben Fehler noch einmal.
+    Erschoepft(Fehlerfolge),
+}
+
+fn ereignisse(tm: &TaskManager, haupt: &str, art: &str) -> Result<Vec<Value>, String> {
+    tm.store()
+        .task_events(haupt)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|e| e.kind == art)
+        .map(|e| serde_json::from_str::<Value>(&e.payload).map_err(|e| e.to_string()))
+        .collect()
+}
+
+fn stillstand(tm: &TaskManager, haupt: &str, plan: &Sha256Hex) -> Result<Stillstand, String> {
+    let Some(f) = prueflauf::fehlerfolge(tm, haupt, plan)? else {
+        return Ok(Stillstand::Keiner);
+    };
+    if f.kinder.len() < STILLSTAND_LAEUFE {
+        return Ok(Stillstand::Keiner);
+    }
+    // Eine Lagemeldung gehört zur Folge, wenn ihr Lauf in der Folge liegt (alle Läufe der Folge
+    // haben denselben Fingerabdruck).
+    let gemeldet_bei = ereignisse(tm, haupt, EREIGNIS_LAGE)?
+        .iter()
+        .filter(|p| p["anlass"] == "stillstand")
+        .filter_map(|p| {
+            let kind = p["kind"].as_str()?;
+            f.kinder.iter().position(|k| k == kind)
+        })
+        .max();
+    Ok(match gemeldet_bei {
+        None => Stillstand::Melden(f),
+        Some(i) if i + 1 == f.kinder.len() => Stillstand::Gemeldet(f),
+        Some(_) => Stillstand::Erschoepft(f),
+    })
+}
+
+/// Hält eine Lagemeldung im Event Store fest und gibt ihren Text für das Modell.
+fn lagemeldung(
+    tm: &mut TaskManager,
+    haupt: &str,
+    goose: &Value,
+    anlass: &str,
+    folge: Option<&Fehlerfolge>,
+    l: &Prueflauf,
+) -> Result<String, String> {
+    let laeufe = folge.map_or(0, |f| f.kinder.len());
+    let text = if anlass == "stillstand" {
+        format!(
+            "{TOR_PRAEFIX} Status report: the same errors came back in {} builds in a row. The \
+             changes since the first of these builds did not fix them. Do not repeat the same \
+             change: read the reported lines and the declarations they use again, then change \
+             your approach. If the next build shows the same errors, the task ends as NOT \
+             VERIFIED.",
+            laeufe
+        )
+    } else {
+        format!(
+            "{TOR_PRAEFIX} Status report: only one check run is left ({} approved). If the next \
+             build fails, the task ends as NOT VERIFIED. Fix all reported errors before the next \
+             build.",
+            l.ziehung.max_laeufe
+        )
+    };
+    tm.record_goose(
+        haupt,
+        EREIGNIS_LAGE,
+        json!({ "anlass": anlass,
+                "fingerabdruck": folge.map(|f| f.fingerabdruck.as_str()),
+                "kind": l.ziehung.kind, "laeufe": laeufe, "goose": goose }),
+        &Principal::System,
+    )
+    .map_err(|e| format!("status report not recorded: {e}"))?;
+    Ok(text)
+}
+
+/// Gate-Entscheidungen ohne Ziehung in Folge (neueste zuerst gezählt).
+fn ohne_ziehung_folge(tm: &TaskManager, haupt: &str) -> Result<usize, String> {
+    Ok(ereignisse(tm, haupt, EREIGNIS_TOR)?
+        .iter()
+        .rev()
+        .take_while(|p| p["ergebnis"] == "ANGEHALTEN" && p["ziehung"] == false)
+        .count())
+}
+
+fn nachweis(status: CheckStatus, referenz: &str) -> Evidence {
+    Evidence {
+        check: CHECK_PLAN_EVIDENCE.to_owned(),
+        status,
+        reference: referenz.to_owned(),
+    }
+}
+
+/// Beendet den Haupt-Task mit `NOT_VERIFIED` (über `VALIDATING`), Ereignis und Übergänge in einer
+/// Transaktion.
+fn beenden(
+    tm: &mut TaskManager,
+    haupt: &str,
+    goose: &Value,
+    grund: &str,
+    beleg: Evidence,
+) -> Result<Tor, String> {
+    let sys = Principal::System;
+    let warum = format!("Stop-Gate: {grund}");
+    tm.atomic(|t| {
+        t.record_goose(
+            haupt,
+            EREIGNIS_TOR,
+            json!({ "ergebnis": "NOT_VERIFIED", "grund": grund, "nachweis": beleg,
+                    "goose": goose }),
+            &sys,
+        )?;
+        t.transition(
+            haupt,
+            TaskState::Validating,
+            TransitionInput {
+                reason: warum.clone(),
+                ..Default::default()
+            },
+            &sys,
+        )?;
+        t.transition(
+            haupt,
+            TaskState::NotVerified,
+            TransitionInput {
+                reason: warum.clone(),
+                evidence: vec![beleg.clone()],
+                ..Default::default()
+            },
+            &sys,
+        )?;
+        Ok(())
+    })
+    .map_err(|e| format!("task not ended as NOT_VERIFIED: {e}"))?;
+    Ok(Tor::NichtVerifiziert {
+        grund: grund.to_owned(),
+    })
+}
+
+fn festhalten(
+    tm: &mut TaskManager,
+    haupt: &str,
+    goose: &Value,
+    mut felder: Value,
+) -> Result<(), String> {
+    felder["goose"] = goose.clone();
+    tm.record_goose(haupt, EREIGNIS_TOR, felder, &Principal::System)
+        .map(|_| ())
+        .map_err(|e| format!("decision not recorded: {e}"))
+}
+
+/// Hält den Zug ohne Ziehung an, höchstens [`MAX_OHNE_ZIEHUNG`]-mal in Folge.
+fn anhalten_ohne(
+    tm: &mut TaskManager,
+    haupt: &str,
+    goose: &Value,
+    frei: &Freigegeben,
+    grund: &str,
+    zusatz: &str,
+) -> Result<Tor, String> {
+    let bisher = ohne_ziehung_folge(tm, haupt)?;
+    if bisher >= MAX_OHNE_ZIEHUNG {
+        return beenden(
+            tm,
+            haupt,
+            goose,
+            &format!(
+                "the turn was held {} times in a row without a new build ({grund})",
+                bisher + 1
+            ),
+            nachweis(CheckStatus::NotExecuted, frei.plan.sha256().as_str()),
+        );
+    }
+    festhalten(
+        tm,
+        haupt,
+        goose,
+        json!({ "ergebnis": "ANGEHALTEN", "ziehung": false, "grund": grund }),
+    )?;
+    let letzte = if bisher + 1 == MAX_OHNE_ZIEHUNG {
+        " If the task cannot end the next time either, it ends as NOT VERIFIED."
+    } else {
+        ""
+    };
+    Ok(Tor::Weiter {
+        text: format!(
+            "{TOR_PRAEFIX} The task cannot end yet: {grund}. No check run was used.{zusatz}\n\
+             Fix this, then finish again or call build.{letzte}"
+        ),
+        hinweis: format!("Proxy check: {grund}; the turn continues."),
+        ziehung: false,
+    })
+}
+
+/// Ein Rezept ohne bestandenen Lauf zu den aktuellen Dateien.
+struct Offen {
+    rezept: Rezept,
+    dateien: Vec<(String, Vec<u8>)>,
+    stand: Sha256Hex,
+}
+
+impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
+    /// Stop-Gate (V-5): bestandene Läufe zu den aktuellen Dateien suchen, sonst einen Prüflauf je
+    /// offenem Rezept; FAIL mit Diagnosen und IK-2 zurück an das Modell, Ende mit `NOT_VERIFIED`,
+    /// wenn kein Lauf mehr möglich ist. `Err`: Event Store gestört.
+    fn tor_in(
+        &self,
+        tm: &mut TaskManager,
+        sitzung: &Sitzung,
+        goose: &Value,
+        abbruch: &AtomicBool,
+    ) -> Result<Tor, String> {
+        let haupt = sitzung.task_id.as_str();
+        let task = tm.get(haupt).map_err(|e| e.to_string())?;
+        if task.state != TaskState::Running {
+            return Ok(Tor::Frei);
+        }
+        let Some(vorgelegt) = tm.check_plan(haupt).map_err(|e| e.to_string())? else {
+            return Ok(Tor::Frei);
+        };
+        let frei = match prueflauf::freigegebener_plan(tm, haupt) {
+            Ok(f) => f,
+            Err(g) => {
+                return beenden(
+                    tm,
+                    haupt,
+                    goose,
+                    &format!("no usable check plan ({g})"),
+                    nachweis(CheckStatus::NotExecuted, &vorgelegt.sha256),
+                )
+            }
+        };
+        let sha = frei.plan.sha256();
+        let ordner = PathBuf::from(&frei.plan.arbeitsordner);
+        if ordner != sitzung.arbeitsordner {
+            return beenden(
+                tm,
+                haupt,
+                goose,
+                "the check plan belongs to another working directory than this session",
+                nachweis(CheckStatus::NotExecuted, sha.as_str()),
+            );
+        }
+        if let Stillstand::Erschoepft(f) = stillstand(tm, haupt, &sha)? {
+            // Nachweis wie nach einem gescheiterten Lauf des Gate: `<prüf-task>:<dateistand>`
+            let kind = f.kinder.last().cloned().unwrap_or_default();
+            let letzter = prueflauf::kettenlaeufe(tm, haupt)?
+                .into_iter()
+                .find(|l| l.task.id == kind)
+                .map_or(kind, |l| format!("{}:{}", l.task.id, l.dateistand));
+            return beenden(
+                tm,
+                haupt,
+                goose,
+                &format!(
+                    "the same errors came back in {} builds in a row, also after the status report",
+                    f.kinder.len()
+                ),
+                nachweis(CheckStatus::Failed, &letzter),
+            );
+        }
+
+        // Dateien je Rezept; bestandene Läufe zum selben Stand gelten (keine Ziehung).
+        let mut nachweise = Vec::new();
+        let mut offen: Vec<Offen> = Vec::new();
+        for r in &frei.plan.rezepte {
+            let gelesen = dateien_sammeln(&ordner, r, |rel, pfad| {
+                self.lesen_erlaubt(tm, sitzung, "RUNNING", goose, TOR_WERKZEUG, rel, pfad)
+            })
+            .and_then(|d| r.auswahl(&d).map(|(a, _)| a));
+            let dateien = match gelesen {
+                Ok(d) => d,
+                Err(g) => {
+                    return anhalten_ohne(
+                        tm,
+                        haupt,
+                        goose,
+                        &frei,
+                        &format!("the files of recipe '{}' cannot be built ({g})", r.name),
+                        "",
+                    )
+                }
+            };
+            let stand = dateistand(&dateien);
+            match prueflauf::bestandener_lauf(tm, haupt, &frei, &r.name, &stand)? {
+                Some(n) => nachweise.push(n),
+                None => offen.push(Offen {
+                    rezept: r.clone(),
+                    dateien,
+                    stand,
+                }),
+            }
+        }
+        if offen.is_empty() {
+            festhalten(
+                tm,
+                haupt,
+                goose,
+                json!({ "ergebnis": "PASS", "nachweise": nachweise }),
+            )?;
+            return Ok(Tor::Bestanden { nachweise });
+        }
+
+        // Dateien unverändert seit einem gescheiterten Lauf: dasselbe Ergebnis, keine Ziehung.
+        let laeufe = prueflauf::kettenlaeufe(tm, haupt)?;
+        for Offen {
+            rezept: r, stand, ..
+        } in &offen
+        {
+            let letzter = laeufe
+                .iter()
+                .rev()
+                .find(|l| l.plan_sha256 == sha.as_str() && l.rezept == r.name);
+            if let Some(l) = letzter
+                .filter(|l| l.dateistand == stand.as_str() && l.task.state == TaskState::Failed)
+            {
+                let ausgabe = prueflauf::letzte_ausgabe(tm, &l.task.id);
+                let diagnosen = format!(
+                    "\n{}",
+                    proxy_sandbox::diagnose::bericht(&ausgabe, MAX_DIAGNOSE_ZEILEN)
+                );
+                return anhalten_ohne(
+                    tm,
+                    haupt,
+                    goose,
+                    &frei,
+                    &format!(
+                        "the files of recipe '{}' are unchanged since check run {} of {}, which \
+                         failed",
+                        r.name, l.k, l.max_laeufe
+                    ),
+                    &diagnosen,
+                );
+            }
+        }
+
+        // Prüfläufe
+        let Ok(mut zugang) = self.zugang.lock() else {
+            return Err("sandbox broker not available".into());
+        };
+        let v = match zugang.verbinden(tm) {
+            Ok(v) => v,
+            Err(g) => {
+                return beenden(
+                    tm,
+                    haupt,
+                    goose,
+                    &format!("no build is possible ({g})"),
+                    nachweis(CheckStatus::NotExecuted, sha.as_str()),
+                )
+            }
+        };
+        for Offen {
+            rezept: r, dateien, ..
+        } in &offen
+        {
+            let lauf = prueflauf::ausfuehren(
+                tm,
+                haupt,
+                &frei,
+                Some(&r.name),
+                dateien,
+                &mut *v.dienst,
+                &v.programme,
+                &v.info,
+                self.fristen,
+                abbruch,
+            );
+            match lauf {
+                Ok(l) => match &l.ergebnis {
+                    PruefErgebnis::Bestanden { nachweis, .. } => nachweise.push(nachweis.clone()),
+                    PruefErgebnis::Gescheitert { .. } => {
+                        return nach_fail(tm, haupt, goose, &frei, &l)
+                    }
+                },
+                Err(_) if abbruch.load(Ordering::SeqCst) => {
+                    return Ok(Tor::Gestoert {
+                        grund: "the check was cancelled".into(),
+                    })
+                }
+                Err(e) => {
+                    return match e.ziehung {
+                        Some(z) => beenden(
+                            tm,
+                            haupt,
+                            goose,
+                            &format!(
+                                "check run {} of {} did not complete ({})",
+                                z.k, z.max_laeufe, e.grund
+                            ),
+                            nachweis(CheckStatus::NotExecuted, &z.kind),
+                        ),
+                        None => anhalten_ohne(
+                            tm,
+                            haupt,
+                            goose,
+                            &frei,
+                            &format!("recipe '{}' cannot be built ({})", r.name, e.grund),
+                            "",
+                        ),
+                    }
+                }
+            }
+        }
+        festhalten(
+            tm,
+            haupt,
+            goose,
+            json!({ "ergebnis": "PASS", "nachweise": nachweise }),
+        )?;
+        Ok(Tor::Bestanden { nachweise })
+    }
+}
+
+/// Nach einem gescheiterten Prüflauf des Stop-Gate: Diagnosen an das Modell, Lagemeldung oder
+/// Ende (Kontingent, IK-2).
+fn nach_fail(
+    tm: &mut TaskManager,
+    haupt: &str,
+    goose: &Value,
+    frei: &Freigegeben,
+    l: &Prueflauf,
+) -> Result<Tor, String> {
+    let z = &l.ziehung;
+    let rest = z.max_laeufe.saturating_sub(z.k);
+    let beleg = nachweis(
+        CheckStatus::Failed,
+        &format!("{}:{}", z.kind, l.dateistand.as_str()),
+    );
+    if rest == 0 {
+        return beenden(
+            tm,
+            haupt,
+            goose,
+            &format!(
+                "all {} approved check runs are used and the last build failed",
+                z.max_laeufe
+            ),
+            beleg,
+        );
+    }
+    let diagnosen = antwort(l).text;
+    let hinweis = format!(
+        "Proxy check: build failed (check run {} of {}); the turn continues.",
+        z.k, z.max_laeufe
+    );
+    let lage = match stillstand(tm, haupt, &frei.plan.sha256())? {
+        Stillstand::Erschoepft(f) => {
+            return beenden(
+                tm,
+                haupt,
+                goose,
+                &format!(
+                    "the same errors came back in {} builds in a row, also after the status report",
+                    f.kinder.len()
+                ),
+                beleg,
+            )
+        }
+        Stillstand::Melden(f) => Some(lagemeldung(tm, haupt, goose, "stillstand", Some(&f), l)?),
+        Stillstand::Keiner | Stillstand::Gemeldet(_) if rest == 1 => {
+            let f = prueflauf::fehlerfolge(tm, haupt, &frei.plan.sha256())?;
+            Some(lagemeldung(
+                tm,
+                haupt,
+                goose,
+                "rundengrenze",
+                f.as_ref(),
+                l,
+            )?)
+        }
+        Stillstand::Keiner | Stillstand::Gemeldet(_) => None,
+    };
+    festhalten(
+        tm,
+        haupt,
+        goose,
+        json!({ "ergebnis": "FAIL", "ziehung": true, "kind": z.kind,
+                "lagemeldung": lage.is_some() }),
+    )?;
+    let kopf = match &lage {
+        Some(t) => t.clone(),
+        None => {
+            format!("{TOR_PRAEFIX} The task cannot end yet: the build of the current files failed.")
+        }
+    };
+    Ok(Tor::Weiter {
+        text: format!("{kopf}\n{diagnosen}"),
+        hinweis,
+        ziehung: true,
+    })
+}
+
+/// Der Prüfdienst für eine Sitzung: der angemeldete ([`Bridge::pruefung`]) oder, wenn keiner sie
+/// kennt, einer der Bridge ohne Broker (fail closed: das Stop-Gate zieht dann nicht).
+pub(crate) fn pruefer_fuer<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+) -> Arc<dyn Pruefer> {
+    dienst_fuer(session_id).unwrap_or_else(|_| {
+        Arc::new(Dienst {
+            bridge: bridge.clone(),
+            zugang: Mutex::new(Box::new(KeinBroker(
+                "verification is not set up for this session".into(),
+            ))),
+            fristen: Fristen::default(),
+        })
+    })
 }
 
 /// Angemeldete Prüfdienste (schwach: endet mit der [`Pruefung`]).

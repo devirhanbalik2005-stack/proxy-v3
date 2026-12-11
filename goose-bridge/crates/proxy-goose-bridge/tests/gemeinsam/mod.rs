@@ -1,6 +1,8 @@
 //! Gemeinsame Hilfen der Bridge-Tests.
 #![allow(dead_code)]
 
+pub mod pruefaufbau;
+
 use std::path::{Path, PathBuf};
 
 use goose::config::GooseMode;

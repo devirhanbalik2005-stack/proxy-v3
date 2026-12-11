@@ -77,11 +77,18 @@ Freigegeben am 11.12.2026 (F-E1 bis F-E4). Code: `crates/proxy-tasks/src/check_p
    verbraucht die Freigabe (`approval.consumed`).
 4. Eine Ziehung trägt genau eine GCC-Kette eines Rezepts des Plans; Einzelläufe
    (`im_sandbox_ausfuehren`) sind damit nicht zulässig.
-5. `proxy_sandbox::prueflauf` (Werkzeug `build`, später das Stop-Gate) prüft Rezept, Auftrag und
+5. `proxy_sandbox::prueflauf` (Werkzeug `build` und Stop-Gate) prüft Rezept, Auftrag und
    Broker, bevor es zieht, und nennt den Prüf-Task `<task>.pruef-<n>`. Scheitert die Ziehung, geht
    der Prüf-Task mit Grund nach `CANCELLED`. Nach einer bestandenen Kette geht er von `VALIDATING`
    nach `COMPLETED` mit den Nachweisen `build` (Kette), `dateistand` und `rezept`; nach einer
    gescheiterten Kette steht er in `FAILED` (oder `CANCELLED` bei Abbruch).
+6. Stop-Gate (V-5, `proxy-goose-bridge::stopgate`): am Zugende eines Task in `RUNNING` mit
+   vorgelegtem Plan endet der Zug nur, wenn jedes Rezept zum aktuellen Dateistand einen
+   bestandenen Prüflauf hat (der Task bleibt `RUNNING` und schließt mit dem Nachweis `pruefplan`
+   ab). Ist kein Lauf mehr möglich (Kontingent verbraucht, Plan nicht freigegeben oder
+   abgelaufen, kein Broker, dieselben Fehler nach der Lagemeldung, zu oft ohne Ziehung
+   angehalten), führt das System den Task über `VALIDATING` nach `NOT_VERIFIED`, mit Nachweis
+   `pruefplan` (`FAILED` mit `<prüf-task>:<dateistand>` oder `NOT_EXECUTED` mit dem Plan-Hash).
 
 | Nr. | Wächter der Ziehung (alle in einer Transaktion) |
 |---|---|
@@ -115,3 +122,5 @@ Ereignissen neu auf und vergleicht.
 | `pruefplan.vorgelegt` | SHA-256, `max_laeufe`, `gueltig_bis_ms`, Plan, Auslöser (AP 4.E-1) |
 | `approval.drawn` | Freigabe-ID, Eltern-Task, `k`, `max_laeufe`, Plan-Hash, Auslöser; am Prüf-Task (AP 4.E-1) |
 | `policy.decision` | Aktion und Entscheidung der Policy Engine (`crates/proxy-policy`) |
+| `goose.stop_gate` | Entscheidung des Stop-Gate: `ergebnis` (`PASS` mit Nachweisen, `FAIL`, `ANGEHALTEN` mit `ziehung`, `NOT_VERIFIED` mit Grund und Nachweis), Sitzung (AP 4.E-a, V-5) |
+| `goose.lagemeldung` | Lagemeldung an das Modell (IK-2): `anlass` (`stillstand`, `rundengrenze`), Fingerabdruck, Prüf-Task, Läufe in Folge (AP 4.E-a, V-5) |

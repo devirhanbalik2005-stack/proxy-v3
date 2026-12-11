@@ -388,7 +388,7 @@ nicht anders angegeben.
 
 ## ADR-019: Freigabe je Prüfplan (AP 4.E-1)
 
-- **Status:** in Umsetzung (V-2 bis V-4 von 4.E-a); Spezifikation 4.E-1 freigegeben am 11.12.2026,
+- **Status:** in Umsetzung (V-2 bis V-5 von 4.E-a); Spezifikation 4.E-1 freigegeben am 11.12.2026,
   02:08 (F-E1 bis F-E4 wie empfohlen, Standard 8 Läufe und 4 Stunden).
 - **Kontext:** Bis AP 4.C braucht jeder Lauf `READY` mit einer eigenen menschlichen Freigabe, und
   eine Freigabe gilt für genau eine GCC-Kette. Das Stop-Gate (IK-4) soll vor dem Abschluss eines
@@ -429,10 +429,33 @@ nicht anders angegeben.
   Store gesperrt; Aufrufe anderer Sitzungen warten. [offen] Wie `proxy-goose` unter Windows den
   Broker startet und abgleicht, sowie Vorlegen und Freigeben eines Plans über die Befehlszeile:
   V-6.
+- **Stop-Gate (V-5, IK-4, IK-2):** P-B-Operation `proxy_stop_gate`
+  (`proxy-goose-bridge::stopgate`) nach den Hinweisen (IK-5) und vor dem Stop-Hook von Goose; sie
+  greift nur am Zugende eines Task in `RUNNING` mit vorgelegtem Prüfplan. Je Rezept liest sie die
+  Dateien wie `build` (Aktion `read` als `proxy_stop_gate`) und sucht einen bestandenen Prüflauf
+  zum aktuellen Dateistand (Regel des Abschlusswächters F-E4); fehlt einer, zieht sie selbst. PASS:
+  Ereignis `goose.stop_gate` mit den Nachweisen, Zugende, der Task bleibt `RUNNING` und schließt
+  mit dem Nachweis `pruefplan` ab. FAIL: Diagnosen als Nachricht nur für das Modell, der Zug geht
+  weiter. Rundengrenze ist das freigegebene Kontingent (höchstens 8); ist es verbraucht, endet der
+  Task mit `NOT_VERIFIED`. IK-2: dieselben Fehler (Fingerabdruck aus Datei und Text, ohne Zeilen)
+  in 3 Läufen in Folge oder nur noch ein Lauf übrig: zuerst eine Lagemeldung
+  (`goose.lagemeldung`); kommen dieselben Fehler danach noch einmal, endet der Task mit
+  `NOT_VERIFIED` (auch wenn `build` die Läufe zog; `build` zieht dann nicht mehr). Ohne Ziehung
+  (Dateien unverändert seit einem gescheiterten Lauf, nicht lesbar, Auftrag ungültig) hält das
+  Gate höchstens 2-mal in Folge an. Kein Lauf möglich (Plan nicht freigegeben, abgelaufen,
+  verbraucht, anderer Arbeitsordner, kein Broker unter Linux und macOS oder kein Prüfdienst
+  eingerichtet): `NOT_VERIFIED`, fail closed. `NOT_VERIFIED` geht über `VALIDATING`, mit Nachweis
+  `pruefplan` (`FAILED` mit `<prüf-task>:<dateistand>` oder `NOT_EXECUTED` mit dem Plan-Hash) und
+  Ereignis in einer Transaktion. Alle Zähler kommen aus dem Event Store, nicht aus dem Gespräch.
 - **Tests:** `crates/proxy-tasks/tests/check_plan.rs` (A-1 bis A-7, A-9 bis A-11, A-14, W-7),
   `proxy-sandbox` `pruefplan` (A-12, W-8 als Planprüfung) und `gcc` (A-8, A-13, Rezeptbindung,
   Plan nach der Ziehung geändert, kein Einzellauf aus einer Ziehung), `prueflauf` (PASS mit
   Nachweis und Abschluss, FAIL mit Ausgabe, ungültiger Auftrag und geänderter Broker ohne Ziehung,
   gescheiterte Ziehung, Broker verloren, abgelaufener Plan, neueste Freigabe) und
   `goose-bridge/.../tests/pruefung.rs` (MCP-Aufrufe wie Goose: PASS, FAIL mit Diagnosen, keine
-  Freigabe, kein Broker, fremde oder fehlende Sitzung, anderer Arbeitsordner, Richtlinie, Links).
+  Freigabe, kein Broker, fremde oder fehlende Sitzung, anderer Arbeitsordner, Richtlinie, Links),
+  `goose-bridge/.../tests/stopgate.rs` (Stop-Gate mit aufgezeichneten K1-Folgen E01-3, B03-3 und
+  A03-3 aus `tests/daten/k1_folgen.json`: Fehler bis PASS und Abschluss, Stillstand mit
+  Lagemeldung und `NOT_VERIFIED`, neue Fehler beenden die Folge, Rundengrenze, Kontingent,
+  unveränderte Dateien, keine Freigabe, kein Broker, kein Prüfdienst, Richtlinie, Stillstand über
+  `build`).

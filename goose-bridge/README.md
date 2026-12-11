@@ -70,3 +70,16 @@ Prüfplan-Freigabe (ADR-019). Eingerichtet wird sie mit `Bridge::pruefung`;
 `pruefung::erweiterung()` ist die Konfiguration für eine Goose-Sitzung. Ohne
 Broker (Linux, macOS) meldet `build` „nicht verfügbar“. Der Start des Brokers
 aus `proxy-goose` unter Windows folgt mit V-6.
+
+## Stop-Gate (AP 4.E-a, V-5)
+
+`stopgate::StopGate` ist eine P-B-Operation (`Bridge::operationen`, nach den
+Hinweisen, vor dem Stop-Hook von Goose). Will das Modell einen Zug beenden und
+hat der Task einen vorgelegten Prüfplan, endet der Zug nur mit einem
+bestandenen Prüflauf je Rezept zu den aktuellen Dateien; sonst baut das Gate
+selbst (eine Ziehung) und gibt bei FAIL die Diagnosen an das Modell zurück.
+Dieselben Fehler in 3 Läufen in Folge oder nur noch ein Lauf übrig: erst eine
+Lagemeldung, danach endet der Task mit `NOT_VERIFIED`. Ohne Freigabe, ohne
+Broker oder ohne Prüfdienst endet er ebenfalls mit `NOT_VERIFIED`. Die
+Entscheidungen stehen als `goose.stop_gate` und `goose.lagemeldung` im Event
+Store.

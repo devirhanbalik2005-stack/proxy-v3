@@ -103,6 +103,21 @@
   für andere Crates über das Feature `testbroker` von `proxy-sandbox` (nur `[dev-dependencies]`,
   geprüft in `tests/architektur.rs`); GCC-Modell und Journalzeilen dorthin verschoben.
   17 neue Tests (9 Prüflauf, 7 Bridge über MCP, 1 Abbildung) und 1 Architekturtest.
+- AP 4.E-a, V-5 (IK-4, IK-2, ADR-019): Stop-Gate als P-B-Operation `proxy_stop_gate`
+  (`proxy-goose-bridge::stopgate`, in `Bridge::operationen` nach den Hinweisen). Am Zugende eines
+  Task mit Prüfplan: bestandener Lauf je Rezept zum aktuellen Dateistand oder eigener Prüflauf;
+  FAIL mit Diagnosen nur an das Modell, Rundengrenze ist das Kontingent (höchstens 8); IK-2:
+  Lagemeldung nach 3 Läufen mit denselben Fehlern oder vor dem letzten Lauf, danach
+  `NOT_VERIFIED` mit Nachweis; höchstens 2-mal in Folge ohne Ziehung angehalten (Dateien
+  unverändert seit einem gescheiterten Lauf werden nicht neu gebaut); fail closed ohne Freigabe,
+  ohne Broker (Linux, macOS) oder ohne Prüfdienst. Das Werkzeug `build` gibt die Lagemeldung auch
+  und zieht nach erschöpftem Stillstand nicht mehr. Ereignisse `goose.stop_gate` und
+  `goose.lagemeldung`. `proxy-sandbox::prueflauf`: `pruef_tasks`, `kettenlaeufe`,
+  `bestandener_lauf`, `fehlerfolge` (je Plan), `letzte_ausgabe` öffentlich;
+  `TaskManager::check_run_passed` (Regel von F-E4 ohne Übergang). Testdaten: aufgezeichnete
+  GCC-Ausgaben aus K1 (`tests/daten/k1_folgen.json`, Läufe E01-3, B03-3, A03-3; Pfade ohne
+  Arbeitsordner). Gemeinsamer Testaufbau `tests/gemeinsam/pruefaufbau.rs`. 14 neue Tests
+  (2 Prüflauf, 12 Stop-Gate); der Test der Bridge-Operationen erwartet jetzt beide.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
