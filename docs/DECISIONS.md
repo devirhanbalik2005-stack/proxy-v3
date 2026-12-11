@@ -388,8 +388,8 @@ nicht anders angegeben.
 
 ## ADR-019: Freigabe je Prüfplan (AP 4.E-1)
 
-- **Status:** in Umsetzung (V-2 bis V-5 von 4.E-a); Spezifikation 4.E-1 freigegeben am 11.12.2026,
-  02:08 (F-E1 bis F-E4 wie empfohlen, Standard 8 Läufe und 4 Stunden).
+- **Status:** in Umsetzung (V-2 bis V-6 von 4.E-a umgesetzt, Abnahme 4.E-a ausstehend);
+  Spezifikation 4.E-1 freigegeben am 11.12.2026, 02:08 (F-E1 bis F-E4 wie empfohlen, Standard 8 Läufe und 4 Stunden).
 - **Kontext:** Bis AP 4.C braucht jeder Lauf `READY` mit einer eigenen menschlichen Freigabe, und
   eine Freigabe gilt für genau eine GCC-Kette. Das Stop-Gate (IK-4) soll vor dem Abschluss eines
   Task mehrfach bauen, ohne jeden Bau einzeln freizugeben (E-3 aus 4.B).
@@ -427,8 +427,9 @@ nicht anders angegeben.
   von psb/2 lehnen den Lauf ab, bevor gezogen wird. Ohne Broker (Linux, macOS, nicht eingerichtet)
   meldet das Werkzeug „nicht verfügbar“ (D-E4). Während eines Laufs hält die Bridge den Event
   Store gesperrt; Aufrufe anderer Sitzungen warten. [offen] Wie `proxy-goose` unter Windows den
-  Broker startet und abgleicht, sowie Vorlegen und Freigeben eines Plans über die Befehlszeile:
-  V-6.
+  Broker startet und abgleicht und wie ein Mensch einen Plan über die Befehlszeile vorlegt und
+  freigibt, gehört nicht zu V-6 (E2E über die Bibliothek); Rücksprache bei der Abnahme 4.E-a,
+  Klärung vor der Messung (D-E6).
 - **Stop-Gate (V-5, IK-4, IK-2):** P-B-Operation `proxy_stop_gate`
   (`proxy-goose-bridge::stopgate`) nach den Hinweisen (IK-5) und vor dem Stop-Hook von Goose; sie
   greift nur am Zugende eines Task in `RUNNING` mit vorgelegtem Prüfplan. Je Rezept liest sie die
@@ -441,12 +442,22 @@ nicht anders angegeben.
   in 3 Läufen in Folge oder nur noch ein Lauf übrig: zuerst eine Lagemeldung
   (`goose.lagemeldung`); kommen dieselben Fehler danach noch einmal, endet der Task mit
   `NOT_VERIFIED` (auch wenn `build` die Läufe zog; `build` zieht dann nicht mehr). Ohne Ziehung
-  (Dateien unverändert seit einem gescheiterten Lauf, nicht lesbar, Auftrag ungültig) hält das
-  Gate höchstens 2-mal in Folge an. Kein Lauf möglich (Plan nicht freigegeben, abgelaufen,
+  (Dateien unverändert seit einem gescheiterten Lauf mit Compiler-Diagnosen, nicht lesbar, Auftrag
+  ungültig) hält das Gate höchstens 2-mal in Folge an; ohne Diagnosen (etwa ein Absturz von GCC)
+  baut es dieselben Dateien neu. Kein Lauf möglich (Plan nicht freigegeben, abgelaufen,
   verbraucht, anderer Arbeitsordner, kein Broker unter Linux und macOS oder kein Prüfdienst
   eingerichtet): `NOT_VERIFIED`, fail closed. `NOT_VERIFIED` geht über `VALIDATING`, mit Nachweis
   `pruefplan` (`FAILED` mit `<prüf-task>:<dateistand>` oder `NOT_EXECUTED` mit dem Plan-Hash) und
   Ereignis in einer Transaktion. Alle Zähler kommen aus dem Event Store, nicht aus dem Gespräch.
+- **E2E (V-6, D-E4):** `goose-bridge/crates/proxy-goose-bridge/tests/e2e_verify.rs` (nur Windows,
+  `--ignored`) im CI-Job `gcc einzelschritte`: echter Broker 0.5.0 über den Launcher, eigenes
+  Journal mit Genesis-Freigabe eines Menschen, Abgleich, Garantietabelle aus dem `hello`, GCC 15.2.0
+  im AppContainer, Dateien über `RealFs`. Ablauf: `build` über MCP wie in Goose (FAIL mit echter
+  Diagnose), Stop-Gate bei unveränderten Dateien ohne Ziehung, nach der Korrektur Stop-Gate-PASS und
+  Abschluss mit Nachweis (falscher Nachweis abgelehnt), auf einem zweiten Task viermal derselbe
+  Fehler: Lagemeldung nach 3 Läufen, dann `NOT_VERIFIED`; Hash-Kette geprüft. Das Stop-Gate wird
+  als Goose-Operation direkt aufgerufen, ohne Modell und ohne Agentenschleife (Zug mit Modell in
+  4.G). Unter Linux und macOS gibt es keinen echten Lauf (fail closed, Modelltests).
 - **Tests:** `crates/proxy-tasks/tests/check_plan.rs` (A-1 bis A-7, A-9 bis A-11, A-14, W-7),
   `proxy-sandbox` `pruefplan` (A-12, W-8 als Planprüfung) und `gcc` (A-8, A-13, Rezeptbindung,
   Plan nach der Ziehung geändert, kein Einzellauf aus einer Ziehung), `prueflauf` (PASS mit
@@ -457,5 +468,5 @@ nicht anders angegeben.
   `goose-bridge/.../tests/stopgate.rs` (Stop-Gate mit aufgezeichneten K1-Folgen E01-3, B03-3 und
   A03-3 aus `tests/daten/k1_folgen.json`: Fehler bis PASS und Abschluss, Stillstand mit
   Lagemeldung und `NOT_VERIFIED`, neue Fehler beenden die Folge, Rundengrenze, Kontingent,
-  unveränderte Dateien, keine Freigabe, kein Broker, kein Prüfdienst, Richtlinie, Stillstand über
-  `build`).
+  unveränderte Dateien, Fehlschlag ohne Diagnosen, keine Freigabe, kein Broker, kein Prüfdienst,
+  Richtlinie, Stillstand über `build`) und `tests/e2e_verify.rs` (V-6, oben).

@@ -76,8 +76,8 @@ pub const EREIGNIS_LAGE: &str = "goose.lagemeldung";
 /// danach noch einmal, endet der Task mit `NOT_VERIFIED`.
 pub const STILLSTAND_LAEUFE: usize = 3;
 /// So oft in Folge darf das Stop-Gate den Zug ohne neuen Prüflauf anhalten (Dateien unverändert
-/// seit einem gescheiterten Lauf, nicht lesbar, Auftrag ungültig); beim nächsten Mal endet der Task
-/// mit `NOT_VERIFIED`.
+/// seit einem Lauf, der mit Compiler-Diagnosen scheiterte, nicht lesbar, Auftrag ungültig); beim
+/// nächsten Mal endet der Task mit `NOT_VERIFIED`.
 pub const MAX_OHNE_ZIEHUNG: usize = 2;
 /// Anfang jeder Nachricht des Stop-Gate an das Modell.
 pub const TOR_PRAEFIX: &str = "[proxy check]";
@@ -795,7 +795,8 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             return Ok(Tor::Bestanden { nachweise });
         }
 
-        // Dateien unverändert seit einem gescheiterten Lauf: dasselbe Ergebnis, keine Ziehung.
+        // Dateien unverändert seit einem Lauf, der mit Compiler-Fehlern scheiterte: GCC liefert
+        // dasselbe Ergebnis, keine Ziehung. Ohne erkannte Fehler (etwa ein Absturz) wird neu gebaut.
         let laeufe = prueflauf::kettenlaeufe(tm, haupt)?;
         for Offen {
             rezept: r, stand, ..
@@ -805,27 +806,28 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 .iter()
                 .rev()
                 .find(|l| l.plan_sha256 == sha.as_str() && l.rezept == r.name);
-            if let Some(l) = letzter
+            let Some(l) = letzter
                 .filter(|l| l.dateistand == stand.as_str() && l.task.state == TaskState::Failed)
-            {
-                let ausgabe = prueflauf::letzte_ausgabe(tm, &l.task.id);
-                let diagnosen = format!(
-                    "\n{}",
-                    proxy_sandbox::diagnose::bericht(&ausgabe, MAX_DIAGNOSE_ZEILEN)
-                );
-                return anhalten_ohne(
-                    tm,
-                    haupt,
-                    goose,
-                    &frei,
-                    &format!(
-                        "the files of recipe '{}' are unchanged since check run {} of {}, which \
-                         failed",
-                        r.name, l.k, l.max_laeufe
-                    ),
-                    &diagnosen,
-                );
+            else {
+                continue;
+            };
+            let ausgabe = prueflauf::letzte_ausgabe(tm, &l.task.id);
+            if diagnose::fingerabdruck(&diagnose::zerlegen(&ausgabe)).is_none() {
+                continue;
             }
+            let diagnosen = format!("\n{}", diagnose::bericht(&ausgabe, MAX_DIAGNOSE_ZEILEN));
+            return anhalten_ohne(
+                tm,
+                haupt,
+                goose,
+                &frei,
+                &format!(
+                    "the files of recipe '{}' are unchanged since check run {} of {}, which \
+                     failed",
+                    r.name, l.k, l.max_laeufe
+                ),
+                &diagnosen,
+            );
         }
 
         // Prüfläufe

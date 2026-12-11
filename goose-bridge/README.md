@@ -68,8 +68,9 @@ Linken, nichts wird ausgeführt) und antwortet mit PASS oder FAIL und den
 Diagnosen des Compilers. Jeder Aufruf ist eine Ziehung aus dem Kontingent der
 Prüfplan-Freigabe (ADR-019). Eingerichtet wird sie mit `Bridge::pruefung`;
 `pruefung::erweiterung()` ist die Konfiguration für eine Goose-Sitzung. Ohne
-Broker (Linux, macOS) meldet `build` „nicht verfügbar“. Der Start des Brokers
-aus `proxy-goose` unter Windows folgt mit V-6.
+Broker (Linux, macOS) meldet `build` „nicht verfügbar“. Wie `proxy-goose` den
+Broker unter Windows startet, ist noch offen (Rücksprache, ADR-019); das E2E
+`tests/e2e_verify.rs` startet ihn über den Launcher (V-6).
 
 ## Stop-Gate (AP 4.E-a, V-5)
 
@@ -80,6 +81,15 @@ bestandenen Prüflauf je Rezept zu den aktuellen Dateien; sonst baut das Gate
 selbst (eine Ziehung) und gibt bei FAIL die Diagnosen an das Modell zurück.
 Dieselben Fehler in 3 Läufen in Folge oder nur noch ein Lauf übrig: erst eine
 Lagemeldung, danach endet der Task mit `NOT_VERIFIED`. Ohne Freigabe, ohne
-Broker oder ohne Prüfdienst endet er ebenfalls mit `NOT_VERIFIED`. Die
-Entscheidungen stehen als `goose.stop_gate` und `goose.lagemeldung` im Event
-Store.
+Broker oder ohne Prüfdienst endet er ebenfalls mit `NOT_VERIFIED`. Dateien,
+die seit einem Fehlschlag mit Compiler-Diagnosen unverändert sind, baut das
+Gate nicht neu. Die Entscheidungen stehen als `goose.stop_gate` und
+`goose.lagemeldung` im Event Store.
+
+## E2E unter Windows (AP 4.E-a, V-6)
+
+`tests/e2e_verify.rs` läuft nur unter Windows und nur mit `--ignored` (CI-Job
+`gcc einzelschritte`, Variablen `PSB_GCC_BROKER`, `PSB_VERIFY_KONFIG`): echter
+Broker und GCC im AppContainer, `build` mit FAIL und PASS, Stop-Gate mit
+Nachweis und Abschluss, Stillstand mit Lagemeldung und `NOT_VERIFIED`. Das
+Gate wird dort als Goose-Operation direkt aufgerufen, noch ohne Modell.

@@ -68,6 +68,10 @@ fn k1_broker(a: &Aufbau) -> TestBroker {
                 .and_then(|q| dateien.get(q.as_str()))
                 .map(|q| String::from_utf8_lossy(q).into_owned())
                 .unwrap_or_default();
+            if quelle.contains("/* ABSTURZ */") {
+                // Fehlschlag ohne Diagnose von GCC
+                return (1, b"Speicherzugriffsfehler\n".to_vec());
+            }
             if let Some(text) = quelle
                 .lines()
                 .find_map(|z| z.strip_prefix("/* K1 "))
@@ -330,6 +334,23 @@ async fn unveraenderte_dateien_ziehen_nicht_und_enden_nach_der_grenze() {
     assert_eq!(zustand(&a), TaskState::NotVerified);
     assert_eq!(nachweis_not_verified(&a).status, CheckStatus::NotExecuted);
     assert_eq!(kinder(&a).len(), 1, "kein weiterer Lauf");
+}
+
+#[tokio::test]
+async fn ohne_diagnose_gescheitert_wird_neu_gebaut() {
+    let (a, _p) = mit_plan("gate-absturz", 8);
+    schreiben(
+        &a.proj,
+        "src/a.c",
+        "#include \"a.h\"\n/* ABSTURZ */\nint a(void){return 1;}\n",
+    );
+    let t = weiter(runde(&a).await);
+    assert!(t.contains("check run 1 of 8"), "{t}");
+    assert!(t.contains("Speicherzugriffsfehler"), "{t}");
+    // unveränderte Dateien, aber keine Compiler-Fehler: neuer Lauf statt Anhalten
+    let t = weiter(runde(&a).await);
+    assert!(t.contains("check run 2 of 8"), "{t}");
+    assert_eq!(kinder(&a).len(), 2);
 }
 
 #[tokio::test]

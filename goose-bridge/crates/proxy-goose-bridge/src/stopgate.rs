@@ -14,8 +14,9 @@
 //! - **IK-2:** dieselben Fehler in [`STILLSTAND_LAEUFE`] Läufen in Folge, oder nur noch ein Lauf
 //!   übrig: zuerst eine Lagemeldung (`goose.lagemeldung`); kommen dieselben Fehler danach noch
 //!   einmal oder ist das Kontingent verbraucht, endet der Task mit `NOT_VERIFIED` und Nachweis.
-//! - **Ohne Ziehung angehalten** (Dateien unverändert seit einem gescheiterten Lauf, nicht
-//!   lesbar, Auftrag ungültig): höchstens [`MAX_OHNE_ZIEHUNG`]-mal in Folge, dann `NOT_VERIFIED`.
+//! - **Ohne Ziehung angehalten** (Dateien unverändert seit einem Lauf, der mit Compiler-Diagnosen
+//!   scheiterte; nicht lesbar; Auftrag ungültig): höchstens [`MAX_OHNE_ZIEHUNG`]-mal in Folge,
+//!   dann `NOT_VERIFIED`. Ohne Diagnosen (etwa ein Absturz von GCC) wird neu gebaut.
 //! - **Kein Lauf möglich** (Plan nicht freigegeben, abgelaufen, verbraucht; kein Broker unter
 //!   Linux und macOS, D-E4): `NOT_VERIFIED` (fail closed).
 //!

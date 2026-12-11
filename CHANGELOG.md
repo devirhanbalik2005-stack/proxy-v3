@@ -118,6 +118,19 @@
   GCC-Ausgaben aus K1 (`tests/daten/k1_folgen.json`, Läufe E01-3, B03-3, A03-3; Pfade ohne
   Arbeitsordner). Gemeinsamer Testaufbau `tests/gemeinsam/pruefaufbau.rs`. 14 neue Tests
   (2 Prüflauf, 12 Stop-Gate); der Test der Bridge-Operationen erwartet jetzt beide.
+- AP 4.E-a, V-6 (D-E4, ADR-019): E2E `goose-bridge/crates/proxy-goose-bridge/tests/e2e_verify.rs`
+  (nur Windows, `--ignored`) mit echtem Broker 0.5.0 über den Launcher, eigenem Journal mit
+  Genesis-Freigabe eines Menschen und GCC 15.2.0 im AppContainer: `build` über MCP mit FAIL und
+  echter Diagnose, Stop-Gate ohne Ziehung bei unveränderten Dateien, Stop-Gate-PASS mit Nachweis und
+  Abschluss, Stillstand mit Lagemeldung und `NOT_VERIFIED`, Hash-Kette (VERIFY-00 bis VERIFY-05,
+  Kennung `VERIFY-ENDE ok`). CI-Job `gcc einzelschritte`: eigene Broker-Konfiguration
+  (`PSB_VERIFY_KONFIG`, `PSB_VERIFY_ARBEIT`), Goose `9cb35ed` mit P-A/P-B holen, E2E ausführen,
+  Journal anzeigen; Zeitgrenze 60 statt 45 Minuten. Testaufbau generisch über `FsCheck`
+  (`RealFs` im E2E), Stop-Gate-Hilfen in `tests/gemeinsam/torlauf.rs`.
+- AP 4.E-a, Stop-Gate: Dateien, die seit einem gescheiterten Prüflauf unverändert sind, baut das
+  Gate nur dann nicht neu, wenn die Ausgabe des Laufs Compiler-Diagnosen hat; nach einem Absturz
+  oder einer Ausgabe ohne Diagnosen baut es neu (eine Ziehung). 1 neuer Test
+  (`ohne_diagnose_gescheitert_wird_neu_gebaut`).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
