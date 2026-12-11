@@ -23,22 +23,24 @@
 use std::collections::BTreeSet;
 use std::time::Duration;
 
+use proxy_tasks::{CheckDraw, TaskManager};
 use serde::{Deserialize, Serialize};
 
 use crate::gcc::{link_optionen_pruefen, optionen_pruefen, GccAuftrag, Sprache, Ziel};
 use crate::harness::BrokerInfo;
 use crate::protokoll::{dateiname_gueltig, eingabename_gueltig, Sha256Hex};
 
+pub use proxy_tasks::{
+    CHECK_PLAN_SUBJECT_PREFIX as GEGENSTAND_PRAEFIX,
+    MAX_CHECK_PLAN_VALIDITY_MS as MAX_GUELTIGKEIT_MS, MAX_CHECK_RUNS as MAX_LAEUFE,
+};
+
 /// Version des Planformats.
 pub const PLAN_VERSION: u32 = 1;
-/// F-E2: höchstens 8 Läufe je Freigabe.
-pub const MAX_LAEUFE: u32 = 8;
 /// F-E2: Standard 8 Läufe.
 pub const STANDARD_LAEUFE: u32 = 8;
 /// F-E2: Standard 4 Stunden gültig.
 pub const STANDARD_GUELTIGKEIT_MS: i64 = 4 * 60 * 60 * 1000;
-/// F-E2: höchstens 24 Stunden gültig.
-pub const MAX_GUELTIGKEIT_MS: i64 = 24 * 60 * 60 * 1000;
 /// Rezepte je Plan.
 pub const MAX_REZEPTE: usize = 4;
 /// Muster je Liste (`dateien`, `quellen`).
@@ -47,8 +49,6 @@ pub const MAX_MUSTER: usize = 32;
 pub const MAX_PLAN_BYTES: usize = 64 * 1024;
 /// Länge des Arbeitsordners.
 pub const MAX_ORDNER_BYTES: usize = 240;
-/// Präfix des Gegenstands einer Prüfplan-Freigabe.
-pub const GEGENSTAND_PRAEFIX: &str = "pruefplan:";
 
 /// Sprache eines Rezepts (`"c"` oder `"c++"`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -331,6 +331,35 @@ impl Rezept {
         Ok((dateien, quellen))
     }
 
+    /// Der Auftrag ist ein Lauf dieses Rezepts: gleiche Sprache, Optionen und Ziel, jede Datei
+    /// passt auf ein Muster in `dateien`, die Quellen sind genau die Dateien, die auf ein Muster in
+    /// `quellen` passen.
+    pub fn deckt(&self, a: &GccAuftrag) -> bool {
+        let ziel = match (&self.ziel, &a.ziel) {
+            (PlanZiel::Objekte(true), Ziel::Objekte) => true,
+            (PlanZiel::Programm(p), Ziel::Programm(q)) => p == q,
+            _ => false,
+        };
+        let mut erwartet: Vec<&str> = a
+            .dateien
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .filter(|n| self.quellen.iter().any(|m| muster_passt(m, n)))
+            .collect();
+        erwartet.sort_unstable();
+        let mut quellen: Vec<&str> = a.quellen.iter().map(String::as_str).collect();
+        quellen.sort_unstable();
+        ziel && self.sprache.sprache() == a.sprache
+            && self.optionen == a.optionen
+            && self.link_optionen == a.link_optionen
+            && !a.dateien.is_empty()
+            && a.dateien
+                .iter()
+                .all(|(n, _)| self.dateien.iter().any(|m| muster_passt(m, n)))
+            && !quellen.is_empty()
+            && erwartet == quellen
+    }
+
     /// Bauauftrag für eine Kette aus den gefundenen Dateien ([`Rezept::auswahl`]). Grenzen je
     /// Schritt: Obergrenzen des Brokers; GCC-Version wird nur festgehalten.
     pub fn auftrag(
@@ -528,6 +557,40 @@ impl PlanVorlage {
         plan.pruefen(jetzt_ms)?;
         Ok(plan)
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Prüflauf aus einer Ziehung (W-3 zur Laufzeit, W-8)
+
+/// Prüft einen Lauf aus der Ziehung `z` vor der Kette: der zuletzt vorgelegte Plan des Haupt-Task
+/// ist der gezogene (Hash nachgerechnet), Broker und Garantietabelle wie im Plan (W-8), und der
+/// Auftrag ist ein Lauf eines Rezepts. Ergebnis: Rezeptname und Dateistand des Auftrags.
+pub fn ziehung_pruefen(
+    tm: &TaskManager,
+    z: &CheckDraw,
+    a: &GccAuftrag,
+    broker: &BrokerInfo,
+    tabelle_version: u32,
+) -> Result<(String, Sha256Hex), String> {
+    let vorgelegt = tm
+        .check_plan(&z.parent_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("kein Pruefplan fuer {} vorgelegt", z.parent_id))?;
+    if vorgelegt.sha256 != z.plan_sha256 {
+        return Err("Pruefplan seit der Ziehung geaendert".into());
+    }
+    let plan: Pruefplan = serde_json::from_value(vorgelegt.plan)
+        .map_err(|e| format!("vorgelegter Pruefplan ungueltig: {e}"))?;
+    if plan.sha256().as_str() != z.plan_sha256 {
+        return Err("vorgelegter Pruefplan passt nicht zu seinem Hash".into());
+    }
+    plan.broker_pruefen(broker, tabelle_version)?;
+    let rezept = plan
+        .rezepte
+        .iter()
+        .find(|r| r.deckt(a))
+        .ok_or("Auftrag ist kein Lauf eines Rezepts des Pruefplans")?;
+    Ok((rezept.name.clone(), dateistand(&a.dateien)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -954,6 +1017,27 @@ mod tests {
             .expect("Programm");
         assert_eq!(a.ziel, Ziel::Programm(s("app.exe")));
         assert_eq!(a.link_optionen, ["-lm"]);
+        // der gebaute Auftrag ist ein Lauf des Rezepts; Abweichungen nicht
+        assert!(r2.deckt(&a));
+        assert!(!r.deckt(&a), "anderes Ziel");
+        let mut b = a.clone();
+        b.optionen.push(s("-O3"));
+        assert!(!r2.deckt(&b), "andere Optionen");
+        let mut b = a.clone();
+        b.dateien.push((s("tests/t.c"), b"x".to_vec()));
+        assert!(!r2.deckt(&b), "Datei ausserhalb der Muster");
+        let mut b = a.clone();
+        b.quellen.pop();
+        assert!(!r2.deckt(&b), "Quelle fehlt");
+        let mut b = a.clone();
+        b.quellen.push(s("src/a.h"));
+        assert!(!r2.deckt(&b), "Header als Quelle");
+        let mut b = a.clone();
+        b.sprache = Sprache::Cxx;
+        assert!(!r2.deckt(&b), "andere Sprache");
+        let mut b = a.clone();
+        b.link_optionen.clear();
+        assert!(!r2.deckt(&b), "andere Link-Optionen");
         // ungültiges Rezept baut keinen Auftrag
         let mut r3 = r.clone();
         r3.optionen.push(s("-fplugin=x"));

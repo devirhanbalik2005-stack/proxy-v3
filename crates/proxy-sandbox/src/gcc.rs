@@ -826,6 +826,26 @@ pub fn gcc_kette_ausfuehren(
             "Freigabe {approval} wurde bereits fuer eine GCC-Kette verwendet"
         )));
     }
+    // AP 4.E-1: Pruefplan, Broker (W-8) und Rezept bei einer Ziehung, vor dem ersten Schritt
+    let ziehung = match tm.ready_draw(task_id)? {
+        Some(z) => {
+            let (rezept, stand) =
+                crate::pruefplan::ziehung_pruefen(tm, &z, a, broker, g.tabelle_version).map_err(
+                    |grund| {
+                        HarnessFehler::NichtZulaessig(format!(
+                            "Pruefplan-Ziehung {}/{}: {grund}",
+                            z.k, z.max_runs
+                        ))
+                    },
+                )?;
+            Some(
+                json!({ "approval_id": z.approval_id, "k": z.k, "max_laeufe": z.max_runs,
+                         "sha256": z.plan_sha256, "rezept": rezept,
+                         "dateistand": stand.as_str() }),
+            )
+        }
+        None => None,
+    };
     let kette_id = JobId::zufaellig()
         .map_err(|e| HarnessFehler::NichtZulaessig(format!("kein Zufall: {e}")))?;
     let dateien: Vec<Value> = a
@@ -837,22 +857,26 @@ pub fn gcc_kette_ausfuehren(
         Ziel::Objekte => json!({ "art": "objekte" }),
         Ziel::Programm(p) => json!({ "art": "programm", "name": p }),
     };
+    let mut begonnen = json!({
+        "kette_id": kette_id.as_str(),
+        "approval_id": approval.to_string(),
+        "sprache": a.sprache.text(),
+        "quellen": a.quellen,
+        "optionen": a.optionen,
+        "link_optionen": a.link_optionen,
+        "ziel": ziel_text,
+        "dateien": dateien,
+        "broker": broker.version,
+        "konfig_sha256": broker.konfig_sha256,
+    });
+    if let (Some(z), Value::Object(m)) = (ziehung, &mut begonnen) {
+        m.insert("pruefplan".into(), z);
+    }
     tm.atomic(|t| {
         t.record(
             task_id,
             "sandbox.kette_begonnen",
-            json!({
-                "kette_id": kette_id.as_str(),
-                "approval_id": approval.to_string(),
-                "sprache": a.sprache.text(),
-                "quellen": a.quellen,
-                "optionen": a.optionen,
-                "link_optionen": a.link_optionen,
-                "ziel": ziel_text,
-                "dateien": dateien,
-                "broker": broker.version,
-                "konfig_sha256": broker.konfig_sha256,
-            }),
+            begonnen,
             &Principal::System,
         )?;
         t.transition(
@@ -1959,5 +1983,265 @@ mod tests {
                 .count(),
             1
         );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // AP 4.E-1: Laeufe aus einer Ziehung (A-8, A-13, Rezeptbindung)
+
+    use crate::pruefplan::{BrokerBindung, PlanSprache, PlanZiel, Pruefplan, Rezept};
+
+    fn jetzt_ms() -> i64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| i64::try_from(d.as_millis()).unwrap_or(i64::MAX))
+            .unwrap_or(0)
+    }
+
+    fn rezept_c() -> Rezept {
+        Rezept {
+            name: s("prog"),
+            sprache: PlanSprache::C,
+            dateien: vec![s("*.c"), s("src/*.c"), s("*.h")],
+            quellen: vec![s("*.c"), s("src/*.c")],
+            optionen: auftrag_c().optionen,
+            link_optionen: vec![s("-lm")],
+            ziel: PlanZiel::Programm(s("p1.exe")),
+        }
+    }
+
+    fn plan_fuer(b: &TestBroker, max: u32) -> Pruefplan {
+        let p = Pruefplan {
+            version: 1,
+            projekt: s("clib"),
+            arbeitsordner: s("C:\\w\\clib"),
+            rezepte: vec![rezept_c()],
+            max_laeufe: max,
+            gueltig_bis_ms: jetzt_ms() + 3_600_000,
+            broker: BrokerBindung::from(&info()),
+            tabelle_version: b.garantien().tabelle_version,
+        };
+        p.pruefen(jetzt_ms()).expect("Plan gueltig");
+        p
+    }
+
+    /// Haupt-Task `h` RUNNING, Plan vorgelegt und freigegeben.
+    fn plan_freigegeben(tm: &mut TaskManager, p: &Pruefplan) -> i64 {
+        if tm.get("h").is_err() {
+            bis_ready(tm, "h");
+            tm.transition(
+                "h",
+                TaskState::Running,
+                uebergang("arbeit".into()),
+                &Principal::System,
+            )
+            .expect("running");
+        }
+        let wert = serde_json::to_value(p).expect("json");
+        let a = tm
+            .present_check_plan("h", p.sha256().as_str(), &wert, &Principal::System)
+            .expect("vorlegen");
+        tm.decide(a.id, true, &crate::harness::tests::mensch())
+            .expect("freigeben");
+        a.id
+    }
+
+    fn ziehen(tm: &mut TaskManager, kind: &str, aid: i64) -> proxy_tasks::CheckDraw {
+        let sys = Principal::System;
+        tm.create(kind, "pruefung", Some("h"), &[], &sys)
+            .expect("create");
+        for z in [
+            TaskState::Analyzing,
+            TaskState::Planning,
+            TaskState::AwaitingApproval,
+        ] {
+            tm.transition(kind, z, uebergang("t".into()), &sys)
+                .expect("t");
+        }
+        tm.draw_check_run(kind, aid, "pruefung", &sys)
+            .expect("ziehen")
+            .1
+    }
+
+    fn begonnen(tm: &TaskManager, id: &str) -> Value {
+        let e = tm
+            .store()
+            .task_events(id)
+            .expect("ev")
+            .into_iter()
+            .find(|e| e.kind == "sandbox.kette_begonnen")
+            .expect("kette_begonnen");
+        e.payload_value().expect("json")
+    }
+
+    #[test]
+    fn pruefplan_ziehung_baut_ein_rezept_und_haelt_es_fest() {
+        let (_d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        let plan = plan_fuer(&b, 8);
+        let aid = plan_freigegeben(&mut tm, &plan);
+        assert_eq!(ziehen(&mut tm, "c1", aid).k, 1);
+        let p = programme(&b);
+        let r = ausfuehren(&mut tm, "c1", &mut b, &auftrag_c(), &p).expect("kette");
+        assert_eq!(r.endzustand, TaskState::Validating);
+        let v = begonnen(&tm, "c1");
+        assert_eq!(v["approval_id"], aid.to_string());
+        assert_eq!(v["pruefplan"]["k"], 1);
+        assert_eq!(v["pruefplan"]["max_laeufe"], 8);
+        assert_eq!(v["pruefplan"]["rezept"], "prog");
+        assert_eq!(v["pruefplan"]["sha256"], plan.sha256().as_str());
+        assert_eq!(
+            v["pruefplan"]["dateistand"],
+            crate::pruefplan::dateistand(&auftrag_c().dateien).as_str()
+        );
+        // A-8: dieselbe Ziehung traegt keine zweite Kette
+        let vorher = b.starts;
+        assert!(ausfuehren(&mut tm, "c1", &mut b, &auftrag_c(), &p).is_err());
+        assert_eq!(b.starts, vorher);
+        // naechste Ziehung, naechste Kette
+        assert_eq!(ziehen(&mut tm, "c2", aid).k, 2);
+        ausfuehren(&mut tm, "c2", &mut b, &auftrag_c(), &p).expect("zweite kette");
+        assert_eq!(begonnen(&tm, "c2")["pruefplan"]["k"], 2);
+        // normale Ketten bleiben ohne Pruefplan-Angaben
+        bis_ready(&mut tm, "normal");
+        ausfuehren(&mut tm, "normal", &mut b, &auftrag_c(), &p).expect("normal");
+        assert!(begonnen(&tm, "normal").get("pruefplan").is_none());
+        assert!(tm.projection_matches_events().expect("proj"));
+    }
+
+    /// A-13: Broker-Konfiguration (oder Version, Tabelle) nach der Freigabe geaendert.
+    #[test]
+    fn a13_broker_geaendert_bricht_vor_dem_ersten_schritt_ab() {
+        let (_d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        let p = programme(&b);
+        let mut faelle = Vec::new();
+        let mut x = plan_fuer(&b, 8);
+        x.broker.konfig_sha256 = "f".repeat(64);
+        faelle.push((x, "Konfiguration"));
+        let mut x = plan_fuer(&b, 8);
+        x.broker.version = s("0.3.9");
+        faelle.push((x, "Broker-Version"));
+        let mut x = plan_fuer(&b, 8);
+        x.tabelle_version += 1;
+        faelle.push((x, "Garantietabelle"));
+        for (i, (plan, teil)) in faelle.into_iter().enumerate() {
+            let aid = plan_freigegeben(&mut tm, &plan);
+            let kind = format!("k{i}");
+            ziehen(&mut tm, &kind, aid);
+            let r = ausfuehren(&mut tm, &kind, &mut b, &auftrag_c(), &p);
+            assert!(
+                matches!(&r, Err(HarnessFehler::NichtZulaessig(g)) if g.contains(teil)),
+                "{teil}: {r:?}"
+            );
+            assert_eq!(b.starts, 0, "kein Schritt");
+            assert_eq!(tm.get(&kind).expect("t").state, TaskState::Ready);
+        }
+    }
+
+    #[test]
+    fn ziehung_nur_fuer_auftraege_eines_rezepts() {
+        let (_d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        let p = programme(&b);
+        let aid = plan_freigegeben(&mut tm, &plan_fuer(&b, 8));
+        ziehen(&mut tm, "c1", aid);
+        let mut falsch = Vec::new();
+        let mut a = auftrag_c();
+        a.optionen.push(s("-O3"));
+        falsch.push(a);
+        let mut a = auftrag_c();
+        a.dateien.push((s("lib/x.c"), b"int x;".to_vec()));
+        falsch.push(a);
+        let mut a = auftrag_c();
+        a.quellen.retain(|q| q != "a.c");
+        falsch.push(a);
+        let mut a = auftrag_c();
+        a.ziel = Ziel::Programm(s("anders.exe"));
+        falsch.push(a);
+        let mut a = auftrag_c();
+        a.link_optionen.clear();
+        falsch.push(a);
+        for a in &falsch {
+            let r = ausfuehren(&mut tm, "c1", &mut b, a, &p);
+            assert!(
+                matches!(&r, Err(HarnessFehler::NichtZulaessig(g)) if g.contains("Rezept")),
+                "{r:?}"
+            );
+        }
+        assert_eq!(b.starts, 0);
+        ausfuehren(&mut tm, "c1", &mut b, &auftrag_c(), &p).expect("passender Auftrag");
+    }
+
+    #[test]
+    fn plan_nach_der_ziehung_geaendert() {
+        let (_d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        let p = programme(&b);
+        let aid = plan_freigegeben(&mut tm, &plan_fuer(&b, 8));
+        ziehen(&mut tm, "c1", aid);
+        let neu = plan_fuer(&b, 7);
+        let wert = serde_json::to_value(&neu).expect("json");
+        tm.present_check_plan("h", neu.sha256().as_str(), &wert, &Principal::System)
+            .expect("neuer plan");
+        let r = ausfuehren(&mut tm, "c1", &mut b, &auftrag_c(), &p);
+        assert!(
+            matches!(&r, Err(HarnessFehler::NichtZulaessig(g)) if g.contains("seit der Ziehung")),
+            "{r:?}"
+        );
+        assert_eq!(b.starts, 0);
+    }
+
+    /// Der Hash im Ereignis gehoert nicht zum vorgelegten Plan (Fehler des Systems): kein Lauf.
+    #[test]
+    fn plan_und_hash_muessen_zusammenpassen() {
+        let (_d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        let p = programme(&b);
+        let plan = plan_fuer(&b, 8);
+        let anderer = plan_fuer(&b, 7);
+        bis_ready(&mut tm, "h");
+        tm.transition(
+            "h",
+            TaskState::Running,
+            uebergang("arbeit".into()),
+            &Principal::System,
+        )
+        .expect("running");
+        let wert = serde_json::to_value(&plan).expect("json");
+        let a = tm
+            .present_check_plan("h", anderer.sha256().as_str(), &wert, &Principal::System)
+            .expect("vorlegen");
+        tm.decide(a.id, true, &crate::harness::tests::mensch())
+            .expect("freigeben");
+        ziehen(&mut tm, "c1", a.id);
+        let r = ausfuehren(&mut tm, "c1", &mut b, &auftrag_c(), &p);
+        assert!(
+            matches!(&r, Err(HarnessFehler::NichtZulaessig(g)) if g.contains("Hash")),
+            "{r:?}"
+        );
+        assert_eq!(b.starts, 0);
+    }
+
+    /// Spezifikation 4.E-1, Abschnitt 1: eine Ziehung startet keine beliebigen Programme.
+    #[test]
+    fn ziehung_traegt_keinen_einzellauf() {
+        let (_d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        let aid = plan_freigegeben(&mut tm, &plan_fuer(&b, 8));
+        ziehen(&mut tm, "c1", aid);
+        let r = crate::harness::im_sandbox_ausfuehren(
+            &mut tm,
+            "c1",
+            &mut b,
+            &crate::harness::tests::lauf_mit(crate::harness::tests::JOB),
+            &info(),
+            &AtomicBool::new(false),
+        );
+        assert!(
+            matches!(&r, Err(HarnessFehler::NichtZulaessig(g)) if g.contains("nur fuer GCC-Ketten")),
+            "{r:?}"
+        );
+        assert_eq!(b.starts, 0);
+        assert_eq!(tm.get("c1").expect("t").state, TaskState::Ready);
     }
 }

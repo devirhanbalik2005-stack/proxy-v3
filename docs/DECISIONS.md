@@ -385,3 +385,31 @@ nicht anders angegeben.
   Ohne feste Zugeinstellungen fehlen die Hinweise (die Sperren gelten). Stdio-MCP-Server über den
   Launcher: E-2, 4.F.
 - **Status:** angenommen; 4.C abgenommen am 11.12.2026, 01:50.
+
+## ADR-019: Freigabe je Prüfplan (AP 4.E-1)
+
+- **Status:** in Umsetzung (V-2, V-3 von 4.E-a); Spezifikation 4.E-1 freigegeben am 11.12.2026,
+  02:08 (F-E1 bis F-E4 wie empfohlen, Standard 8 Läufe und 4 Stunden).
+- **Kontext:** Bis AP 4.C braucht jeder Lauf `READY` mit einer eigenen menschlichen Freigabe, und
+  eine Freigabe gilt für genau eine GCC-Kette. Das Stop-Gate (IK-4) soll vor dem Abschluss eines
+  Task mehrfach bauen, ohne jeden Bau einzeln freizugeben (E-3 aus 4.B).
+- **Entscheidung:** Ein Mensch gibt einen festen Prüfplan über seinen SHA-256 frei
+  (`pruefplan:<sha256>`); die Freigabe ist ein Kontingent von höchstens 8 Läufen, höchstens
+  24 Stunden gültig. Jeder Lauf ist ein Kind-Task des Systems, den eine Ziehung nach `READY` führt
+  (Wächter W-1 bis W-7 in `proxy-tasks`, Zähler und Zustand der Freigabe aus den Ereignissen). Eine
+  Ziehung trägt genau eine GCC-Kette eines Rezepts des Plans; vor dem ersten Schritt werden
+  Plan-Hash, Broker-Version, Konfigurations-Hash und Garantietabelle geprüft (W-8). Ein Task mit
+  vorgelegtem Plan schließt nur mit einem bestandenen Prüflauf je Rezept zum angegebenen
+  Dateistand ab (F-E4). Einzelläufe und das Ausführen gebauter Programme bleiben bei einer
+  Freigabe je Lauf (4.E-b mit eigener Spezifikation).
+- **Unverändert:** Nur `Principal::User` entscheidet Freigaben; jeder Weg nach `READY` braucht eine
+  erteilte Freigabe; verbrauchte, abgelehnte und zurückgezogene Freigaben sind nicht
+  wiederverwendbar; Garantie-Gate (B-2), Journal-Abgleich (S3-1) und Sperre des Event Store (R-2)
+  gelten für jeden Prüflauf.
+- **Annahme:** Ein Prüflauf baut ein Rezept (eine Kette je Ziehung); ein Plan hat 1 bis 4 Rezepte.
+- **Offen:** Befund zur kanonischen JSON-Form im Bridge-Build (Goose schaltet
+  `serde_json/preserve_order` ein); bis zur Entscheidung rechnet `proxy-tasks` den Plan-Hash nicht
+  nach, nur `gcc_kette_ausfuehren` (Kern-Build).
+- **Tests:** `crates/proxy-tasks/tests/check_plan.rs` (A-1 bis A-7, A-9 bis A-11, A-14, W-7),
+  `proxy-sandbox` `pruefplan` (A-12, W-8 als Planprüfung) und `gcc` (A-8, A-13, Rezeptbindung,
+  Plan nach der Ziehung geändert, kein Einzellauf aus einer Ziehung).

@@ -572,6 +572,12 @@ pub fn im_sandbox_ausfuehren(
     abbruch: &AtomicBool,
 ) -> Result<LaufBericht, HarnessFehler> {
     let (approval, anker, g) = lauf_vorpruefen(tm, task_id, dienst, MINDESTGARANTIEN)?;
+    // AP 4.E-1: eine Ziehung aus einer Pruefplan-Freigabe traegt nur GCC-Ketten
+    if tm.ready_draw(task_id)?.is_some() {
+        return Err(HarnessFehler::NichtZulaessig(
+            "Pruefplan-Freigaben gelten nur fuer GCC-Ketten (AP 4.E-a)".into(),
+        ));
+    }
     let auftrag = StartAuftrag {
         job_id: lauf.job_id.clone(),
         approval_id: approval.to_string(),

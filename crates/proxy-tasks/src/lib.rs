@@ -6,7 +6,10 @@
 //! * `COMPLETED` and `COMPLETED_WITH_WARNINGS` require evidence; failed or
 //!   unexecuted checks can never end in a completed state.
 //! * Approvals can only be decided by a human user, never by an agent.
+//! * AP 4.E-1: approval per check plan ([`check_plan`]): a granted check-plan approval is a quota
+//!   of check runs that the system draws for child tasks (guards W-1 to W-7, ADR-019).
 
+pub mod check_plan;
 mod state;
 
 use std::collections::BTreeMap;
@@ -16,6 +19,10 @@ use rusqlite::{params, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+pub use check_plan::{
+    CheckDraw, CheckPlan, CHECK_PLAN_EVIDENCE, CHECK_PLAN_SUBJECT_PREFIX, FILE_STATE_EVIDENCE,
+    MAX_CHECK_PLAN_VALIDITY_MS, MAX_CHECK_RUNS, RECIPE_EVIDENCE,
+};
 pub use state::{TaskState, ALL_STATES};
 
 /// Projection schema of this component (see [`Store::migrate_component`]).
@@ -416,7 +423,8 @@ impl TaskManager {
         let mut current: Option<i64> = None;
         for e in self.store.task_events(task_id)? {
             match e.kind.as_str() {
-                "approval.consumed" => {
+                // AP 4.E-1: a draw from the check-plan approval of the parent
+                "approval.consumed" | "approval.drawn" => {
                     pending = e.payload_value()?["approval_id"].as_i64();
                 }
                 "task.transition" => {
@@ -519,6 +527,9 @@ impl TaskTx<'_, '_> {
             return Err(TaskError::TransitionNotAllowed { from, to });
         }
         check_evidence(to, &input)?;
+        if matches!(to, TaskState::Completed | TaskState::CompletedWithWarnings) {
+            check_plan::check_plan_completion(self.tx.sql(), id, to, &input)?;
+        }
         if to == TaskState::Running {
             for dep in &task.depends_on {
                 let d = self.get(dep)?;
@@ -543,6 +554,15 @@ impl TaskTx<'_, '_> {
                 return Err(TaskError::GuardFailed {
                     to,
                     reason: format!("approval {aid} belongs to task {}", a.task_id),
+                });
+            }
+            // AP 4.E-1 (A-9): a check-plan approval is drawn by check tasks only
+            if check_plan::is_check_plan_subject(&a.subject) {
+                return Err(TaskError::GuardFailed {
+                    to,
+                    reason: format!(
+                        "approval {aid} is a check-plan approval: only check tasks draw from it"
+                    ),
                 });
             }
             if a.status != ApprovalStatus::Granted {
@@ -570,6 +590,21 @@ impl TaskTx<'_, '_> {
 
     /// See [`TaskManager::request_approval`].
     pub fn request_approval(
+        &mut self,
+        task_id: &str,
+        subject: &str,
+        by: &Principal,
+    ) -> Result<Approval> {
+        if check_plan::is_check_plan_subject(subject) {
+            return Err(TaskError::GuardFailed {
+                to: self.get(task_id)?.state,
+                reason: "check-plan approvals are requested with present_check_plan".into(),
+            });
+        }
+        self.insert_approval_request(task_id, subject, by)
+    }
+
+    fn insert_approval_request(
         &mut self,
         task_id: &str,
         subject: &str,
@@ -615,6 +650,12 @@ impl TaskTx<'_, '_> {
             return Err(TaskError::GuardFailed {
                 to: TaskState::Ready,
                 reason: format!("approval {approval_id} belongs to task {}", a.task_id),
+            });
+        }
+        if check_plan::is_check_plan_subject(&a.subject) {
+            return Err(TaskError::GuardFailed {
+                to: TaskState::Ready,
+                reason: format!("approval {approval_id} is a check-plan approval"),
             });
         }
         if a.status != ApprovalStatus::Granted {

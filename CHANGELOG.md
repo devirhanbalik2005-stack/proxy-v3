@@ -69,6 +69,17 @@
   als `GccAuftrag`; Dateistand für A-11) und Modul `proxy-sandbox::diagnose` (Diagnosen von `cc1`,
   `as`, `ld` für das Modell, begrenzt und bereinigt; Fingerabdruck ohne Zeilen für IK-2).
   24 neue Tests (A-12, W-8 als Planprüfung). Noch ohne Anbindung an Freigaben und Bridge.
+- AP 4.E-a, V-3 (ADR-019): Freigabe je Prüfplan. `proxy-tasks::check_plan`: `present_check_plan`
+  (Ereignis `pruefplan.vorgelegt`, Freigabe `pruefplan:<sha256>`, nur System, 1 bis 8 Läufe,
+  höchstens 24 Stunden), `draw_check_run` (Ziehung für einen Prüf-Task, Wächter W-1 bis W-7,
+  Ereignis `approval.drawn`, Zähler und Freigabezustand aus den Ereignissen, letzte Ziehung
+  verbraucht), `check_plan`, `ready_draw`; Abschluss eines Task mit Prüfplan nur mit bestandenem
+  Prüflauf je Rezept zum angegebenen Dateistand (F-E4). Prüfplan-Freigaben führen nie den eigenen
+  Task nach `READY` und sind über `request_approval` und `consume_approval` gesperrt.
+  `gcc_kette_ausfuehren` prüft bei einer Ziehung Plan, Hash, Broker und Garantietabelle (W-8) und
+  das Rezept vor dem ersten Schritt und hält `pruefplan` in `sandbox.kette_begonnen` fest;
+  `im_sandbox_ausfuehren` lehnt Ziehungen ab. `docs/TASK_STATES.md`, ADR-019. 21 neue Tests
+  (A-1 bis A-11, A-13, A-14, W-7).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

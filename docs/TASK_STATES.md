@@ -41,7 +41,9 @@ Zusätzlich zur Tabelle prüft `TaskManager::transition`:
 | → `COMPLETED*` mit `FAILED`-Nachweis | Abgelehnt (`FAILED` oder `NEEDS_REVIEW` verwenden) |
 | → `COMPLETED*` mit `NOT_EXECUTED`/`NOT_SUPPORTED` | Abgelehnt (`NOT_VERIFIED` verwenden) |
 | → `RUNNING` | Alle Abhängigkeiten sind `COMPLETED` oder `COMPLETED_WITH_WARNINGS` |
-| → `READY` (aus jedem Zustand) | Eine Freigabe desselben Tasks im Status `GRANTED`; sie wird im selben Schritt `CONSUMED`. Gilt auch für `BLOCKED`, `NEEDS_REVIEW` und `RECOVERY_REQUIRED` → `READY`, damit ein Umweg die Freigabe nicht umgeht |
+| → `READY` (aus jedem Zustand) | Eine Freigabe desselben Tasks im Status `GRANTED`; sie wird im selben Schritt `CONSUMED`. Gilt auch für `BLOCKED`, `NEEDS_REVIEW` und `RECOVERY_REQUIRED` → `READY`, damit ein Umweg die Freigabe nicht umgeht. Eine Prüfplan-Freigabe (`pruefplan:<sha256>`) ist hier nie zulässig (A-9) |
+| → `READY` eines Prüf-Task durch eine Ziehung | Nur `draw_check_run`, Wächter W-1 bis W-7 (Abschnitt „Freigabe je Prüfplan“) |
+| → `COMPLETED*` eines Task mit vorgelegtem Prüfplan | Für jedes Rezept des zuletzt vorgelegten Plans ein Nachweis `pruefplan` (`PASSED`) mit Referenz `<Prüf-Task>:<Dateistand>`: der Prüf-Task ist ein Kind, `COMPLETED*`, aus diesem Plan gezogen und mit Nachweisen `dateistand` (derselbe Wert) und `rezept` abgeschlossen (F-E4, A-11) |
 
 Nur `VALIDATING` führt in einen abgeschlossenen Zustand. `NOT_VERIFIED`,
 `FAILED`, `BLOCKED` und `NEEDS_REVIEW` erreichen `COMPLETED` nie direkt.
@@ -49,12 +51,45 @@ Nur `VALIDATING` führt in einen abgeschlossenen Zustand. `NOT_VERIFIED`,
 ## Freigaben
 
 Status: `PENDING` → `GRANTED` | `DENIED`; `PENDING`/`GRANTED` → `CANCELLED`;
-`GRANTED` → `CONSUMED` (nur durch einen Übergang nach `READY`).
+`GRANTED` → `CONSUMED` (nur durch einen Übergang nach `READY`, bei einer
+Prüfplan-Freigabe durch die letzte Ziehung).
 
 Nur `Principal::User` darf eine Freigabe entscheiden. Agenten (LLM-Rollen) und
 das System selbst werden mit `NotAuthorized` abgewiesen, auch ein Agent, der
 sich `user` nennt. Eine verbrauchte, abgelehnte oder zurückgezogene Freigabe
 kann nicht wiederverwendet werden.
+
+## Freigabe je Prüfplan (AP 4.E-1, ADR-019)
+
+Freigegeben am 11.12.2026 (F-E1 bis F-E4). Code: `crates/proxy-tasks/src/check_plan.rs`,
+`crates/proxy-sandbox/src/pruefplan.rs`, `gcc.rs`.
+
+1. Das System legt für einen Task einen Prüfplan vor (`present_check_plan`, nur
+   `Principal::System`): Ereignis `pruefplan.vorgelegt` mit Plan und SHA-256 und im selben
+   Schritt eine Freigabe mit dem Gegenstand `pruefplan:<sha256>`. Der Plan nennt
+   `max_laeufe` (1 bis 8) und `gueltig_bis_ms` (höchstens 24 Stunden nach dem Vorlegen) und
+   mindestens ein Rezept. Andere Wege zu so einem Gegenstand (`request_approval`) sind gesperrt.
+2. Ein Mensch erteilt die Freigabe wie jede andere. Sie ist ein Kontingent von `max_laeufe`
+   Prüfläufen; zurückziehen geht jederzeit (`cancel_approval`).
+3. Je Prüflauf legt das System einen Kind-Task an (Prüf-Task) und führt ihn mit
+   `draw_check_run` nach `READY` (Ziehung, Ereignis `approval.drawn` mit `k`). Die letzte Ziehung
+   verbraucht die Freigabe (`approval.consumed`).
+4. Eine Ziehung trägt genau eine GCC-Kette eines Rezepts des Plans; Einzelläufe
+   (`im_sandbox_ausfuehren`) sind damit nicht zulässig.
+
+| Nr. | Wächter der Ziehung (alle in einer Transaktion) |
+|---|---|
+| W-1 | Nur `Principal::System` |
+| W-2 | Die Freigabe gehört dem Eltern-Task und ist `GRANTED`, laut Projektion **und** laut Ereignissen |
+| W-3 | Gegenstand `pruefplan:<sha256>` mit dem Hash des zuletzt vorgelegten Plans des Eltern-Task |
+| W-4 | Bisherige Ziehungen (aus den Ereignissen gezählt) < `max_laeufe` |
+| W-5 | Jetzt < `gueltig_bis_ms` |
+| W-6 | Eltern-Task ist `RUNNING` oder `VALIDATING` |
+| W-7 | Prüf-Task vom System angelegt, ohne Abhängigkeiten, nur `CREATED` → `ANALYZING` → `PLANNING` → `AWAITING_APPROVAL`, keine frühere Ziehung |
+| W-8 | Beim Lauf (`gcc_kette_ausfuehren`): der gezogene Plan ist noch der zuletzt vorgelegte, sein Hash stimmt, Broker-Version, Konfigurations-Hash und Version der Garantietabelle wie im Plan, der Auftrag ist ein Lauf eines Rezepts; sonst kein Schritt |
+
+`sandbox.kette_begonnen` hält bei einer Ziehung zusätzlich `pruefplan` fest: Freigabe-ID, `k`,
+`max_laeufe`, Plan-Hash, Rezept und Dateistand (SHA-256 über Namen und SHA-256 der Dateien).
 
 ## Ereignisse
 
@@ -71,4 +106,6 @@ Ereignissen neu auf und vergleicht.
 | `approval.decided` | Freigabe-ID, erteilt ja/nein, Entscheider |
 | `approval.cancelled` | Freigabe-ID, Auslöser |
 | `approval.consumed` | Freigabe-ID, Auslöser |
+| `pruefplan.vorgelegt` | SHA-256, `max_laeufe`, `gueltig_bis_ms`, Plan, Auslöser (AP 4.E-1) |
+| `approval.drawn` | Freigabe-ID, Eltern-Task, `k`, `max_laeufe`, Plan-Hash, Auslöser; am Prüf-Task (AP 4.E-1) |
 | `policy.decision` | Aktion und Entscheidung der Policy Engine (`crates/proxy-policy`) |

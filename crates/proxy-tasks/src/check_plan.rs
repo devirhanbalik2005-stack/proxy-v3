@@ -1,0 +1,565 @@
+//! AP 4.E-1 (ADR-019): approval per check plan ("Freigabe je Prüfplan").
+//!
+//! The system presents a check plan for a task (event `pruefplan.vorgelegt`) and requests an
+//! approval with the subject `pruefplan:<sha256>`. A human grants it as any other approval. The
+//! approval is then a quota of at most `max_laeufe` (1 to [`MAX_CHECK_RUNS`]) check runs until
+//! `gueltig_bis_ms` (at most [`MAX_CHECK_PLAN_VALIDITY_MS`] after presenting): each run is a
+//! child task created by the system ("check task") that a *draw* (`approval.drawn`) moves into
+//! `READY`. The guards W-1 to W-7 of the specification apply in one transaction; the draw counter
+//! and the state of the approval are derived from events, not from the projection (A-14). The
+//! last draw consumes the approval.
+//!
+//! A check-plan approval never moves its own task into `READY` (A-9), cannot be consumed without a
+//! state change, and cannot be requested through [`TaskTx::request_approval`]. A task with a
+//! presented plan completes only with a passed check run of its latest plan for every recipe, at
+//! the file state named in the evidence (F-E4, A-11).
+
+use super::*;
+
+/// F-E2: at most 8 check runs per check-plan approval.
+pub const MAX_CHECK_RUNS: u32 = 8;
+/// F-E2: a check plan is valid for at most 24 hours after it was presented.
+pub const MAX_CHECK_PLAN_VALIDITY_MS: i64 = 24 * 60 * 60 * 1000;
+/// Subject prefix of a check-plan approval (`pruefplan:<sha256>`).
+pub const CHECK_PLAN_SUBJECT_PREFIX: &str = "pruefplan:";
+/// Evidence of the parent task: reference `<check task id>:<file state sha256>`.
+pub const CHECK_PLAN_EVIDENCE: &str = "pruefplan";
+/// Evidence of a check task: reference = file state (SHA-256) that was built.
+pub const FILE_STATE_EVIDENCE: &str = "dateistand";
+/// Evidence of a check task: reference = recipe name.
+pub const RECIPE_EVIDENCE: &str = "rezept";
+
+/// The latest check plan presented for a task.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CheckPlan {
+    pub sha256: String,
+    pub max_runs: u32,
+    pub valid_until_ms: i64,
+    /// The plan as presented (JSON object).
+    pub plan: serde_json::Value,
+}
+
+/// A draw: a check task in `READY` with the check-plan approval of its parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckDraw {
+    pub approval_id: i64,
+    pub parent_id: String,
+    /// 1-based number of this draw.
+    pub k: u32,
+    pub max_runs: u32,
+    pub plan_sha256: String,
+}
+
+pub(crate) fn is_check_plan_subject(subject: &str) -> bool {
+    subject.starts_with(CHECK_PLAN_SUBJECT_PREFIX)
+}
+
+fn sha256_hex(s: &str) -> bool {
+    s.len() == 64
+        && s.bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn guard(to: TaskState, reason: impl Into<String>) -> TaskError {
+    TaskError::GuardFailed {
+        to,
+        reason: reason.into(),
+    }
+}
+
+fn json_err(e: serde_json::Error) -> TaskError {
+    TaskError::Store(StoreError::Json(e))
+}
+
+/// Recipe names of a plan: non-empty, unique strings.
+fn recipe_names(plan: &serde_json::Value) -> Option<Vec<String>> {
+    let mut names: Vec<String> = Vec::new();
+    for r in plan.get("rezepte")?.as_array()? {
+        let n = r.get("name")?.as_str()?;
+        if n.is_empty() || names.iter().any(|x| x == n) {
+            return None;
+        }
+        names.push(n.to_owned());
+    }
+    (!names.is_empty()).then_some(names)
+}
+
+/// Events of one task as (kind, payload).
+fn task_event_rows(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+) -> Result<Vec<(String, serde_json::Value)>> {
+    let mut stmt =
+        conn.prepare("SELECT kind, payload FROM events WHERE task_id = ?1 ORDER BY seq")?;
+    let rows = stmt.query_map([task_id], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut out = Vec::new();
+    for r in rows {
+        let (k, p) = r?;
+        out.push((k, serde_json::from_str(&p).map_err(json_err)?));
+    }
+    Ok(out)
+}
+
+fn parse_plan_event(p: &serde_json::Value) -> Option<CheckPlan> {
+    Some(CheckPlan {
+        sha256: p.get("sha256")?.as_str()?.to_owned(),
+        max_runs: u32::try_from(p.get("max_laeufe")?.as_u64()?).ok()?,
+        valid_until_ms: p.get("gueltig_bis_ms")?.as_i64()?,
+        plan: p.get("plan")?.clone(),
+    })
+}
+
+/// Latest `pruefplan.vorgelegt` of a task (from events).
+pub(crate) fn latest_plan(conn: &rusqlite::Connection, task_id: &str) -> Result<Option<CheckPlan>> {
+    let row: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM events WHERE task_id = ?1 AND kind = 'pruefplan.vorgelegt'
+             ORDER BY seq DESC LIMIT 1",
+            [task_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(text) = row else {
+        return Ok(None);
+    };
+    let v: serde_json::Value = serde_json::from_str(&text).map_err(json_err)?;
+    parse_plan_event(&v).map(Some).ok_or_else(|| {
+        guard(
+            TaskState::RecoveryRequired,
+            "malformed pruefplan.vorgelegt event",
+        )
+    })
+}
+
+/// State of one approval according to the events alone.
+#[derive(Debug, Default)]
+struct ApprovalHistory {
+    task_id: Option<String>,
+    subject: Option<String>,
+    granted: bool,
+    cancelled: bool,
+    consumed: bool,
+    draws: u32,
+}
+
+fn approval_history(conn: &rusqlite::Connection, approval_id: i64) -> Result<ApprovalHistory> {
+    let mut stmt = conn.prepare(
+        "SELECT task_id, kind, payload FROM events
+         WHERE kind IN ('approval.requested', 'approval.decided', 'approval.cancelled',
+                        'approval.consumed', 'approval.drawn')
+         ORDER BY seq",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, Option<String>>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+        ))
+    })?;
+    let mut h = ApprovalHistory::default();
+    for r in rows {
+        let (task, kind, payload) = r?;
+        let p: serde_json::Value = serde_json::from_str(&payload).map_err(json_err)?;
+        if p["approval_id"].as_i64() != Some(approval_id) {
+            continue;
+        }
+        match kind.as_str() {
+            "approval.requested" => {
+                h.task_id = task;
+                h.subject = p["subject"].as_str().map(str::to_owned);
+            }
+            "approval.decided" => h.granted = p["granted"].as_bool() == Some(true),
+            "approval.cancelled" => h.cancelled = true,
+            "approval.consumed" => h.consumed = true,
+            _ => h.draws += 1,
+        }
+    }
+    Ok(h)
+}
+
+/// W-7: the check task was created by the system for `parent` without dependencies and went
+/// only CREATED -> ANALYZING -> PLANNING -> AWAITING_APPROVAL; nothing else happened to it.
+fn check_fresh_check_task(conn: &rusqlite::Connection, child: &Task, parent: &str) -> Result<()> {
+    let to = TaskState::Ready;
+    if !child.depends_on.is_empty() {
+        return Err(guard(to, "a check task has no dependencies"));
+    }
+    let rows = task_event_rows(conn, &child.id)?;
+    let expected = [
+        (TaskState::Created, TaskState::Analyzing),
+        (TaskState::Analyzing, TaskState::Planning),
+        (TaskState::Planning, TaskState::AwaitingApproval),
+    ];
+    let fresh = rows.len() == 1 + expected.len()
+        && rows[0].0 == "task.created"
+        && rows[0].1["by"] == json!(Principal::System)
+        && rows[0].1["parent_id"].as_str() == Some(parent)
+        && rows[1..]
+            .iter()
+            .zip(expected)
+            .all(|((kind, p), (from, to))| {
+                kind == "task.transition"
+                    && p["from"].as_str() == Some(from.as_str())
+                    && p["to"].as_str() == Some(to.as_str())
+            });
+    if !fresh {
+        return Err(guard(
+            to,
+            format!(
+                "task {} is not a fresh check task (created by the system, only \
+                 CREATED -> ANALYZING -> PLANNING -> AWAITING_APPROVAL, no earlier draw)",
+                child.id
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// The check task `reference` = `<child>:<file state>` passed the recipe of the plan `sha256`
+/// of `parent` at exactly that file state.
+fn passed_check_run(
+    conn: &rusqlite::Connection,
+    parent: &str,
+    sha256: &str,
+    recipe: &str,
+    reference: &str,
+) -> Result<bool> {
+    let Some((child_id, file_state)) = reference.split_once(':') else {
+        return Ok(false);
+    };
+    let Some(child) = load_task(conn, child_id)? else {
+        return Ok(false);
+    };
+    if child.parent_id.as_deref() != Some(parent)
+        || !matches!(
+            child.state,
+            TaskState::Completed | TaskState::CompletedWithWarnings
+        )
+    {
+        return Ok(false);
+    }
+    let rows = task_event_rows(conn, child_id)?;
+    let drawn = rows
+        .iter()
+        .any(|(k, p)| k == "approval.drawn" && p["pruefplan_sha256"].as_str() == Some(sha256));
+    let Some((_, done)) = rows.iter().rev().find(|(k, p)| {
+        k == "task.transition"
+            && matches!(
+                p["to"].as_str(),
+                Some("COMPLETED") | Some("COMPLETED_WITH_WARNINGS")
+            )
+    }) else {
+        return Ok(false);
+    };
+    let evidence: Vec<Evidence> =
+        serde_json::from_value(done["input"]["evidence"].clone()).map_err(json_err)?;
+    let has = |check: &str, reference: &str| {
+        evidence.iter().any(|e| {
+            e.check == check && e.reference == reference && e.status == CheckStatus::Passed
+        })
+    };
+    Ok(drawn && has(FILE_STATE_EVIDENCE, file_state) && has(RECIPE_EVIDENCE, recipe))
+}
+
+/// F-E4 / A-11: completion guard of a task with a presented check plan.
+pub(crate) fn check_plan_completion(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+    to: TaskState,
+    input: &TransitionInput,
+) -> Result<()> {
+    let Some(plan) = latest_plan(conn, task_id)? else {
+        return Ok(());
+    };
+    let recipes = recipe_names(&plan.plan)
+        .ok_or_else(|| guard(to, "the presented check plan has no valid recipes"))?;
+    for recipe in recipes {
+        let mut ok = false;
+        for e in input
+            .evidence
+            .iter()
+            .filter(|e| e.check == CHECK_PLAN_EVIDENCE && e.status == CheckStatus::Passed)
+        {
+            if passed_check_run(conn, task_id, &plan.sha256, &recipe, &e.reference)? {
+                ok = true;
+                break;
+            }
+        }
+        if !ok {
+            return Err(guard(
+                to,
+                format!(
+                    "check plan {}: no passed check run of recipe {recipe} at the given file \
+                     state (evidence `{CHECK_PLAN_EVIDENCE}` with reference \
+                     `<check task>:<file state>`)",
+                    plan.sha256
+                ),
+            ));
+        }
+    }
+    Ok(())
+}
+
+impl TaskTx<'_, '_> {
+    /// Presents a check plan for `task_id` (event `pruefplan.vorgelegt` with the plan) and
+    /// requests the approval `pruefplan:<sha256>`. Only [`Principal::System`]. `sha256` is the
+    /// hash of the canonical plan (computed by `proxy-sandbox::pruefplan`); the plan must name
+    /// `max_laeufe` (1 to 8), `gueltig_bis_ms` (in the future, at most 24 hours from now) and at
+    /// least one recipe with a unique name.
+    pub fn present_check_plan(
+        &mut self,
+        task_id: &str,
+        sha256: &str,
+        plan: &serde_json::Value,
+        by: &Principal,
+    ) -> Result<Approval> {
+        if *by != Principal::System {
+            return Err(TaskError::NotAuthorized(by.label()));
+        }
+        let task = self.get(task_id)?;
+        let to = task.state;
+        if task.state.is_final() {
+            return Err(guard(to, "task is in a final state"));
+        }
+        if !sha256_hex(sha256) {
+            return Err(guard(to, "check plan hash must be 64 lowercase hex digits"));
+        }
+        let max_runs = plan["max_laeufe"]
+            .as_u64()
+            .filter(|n| (1..=u64::from(MAX_CHECK_RUNS)).contains(n))
+            .ok_or_else(|| guard(to, format!("max_laeufe must be 1..{MAX_CHECK_RUNS}")))?;
+        let now = self.now_ms();
+        let valid_until = plan["gueltig_bis_ms"]
+            .as_i64()
+            .filter(|t| {
+                t.checked_sub(now)
+                    .is_some_and(|r| r > 0 && r <= MAX_CHECK_PLAN_VALIDITY_MS)
+            })
+            .ok_or_else(|| {
+                guard(
+                    to,
+                    "gueltig_bis_ms must be in the future and at most 24 hours from now",
+                )
+            })?;
+        if recipe_names(plan).is_none() {
+            return Err(guard(to, "a check plan needs recipes with unique names"));
+        }
+        self.tx.append(NewEvent::new(
+            Some(task_id),
+            "pruefplan.vorgelegt",
+            json!({ "sha256": sha256, "max_laeufe": max_runs, "gueltig_bis_ms": valid_until,
+                    "plan": plan, "by": by }),
+        ))?;
+        self.insert_approval_request(task_id, &format!("{CHECK_PLAN_SUBJECT_PREFIX}{sha256}"), by)
+    }
+
+    /// Draws one check run: moves the check task `child_id` from `AWAITING_APPROVAL` into
+    /// `READY` with the check-plan approval `approval_id` of its parent (guards W-1 to W-7).
+    /// Records `approval.drawn` (`k`); the last draw also consumes the approval.
+    pub fn draw_check_run(
+        &mut self,
+        child_id: &str,
+        approval_id: i64,
+        reason: &str,
+        by: &Principal,
+    ) -> Result<(Task, CheckDraw)> {
+        let to = TaskState::Ready;
+        // W-1
+        if *by != Principal::System {
+            return Err(TaskError::NotAuthorized(by.label()));
+        }
+        let child = self.get(child_id)?;
+        if child.state != TaskState::AwaitingApproval {
+            return Err(TaskError::TransitionNotAllowed {
+                from: child.state,
+                to,
+            });
+        }
+        // W-2 (projection and events must agree)
+        let parent_id = child
+            .parent_id
+            .clone()
+            .ok_or_else(|| guard(to, format!("task {child_id} has no parent")))?;
+        let a = self.approval(approval_id)?;
+        if a.task_id != parent_id {
+            return Err(guard(
+                to,
+                format!(
+                    "approval {approval_id} belongs to task {}, not to the parent {parent_id}",
+                    a.task_id
+                ),
+            ));
+        }
+        let h = approval_history(self.sql(), approval_id)?;
+        if h.task_id.as_deref() != Some(parent_id.as_str())
+            || h.subject.as_deref() != Some(a.subject.as_str())
+        {
+            return Err(guard(
+                to,
+                format!("approval {approval_id}: events do not match the projection"),
+            ));
+        }
+        if a.status != ApprovalStatus::Granted || !h.granted || h.cancelled || h.consumed {
+            return Err(TaskError::ApprovalState {
+                id: approval_id,
+                status: if a.status == ApprovalStatus::Granted {
+                    "not GRANTED according to the events".into()
+                } else {
+                    a.status.as_str().into()
+                },
+                expected: "GRANTED".into(),
+            });
+        }
+        // W-3
+        let hash = a
+            .subject
+            .strip_prefix(CHECK_PLAN_SUBJECT_PREFIX)
+            .ok_or_else(|| {
+                guard(
+                    to,
+                    format!("approval {approval_id} is not a check-plan approval"),
+                )
+            })?;
+        let plan = latest_plan(self.sql(), &parent_id)?
+            .ok_or_else(|| guard(to, format!("no check plan presented for {parent_id}")))?;
+        if plan.sha256 != hash {
+            return Err(guard(
+                to,
+                format!(
+                    "approval {approval_id} is for check plan {hash}, the latest plan is {}",
+                    plan.sha256
+                ),
+            ));
+        }
+        // W-4 (counted from events)
+        if h.draws >= plan.max_runs {
+            return Err(guard(
+                to,
+                format!(
+                    "all {} check runs of approval {approval_id} are used",
+                    plan.max_runs
+                ),
+            ));
+        }
+        // W-5
+        if self.now_ms() >= plan.valid_until_ms {
+            return Err(guard(to, format!("check plan {hash} has expired")));
+        }
+        // W-6
+        let parent = self.get(&parent_id)?;
+        if !matches!(parent.state, TaskState::Running | TaskState::Validating) {
+            return Err(guard(
+                to,
+                format!(
+                    "parent {parent_id} is {}, not RUNNING or VALIDATING",
+                    parent.state
+                ),
+            ));
+        }
+        // W-7
+        check_fresh_check_task(self.sql(), &child, &parent_id)?;
+
+        let k = h.draws + 1;
+        self.tx.append(NewEvent::new(
+            Some(child_id),
+            "approval.drawn",
+            json!({ "approval_id": approval_id, "parent_id": parent_id, "k": k,
+                    "max_laeufe": plan.max_runs, "pruefplan_sha256": plan.sha256, "by": by }),
+        ))?;
+        if k == plan.max_runs {
+            self.tx.append(NewEvent::new(
+                Some(child_id),
+                "approval.consumed",
+                json!({ "approval_id": approval_id, "by": by }),
+            ))?;
+            set_approval(self.tx, approval_id, ApprovalStatus::Consumed, None)?;
+        }
+        let input = TransitionInput {
+            reason: reason.to_owned(),
+            approval_id: Some(approval_id),
+            ..Default::default()
+        };
+        let ev = self.tx.append(NewEvent::new(
+            Some(child_id),
+            "task.transition",
+            json!({ "from": child.state.as_str(), "to": to.as_str(), "input": input, "by": by }),
+        ))?;
+        set_state(self.tx, child_id, to, ev.seq)?;
+        let draw = CheckDraw {
+            approval_id,
+            parent_id,
+            k,
+            max_runs: plan.max_runs,
+            plan_sha256: plan.sha256,
+        };
+        Ok((self.get(child_id)?, draw))
+    }
+}
+
+impl TaskManager {
+    /// See [`TaskTx::present_check_plan`].
+    pub fn present_check_plan(
+        &mut self,
+        task_id: &str,
+        sha256: &str,
+        plan: &serde_json::Value,
+        by: &Principal,
+    ) -> Result<Approval> {
+        self.atomic(|t| t.present_check_plan(task_id, sha256, plan, by))
+    }
+
+    /// See [`TaskTx::draw_check_run`].
+    pub fn draw_check_run(
+        &mut self,
+        child_id: &str,
+        approval_id: i64,
+        reason: &str,
+        by: &Principal,
+    ) -> Result<(Task, CheckDraw)> {
+        self.atomic(|t| t.draw_check_run(child_id, approval_id, reason, by))
+    }
+
+    /// The latest check plan presented for a task, if any.
+    pub fn check_plan(&self, task_id: &str) -> Result<Option<CheckPlan>> {
+        latest_plan(self.store.conn(), task_id)
+    }
+
+    /// The draw behind the current `READY` state of a check task, if the task is `READY` through
+    /// a draw (see [`TaskManager::ready_approval`]).
+    pub fn ready_draw(&self, task_id: &str) -> Result<Option<CheckDraw>> {
+        let Some(aid) = self.ready_approval(task_id)? else {
+            return Ok(None);
+        };
+        let rows = task_event_rows(self.store.conn(), task_id)?;
+        let Some((_, p)) = rows
+            .iter()
+            .rev()
+            .find(|(k, p)| k == "approval.drawn" && p["approval_id"].as_i64() == Some(aid))
+        else {
+            return Ok(None);
+        };
+        let field = |name: &str| {
+            p[name]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| {
+                    guard(
+                        TaskState::RecoveryRequired,
+                        "malformed approval.drawn event",
+                    )
+                })
+        };
+        Ok(Some(CheckDraw {
+            approval_id: aid,
+            parent_id: p["parent_id"].as_str().unwrap_or_default().to_owned(),
+            k: field("k")?,
+            max_runs: field("max_laeufe")?,
+            plan_sha256: p["pruefplan_sha256"]
+                .as_str()
+                .unwrap_or_default()
+                .to_owned(),
+        }))
+    }
+}
