@@ -343,3 +343,43 @@ nicht anders angegeben.
   Schreibrecht fuer `S-1-5-11` am Ordner und `S-1-1-0` an der Datei abgelehnt).
 - **Keine Schutzwirkung behauptet fuer:** Prozesse desselben Benutzers (S-4); Rechteaenderungen nach
   dem Oeffnen (nur Besitzer oder Administratoren koennen sie vornehmen).
+
+## ADR-018: Goose-Anbindung in eigenem Workspace (AP 4.C)
+
+- **Entscheidung (AP 4.C, 11.12.2026, 00:14; D-G1 Option A, D-G2, D-G3; Grundlage E-4 aus 4.B):**
+  Goose ist der Upstream-Stand `9cb35ed` (Crate `goose` ohne Features) mit zwei additiven Patches.
+  Er liegt nicht im Repository: `goose-bridge/holen` (`goose-holen`, nur `git`) holt ihn flach
+  nach `goose-bridge/upstream/goose`, wendet die Patches an und prüft Commit und Baum-Hash;
+  `--pruefen` ruft nie ab, nichts wird gelöscht. Die Anbindung lebt im eigenen Workspace
+  `goose-bridge/` mit eigener `Cargo.lock`, `deny.toml` und `THIRD_PARTY_NOTICES.md`; der
+  Kern-Workspace schließt ihn aus (`exclude`) und bleibt ohne Goose-Abhängigkeit.
+- **Patches (IK-10):** P-A `StateMachineServicesConfig::extra_inspectors` (Inspectors des
+  Einbetters vor den Goose-eigenen); P-B `TurnSettings::extra_operations` (Operationen des
+  Einbetters vor Stop-Hook, Abbruch bei Fehler und Zuggrenze, weil der Stop-Hook jedes Zugende
+  beansprucht). Beide mit Goose-Tests, in der CI unter Linux.
+- **Lizenzen (D-G2):** nur im Bridge-Workspace zusätzlich BSD-2-Clause, BSD-3-Clause, ISC,
+  BSL-1.0, MIT-0, MPL-2.0. `cargo deny` kennt keine Wildcard-Ausnahme je Crate: `wildcards =
+  "warn"`, die CI lässt die Meldung nur für das Crate `goose` zu (Pfadabhängigkeiten von Goose).
+- **Richtlinie in Goose:** `PolicyInspector` ist der erste Inspector. Goose überspringt einen
+  Inspector, der einen Fehler meldet (fail open in `ToolInspectionManager`); der Inspector meldet
+  deshalb nie einen Fehler, sondern lehnt ab. Deny-by-default, `require_approval` wird `Deny`
+  (Freigaben nur über den Proxy, Goose läuft mit `GooseMode::Auto`), erlaubt wird nur eine im
+  Event Store festgehaltene Entscheidung (`policy.decision`). Unabhängig von Regeln gesperrt:
+  `shell`, `execute_javascript`, `read_image` mit URL (Invarianten) sowie IK-5 `read_image` auf
+  Nicht-Bilder und `analyze` auf C/C++. Plugin-Hooks sind aus (leerer `HookManager`).
+- **Hinweis an das Modell (IK-5):** Goose antwortet auf jede Ablehnung mit demselben festen Text;
+  zu den Sperren oben spielt `HinweisOperation` (P-B) danach einen Hinweis nur für das Modell ein.
+  Gründe aus Policy-Regeln bleiben intern.
+- **Sitzungen:** Goose behält seine Sitzungen im eigenen Goose-Ordner neben dem Event Store
+  (`GOOSE_PATH_ROOT`, Unix 0700); der Proxy hält die Zuordnung Sitzung ↔ Task als Ereignisse mit
+  Projektion fest (G-3). `proxy-goose` legt Sitzungen an, listet, meldet ab und prüft.
+- **Umgebung (IK-1a):** `GOOSE_MAX_TOOL_RESPONSE_SIZE` = Kontext × 3/8 Zeichen (32.768 Token →
+  12.288), `GOOSE_DISABLE_KEYRING`; andere `GOOSE_*` entfernt der Launcher vor dem Laufzeitsystem.
+- **Architektur:** kein `unsafe` (`forbid`), kein Prozessstart in `goose-bridge/crates/*/src`
+  (Architekturtest); ausgenommen nur das Entwicklungswerkzeug `holen`.
+- **Grenzen (offen):** Noch kein Zug mit einem Modell (Profile 4.G). Ohne `shell` hat Goose
+  `9cb35ed` kein Werkzeug, das Textdateien liest (`lesen` folgt mit IK-5 in 4.F). Große
+  Werkzeugausgaben legt Goose im System-Temp-Ordner ab, außerhalb des Arbeitsordners (IK-1, 4.H).
+  Ohne feste Zugeinstellungen fehlen die Hinweise (die Sperren gelten). `manage_extensions` und
+  `manage_schedule` sperrt nur deny-by-default, keine Invariante. Stdio-MCP-Server über den
+  Launcher: E-2, 4.F.
