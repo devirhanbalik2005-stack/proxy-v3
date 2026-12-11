@@ -10,6 +10,9 @@
 //! - [`harness`]: Kopplung an den Aufgabenzustand (proxy-tasks).
 //! - [`gcc`]: GCC-Einzelschritt-Controller (ADR-015): jeder Compiler-, Assembler- und
 //!   Linker-Aufruf als eigener Broker-Auftrag in einer Kette.
+//! - [`pruefplan`]: Prüfplan der Freigabe je Prüfplan (AP 4.E-1, ADR-019): Format, Prüfung ohne
+//!   Dateisystem, kanonische Form mit SHA-256, Auswahl der Dateien eines Rezepts, Dateistand.
+//! - [`diagnose`]: Diagnosen aus der Ausgabe von GCC, `as` und `ld` für das Modell (AP 4.E).
 //! - [`garantien`]: Garantietabelle (B-2, ADR-016): je Backend, Protokoll- und Broker-Version
 //!   `ENFORCED` mit CI-Beleg oder `NOT_SUPPORTED` mit Grund; Gate vor jedem Lauf (fail closed).
 //! - `launcher` (nur Windows): startet den Broker als Kindprozess (PE-1),
@@ -21,11 +24,13 @@
 pub mod abgleich;
 pub mod ablage;
 pub mod client;
+pub mod diagnose;
 pub mod garantien;
 pub mod gcc;
 pub mod harness;
 pub mod journal;
 pub mod protokoll;
+pub mod pruefplan;
 
 #[cfg(test)]
 mod testbroker;

@@ -61,6 +61,14 @@
 - AP 4.C, Abnahme (11.12.2026, 01:50): `manage_extensions` (Erweiterungsverwaltung, kann Stdio-Server
   mit eigenem Prozess aktivieren) und `manage_schedule` (Zeitplaner) sind in Proxy-Sitzungen
   unabhängig von Regeln gesperrt, mit Hinweis an das Modell. Tests GB-27, GB-28.
+- AP 4.E-a, V-2 (Spezifikation 4.E-1, freigegeben 11.12.2026, 02:08): Modul `proxy-sandbox::pruefplan`
+  (Prüfplan und Vorlage je Projekt: strenges Lesen, Prüfung ohne Dateisystem, Muster mit höchstens
+  einem `*` im letzten Segment, Quellen durch Dateimuster gedeckt, Optionen aus der Allowlist von
+  `gcc`, 1 bis 8 Läufe, höchstens 24 Stunden, Standard 8 Läufe und 4 Stunden; kanonische Form mit
+  SHA-256 und Gegenstand `pruefplan:<sha256>`; Broker-Bindung W-8; Auswahl der Dateien eines Rezepts
+  als `GccAuftrag`; Dateistand für A-11) und Modul `proxy-sandbox::diagnose` (Diagnosen von `cc1`,
+  `as`, `ld` für das Modell, begrenzt und bereinigt; Fingerabdruck ohne Zeilen für IK-2).
+  24 neue Tests (A-12, W-8 als Planprüfung). Noch ohne Anbindung an Freigaben und Bridge.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

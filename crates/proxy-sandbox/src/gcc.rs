@@ -64,7 +64,7 @@ impl Sprache {
             Sprache::Cxx => "cc1plus",
         }
     }
-    fn endungen(self) -> &'static [&'static str] {
+    pub(crate) fn endungen(self) -> &'static [&'static str] {
         match self {
             Sprache::C => &[".c"],
             Sprache::Cxx => &[".cpp", ".cc", ".cxx"],
