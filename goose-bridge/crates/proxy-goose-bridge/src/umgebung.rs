@@ -104,6 +104,8 @@ impl Umgebung {
             Ok(_) => Err(format!("Goose-Ordner {w:?} ist kein Ordner")),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let mut b = std::fs::DirBuilder::new();
+                // Nur dieser Ordner: der Ordner des Event Store muss schon bestehen.
+                b.recursive(false);
                 #[cfg(unix)]
                 std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
                 b.create(w)
