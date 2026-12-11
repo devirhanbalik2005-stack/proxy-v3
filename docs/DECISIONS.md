@@ -388,8 +388,8 @@ nicht anders angegeben.
 
 ## ADR-019: Freigabe je Prüfplan (AP 4.E-1)
 
-- **Status:** in Umsetzung (V-2 bis V-6 von 4.E-a umgesetzt, Abnahme 4.E-a ausstehend);
-  Spezifikation 4.E-1 freigegeben am 11.12.2026, 02:08 (F-E1 bis F-E4 wie empfohlen, Standard 8 Läufe und 4 Stunden).
+- **Status:** angenommen; 4.E-a (V-1 bis V-6) abgenommen am 11.12.2026, 17:31; 4.E-b mit eigener
+  Spezifikation offen. Spezifikation 4.E-1 freigegeben am 11.12.2026, 02:08 (F-E1 bis F-E4 wie empfohlen, Standard 8 Läufe und 4 Stunden).
 - **Kontext:** Bis AP 4.C braucht jeder Lauf `READY` mit einer eigenen menschlichen Freigabe, und
   eine Freigabe gilt für genau eine GCC-Kette. Das Stop-Gate (IK-4) soll vor dem Abschluss eines
   Task mehrfach bauen, ohne jeden Bau einzeln freizugeben (E-3 aus 4.B).
@@ -428,8 +428,9 @@ nicht anders angegeben.
   meldet das Werkzeug „nicht verfügbar“ (D-E4). Während eines Laufs hält die Bridge den Event
   Store gesperrt; Aufrufe anderer Sitzungen warten. [offen] Wie `proxy-goose` unter Windows den
   Broker startet und abgleicht und wie ein Mensch einen Plan über die Befehlszeile vorlegt und
-  freigibt, gehört nicht zu V-6 (E2E über die Bibliothek); Rücksprache bei der Abnahme 4.E-a,
-  Klärung vor der Messung (D-E6).
+  freigibt, gehört nicht zu V-6 (E2E über die Bibliothek); bei der Abnahme 4.E-a (11.12.2026,
+  17:31) entschieden: Klärung mit dem Auftraggeber vor 4.G (Zug mit Modell), auch vor der Messung
+  (D-E6).
 - **Stop-Gate (V-5, IK-4, IK-2):** P-B-Operation `proxy_stop_gate`
   (`proxy-goose-bridge::stopgate`) nach den Hinweisen (IK-5) und vor dem Stop-Hook von Goose; sie
   greift nur am Zugende eines Task in `RUNNING` mit vorgelegtem Prüfplan. Je Rezept liest sie die

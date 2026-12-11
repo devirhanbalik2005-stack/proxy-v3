@@ -131,6 +131,8 @@
   Gate nur dann nicht neu, wenn die Ausgabe des Laufs Compiler-Diagnosen hat; nach einem Absturz
   oder einer Ausgabe ohne Diagnosen baut es neu (eine Ziehung). 1 neuer Test
   (`ohne_diagnose_gescheitert_wird_neu_gebaut`).
+- AP 4.E-a, Abnahme (11.12.2026, 17:31) mit CI-Lauf 48798293320 zu a6e39e3 (12/12 Jobs grün).
+  Start des Brokers aus `proxy-goose` und Freigabe eines Plans per Befehl werden vor 4.G geklärt.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
