@@ -282,7 +282,8 @@ jobs:
   gcc-einzelschritte:
     name: gcc einzelschritte (windows-2025, GCC 15.2.0 im AppContainer)
     runs-on: windows-2025
-    timeout-minutes: 45
+    # 60: mit dem E2E von proxy_verify (V-6) baut der Job auch Goose und die Bridge.
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
@@ -399,6 +400,16 @@ jobs:
           "PSB_ABN_T2_EXE=$t2Ordner\t2.exe" >> $env:GITHUB_ENV
           "PSB_ABN_ERGEBNIS=$(Join-Path $env:RUNNER_TEMP 'abnahme.jsonl')" >> $env:GITHUB_ENV
           "PSB_ABN_ARBEIT=$abnArbeit" >> $env:GITHUB_ENV
+          # V-6 (AP 4.E-a): E2E von proxy_verify mit eigenem Arbeits-/Zustandsverzeichnis (frisches
+          # Journal); der Arbeitsordner wird im E2E-Schritt angelegt (wie beim Abnahmelauf).
+          $verArbeit = Join-Path $ac "Temp\psb-verify"
+          $verZustand = Join-Path $env:RUNNER_TEMP "psb-verify-zustand"
+          New-Item -ItemType Directory -Force $verZustand | Out-Null
+          $verText = $text.Replace("arbeit_basis = $arbeit", "arbeit_basis = $verArbeit").Replace("zustand_basis = $zustand", "zustand_basis = $verZustand")
+          $verKonfig = Join-Path $env:RUNNER_TEMP "psb-verify.conf"
+          [IO.File]::WriteAllText($verKonfig, $verText + "`n", [Text.UTF8Encoding]::new($false))
+          "PSB_VERIFY_KONFIG=$verKonfig" >> $env:GITHUB_ENV
+          "PSB_VERIFY_ARBEIT=$verArbeit" >> $env:GITHUB_ENV
       - name: GCC-Einzelschritte E2E (G-00 bis G-08)
         run: |
           cargo test -p proxy-sandbox --test e2e_gcc --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
@@ -416,12 +427,26 @@ jobs:
           Get-Content $env:PSB_ABN_ERGEBNIS -ErrorAction SilentlyContinue
           if ($code -ne 0) { exit $code }
           if (-not ($aus | Select-String 'ABNAHME-ENDE ok')) { throw "Abnahmelauf nicht vollstaendig" }
+      - name: Goose holen (9cb35ed mit P-A, P-B) fuer das E2E von proxy_verify
+        run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
+      - name: proxy_verify E2E (V-6, build ueber MCP, Stop-Gate, echter Broker und GCC)
+        working-directory: goose-bridge
+        env:
+          RUST_MIN_STACK: "8388608"
+          GOOSE_DISABLE_KEYRING: "1"
+        run: |
+          New-Item -ItemType Directory -Force $env:PSB_VERIFY_ARBEIT | Out-Null
+          cargo test -p proxy-goose-bridge --test e2e_verify --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($aus | Select-String 'VERIFY-ENDE ok')) { throw "E2E von proxy_verify nicht vollstaendig ausgefuehrt" }
       - name: Journal anzeigen
         if: always()
         run: |
-          $z = Join-Path $env:RUNNER_TEMP "psb-gcc-zustand"
-          Get-ChildItem $z -ErrorAction SilentlyContinue | Format-Table Name, Length
-          Get-Content (Join-Path $z "jobs.log") -ErrorAction SilentlyContinue
+          foreach ($n in @("psb-gcc-zustand", "psb-verify-zustand")) {
+            $z = Join-Path $env:RUNNER_TEMP $n
+            Get-ChildItem $z -ErrorAction SilentlyContinue | Format-Table Name, Length
+            Get-Content (Join-Path $z "jobs.log") -ErrorAction SilentlyContinue
+          }
       - name: Aufraeumen
         if: always()
         run: |

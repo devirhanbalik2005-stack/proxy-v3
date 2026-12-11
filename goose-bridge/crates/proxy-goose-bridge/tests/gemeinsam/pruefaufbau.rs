@@ -8,7 +8,7 @@ use proxy_goose_bridge::pruefung::{
     WERKZEUG_VOLL,
 };
 use proxy_goose_bridge::{Bridge, Sitzung};
-use proxy_policy::fs::FakeFs;
+use proxy_policy::fs::{FakeFs, FsCheck};
 use proxy_policy::path::PathFlavor;
 use proxy_policy::Policy;
 use proxy_sandbox::harness::{BrokerInfo, SandboxDienst};
@@ -103,10 +103,10 @@ pub fn rezept(dateien: &[&str]) -> Rezept {
     }
 }
 
-pub struct Aufbau {
+pub struct Aufbau<F: FsCheck = FakeFs> {
     pub _ordner: tempfile::TempDir,
     pub proj: PathBuf,
-    pub bridge: Bridge<FakeFs>,
+    pub bridge: Bridge<F>,
     pub sitzung: String,
 }
 
@@ -120,7 +120,10 @@ pub fn real(p: &Path) -> PathBuf {
     PathBuf::from(t.strip_prefix(r"\\?\").unwrap_or(&t).to_owned())
 }
 
-pub fn aufbau(name: &str, fs: impl FnOnce(&Path) -> FakeFs) -> Aufbau {
+pub fn aufbau<F: FsCheck + Send + Sync + 'static>(
+    name: &str,
+    fs: impl FnOnce(&Path) -> F,
+) -> Aufbau<F> {
     let ordner = tempfile::tempdir().expect("tempdir");
     let proj = real(ordner.path()).join("proj");
     let fs = fs(&proj);
@@ -158,7 +161,7 @@ pub fn aufbau(name: &str, fs: impl FnOnce(&Path) -> FakeFs) -> Aufbau {
     }
 }
 
-impl Aufbau {
+impl<F: FsCheck + Send + Sync + 'static> Aufbau<F> {
     /// Abgeglichener Testbroker mit GCC-Modell über demselben Event Store.
     pub fn broker(&self) -> TestBroker {
         self.bridge
@@ -179,6 +182,22 @@ impl Aufbau {
         max: u32,
         frei: bool,
     ) -> Pruefplan {
+        let tabelle = b.garantien().tabelle_version;
+        self.plan_fuer("t1", &info(), tabelle, ordner, vec![r], max, frei)
+    }
+
+    /// Plan für Task `task` und Broker `broker` (Version und Konfiguration aus `hello`) vorlegen.
+    #[allow(clippy::too_many_arguments)]
+    pub fn plan_fuer(
+        &self,
+        task: &str,
+        broker: &BrokerInfo,
+        tabelle_version: u32,
+        ordner: &Path,
+        rezepte: Vec<Rezept>,
+        max: u32,
+        frei: bool,
+    ) -> Pruefplan {
         self.bridge
             .mit_ablage(|a| {
                 let tm = a.tm();
@@ -187,16 +206,16 @@ impl Aufbau {
                     version: 1,
                     projekt: s("clib"),
                     arbeitsordner: ordner.to_str().expect("utf8").to_owned(),
-                    rezepte: vec![r],
+                    rezepte,
                     max_laeufe: max,
                     gueltig_bis_ms: jetzt + 3_600_000,
-                    broker: BrokerBindung::from(&info()),
-                    tabelle_version: b.garantien().tabelle_version,
+                    broker: BrokerBindung::from(broker),
+                    tabelle_version,
                 };
                 p.pruefen(jetzt).expect("Plan gueltig");
                 let wert = serde_json::to_value(&p).expect("json");
                 let ap = tm
-                    .present_check_plan("t1", p.sha256().as_str(), &wert, &Principal::System)
+                    .present_check_plan(task, p.sha256().as_str(), &wert, &Principal::System)
                     .expect("vorlegen");
                 if frei {
                     tm.decide(ap.id, true, &mensch()).expect("freigeben");
@@ -222,7 +241,10 @@ impl Aufbau {
 }
 
 /// Lesende Entscheidungen von `werkzeug` (Dateiname aus `goose.datei`).
-pub fn gelesen(a: &Aufbau, werkzeug: &str) -> Vec<(String, String)> {
+pub fn gelesen<F: FsCheck + Send + Sync + 'static>(
+    a: &Aufbau<F>,
+    werkzeug: &str,
+) -> Vec<(String, String)> {
     a.tm(|tm| {
         tm.store()
             .events()
@@ -244,7 +266,7 @@ pub fn gelesen(a: &Aufbau, werkzeug: &str) -> Vec<(String, String)> {
     })
 }
 
-pub fn kinder(a: &Aufbau) -> Vec<(String, TaskState)> {
+pub fn kinder<F: FsCheck + Send + Sync + 'static>(a: &Aufbau<F>) -> Vec<(String, TaskState)> {
     a.tm(|tm| {
         tm.list()
             .expect("list")
@@ -265,7 +287,10 @@ pub fn dateien_von(proj: &Path, namen: &[&str]) -> Vec<(String, Vec<u8>)> {
         .collect()
 }
 
-pub fn abschliessen(a: &Aufbau, nachweis: &str) -> Result<(), proxy_tasks::TaskError> {
+pub fn abschliessen<F: FsCheck + Send + Sync + 'static>(
+    a: &Aufbau<F>,
+    nachweis: &str,
+) -> Result<(), proxy_tasks::TaskError> {
     a.tm(|tm| {
         let sys = Principal::System;
         if tm.get("t1").expect("t1").state == TaskState::Running {

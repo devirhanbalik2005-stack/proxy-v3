@@ -14,20 +14,17 @@ use std::collections::HashMap;
 use gemeinsam::pruefaufbau::{
     abschliessen, aufbau, bauen, client, gelesen, kinder, rezept, s, schreiben, Aufbau,
 };
-use goose::agents::state_machine::{
-    ConversationEffect, Emitter, GooseEffect, Operation, OperationResult, RunStatus,
+use gemeinsam::torlauf::{
+    ende, ereignisse, nachweis_not_verified, runde, runde_mit, stand_von, weiter, zugende, zustand,
+    Ausgang,
 };
-use goose::agents::AgentEvent;
-use goose::conversation::message::{Message, MessageContent};
-use goose::conversation::Conversation;
-use goose::session::Session;
+use goose::conversation::message::Message;
 use proxy_goose_bridge::pruefung::{
     KeinBroker, EREIGNIS_LAGE, EREIGNIS_TOR, MAX_OHNE_ZIEHUNG, STILLSTAND_LAEUFE, TOR_PRAEFIX,
     TOR_WERKZEUG,
 };
-use proxy_goose_bridge::stopgate::{StopGate, NAME, NOTIZ_ANGEHALTEN};
 use proxy_policy::fs::FakeFs;
-use proxy_sandbox::prueflauf::{self, Fristen};
+use proxy_sandbox::prueflauf::Fristen;
 use proxy_sandbox::testbroker::{gcc_modell, TestBroker};
 use proxy_tasks::{CheckStatus, Evidence, TaskState, MAX_CHECK_RUNS};
 use rmcp::model::CallToolRequestParams;
@@ -93,153 +90,6 @@ fn aendern(a: &Aufbau, n: usize, k1: Option<&str>) {
         "src/a.c",
         &format!("#include \"a.h\"\n/* Versuch {n} */\n{marke}int a(void){{return 1;}}\n"),
     );
-}
-
-// ---------------------------------------------------------------------------------------------
-// Stop-Gate ausführen
-
-/// Ausgang einer Runde des Gate.
-#[derive(Debug)]
-enum Ausgang {
-    /// Das Gate greift nicht.
-    Nicht,
-    /// Zug geht weiter: Nachricht an das Modell, Hinweis an den Benutzer.
-    Weiter { text: String, hinweis: String },
-    /// Zug endet mit dieser Notiz an den Benutzer.
-    Ende(String),
-}
-
-fn notiz(m: &Message) -> String {
-    m.content
-        .iter()
-        .filter_map(|c| match c {
-            MessageContent::SystemNotification(n) => Some(n.msg.clone()),
-            _ => None,
-        })
-        .collect()
-}
-
-fn zugende() -> Vec<Message> {
-    vec![
-        Message::user().with_text("Fix the build of the library"),
-        Message::assistant().with_text("I fixed the code. Done."),
-    ]
-}
-
-async fn runde_mit(a: &Aufbau, nachrichten: Vec<Message>) -> Ausgang {
-    let conv = Conversation::new_unvalidated(nachrichten);
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let emit = Emitter::new(tx, tokio_util::sync::CancellationToken::new());
-    let session = Session {
-        id: a.sitzung.clone(),
-        ..Session::default()
-    };
-    let r = StopGate::new(a.bridge.clone())
-        .run(&session, &conv, &emit)
-        .await
-        .expect("run");
-    let mut gesendet = Vec::new();
-    while let Ok(e) = rx.try_recv() {
-        if let AgentEvent::Message(m) = e {
-            gesendet.push(m);
-        }
-    }
-    let OperationResult::Applied(schritt) = r else {
-        assert!(gesendet.is_empty());
-        return Ausgang::Nicht;
-    };
-    let mut effekte = schritt.effects.into_iter();
-    let Some(GooseEffect::Conversation(ConversationEffect::AppendMessage(m))) = effekte.next()
-    else {
-        panic!("eine Nachricht erwartet");
-    };
-    assert!(effekte.next().is_none(), "genau ein Effekt");
-    // Der Benutzer sieht immer eine Notiz.
-    assert_eq!(gesendet.len(), 1);
-    let gezeigt = notiz(&gesendet[0]);
-    assert!(gesendet[0].is_user_visible() && !gesendet[0].is_agent_visible());
-    match schritt.status {
-        RunStatus::Continuing => {
-            // nur für das Modell, mit Notiz der Operation
-            assert!(!m.is_user_visible() && m.is_agent_visible());
-            assert!(m.metadata.operation_note(NAME, NOTIZ_ANGEHALTEN).is_some());
-            Ausgang::Weiter {
-                text: m.as_concat_text(),
-                hinweis: gezeigt,
-            }
-        }
-        RunStatus::Yielded => {
-            assert_eq!(notiz(&m), gezeigt, "die Notiz bleibt im Gespräch");
-            Ausgang::Ende(gezeigt)
-        }
-        RunStatus::Cancelled => panic!("unerwartet abgebrochen"),
-    }
-}
-
-async fn runde(a: &Aufbau) -> Ausgang {
-    runde_mit(a, zugende()).await
-}
-
-fn weiter(x: Ausgang) -> String {
-    match x {
-        Ausgang::Weiter { text, hinweis } => {
-            assert!(text.starts_with(TOR_PRAEFIX), "{text}");
-            assert!(hinweis.contains("the turn continues"), "{hinweis}");
-            text
-        }
-        x => panic!("Weiter erwartet: {x:?}"),
-    }
-}
-
-fn ende(x: Ausgang) -> String {
-    match x {
-        Ausgang::Ende(t) => t,
-        x => panic!("Ende erwartet: {x:?}"),
-    }
-}
-
-fn ereignisse(a: &Aufbau, art: &str) -> Vec<Value> {
-    a.tm(|tm| {
-        tm.store()
-            .task_events("t1")
-            .expect("events")
-            .into_iter()
-            .filter(|e| e.kind == art)
-            .map(|e| serde_json::from_str(&e.payload).expect("json"))
-            .collect()
-    })
-}
-
-fn zustand(a: &Aufbau) -> TaskState {
-    a.tm(|tm| tm.get("t1").expect("t1").state)
-}
-
-/// Nachweis des Übergangs nach `NOT_VERIFIED`.
-fn nachweis_not_verified(a: &Aufbau) -> Evidence {
-    let p = a.tm(|tm| {
-        tm.store()
-            .task_events("t1")
-            .expect("events")
-            .into_iter()
-            .filter(|e| e.kind == "task.transition")
-            .map(|e| serde_json::from_str::<Value>(&e.payload).expect("json"))
-            .rfind(|p| p["to"] == "NOT_VERIFIED")
-            .expect("Übergang nach NOT_VERIFIED")
-    });
-    let mut v: Vec<Evidence> = serde_json::from_value(p["input"]["evidence"].clone()).expect("ev");
-    assert_eq!(v.len(), 1);
-    v.remove(0)
-}
-
-fn stand_von(a: &Aufbau, kind: &str) -> String {
-    a.tm(|tm| {
-        prueflauf::kettenlaeufe(tm, "t1")
-            .expect("laeufe")
-            .into_iter()
-            .find(|l| l.task.id == kind)
-            .expect("Lauf")
-            .dateistand
-    })
 }
 
 /// Aufbau mit Plan (`max` Läufe, freigegeben) und angemeldetem Prüfdienst mit K1-Broker.
