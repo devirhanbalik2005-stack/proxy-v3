@@ -1,0 +1,240 @@
+//! G-5b, IK-5: Hinweis an das Modell nach einer Ablehnung (P-B-Operation).
+
+mod gemeinsam;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use goose::agents::state_machine::{
+    ConversationEffect, Emitter, GooseEffect, Operation, OperationResult,
+};
+use goose::agents::tool_execution::DECLINED_RESPONSE;
+use goose::agents::TurnSettings;
+use goose::conversation::message::Message;
+use goose::conversation::Conversation;
+use goose::session::Session;
+use proxy_goose_bridge::hinweis::{hinweise, HinweisOperation, NAME, PRAEFIX};
+use proxy_policy::fs::FakeFs;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
+use serde_json::{json, Value};
+
+fn aufruf(name: &str, argumente: Value) -> Result<CallToolRequestParams, rmcp::model::ErrorData> {
+    let Value::Object(a) = argumente else {
+        panic!("Objekt erwartet");
+    };
+    Ok(CallToolRequestParams::new(name.to_owned()).with_arguments(a))
+}
+
+fn abgelehnt() -> Result<CallToolResult, rmcp::model::ErrorData> {
+    Ok(CallToolResult::error(vec![ContentBlock::text(
+        DECLINED_RESPONSE,
+    )]))
+}
+
+fn gelaufen(text: &str) -> Result<CallToolResult, rmcp::model::ErrorData> {
+    Ok(CallToolResult::success(vec![ContentBlock::text(text)]))
+}
+
+/// Auftrag, ein Zug mit vier Aufrufen, Antworten wie nach dem Proxy-Inspector.
+fn gespraech() -> Vec<Message> {
+    vec![
+        Message::user().with_text("Fix the build"),
+        Message::assistant()
+            .with_text("Reading files")
+            .with_tool_request("r1", aufruf("read_image", json!({"source": "src/main.c"})))
+            .with_tool_request("r2", aufruf("analyze", json!({"path": "src/util.cpp"})))
+            .with_tool_request(
+                "r3",
+                aufruf("write", json!({"path": "/etc/x", "content": ""})),
+            )
+            .with_tool_request("r4", aufruf("tree", json!({"path": "."})))
+            .with_tool_request("r5", aufruf("read_image", json!({"source": "README"}))),
+        Message::user()
+            .with_tool_response("r1", abgelehnt())
+            .with_tool_response("r2", abgelehnt())
+            // Von der Policy abgelehnt (Pfad außerhalb): kein Hinweis, Grund bleibt intern.
+            .with_tool_response("r3", abgelehnt())
+            .with_tool_response("r4", gelaufen("src/\n  main.c")),
+        // Zweite Antwortnachricht (Goose schreibt Ablehnungen und Ergebnisse getrennt).
+        Message::user().with_tool_response("r5", abgelehnt()),
+    ]
+}
+
+async fn ausfuehren(nachrichten: Vec<Message>) -> OperationResult<GooseEffect> {
+    let conv = Conversation::new_unvalidated(nachrichten);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let emit = Emitter::new(tx, tokio_util::sync::CancellationToken::new());
+    let ergebnis = HinweisOperation
+        .run(&Session::default(), &conv, &emit)
+        .await
+        .expect("run");
+    // Jede eingespielte Nachricht geht auch als Ereignis an den Client.
+    if let OperationResult::Applied(r) = &ergebnis {
+        assert_eq!(rx.try_recv().is_ok(), !r.effects.is_empty());
+    }
+    ergebnis
+}
+
+fn nachricht(ergebnis: OperationResult<GooseEffect>) -> Message {
+    let OperationResult::Applied(r) = ergebnis else {
+        panic!("Hinweis erwartet");
+    };
+    assert_eq!(r.effects.len(), 1);
+    match r.effects.into_iter().next() {
+        Some(GooseEffect::Conversation(ConversationEffect::AppendMessage(m))) => m,
+        _ => panic!("AppendMessage erwartet"),
+    }
+}
+
+#[tokio::test]
+async fn hinweise_kommen_nach_den_werkzeugantworten() {
+    let m = nachricht(ausfuehren(gespraech()).await);
+    assert!(
+        m.is_agent_visible() && !m.is_user_visible(),
+        "nur für das Modell"
+    );
+    let text = m.as_concat_text();
+    let zeilen: Vec<&str> = text.lines().collect();
+    assert_eq!(zeilen.len(), 3, "{text}");
+    assert!(zeilen.iter().all(|z| z.starts_with(PRAEFIX)));
+    assert!(zeilen[0].contains("'main.c' is not one"), "{text}");
+    assert!(zeilen[1].contains("'util.cpp'"), "{text}");
+    assert!(zeilen[2].contains("'README' is not one"), "{text}");
+    assert!(
+        !text.contains("/etc/x"),
+        "Policy-Ablehnungen bleiben ohne Hinweis"
+    );
+}
+
+#[tokio::test]
+async fn nach_dem_hinweis_und_ausserhalb_der_werkzeugantworten_nichts() {
+    // Nach der eigenen Nachricht greift die Operation nicht mehr.
+    let mut n = gespraech();
+    n.push(nachricht(ausfuehren(gespraech()).await));
+    assert!(matches!(
+        ausfuehren(n).await,
+        OperationResult::NotApplicable
+    ));
+
+    // Zugende (Assistent ohne Aufruf) und Auftrag ohne Aufrufe.
+    let mut n = gespraech();
+    n.push(Message::assistant().with_text("done"));
+    assert!(matches!(
+        ausfuehren(n).await,
+        OperationResult::NotApplicable
+    ));
+    let n = vec![Message::user().with_text("hi")];
+    assert!(matches!(
+        ausfuehren(n).await,
+        OperationResult::NotApplicable
+    ));
+
+    // Nur Ablehnungen ohne Werkzeugregel: kein Hinweis.
+    let n = vec![
+        Message::user().with_text("x"),
+        Message::assistant().with_tool_request(
+            "a",
+            aufruf("write", json!({"path": "/etc/x", "content": ""})),
+        ),
+        Message::user().with_tool_response("a", abgelehnt()),
+    ];
+    assert!(matches!(
+        ausfuehren(n).await,
+        OperationResult::NotApplicable
+    ));
+}
+
+#[test]
+fn nur_echte_ablehnungen_und_nur_der_letzte_zug() {
+    // Lief der Aufruf (ohne Proxy-Inspector) und scheiterte selbst: kein Hinweis.
+    let n = vec![
+        Message::user().with_text("x"),
+        Message::assistant().with_tool_request("a", aufruf("read_image", json!({"source": "a.c"}))),
+        Message::user().with_tool_response(
+            "a",
+            Ok(CallToolResult::error(vec![ContentBlock::text(
+                "unsupported image format",
+            )])),
+        ),
+    ];
+    assert!(hinweise(&n).is_empty());
+
+    // Hinweise aus früheren Zügen kommen nicht noch einmal.
+    let mut n = gespraech();
+    n.push(Message::user().with_text("[proxy policy] ...").agent_only());
+    n.push(Message::assistant().with_tool_request("b", aufruf("tree", json!({"path": "."}))));
+    n.push(Message::user().with_tool_response("b", gelaufen(".")));
+    assert!(hinweise(&n).is_empty());
+
+    // Gleicher Hinweis zweimal im Zug: einmal.
+    let n = vec![
+        Message::user().with_text("x"),
+        Message::assistant()
+            .with_tool_request("a", aufruf("shell", json!({"command": "ls"})))
+            .with_tool_request("b", aufruf("developer__shell", json!({"command": "pwd"}))),
+        Message::user()
+            .with_tool_response("a", abgelehnt())
+            .with_tool_response("b", abgelehnt()),
+    ];
+    let h = hinweise(&n);
+    assert_eq!(h.len(), 1);
+    assert!(h[0].contains("shell tool is not available"));
+}
+
+fn zugeinstellungen() -> TurnSettings {
+    TurnSettings {
+        max_turns: 10,
+        retry_timeout: Duration::from_secs(1),
+        on_failure_timeout: Duration::from_secs(1),
+        stop_hook_block_cap: 1,
+        tool_pair_summarization: false,
+        defer_tools: false,
+        always_load_tools: Vec::new(),
+        compaction_threshold: 0.8,
+        compaction_token_limit: 0,
+        standalone_compaction: false,
+        tool_call_cutoff: None,
+        auto_effort: None,
+        context_relevance: None,
+        extra_operations: Vec::new(),
+    }
+}
+
+#[test]
+fn bridge_traegt_die_operation_einmal_ein() {
+    let a = gemeinsam::aufbau(FakeFs::default());
+    let s = a.bridge.zugeinstellungen(zugeinstellungen());
+    let s = a.bridge.zugeinstellungen(s);
+    let namen: Vec<&str> = s.extra_operations.iter().map(|o| o.name()).collect();
+    assert_eq!(namen, [NAME]);
+
+    let ordner = tempfile::tempdir().expect("tempdir");
+    let basis = || {
+        proxy_goose_bridge::StateMachineServicesConfig::new(
+            Arc::new(goose::session::SessionManager::new(
+                ordner.path().to_path_buf(),
+            )),
+            Arc::new(goose::config::permission::PermissionManager::new(
+                ordner.path().to_path_buf(),
+            )),
+            None,
+            true,
+            goose::agents::GoosePlatform::GooseCli,
+        )
+    };
+    // Mit festen Zugeinstellungen ergänzt dienste() die Operation ...
+    let mut mit = basis();
+    mit.turn_settings = Some(zugeinstellungen());
+    let mit = a.bridge.dienste(mit);
+    let namen: Vec<&str> = mit
+        .turn_settings
+        .as_ref()
+        .expect("turn_settings")
+        .extra_operations
+        .iter()
+        .map(|o| o.name())
+        .collect();
+    assert_eq!(namen, [NAME]);
+    // ... ohne bleiben sie offen (Goose liest sie dann je Zug aus der Konfiguration).
+    assert!(a.bridge.dienste(basis()).turn_settings.is_none());
+}

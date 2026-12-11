@@ -139,6 +139,42 @@ fn faelle() -> Vec<(&'static str, &'static str, Value, bool)> {
             json!({"q": "x"}),
             true,
         ),
+        (
+            "GB-21 IK-5 read_image auf Quelltext",
+            "read_image",
+            json!({"source": "src/main.c"}),
+            false,
+        ),
+        (
+            "GB-22 IK-5 read_image auf Bild",
+            "read_image",
+            json!({"source": "docs/bild.png"}),
+            true,
+        ),
+        (
+            "GB-23 IK-5 analyze auf C",
+            "analyze",
+            json!({"path": "src/main.c"}),
+            false,
+        ),
+        (
+            "GB-24 IK-5 analyze auf Ordner",
+            "analyze",
+            json!({"path": "src"}),
+            true,
+        ),
+        (
+            "GB-25 analyze außerhalb",
+            "analyze",
+            json!({"path": "../anderes"}),
+            false,
+        ),
+        (
+            "GB-26 analyze auf secrets",
+            "analyze",
+            json!({"path": "secrets/k.py"}),
+            false,
+        ),
     ];
     if cfg!(windows) {
         f.extend([
@@ -203,6 +239,45 @@ async fn angriffsfaelle_ueber_den_inspector() {
         }
     }
     assert!(fehler.is_empty(), "{}", fehler.join("\n"));
+}
+
+#[tokio::test]
+async fn ik5_sperren_stehen_mit_grund_in_der_kette() {
+    let a = aufbau(FakeFs::default());
+    let anfragen = [
+        anfrage("r1", "read_image", json!({"source": "src/main.c"})),
+        anfrage("r2", "analyze", json!({"path": "src/main.cpp"})),
+        anfrage("r3", "analyze", json!({"path": "src"})),
+    ];
+    let e = pruefen(&a.bridge, "s1", &anfragen).await;
+    assert_eq!(
+        e.iter().map(erlaubt).collect::<Vec<_>>(),
+        [false, false, true]
+    );
+    let ereignisse = policy_ereignisse(&a.bridge);
+    let gruende: Vec<(String, String)> = ereignisse
+        .iter()
+        .map(|(_, p)| {
+            (
+                p["goose"]["tool_request_id"]
+                    .as_str()
+                    .unwrap_or("")
+                    .to_owned(),
+                p["decision"]["reason"].as_str().unwrap_or("").to_owned(),
+            )
+        })
+        .collect();
+    assert!(gruende.contains(&(
+        "r1".into(),
+        "IK-5: read_image nur für Bilddateien (png, jpg, jpeg, gif, webp)".into()
+    )));
+    assert!(gruende.contains(&("r2".into(), "IK-5: analyze kennt kein C/C++".into())));
+    // Die erlaubte Analyse eines Ordners prüft die Policy mit Werkzeug und Pfad.
+    assert_eq!(
+        gruende.iter().filter(|(id, _)| id == "r3").count(),
+        2,
+        "{gruende:?}"
+    );
 }
 
 #[tokio::test]

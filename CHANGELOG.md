@@ -47,6 +47,17 @@
 - AP 4.C, Goose G-4: Architekturtest (`proxy-sandbox/tests/architektur.rs`) prüft auch
   `goose-bridge/crates/*/src`: kein `unsafe`, kein Prozessstart; Bridge-Workspace mit
   `unsafe_code = "forbid"`. Ausgenommen nur das Entwicklungswerkzeug `goose-bridge/holen` (`git`).
+- AP 4.C, Goose G-5: Befehlszeile `proxy-goose` (`starten`, `sitzungen`, `abmelden`, `pruefen`,
+  `umgebung`). `starten` öffnet den Event Store über `ablage::oeffnen`, legt eine Goose-Sitzung
+  (`GooseMode::Auto`, entschieden wird nur über die Proxy-Richtlinie) im Goose-Ordner neben dem Event
+  Store an und verknüpft sie mit dem Task; lesende Befehle legen nichts an. Modul `umgebung`
+  (IK-1a): `GOOSE_MAX_TOOL_RESPONSE_SIZE` = Kontext × 3/8 Zeichen (32.768 Token → 12.288),
+  `GOOSE_PATH_ROOT` auf den eigenen Goose-Ordner (Unix 0700), `GOOSE_DISABLE_KEYRING`; andere
+  `GOOSE_*` entfernt der Launcher. IK-5: Werkzeugregeln `read_image` nur für Bilddateien,
+  `analyze` nicht auf C/C++ (`analyze` zusätzlich als `read` mit Pfad); `HinweisOperation` (P-B)
+  spielt zu diesen Sperren und zu `shell`, Code-Modus und URL nach der Ablehnung einen Hinweis nur
+  für das Modell ein (Goose selbst meldet nur den festen Ablehnungstext). `Bridge::zugeinstellungen`,
+  `Bridge::operationen`; `dienste` ergänzt feste Zugeinstellungen. 19 neue Tests (GB-21 bis GB-26).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

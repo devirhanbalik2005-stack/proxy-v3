@@ -27,10 +27,13 @@ async-trait = "0.1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = "1"
 thiserror = "2"
+# Laufzeit für Goose-Aufrufe in `proxy-goose` (async); macros für Tests
+tokio = { version = "1", features = ["macros", "rt", "sync"] }
 # Nur Tests: Werkzeugaufrufe bauen (Version wie in Goose)
 rmcp = { version = "3.9.0", default-features = false }
 tempfile = "3"
-tokio = { version = "1", features = ["macros", "rt"] }
+# Nur Tests: Emitter für Goose-Operationen (Version wie in Goose)
+tokio-util = "0.7"
 
 [workspace.lints.rust]
 # Die Bridge kommt ohne unsafe aus (G-4).

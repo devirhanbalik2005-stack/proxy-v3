@@ -21,16 +21,26 @@
 //! dünner Projektion im selben Event Store ([`verknuepfung`]); nach einem
 //! Neustart lädt [`Bridge::new`] die aktiven Verknüpfungen.
 //!
+//! G-5: Befehlszeile `proxy-goose` ([`cli`]), Umgebung für Goose
+//! ([`umgebung`]: eigener Goose-Ordner, Ausgabegrenze IK-1a) und
+//! Werkzeugregeln mit Hinweis an das Modell (IK-5:
+//! [`abbildung::werkzeugregel`], [`hinweis::HinweisOperation`]).
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
+pub mod cli;
+pub mod hinweis;
 pub mod inspector;
+pub mod umgebung;
 pub mod verknuepfung;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock};
 
+use goose::agents::state_machine::{GooseEffect, Operation};
 use goose::hooks::HookManager;
+use goose::session::Session;
 use goose::tool_inspection::ToolInspector;
 use proxy_policy::fs::FsCheck;
 use proxy_policy::{Engine, Policy};
@@ -145,11 +155,36 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
     }
 
     /// Richtet eine Goose-Konfiguration für Proxy-Sitzungen ein: `proxy-policy`
-    /// als erster Inspector, keine Plugin-Hooks (leerer `HookManager`).
+    /// als erster Inspector, keine Plugin-Hooks (leerer `HookManager`) und,
+    /// wenn `turn_settings` gesetzt ist, die Operationen der Bridge
+    /// ([`Bridge::zugeinstellungen`]). Ohne `turn_settings` liest Goose die
+    /// Zugeinstellungen bei jedem Zug aus der Konfiguration, dann fehlen die
+    /// Hinweise an das Modell (die Sperren selbst gelten trotzdem).
     pub fn dienste(&self, mut config: StateMachineServicesConfig) -> StateMachineServicesConfig {
         config.extra_inspectors = Some(self.extra_inspectors());
         config.hooks = Some(HookManager::default());
+        config.turn_settings = config.turn_settings.map(|s| self.zugeinstellungen(s));
         config
+    }
+
+    /// Operationen der Bridge für `TurnSettings::extra_operations` (P-B):
+    /// [`hinweis::HinweisOperation`] (IK-5).
+    pub fn operationen(&self) -> Vec<Arc<dyn Operation<Session, GooseEffect>>> {
+        vec![Arc::new(hinweis::HinweisOperation)]
+    }
+
+    /// Ergänzt Zugeinstellungen um die Operationen der Bridge (je einmal).
+    pub fn zugeinstellungen(&self, mut settings: TurnSettings) -> TurnSettings {
+        for op in self.operationen() {
+            if !settings
+                .extra_operations
+                .iter()
+                .any(|o| o.name() == op.name())
+            {
+                settings.extra_operations.push(op);
+            }
+        }
+        settings
     }
 
     /// Zugriff auf den Event Store (gemeinsam mit dem Inspector).

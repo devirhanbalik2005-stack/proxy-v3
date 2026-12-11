@@ -38,3 +38,23 @@ Goose-Tests der Patches (wie in der CI, Linux):
 ```
 cargo test --locked --manifest-path goose-bridge/upstream/goose/Cargo.toml -p goose --lib -- extra_inspectors_run_first embedder_
 ```
+
+## Befehlszeile `proxy-goose` (G-5)
+
+```
+proxy-goose starten --db <events.db> --task <id> --rolle <name> --arbeitsordner <ordner>
+                    [--projekt <name>] [--kontext <tokens>]
+proxy-goose sitzungen --db <events.db>
+proxy-goose abmelden --db <events.db> --session <id>
+proxy-goose pruefen --db <events.db>
+proxy-goose umgebung --db <events.db> [--kontext <tokens>]
+```
+
+`starten` legt eine Goose-Sitzung im Goose-Ordner `<Ordner von events.db>/goose`
+an und verknüpft sie mit dem Task. Vor dem Start setzt `proxy-goose` die
+Umgebung für Goose (`umgebung` zeigt sie): eigener Goose-Ordner
+(`GOOSE_PATH_ROOT`, Konfiguration und Sitzungen des Benutzers bleiben außen
+vor), Ausgabegrenze `GOOSE_MAX_TOOL_RESPONSE_SIZE` aus der Kontextgröße
+(IK-1a, Standard 32.768 Token → 12.288 Zeichen), kein Schlüsselbund; andere
+`GOOSE_*`-Variablen werden entfernt. Ein Zug mit einem Modell läuft noch nicht:
+Modell und Kontextgröße kommen aus den Profilen (4.G).

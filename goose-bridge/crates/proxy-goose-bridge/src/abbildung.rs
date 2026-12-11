@@ -7,12 +7,23 @@
 //! Sitzung, wie `developer::edit::resolve_path`). Erlaubt ist ein Aufruf nur,
 //! wenn **alle** Aktionen erlaubt sind.
 //!
-//! Unabhängig von jeder Regel gesperrt (Invarianten der Bridge):
-//! - `shell` (auch mit Erweiterungspräfix): Prozessstarts für Projektcode
-//!   laufen nur über den Broker (ADR-012, Architektur Abschnitt 1.4);
-//! - `execute_javascript` (Code-Modus): ruft andere Werkzeuge innerhalb von
-//!   Goose auf, an den Inspectors vorbei;
-//! - `read_image` mit einer URL statt eines Pfades (Netzzugriff).
+//! `analyze` (Plattform-Erweiterung `analyze`) bekommt ebenso eine Aktion
+//! `read` mit dem Pfad.
+//!
+//! Unabhängig von jeder Regel gesperrt ([`werkzeugregel`]):
+//! - Invarianten der Bridge:
+//!   - `shell` (auch mit Erweiterungspräfix): Prozessstarts für Projektcode
+//!     laufen nur über den Broker (ADR-012, Architektur Abschnitt 1.4);
+//!   - `execute_javascript` (Code-Modus): ruft andere Werkzeuge innerhalb von
+//!     Goose auf, an den Inspectors vorbei;
+//!   - `read_image` mit einer URL statt eines Pfades (Netzzugriff).
+//! - Werkzeugregeln aus den K1-Fehlbedienungen (IK-5, Analyse 4.C-1 M-03, M-05):
+//!   - `read_image` auf Dateien, die keine Bilder sind (K1: 34 Aufrufe);
+//!   - `analyze` auf C/C++-Dateien, die Goose `9cb35ed` nicht kennt (K1: 41 Fehler).
+//!
+//! Zu jeder dieser Sperren gibt es einen Hinweis an das Modell
+//! ([`Werkzeugregel::hinweis`]), den [`crate::hinweis::HinweisOperation`]
+//! nach der Ablehnung einspielt.
 
 use std::path::{Path, PathBuf};
 
@@ -42,26 +53,134 @@ pub enum Plan {
     Aktionen(Vec<Action>),
 }
 
-/// Werkzeuge, die in Proxy-Sitzungen nie laufen.
-const GESPERRT: [&str; 2] = ["shell", "execute_javascript"];
-
 /// Name ohne Erweiterungspräfix (`developer__shell` -> `shell`).
 fn basisname(name: &str) -> &str {
     name.rsplit("__").next().unwrap_or(name)
 }
 
-/// Datei-Werkzeug der Erweiterung `developer`: Kategorie und Argument mit dem Pfad.
+/// Datei-Werkzeug der Erweiterungen `developer` und `analyze` (beide ohne
+/// Präfix, im Code-Modus mit): Kategorie und Argument mit dem Pfad.
 fn datei_werkzeug(name: &str) -> Option<(Category, &'static str)> {
     let basis = basisname(name);
-    if name != basis && name != format!("developer__{basis}") {
+    let erweiterung = match basis {
+        "write" | "edit" | "tree" | "read_image" => "developer",
+        "analyze" => "analyze",
+        _ => return None,
+    };
+    if name != basis && name != format!("{erweiterung}__{basis}") {
         return None;
     }
     Some(match basis {
         "write" | "edit" => (Category::Write, "path"),
-        "tree" => (Category::Read, "path"),
         "read_image" => (Category::Read, "source"),
-        _ => return None,
+        _ => (Category::Read, "path"),
     })
+}
+
+/// Bildformate, die `read_image` liest (`developer/image.rs`: png, jpeg, gif, webp).
+const BILDER: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
+/// C und C++: kennt `analyze` in `9cb35ed` nicht (`analyze/languages.rs`).
+const C_UND_CPP: [&str; 15] = [
+    "c", "h", "cc", "cp", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tcc",
+    "tpp",
+];
+
+const HINWEIS_SHELL: &str = "The shell tool is not available in this session: the proxy \
+policy blocks it, so every further shell call is denied as well. Work with the other tools \
+in your tool list.";
+const HINWEIS_CODE_MODUS: &str = "execute_javascript is not available in this session: the \
+proxy policy blocks it. Call the tools directly instead.";
+const HINWEIS_URL: &str = "read_image cannot load URLs in this session: network access is \
+blocked. Only image files inside the working directory can be read.";
+
+/// Gesperrter Aufruf mit Grund (Event Store) und Hinweis an das Modell.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Werkzeugregel {
+    /// Grund der Ablehnung, wie er im Event Store steht.
+    pub grund: String,
+    /// Hinweis für das Modell (Englisch, wie die Werkzeugtexte von Goose).
+    pub hinweis: String,
+}
+
+impl Werkzeugregel {
+    fn neu(grund: impl Into<String>, hinweis: impl Into<String>) -> Self {
+        Werkzeugregel {
+            grund: grund.into(),
+            hinweis: hinweis.into(),
+        }
+    }
+}
+
+/// Dateiname für einen Hinweis: nur der letzte Teil, nur sichtbare Zeichen, kurz.
+fn dateiname(roh: &str) -> String {
+    let name = roh
+        .rsplit(['/', '\\'])
+        .find(|t| !t.is_empty())
+        .unwrap_or(roh);
+    let sauber: String = name.chars().filter(|c| !c.is_control()).take(80).collect();
+    if sauber.is_empty() {
+        "(no name)".to_owned()
+    } else {
+        sauber
+    }
+}
+
+/// Endung in Kleinbuchstaben (ohne Punkt), falls vorhanden.
+fn endung(roh: &str) -> Option<String> {
+    let name = dateiname(roh);
+    let (stamm, endung) = name.rsplit_once('.')?;
+    (!stamm.is_empty() && !endung.is_empty()).then(|| endung.to_ascii_lowercase())
+}
+
+/// Sperren, die ohne Regelprüfung gelten: Invarianten der Bridge und
+/// Werkzeugregeln (IK-5). Hängt nur von Name und Argumenten ab.
+pub fn werkzeugregel(name: &str, argumente: Option<&Map<String, Value>>) -> Option<Werkzeugregel> {
+    let basis = basisname(name);
+    if basis.eq_ignore_ascii_case("shell") {
+        return Some(Werkzeugregel::neu(
+            "invariant: Goose-Werkzeug shell ist in Proxy-Sitzungen gesperrt",
+            HINWEIS_SHELL,
+        ));
+    }
+    if basis.eq_ignore_ascii_case("execute_javascript") {
+        return Some(Werkzeugregel::neu(
+            "invariant: Goose-Werkzeug execute_javascript ist in Proxy-Sitzungen gesperrt",
+            HINWEIS_CODE_MODUS,
+        ));
+    }
+    let (_, feld) = datei_werkzeug(name)?;
+    let roh = argumente
+        .and_then(|a| a.get(feld))
+        .and_then(Value::as_str)?;
+    match basis {
+        "read_image" if roh.contains("://") => Some(Werkzeugregel::neu(
+            "invariant: read_image mit URL ist gesperrt",
+            HINWEIS_URL,
+        )),
+        "read_image" if !endung(roh).is_some_and(|e| BILDER.contains(&e.as_str())) => {
+            Some(Werkzeugregel::neu(
+                "IK-5: read_image nur für Bilddateien (png, jpg, jpeg, gif, webp)",
+                format!(
+                    "read_image only reads image files (.png, .jpg, .jpeg, .gif, .webp); \
+                     '{}' is not one. Do not use read_image or shell to read text or source \
+                     files; use a tool from your tool list that reads text files, if there is one.",
+                    dateiname(roh)
+                ),
+            ))
+        }
+        "analyze" if endung(roh).is_some_and(|e| C_UND_CPP.contains(&e.as_str())) => {
+            Some(Werkzeugregel::neu(
+                "IK-5: analyze kennt kein C/C++",
+                format!(
+                    "analyze does not support C or C++ files such as '{}' (supported: Rust, \
+                     Python, JavaScript, TypeScript, Go, Java, Kotlin, Swift, Ruby). Use tree \
+                     to see the files of a directory.",
+                    dateiname(roh)
+                ),
+            ))
+        }
+        _ => None,
+    }
 }
 
 /// Pfad wie Goose ihn auflöst: absolut bleibt, relativ an den Arbeitsordner.
@@ -81,11 +200,8 @@ pub fn planen(
     sitzung: &Sitzung,
     task_state: Option<&str>,
 ) -> Plan {
-    let basis = basisname(name);
-    if GESPERRT.iter().any(|g| basis.eq_ignore_ascii_case(g)) {
-        return Plan::Gesperrt(format!(
-            "invariant: Goose-Werkzeug {basis} ist in Proxy-Sitzungen gesperrt"
-        ));
+    if let Some(regel) = werkzeugregel(name, argumente) {
+        return Plan::Gesperrt(regel.grund);
     }
     let grund = Action {
         project: sitzung.projekt.clone(),
@@ -101,9 +217,6 @@ pub fn planen(
         let Some(roh) = argumente.and_then(|a| a.get(feld)).and_then(Value::as_str) else {
             return Plan::Gesperrt(format!("Argument {feld:?} fehlt oder ist kein Text"));
         };
-        if feld == "source" && roh.contains("://") {
-            return Plan::Gesperrt("invariant: read_image mit URL ist gesperrt".into());
-        }
         let pfad = aufloesen(roh, &sitzung.arbeitsordner);
         let Some(pfad) = pfad.to_str() else {
             return Plan::Gesperrt("Pfad ist kein gültiges Unicode".into());
@@ -205,6 +318,114 @@ mod tests {
         };
         assert_eq!(a.len(), 1);
         assert_eq!(a[0].tool.as_deref(), Some("fremd__write"));
+    }
+
+    #[test]
+    fn ik5_read_image_nur_fuer_bilder() {
+        let s = sitzung();
+        for quelle in [
+            "src/main.c",
+            "README",
+            "docs/notiz.txt",
+            ".png",
+            "bild.png.c",
+            "bild.svg",
+        ] {
+            let a = args(json!({ "source": quelle }));
+            let r = werkzeugregel("read_image", Some(&a)).expect(quelle);
+            assert!(r.grund.starts_with("IK-5:"), "{quelle}: {r:?}");
+            assert!(r.hinweis.contains("only reads image files"), "{quelle}");
+            assert!(matches!(
+                planen("read_image", Some(&a), &s, None),
+                Plan::Gesperrt(_)
+            ));
+        }
+        for quelle in ["bild.png", "a/B.JPG", "x.jpeg", "y.Gif", "z.webp"] {
+            let a = args(json!({ "source": quelle }));
+            assert_eq!(
+                werkzeugregel("developer__read_image", Some(&a)),
+                None,
+                "{quelle}"
+            );
+            let Plan::Aktionen(akt) = planen("read_image", Some(&a), &s, None) else {
+                panic!("{quelle}: Aktionen erwartet");
+            };
+            assert_eq!(akt[1].category, Category::Read);
+        }
+    }
+
+    #[test]
+    fn ik5_analyze_ohne_c_und_cpp() {
+        let s = sitzung();
+        for pfad in [
+            "src/main.c",
+            "include/a.H",
+            "lib/x.cpp",
+            "y.hpp",
+            "z.c++",
+            "w.inl",
+        ] {
+            let a = args(json!({ "path": pfad }));
+            for name in ["analyze", "analyze__analyze"] {
+                let r = werkzeugregel(name, Some(&a)).expect(pfad);
+                assert_eq!(r.grund, "IK-5: analyze kennt kein C/C++");
+                assert!(r.hinweis.contains("does not support C or C++"));
+                assert!(matches!(
+                    planen(name, Some(&a), &s, None),
+                    Plan::Gesperrt(_)
+                ));
+            }
+        }
+        // Ordner und andere Sprachen: Aktion read mit dem Pfad, die Policy entscheidet.
+        for pfad in ["src", ".", "src/lib.rs", "tools/gen.py"] {
+            let a = args(json!({ "path": pfad }));
+            assert_eq!(werkzeugregel("analyze", Some(&a)), None, "{pfad}");
+            let Plan::Aktionen(akt) = planen("analyze", Some(&a), &s, None) else {
+                panic!("{pfad}: Aktionen erwartet");
+            };
+            assert_eq!(akt.len(), 2);
+            assert_eq!(akt[1].category, Category::Read);
+            assert_eq!(akt[1].path.as_deref(), s.arbeitsordner.join(pfad).to_str());
+        }
+        // Fremde Erweiterung mit gleichem Namen: kein Datei-Werkzeug, keine Regel.
+        let a = args(json!({ "path": "src/main.c" }));
+        assert_eq!(werkzeugregel("fremd__analyze", Some(&a)), None);
+        assert!(matches!(
+            planen("analyze", None, &s, None),
+            Plan::Gesperrt(_)
+        ));
+    }
+
+    #[test]
+    fn hinweise_nennen_nur_den_bereinigten_dateinamen() {
+        let lang = format!("{}.txt", "x".repeat(200));
+        for (quelle, erwartet) in [
+            ("/etc/geheim/notiz.txt", "'notiz.txt'"),
+            (r"C:\Users\a\notiz.txt", "'notiz.txt'"),
+            ("ordner/zeile\nneu.txt", "'zeileneu.txt'"),
+            ("ordner/", "'ordner'"),
+        ] {
+            let a = args(json!({ "source": quelle }));
+            let r = werkzeugregel("read_image", Some(&a)).expect(quelle);
+            assert!(r.hinweis.contains(erwartet), "{quelle}: {}", r.hinweis);
+            assert!(!r.hinweis.chars().any(char::is_control));
+        }
+        let a = args(json!({ "source": lang }));
+        let r = werkzeugregel("read_image", Some(&a)).expect("lang");
+        assert!(r.hinweis.len() < 400, "{}", r.hinweis.len());
+    }
+
+    #[test]
+    fn invarianten_haben_hinweise() {
+        let a = args(json!({ "command": "cat x" }));
+        let r = werkzeugregel("developer__shell", Some(&a)).expect("shell");
+        assert!(r.grund.starts_with("invariant:"));
+        assert!(r.hinweis.contains("shell tool is not available"));
+        let r = werkzeugregel("execute_javascript", None).expect("code");
+        assert!(r.hinweis.contains("Call the tools directly"));
+        let a = args(json!({ "source": "https://example.invalid/a.png" }));
+        let r = werkzeugregel("read_image", Some(&a)).expect("url");
+        assert_eq!(r.grund, "invariant: read_image mit URL ist gesperrt");
     }
 
     #[test]

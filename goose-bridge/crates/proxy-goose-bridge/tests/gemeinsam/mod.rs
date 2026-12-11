@@ -42,7 +42,7 @@ version = 1
 id = "werkzeuge"
 effect = "allow"
 categories = ["mcp"]
-tools = ["write", "edit", "tree", "read_image", "developer__write", "lookup", "shell", "execute_javascript"]
+tools = ["write", "edit", "tree", "read_image", "analyze", "developer__write", "lookup", "shell", "execute_javascript"]
 
 [[rule]]
 id = "deploy-freigabe"

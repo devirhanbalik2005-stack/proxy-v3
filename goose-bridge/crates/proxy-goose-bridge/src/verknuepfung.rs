@@ -149,11 +149,29 @@ pub fn abmelden(tm: &mut TaskManager, session_id: &str) -> Result<(), Verknuepfu
     Ok(())
 }
 
+/// Ob [`einrichten`] in diesem Event Store schon lief.
+fn eingerichtet(tm: &TaskManager) -> Result<bool, VerknuepfungsFehler> {
+    let n: i64 = tm
+        .store()
+        .conn()
+        .query_row(
+            "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'goose_sitzungen'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(TaskError::from)?;
+    Ok(n == 1)
+}
+
 /// Alle Verknüpfungen (oder die einer Sitzung), nach `session_id` sortiert.
+/// Ohne Tabelle (nie eingerichtet): keine. So legen lesende Befehle nichts an.
 pub fn lesen(
     tm: &TaskManager,
     session_id: Option<&str>,
 ) -> Result<Vec<Verknuepfung>, VerknuepfungsFehler> {
+    if !eingerichtet(tm)? {
+        return Ok(Vec::new());
+    }
     let conn = tm.store().conn();
     let zeile = |r: &rusqlite::Row<'_>| -> rusqlite::Result<Verknuepfung> {
         Ok(Verknuepfung {
