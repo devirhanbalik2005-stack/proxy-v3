@@ -725,14 +725,31 @@ mod tests {
         );
     }
 
+    /// Uhr des Event Store, von Hand gestellt.
+    struct Uhr(std::sync::Arc<std::sync::atomic::AtomicI64>);
+
+    impl proxy_store::Clock for Uhr {
+        fn now_ms(&self) -> i64 {
+            self.0.load(std::sync::atomic::Ordering::SeqCst)
+        }
+    }
+
     #[test]
     fn abgelaufener_plan() {
-        let (_d, mut tm) = manager();
+        let zeit = std::sync::Arc::new(std::sync::atomic::AtomicI64::new(1_765_400_000_000));
+        let d = tempfile::tempdir().expect("tempdir");
+        let store = proxy_store::Store::open_with_clock(
+            &d.path().join("t.db"),
+            Box::new(Uhr(std::sync::Arc::clone(&zeit))),
+        )
+        .expect("store");
+        let mut tm = TaskManager::new(store).expect("tm");
         let b = broker_mit_gcc(&mut tm);
         let mut p = plan(&tm, &b, 8, vec![rezept("lib", &["src/*.c"])]);
-        p.gueltig_bis_ms = tm.store().now_ms() + 50;
+        p.gueltig_bis_ms = tm.store().now_ms() + 1_000;
         vorlegen(&mut tm, &p, true);
-        std::thread::sleep(Duration::from_millis(80));
+        assert!(freigegebener_plan(&tm, "h").is_ok());
+        zeit.fetch_add(1_000, std::sync::atomic::Ordering::SeqCst);
         let e = freigegebener_plan(&tm, "h").expect_err("abgelaufen");
         assert!(e.contains("abgelaufen"), "{e}");
     }
