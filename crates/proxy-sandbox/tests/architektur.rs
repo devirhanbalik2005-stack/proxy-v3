@@ -190,3 +190,53 @@ fn launcher_und_win_nur_fuer_windows() {
     );
     assert!(c.contains("#[cfg(windows)]\npub mod launcher;"));
 }
+
+/// Das Modell des Brokers (Feature `testbroker`, AP 4.E V-4) gibt es nur in Tests: Definiert wird
+/// es nur in `proxy-sandbox` (Abschnitt `[features]`), eingeschaltet nur unter
+/// `[dev-dependencies]`, nie unter `[dependencies]` oder `[workspace.dependencies]`.
+#[test]
+fn testbroker_nur_als_dev_dependency() {
+    let repo = crates().parent().expect("Repository").to_path_buf();
+    let mut tomls = vec![
+        repo.join("Cargo.toml"),
+        repo.join("goose-bridge/Cargo.toml"),
+    ];
+    for basis in [crates(), bridge_crates()] {
+        for c in fs::read_dir(&basis).expect("Crate-Ordner") {
+            let t = c.expect("crate").path().join("Cargo.toml");
+            if t.is_file() {
+                tomls.push(t);
+            }
+        }
+    }
+    let mut definiert = 0;
+    for pfad in &tomls {
+        let text = fs::read_to_string(pfad).expect("Cargo.toml");
+        let name = pfad.to_string_lossy().replace('\\', "/");
+        let mut abschnitt = String::new();
+        for (i, zeile) in text.lines().enumerate() {
+            let z = zeile.split('#').next().unwrap_or_default().trim();
+            if z.starts_with('[') {
+                abschnitt = z.to_owned();
+                continue;
+            }
+            if !z.contains("testbroker") {
+                continue;
+            }
+            let erlaubt = abschnitt.contains("dev-dependencies")
+                || (abschnitt == "[features]" && name.ends_with("crates/proxy-sandbox/Cargo.toml"));
+            assert!(
+                erlaubt,
+                "{name}:{}: testbroker in {abschnitt} (nur dev-dependencies)",
+                i + 1
+            );
+            if abschnitt == "[features]" {
+                definiert += 1;
+            }
+        }
+    }
+    assert_eq!(
+        definiert, 1,
+        "Feature testbroker in proxy-sandbox definiert"
+    );
+}

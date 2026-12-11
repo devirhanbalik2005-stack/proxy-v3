@@ -12,6 +12,8 @@
 //!   Linker-Aufruf als eigener Broker-Auftrag in einer Kette.
 //! - [`pruefplan`]: Prüfplan der Freigabe je Prüfplan (AP 4.E-1, ADR-019): Format, Prüfung ohne
 //!   Dateisystem, kanonische Form mit SHA-256, Auswahl der Dateien eines Rezepts, Dateistand.
+//! - [`prueflauf`]: ein Prüflauf aus dem freigegebenen Prüfplan (AP 4.E-a): Prüf-Task anlegen,
+//!   ziehen, GCC-Kette, Nachweis für den Abschluss des Haupt-Task (F-E4).
 //! - [`diagnose`]: Diagnosen aus der Ausgabe von GCC, `as` und `ld` für das Modell (AP 4.E).
 //! - [`garantien`]: Garantietabelle (B-2, ADR-016): je Backend, Protokoll- und Broker-Version
 //!   `ENFORCED` mit CI-Beleg oder `NOT_SUPPORTED` mit Grund; Gate vor jedem Lauf (fail closed).
@@ -30,10 +32,14 @@ pub mod gcc;
 pub mod harness;
 pub mod journal;
 pub mod protokoll;
+pub mod prueflauf;
 pub mod pruefplan;
 
-#[cfg(test)]
-mod testbroker;
+/// Modell des Brokers, nur fuer Tests (auch der Goose-Bridge ueber das Feature `testbroker`,
+/// ausschliesslich als dev-dependency).
+#[cfg(any(test, feature = "testbroker"))]
+#[doc(hidden)]
+pub mod testbroker;
 
 #[cfg(windows)]
 pub mod launcher;

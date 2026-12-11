@@ -337,21 +337,7 @@ pub fn zeilen_pruefen(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-
-    pub(crate) const ZEIT: &str = "2026-12-08T12:00:00.000Z";
-
-    /// Baut eine Zeile wie der Broker (Schluessel in der Reihenfolge des Brokers).
-    pub(crate) fn zeile(n: u64, vor: &Sha256Hex, art: &str, felder: &[(&str, Value)]) -> String {
-        let mut m = Map::new();
-        m.insert("n".into(), n.into());
-        m.insert("vor".into(), vor.as_str().into());
-        m.insert("zeit".into(), ZEIT.into());
-        m.insert("art".into(), art.into());
-        for (k, v) in felder {
-            m.insert((*k).into(), v.clone());
-        }
-        serde_json::to_string(&Value::Object(m)).expect("json")
-    }
+    use crate::testbroker::{zeile, ZEIT};
 
     const JOB: &str = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f";
     const SHA: &str = "753692ec36adb4c794c973945eb2a99c1649703ea6f76bf259abb4fb838e013e";

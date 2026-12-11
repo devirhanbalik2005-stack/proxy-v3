@@ -77,6 +77,11 @@ Freigegeben am 11.12.2026 (F-E1 bis F-E4). Code: `crates/proxy-tasks/src/check_p
    verbraucht die Freigabe (`approval.consumed`).
 4. Eine Ziehung trägt genau eine GCC-Kette eines Rezepts des Plans; Einzelläufe
    (`im_sandbox_ausfuehren`) sind damit nicht zulässig.
+5. `proxy_sandbox::prueflauf` (Werkzeug `build`, später das Stop-Gate) prüft Rezept, Auftrag und
+   Broker, bevor es zieht, und nennt den Prüf-Task `<task>.pruef-<n>`. Scheitert die Ziehung, geht
+   der Prüf-Task mit Grund nach `CANCELLED`. Nach einer bestandenen Kette geht er von `VALIDATING`
+   nach `COMPLETED` mit den Nachweisen `build` (Kette), `dateistand` und `rezept`; nach einer
+   gescheiterten Kette steht er in `FAILED` (oder `CANCELLED` bei Abbruch).
 
 | Nr. | Wächter der Ziehung (alle in einer Transaktion) |
 |---|---|

@@ -388,7 +388,7 @@ nicht anders angegeben.
 
 ## ADR-019: Freigabe je Prüfplan (AP 4.E-1)
 
-- **Status:** in Umsetzung (V-2, V-3 von 4.E-a); Spezifikation 4.E-1 freigegeben am 11.12.2026,
+- **Status:** in Umsetzung (V-2 bis V-4 von 4.E-a); Spezifikation 4.E-1 freigegeben am 11.12.2026,
   02:08 (F-E1 bis F-E4 wie empfohlen, Standard 8 Läufe und 4 Stunden).
 - **Kontext:** Bis AP 4.C braucht jeder Lauf `READY` mit einer eigenen menschlichen Freigabe, und
   eine Freigabe gilt für genau eine GCC-Kette. Das Stop-Gate (IK-4) soll vor dem Abschluss eines
@@ -415,6 +415,24 @@ nicht anders angegeben.
   zuvor (Test), im Bridge-Build jetzt dieselbe (Test `goose-bridge/.../tests/kanonisch.rs` mit
   festem Plan-Hash). `present_check_plan` rechnet den Plan-Hash nach (`check_plan_sha256`), und
   `gcc_kette_ausfuehren` noch einmal vor dem ersten Schritt.
+- **Werkzeug `build` (V-4, D-E1):** eingebaute Goose-Erweiterung `proxy_verify` im Prozess der
+  Bridge (`goose::builtin_extension`); der Aufruf `proxy_verify__build` läuft durch den Inspector
+  (`mcp` und `read` auf den Arbeitsordner). Der Server findet die Bridge über die Sitzung im
+  `_meta` des Aufrufs (`agent-session-id`; nur verknüpfte Sitzungen, mehrdeutige werden
+  abgelehnt). Ablauf in `proxy_sandbox::prueflauf`: Rezept, Auftrag und Broker (W-8) vor der
+  Ziehung, Prüf-Task `<task>.pruef-<n>` des Systems, Ziehung, Kette, PASS mit den Nachweisen
+  `build`, `dateistand`, `rezept` am Prüf-Task. Die Bridge liest nur Dateien, die auf ein Muster des
+  Rezepts passen, aus dem Arbeitsordner des Plans (muss der der Sitzung sein); jede Datei ist eine
+  Aktion `read` mit Entscheidung im Event Store, Links (auch Ordner) und Überschreitung der Grenzen
+  von psb/2 lehnen den Lauf ab, bevor gezogen wird. Ohne Broker (Linux, macOS, nicht eingerichtet)
+  meldet das Werkzeug „nicht verfügbar“ (D-E4). Während eines Laufs hält die Bridge den Event
+  Store gesperrt; Aufrufe anderer Sitzungen warten. [offen] Wie `proxy-goose` unter Windows den
+  Broker startet und abgleicht, sowie Vorlegen und Freigeben eines Plans über die Befehlszeile:
+  V-6.
 - **Tests:** `crates/proxy-tasks/tests/check_plan.rs` (A-1 bis A-7, A-9 bis A-11, A-14, W-7),
   `proxy-sandbox` `pruefplan` (A-12, W-8 als Planprüfung) und `gcc` (A-8, A-13, Rezeptbindung,
-  Plan nach der Ziehung geändert, kein Einzellauf aus einer Ziehung).
+  Plan nach der Ziehung geändert, kein Einzellauf aus einer Ziehung), `prueflauf` (PASS mit
+  Nachweis und Abschluss, FAIL mit Ausgabe, ungültiger Auftrag und geänderter Broker ohne Ziehung,
+  gescheiterte Ziehung, Broker verloren, abgelaufener Plan, neueste Freigabe) und
+  `goose-bridge/.../tests/pruefung.rs` (MCP-Aufrufe wie Goose: PASS, FAIL mit Diagnosen, keine
+  Freigabe, kein Broker, fremde oder fehlende Sitzung, anderer Arbeitsordner, Richtlinie, Links).

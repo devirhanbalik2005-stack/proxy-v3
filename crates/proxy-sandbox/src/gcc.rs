@@ -218,7 +218,7 @@ pub fn link_optionen_pruefen(optionen: &[String]) -> Result<(), String> {
 }
 
 /// Stamm einer Quelle (`src/a.c` -> `a`).
-fn stamm(quelle: &str) -> &str {
+pub(crate) fn stamm(quelle: &str) -> &str {
     let basis = quelle.rsplit('/').next().unwrap_or(quelle);
     basis.rsplit_once('.').map_or(basis, |(s, _)| s)
 }
@@ -1021,134 +1021,21 @@ pub fn gcc_kette_ausfuehren(
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::abgleich::verbinden;
     use crate::harness::tests::{arten, bereiter_broker, bis_ready, info, manager};
-    use crate::testbroker::{TestBroker, TOKEN};
-    use std::collections::BTreeMap;
-
-    const VERSION: &str = "gcc version 15.2.0 (Rev8, Built by MSYS2 project)";
-    const GCC: &str = "C:/Program Files/proxy-gcc-ucrt64";
-
-    fn q(a: &str) -> String {
-        format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\""))
-    }
-
-    fn zeile(teile: &[String]) -> String {
-        let z: Vec<String> = teile.iter().map(|t| q(t)).collect();
-        format!(" {}\n", z.join(" "))
-    }
+    use crate::testbroker::{
+        gcc_modell, gcc_zeile as zeile, TestBroker, GCC_VERSION as VERSION, TOKEN,
+    };
 
     fn s(x: &str) -> String {
         x.to_owned()
     }
 
-    /// Modell des GCC-Treibers (`-###`) und der Werkzeuge; schreibt Dateien in die Kette.
-    fn gcc_modell(a: &StartAuftrag, dateien: &mut BTreeMap<String, Vec<u8>>) -> (u32, Vec<u8>) {
-        let argv = &a.argv;
-        let ausgabe_nach = |argv: &[String]| {
-            argv.windows(2)
-                .find(|w| w[0] == "-o")
-                .map(|w| w[1].clone())
-                .expect("-o")
-        };
-        match a.programm.as_str() {
-            "gcc" | "gxx" => {
-                assert_eq!(argv[0], "-###");
-                let mut t = format!(
-                    "Using built-in specs.\nCOLLECT_GCC={GCC}/bin/gcc.exe\nTarget: x86_64-w64-mingw32\nThread model: posix\n{VERSION}\n"
-                );
-                let cc = if a.programm.as_str() == "gcc" {
-                    "cc1"
-                } else {
-                    "cc1plus"
-                };
-                let libexec = format!("{GCC}/lib/gcc/x86_64-w64-mingw32/15.2.0");
-                if argv[1] == "-S" {
-                    let opts: Vec<&String> =
-                        argv[2..].iter().filter(|x| x.starts_with('-')).collect();
-                    for src in argv[2..].iter().filter(|x| !x.starts_with('-')) {
-                        let st = stamm(src);
-                        let mut z = vec![
-                            format!("{libexec}/{cc}.exe"),
-                            s("-quiet"),
-                            s("-iprefix"),
-                            format!("{GCC}/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/"),
-                            s("-D_REENTRANT"),
-                            src.clone(),
-                            s("-quiet"),
-                            s("-dumpbase"),
-                            src.clone(),
-                        ];
-                        z.extend(opts.iter().map(|o| (*o).clone()));
-                        z.extend([s("-o"), format!("{st}.s")]);
-                        t += &zeile(&z);
-                    }
-                } else if argv[1] == "-c" {
-                    for src in &argv[2..] {
-                        let st = stamm(src);
-                        t += &zeile(&[
-                            format!("{GCC}/x86_64-w64-mingw32/bin/as.exe"),
-                            s("-o"),
-                            format!("{st}.o"),
-                            src.clone(),
-                        ]);
-                    }
-                } else {
-                    let mut z =
-                        vec![format!("{libexec}/collect2.exe"), s("-plugin"),
-                        format!("{libexec}/liblto_plugin.dll"),
-                        format!("-plugin-opt={libexec}/lto-wrapper.exe"),
-                        s("-plugin-opt=-fresolution=C:\\Users\\x\\AppData\\Local\\Temp\\ccA.res"),
-                        s("-m"), s("i386pep"), s("-Bdynamic")];
-                    z.extend(argv[1..].iter().cloned());
-                    t += &zeile(&z);
-                }
-                (0, t.into_bytes())
-            }
-            "cc1" | "cc1plus" => {
-                let ein = argv
-                    .iter()
-                    .find(|x| x.ends_with(".c") || x.ends_with(".cpp"))
-                    .expect("quelle");
-                let quelle = dateien
-                    .get(ein.as_str())
-                    .expect("Quelle in der Kette")
-                    .clone();
-                if String::from_utf8_lossy(&quelle).contains("FEHLER") {
-                    return (1, format!("{ein}:1:1: error: FEHLER\n").into_bytes());
-                }
-                let aus = ausgabe_nach(argv);
-                dateien.insert(aus, [b"asm:".as_slice(), &quelle].concat());
-                (0, Vec::new())
-            }
-            "as" => {
-                let ein = argv.last().expect("ein");
-                let d = dateien.get(ein.as_str()).expect(".s in der Kette").clone();
-                dateien.insert(ausgabe_nach(argv), [b"obj:".as_slice(), &d].concat());
-                (0, Vec::new())
-            }
-            "ld" => {
-                assert!(!argv.iter().any(|x| x.contains("plugin")), "{argv:?}");
-                let mut prog = b"MZ".to_vec();
-                for o in argv.iter().filter(|x| x.ends_with(".o")) {
-                    prog.extend(dateien.get(o.as_str()).expect(".o in der Kette"));
-                }
-                dateien.insert(ausgabe_nach(argv), prog);
-                (0, Vec::new())
-            }
-            p => panic!("unerwartetes Programm {p}"),
-        }
-    }
-
-    fn broker_mit_gcc(tm: &mut TaskManager) -> TestBroker {
+    pub(crate) fn broker_mit_gcc(tm: &mut TaskManager) -> TestBroker {
         let mut b = bereiter_broker(tm);
-        b.programme = ["gcc", "gxx", "cc1", "cc1plus", "as", "ld"]
-            .iter()
-            .map(|x| s(x))
-            .collect();
-        b.simulator = Some(Box::new(gcc_modell));
+        b.mit_gcc();
         b
     }
 

@@ -27,9 +27,11 @@ async-trait = "0.1"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde_json = "1"
 thiserror = "2"
-# Laufzeit für Goose-Aufrufe in `proxy-goose` (async); macros für Tests
-tokio = { version = "1", features = ["macros", "rt", "sync"] }
-# Nur Tests: Werkzeugaufrufe bauen (Version wie in Goose)
+# Laufzeit für Goose-Aufrufe in `proxy-goose` (async), Duplex-Ströme der Erweiterung
+# proxy_verify; macros für Tests und select!
+tokio = { version = "1", features = ["io-util", "macros", "rt", "sync"] }
+# MCP-Server der Erweiterung proxy_verify (AP 4.E V-4) und Werkzeugaufrufe in Tests
+# (Version wie in Goose, Features wie dort schon eingeschaltet)
 rmcp = { version = "3.9.0", default-features = false }
 tempfile = "3"
 # Nur Tests: Emitter für Goose-Operationen (Version wie in Goose)

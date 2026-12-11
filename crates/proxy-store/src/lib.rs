@@ -190,6 +190,12 @@ impl Store {
         Self::open_with_clock(path, Box::new(SystemClock))
     }
 
+    /// Current time of the store's clock (the clock that stamps events), for checks of
+    /// deadlines outside a transaction.
+    pub fn now_ms(&self) -> i64 {
+        self.clock.now_ms()
+    }
+
     /// Like [`open`](Self::open) with an explicit clock (tests).
     pub fn open_with_clock(path: &Path, clock: Box<dyn Clock>) -> Result<Self> {
         let conn = Connection::open(path)?;

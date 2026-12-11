@@ -17,6 +17,7 @@ proxy-sandbox.workspace = true
 proxy-store.workspace = true
 proxy-tasks.workspace = true
 anyhow.workspace = true
+rmcp = { workspace = true, features = ["server"] }
 async-trait.workspace = true
 rusqlite.workspace = true
 serde_json.workspace = true
@@ -24,7 +25,9 @@ thiserror.workspace = true
 tokio.workspace = true
 
 [dev-dependencies]
-rmcp.workspace = true
+# Modell des Brokers nur in Tests (Feature testbroker, nie unter [dependencies])
+proxy-sandbox = { workspace = true, features = ["testbroker"] }
+rmcp = { workspace = true, features = ["client"] }
 tempfile.workspace = true
 tokio-util.workspace = true
 

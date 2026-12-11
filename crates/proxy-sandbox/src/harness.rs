@@ -663,10 +663,8 @@ pub fn im_sandbox_ausfuehren(
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use crate::abgleich::{
-        anker_lesen, freigabe_anfordern, journal_anlegen, verbinden, FreigabeArt, Lage,
-    };
-    use crate::testbroker::{TestBroker, TOKEN};
+    use crate::abgleich::anker_lesen;
+    use crate::testbroker::TestBroker;
     use proxy_store::Store;
 
     pub(crate) fn manager() -> (tempfile::TempDir, TaskManager) {
@@ -708,28 +706,7 @@ pub(crate) mod tests {
 
     /// Broker ohne Journal, Genesis mit menschlicher Freigabe, abgeglichen.
     pub(crate) fn bereiter_broker(tm: &mut TaskManager) -> TestBroker {
-        let mut b = TestBroker::neu(None);
-        let Lage::OhneJournal {
-            befund,
-            befund_sha256,
-        } = verbinden(tm, &mut b, TOKEN).expect("verbinden")
-        else {
-            panic!("ohne Journal erwartet");
-        };
-        let a = freigabe_anfordern(
-            tm,
-            &befund,
-            &befund_sha256,
-            FreigabeArt::JournalGenesis,
-            Duration::from_secs(600),
-        )
-        .expect("anfordern");
-        tm.decide(a.id, true, &mensch()).expect("grant");
-        assert_eq!(
-            journal_anlegen(tm, &mut b, a.id).expect("genesis"),
-            Lage::Bereit
-        );
-        b
+        crate::testbroker::bereit(tm, &mensch())
     }
 
     pub(crate) fn lauf_mit(job: &str) -> Lauf {

@@ -58,3 +58,15 @@ vor), Ausgabegrenze `GOOSE_MAX_TOOL_RESPONSE_SIZE` aus der Kontextgröße
 (IK-1a, Standard 32.768 Token → 12.288 Zeichen), kein Schlüsselbund; andere
 `GOOSE_*`-Variablen werden entfernt. Ein Zug mit einem Modell läuft noch nicht:
 Modell und Kontextgröße kommen aus den Profilen (4.G).
+
+## Erweiterung `proxy_verify` (AP 4.E-a, V-4)
+
+Eingebaute Goose-Erweiterung im Prozess der Bridge (kein Prozess, kein Port)
+mit dem Werkzeug `build` (für das Modell `proxy_verify__build`). Es baut ein
+Rezept aus dem freigegebenen Prüfplan des Task über den Broker (Übersetzen und
+Linken, nichts wird ausgeführt) und antwortet mit PASS oder FAIL und den
+Diagnosen des Compilers. Jeder Aufruf ist eine Ziehung aus dem Kontingent der
+Prüfplan-Freigabe (ADR-019). Eingerichtet wird sie mit `Bridge::pruefung`;
+`pruefung::erweiterung()` ist die Konfiguration für eine Goose-Sitzung. Ohne
+Broker (Linux, macOS) meldet `build` „nicht verfügbar“. Der Start des Brokers
+aus `proxy-goose` unter Windows folgt mit V-6.

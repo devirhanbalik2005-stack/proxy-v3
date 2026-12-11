@@ -26,6 +26,11 @@ windows-sys = { version = "0.61", features = [
     "Win32_System_Threading",
 ] }
 
+[features]
+# Nur fuer Tests anderer Crates (Goose-Bridge, AP 4.E V-4): Modell des Brokers `testbroker`.
+# Nur unter [dev-dependencies] einschalten, nie unter [dependencies] (tests/architektur.rs).
+testbroker = []
+
 [dev-dependencies]
 tempfile.workspace = true
 

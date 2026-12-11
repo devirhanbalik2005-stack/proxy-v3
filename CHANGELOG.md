@@ -88,6 +88,21 @@
   `proxy status` Ereignisse von `proxy-goose` als „hash chain broken“. `present_check_plan` rechnet
   den Plan-Hash nach (`proxy_tasks::check_plan_sha256`, neue Abhängigkeit `sha2` aus dem
   Workspace). Tests in `proxy-store` und im Bridge-Build (`tests/kanonisch.rs`).
+- AP 4.E-a, V-4 (D-E1, ADR-019): Werkzeug `build` der eingebauten Goose-Erweiterung
+  `proxy_verify` (`proxy-goose-bridge::pruefung`, MCP-Server im Prozess über
+  `goose::builtin_extension`, kein Prozess, kein Port, kein Patch). Sitzung aus `_meta`
+  (`agent-session-id`), nur verknüpfte Sitzungen; Dateien des Rezepts aus dem Arbeitsordner des
+  Plans (gleich dem der Sitzung), jede Datei als Aktion `read` gegen die Richtlinie mit Entscheidung
+  im Event Store, keine Links (auch Ordner), Grenzen von psb/2; Broker über `BrokerZugang`
+  (`KeinBroker` unter Linux und macOS, D-E4); Antwort PASS mit Dateistand oder FAIL mit Diagnosen,
+  Abbruch des Aufrufs zwischen den Schritten. Inspector: `proxy_verify__build` zusätzlich als `read`
+  auf den Arbeitsordner. Neues Modul `proxy-sandbox::prueflauf` (gemeinsamer Kern für `build` und
+  das Stop-Gate): Rezept, Auftrag und Broker vor der Ziehung prüfen (ein ungültiger Auftrag kostet
+  keinen Lauf), Prüf-Task `<task>.pruef-<n>` anlegen und ziehen (gescheiterte Ziehung: `CANCELLED`),
+  Kette, PASS mit Nachweisen `build`, `dateistand`, `rezept`. `Store::now_ms`. Testmodell des Brokers
+  für andere Crates über das Feature `testbroker` von `proxy-sandbox` (nur `[dev-dependencies]`,
+  geprüft in `tests/architektur.rs`); GCC-Modell und Journalzeilen dorthin verschoben.
+  17 neue Tests (9 Prüflauf, 7 Bridge über MCP, 1 Abbildung) und 1 Architekturtest.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

@@ -26,12 +26,17 @@
 //! Werkzeugregeln mit Hinweis an das Modell (IK-5:
 //! [`abbildung::werkzeugregel`], [`hinweis::HinweisOperation`]).
 //!
+//! AP 4.E-a, V-4: eingebaute Goose-Erweiterung `proxy_verify` mit dem Werkzeug
+//! `build` ([`pruefung`], [`Bridge::pruefung`]): Prüflauf aus dem freigegebenen
+//! Prüfplan des Task über den Broker.
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
 pub mod cli;
 pub mod hinweis;
 pub mod inspector;
+pub mod pruefung;
 pub mod umgebung;
 pub mod verknuepfung;
 

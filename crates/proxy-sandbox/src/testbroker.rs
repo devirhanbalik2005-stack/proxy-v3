@@ -1,4 +1,8 @@
-//! Modell des Brokers fuer Tests des Harness ohne Windows (nur `cfg(test)`).
+//! Modell des Brokers fuer Tests des Harness ohne Windows (`cfg(test)` und Feature `testbroker`).
+//!
+//! Das Feature `testbroker` gibt es nur fuer die Tests anderer Crates (Goose-Bridge, AP 4.E V-4):
+//! es darf nur unter `[dev-dependencies]` eingeschaltet werden, nie unter `[dependencies]`
+//! (geprueft in `tests/architektur.rs`).
 //!
 //! Bildet die psb/2-Regeln von `psb_broker.c` nach (Modi, Anker-Pruefung, Befund, gebundene
 //! Freigaben, Journalzeilen mit Hash-Kette). Es ist **kein** Nachweis fuer den echten Broker; den
@@ -6,13 +10,16 @@
 //! `TestBroker` aus den Zeilen des alten entsteht.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
-use serde_json::{json, Value};
+use proxy_tasks::{Principal, TaskManager};
+use serde_json::{json, Map, Value};
 
+use crate::abgleich::{freigabe_anfordern, journal_anlegen, verbinden, FreigabeArt, Lage};
 use crate::client::{Ausgabe, SandboxFehler};
 use crate::garantien::{self, Garantien};
+use crate::gcc::stamm;
 use crate::harness::SandboxDienst;
-use crate::journal::tests::zeile;
 use crate::journal::{zeile_lesen, Zeile};
 use crate::protokoll::{
     Abbruch, Anker, Befund, Bindung, BrokerFehler, Ende, Ergebnis, FehlerCode, HelloErgebnis,
@@ -20,11 +27,11 @@ use crate::protokoll::{
     Sha256Hex, StartAuftrag, Warten, Zustand, ZustandErgebnis,
 };
 
-pub(crate) const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
-pub(crate) const KONFIG: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+pub const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
+pub const KONFIG: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 /// Broker- und Protokollversion, die das Modell in `hello` meldet.
-pub(crate) const BROKER: &str = "0.5.0";
-pub(crate) const PROTO: u32 = 2;
+pub const BROKER: &str = "0.5.0";
+pub const PROTO: u32 = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum M {
@@ -44,18 +51,18 @@ enum Slot {
 
 /// Modell eines Programms in einer Kette: bekommt Auftrag und Dateien der Kette, liefert Exit-Code und
 /// Ausgabe (und darf Dateien anlegen).
-pub(crate) type Simulator =
-    Box<dyn FnMut(&StartAuftrag, &mut BTreeMap<String, Vec<u8>>) -> (u32, Vec<u8>)>;
+pub type Simulator =
+    Box<dyn FnMut(&StartAuftrag, &mut BTreeMap<String, Vec<u8>>) -> (u32, Vec<u8>) + Send>;
 
 /// Kette im Modell (AP 4).
-pub(crate) struct ModellKette {
+pub struct ModellKette {
     pub id: JobId,
     pub schritte: bool,
     pub verwaist: bool,
     pub dateien: BTreeMap<String, Vec<u8>>,
 }
 
-pub(crate) struct TestBroker {
+pub struct TestBroker {
     pub zeilen: Vec<String>,
     hashes: Vec<Sha256Hex>,
     pub archiv: Vec<Vec<String>>,
@@ -113,7 +120,7 @@ fn modus_text(m: M, slot: &Slot) -> &'static str {
 
 impl TestBroker {
     /// Start mit Journal (`Some`, auch leer) oder ohne (`None`).
-    pub(crate) fn neu(journal: Option<Vec<String>>) -> Self {
+    pub fn neu(journal: Option<Vec<String>>) -> Self {
         let mut b = Self {
             zeilen: Vec::new(),
             hashes: Vec::new(),
@@ -221,7 +228,7 @@ impl TestBroker {
         Ok(())
     }
 
-    pub(crate) fn befund(&self) -> Befund {
+    pub fn befund(&self) -> Befund {
         let p = self.jpos();
         let (abid, an, ash) = match &self.anker {
             Some(a) => (a.broker_id.to_string(), a.n, a.sha256.to_string()),
@@ -817,5 +824,187 @@ impl SandboxDienst for TestBroker {
         self.garantien
             .clone()
             .unwrap_or_else(|| garantien::garantien(garantien::BACKEND_WINDOWS, PROTO, BROKER))
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Journalzeilen, bereiter Broker, GCC-Modell (gemeinsam fuer die Tests dieses Crates und der Bridge)
+
+/// Zeit in allen Zeilen des Modells.
+pub const ZEIT: &str = "2026-12-08T12:00:00.000Z";
+
+/// Baut eine Zeile wie der Broker (Schluessel in der Reihenfolge des Brokers).
+pub fn zeile(n: u64, vor: &Sha256Hex, art: &str, felder: &[(&str, Value)]) -> String {
+    let mut m = Map::new();
+    m.insert("n".into(), n.into());
+    m.insert("vor".into(), vor.as_str().into());
+    m.insert("zeit".into(), ZEIT.into());
+    m.insert("art".into(), art.into());
+    for (k, v) in felder {
+        m.insert((*k).into(), v.clone());
+    }
+    serde_json::to_string(&Value::Object(m)).expect("json")
+}
+
+/// Broker ohne Journal, verbunden, Genesis mit der Freigabe von `mensch`, abgeglichen.
+pub fn bereit(tm: &mut TaskManager, mensch: &Principal) -> TestBroker {
+    let mut b = TestBroker::neu(None);
+    let Lage::OhneJournal {
+        befund,
+        befund_sha256,
+    } = verbinden(tm, &mut b, TOKEN).expect("verbinden")
+    else {
+        panic!("ohne Journal erwartet");
+    };
+    let a = freigabe_anfordern(
+        tm,
+        &befund,
+        &befund_sha256,
+        FreigabeArt::JournalGenesis,
+        Duration::from_secs(600),
+    )
+    .expect("anfordern");
+    tm.decide(a.id, true, mensch).expect("grant");
+    assert_eq!(
+        journal_anlegen(tm, &mut b, a.id).expect("genesis"),
+        Lage::Bereit
+    );
+    b
+}
+
+/// Programme der Allowlist fuer GCC-Ketten.
+pub const GCC_PROGRAMME: [&str; 6] = ["gcc", "gxx", "cc1", "cc1plus", "as", "ld"];
+
+impl TestBroker {
+    /// Allowlist der GCC-Programme und [`gcc_modell`] als Simulator.
+    pub fn mit_gcc(&mut self) {
+        self.programme = GCC_PROGRAMME.iter().map(|p| (*p).to_owned()).collect();
+        self.simulator = Some(Box::new(gcc_modell));
+    }
+
+    /// Allowlist als Programmnamen (wie aus `hello`).
+    pub fn programmnamen(&self) -> Vec<Programmname> {
+        self.programme
+            .iter()
+            .map(|p| Programmname::neu(p).expect("name"))
+            .collect()
+    }
+}
+
+pub const GCC_VERSION: &str = "gcc version 15.2.0 (Rev8, Built by MSYS2 project)";
+pub const GCC_ORDNER: &str = "C:/Program Files/proxy-gcc-ucrt64";
+
+fn q(a: &str) -> String {
+    format!("\"{}\"", a.replace('\\', "\\\\").replace('"', "\\\""))
+}
+
+pub fn gcc_zeile(teile: &[String]) -> String {
+    let z: Vec<String> = teile.iter().map(|t| q(t)).collect();
+    format!(" {}\n", z.join(" "))
+}
+
+fn s(x: &str) -> String {
+    x.to_owned()
+}
+
+/// Modell des GCC-Treibers (`-###`) und der Werkzeuge; schreibt Dateien in die Kette. Eine Quelle
+/// mit `FEHLER` scheitert in `cc1` mit einer GCC-Meldung (`<quelle>:1:1: error: FEHLER`).
+pub fn gcc_modell(a: &StartAuftrag, dateien: &mut BTreeMap<String, Vec<u8>>) -> (u32, Vec<u8>) {
+    let argv = &a.argv;
+    let ausgabe_nach = |argv: &[String]| {
+        argv.windows(2)
+            .find(|w| w[0] == "-o")
+            .map(|w| w[1].clone())
+            .expect("-o")
+    };
+    match a.programm.as_str() {
+        "gcc" | "gxx" => {
+            assert_eq!(argv[0], "-###");
+            let mut t = format!(
+                "Using built-in specs.\nCOLLECT_GCC={GCC_ORDNER}/bin/gcc.exe\nTarget: x86_64-w64-mingw32\nThread model: posix\n{GCC_VERSION}\n"
+            );
+            let cc = if a.programm.as_str() == "gcc" {
+                "cc1"
+            } else {
+                "cc1plus"
+            };
+            let libexec = format!("{GCC_ORDNER}/lib/gcc/x86_64-w64-mingw32/15.2.0");
+            if argv[1] == "-S" {
+                let opts: Vec<&String> = argv[2..].iter().filter(|x| x.starts_with('-')).collect();
+                for src in argv[2..].iter().filter(|x| !x.starts_with('-')) {
+                    let st = stamm(src);
+                    let mut z = vec![
+                        format!("{libexec}/{cc}.exe"),
+                        s("-quiet"),
+                        s("-iprefix"),
+                        format!("{GCC_ORDNER}/bin/../lib/gcc/x86_64-w64-mingw32/15.2.0/"),
+                        s("-D_REENTRANT"),
+                        src.clone(),
+                        s("-quiet"),
+                        s("-dumpbase"),
+                        src.clone(),
+                    ];
+                    z.extend(opts.iter().map(|o| (*o).clone()));
+                    z.extend([s("-o"), format!("{st}.s")]);
+                    t += &gcc_zeile(&z);
+                }
+            } else if argv[1] == "-c" {
+                for src in &argv[2..] {
+                    let st = stamm(src);
+                    t += &gcc_zeile(&[
+                        format!("{GCC_ORDNER}/x86_64-w64-mingw32/bin/as.exe"),
+                        s("-o"),
+                        format!("{st}.o"),
+                        src.clone(),
+                    ]);
+                }
+            } else {
+                let mut z = vec![
+                    format!("{libexec}/collect2.exe"),
+                    s("-plugin"),
+                    format!("{libexec}/liblto_plugin.dll"),
+                    format!("-plugin-opt={libexec}/lto-wrapper.exe"),
+                    s("-plugin-opt=-fresolution=C:\\Users\\x\\AppData\\Local\\Temp\\ccA.res"),
+                    s("-m"),
+                    s("i386pep"),
+                    s("-Bdynamic"),
+                ];
+                z.extend(argv[1..].iter().cloned());
+                t += &gcc_zeile(&z);
+            }
+            (0, t.into_bytes())
+        }
+        "cc1" | "cc1plus" => {
+            let ein = argv
+                .iter()
+                .find(|x| x.ends_with(".c") || x.ends_with(".cpp"))
+                .expect("quelle");
+            let quelle = dateien
+                .get(ein.as_str())
+                .expect("Quelle in der Kette")
+                .clone();
+            if String::from_utf8_lossy(&quelle).contains("FEHLER") {
+                return (1, format!("{ein}:1:1: error: FEHLER\n").into_bytes());
+            }
+            let aus = ausgabe_nach(argv);
+            dateien.insert(aus, [b"asm:".as_slice(), &quelle].concat());
+            (0, Vec::new())
+        }
+        "as" => {
+            let ein = argv.last().expect("ein");
+            let d = dateien.get(ein.as_str()).expect(".s in der Kette").clone();
+            dateien.insert(ausgabe_nach(argv), [b"obj:".as_slice(), &d].concat());
+            (0, Vec::new())
+        }
+        "ld" => {
+            assert!(!argv.iter().any(|x| x.contains("plugin")), "{argv:?}");
+            let mut prog = b"MZ".to_vec();
+            for o in argv.iter().filter(|x| x.ends_with(".o")) {
+                prog.extend(dateien.get(o.as_str()).expect(".o in der Kette"));
+            }
+            dateien.insert(ausgabe_nach(argv), prog);
+            (0, Vec::new())
+        }
+        p => panic!("unerwartetes Programm {p}"),
     }
 }

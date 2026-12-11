@@ -10,6 +10,10 @@
 //! `analyze` (Plattform-Erweiterung `analyze`) bekommt ebenso eine Aktion
 //! `read` mit dem Pfad.
 //!
+//! `proxy_verify__build` (AP 4.E V-4, [`crate::pruefung`]) bekommt eine Aktion
+//! `read` auf den Arbeitsordner der Sitzung: das Werkzeug liest die Dateien des
+//! Rezepts dort (jede Datei prüft es beim Lesen noch einmal einzeln).
+//!
 //! Unabhängig von jeder Regel gesperrt ([`werkzeugregel`]):
 //! - Invarianten der Bridge:
 //!   - `shell` (auch mit Erweiterungspräfix): Prozessstarts für Projektcode
@@ -234,6 +238,17 @@ pub fn planen(
         tool: Some(name.to_owned()),
         ..grund.clone()
     }];
+    if name == crate::pruefung::WERKZEUG_VOLL {
+        let Some(pfad) = sitzung.arbeitsordner.to_str() else {
+            return Plan::Gesperrt("Arbeitsordner ist kein gültiges Unicode".into());
+        };
+        aktionen.push(Action {
+            category: Category::Read,
+            path: Some(pfad.to_owned()),
+            ..grund
+        });
+        return Plan::Aktionen(aktionen);
+    }
     if let Some((kategorie, feld)) = datei_werkzeug(name) {
         let Some(roh) = argumente.and_then(|a| a.get(feld)).and_then(Value::as_str) else {
             return Plan::Gesperrt(format!("Argument {feld:?} fehlt oder ist kein Text"));
@@ -330,6 +345,31 @@ mod tests {
             panic!("Aktionen erwartet");
         };
         assert_eq!(a[1].category, Category::Read);
+    }
+
+    #[test]
+    fn build_liest_den_arbeitsordner() {
+        let s = sitzung();
+        let Plan::Aktionen(a) = planen(
+            "proxy_verify__build",
+            Some(&args(json!({"recipe": "lib"}))),
+            &s,
+            Some("RUNNING"),
+        ) else {
+            panic!("Aktionen erwartet");
+        };
+        assert_eq!(a.len(), 2);
+        assert_eq!(a[0].category, Category::Mcp);
+        assert_eq!(a[0].tool.as_deref(), Some("proxy_verify__build"));
+        assert_eq!(a[1].category, Category::Read);
+        assert_eq!(a[1].path.as_deref(), s.arbeitsordner.to_str());
+        // ohne Präfix oder aus einer anderen Erweiterung: nur die Aktion mcp
+        for name in ["build", "fremd__build"] {
+            let Plan::Aktionen(a) = planen(name, None, &s, None) else {
+                panic!("Aktionen erwartet");
+            };
+            assert_eq!(a.len(), 1, "{name}");
+        }
     }
 
     #[test]
