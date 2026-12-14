@@ -284,6 +284,17 @@
   Ablehnung fest, mehr als 50 brechen ab. IK-5-Hinweise zu `shell` und `analyze` nennen auch
   `proxy_index__symbols` (D-F6). Kern 276 Tests (17 neu, darunter Broker-Quellen als Fixture),
   Bridge 87 (3 neu); Mutationsprüfung 13 Mutationen, alle erkannt.
+- AP 4.F, F-V5 (D-F8): Auswertung der Fragen D01 bis D05 des Aufgabenpakets ohne Modell
+  (`crates/proxy-index/tests/aufgaben_d.rs`, `--ignored`, Baum `proxy-v3` `e32301c` in
+  `PROXY_D_BAUM`; CI-Schritt im Job `test (ubuntu-24.04)` holt den Stand mit `git fetch` und
+  `git archive`). Je Frage höchstens 3 feste Aufrufe nach dem Wortlaut der Frage; Ergebnis 25
+  von 25 Antwortschlüsseln in den Antworten, für D01 die umgebende Funktion jedes Treffers aus
+  den Zeilen von `symbols`. Windows-E2E der lesenden Werkzeuge mit echten Pfaden
+  (`goose-bridge/.../tests/lesewerkzeuge_windows.rs`, eigener Schritt im Job
+  `goose-bridge (windows-2025)`): Junction, 8.3-Kurzname, andere Schreibweise, Laufwerk, UNC,
+  `\\?\`. Die Tests der Schreibweise (`spelling_as_on_disk`, `i6_schreibweise_wie_auf_der_platte`)
+  verlangen unter Windows und macOS ein Dateisystem ohne Unterscheidung, damit der Zweig dort
+  sicher läuft. Regel `geheim-deny` der Bridge-Tests zusätzlich für `geheimnisse`.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

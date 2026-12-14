@@ -484,6 +484,10 @@ fn i6_schreibweise_wie_auf_der_platte() {
     );
     // read und search: nie gelesen, ob das Dateisystem die Schreibweise unterscheidet oder nicht
     let unempfindlich = a.basis.join("proj").join("SRC").exists();
+    // Windows (NTFS) und macOS (APFS) ignorieren die Schreibweise: dort muss der Zweig laufen
+    if cfg!(any(windows, target_os = "macos")) {
+        assert!(unempfindlich, "Dateisystem ohne Unterscheidung erwartet");
+    }
     let erwartet = |e: &IndexFehler| match e {
         IndexFehler::Schreibweise { .. } => unempfindlich,
         IndexFehler::Fehlt { .. } => !unempfindlich,

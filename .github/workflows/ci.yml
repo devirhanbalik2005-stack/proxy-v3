@@ -41,6 +41,19 @@ jobs:
         run: cargo build --workspace --all-targets --locked
       - name: Tests (nextest, JUnit)
         run: cargo nextest run --workspace --locked --profile ci
+      # AP 4.F F-V5 (D-F8): Fragen D01 bis D05 des Aufgabenpakets ohne Modell, am Stand
+      # des Pakets (proxy-v3 e32301c); zeigt, welche Antwortschluessel die Werkzeuge liefern.
+      - name: Auswertung D01 bis D05 ohne Modell (4.F)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          stand=e32301cfcdf1fc751b3c96c8bae1b20d571b6d17
+          git fetch --depth=1 --no-tags origin "$stand"
+          mkdir -p "$RUNNER_TEMP/d-baum"
+          git archive "$stand" | tar -x -C "$RUNNER_TEMP/d-baum"
+          PROXY_D_BAUM="$RUNNER_TEMP/d-baum" cargo test --locked -p proxy-index --test aufgaben_d -- --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/auswertung.txt"
+          grep "^AUSWERTUNG" "$RUNNER_TEMP/auswertung.txt"
+          grep -q "^AUSWERTUNG-ENDE" "$RUNNER_TEMP/auswertung.txt"
       - name: Doc tests
         run: cargo test --workspace --doc --locked
       - name: Upload JUnit report
@@ -98,6 +111,16 @@ jobs:
       - name: Bridge Tests
         working-directory: goose-bridge
         run: cargo test --workspace --locked
+      # AP 4.F F-V5 (D-F8): lesende Werkzeuge mit echten Windows-Pfaden (Junction,
+      # 8.3-Kurzname, andere Schreibweise, Laufwerk, UNC).
+      - name: Lesewerkzeuge E2E (Windows-Pfade)
+        if: runner.os == 'Windows'
+        working-directory: goose-bridge
+        shell: bash
+        run: |
+          cargo test --locked -p proxy-goose-bridge --test lesewerkzeuge_windows -- --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/index_e2e.txt"
+          grep "^INDEX-E2E" "$RUNNER_TEMP/index_e2e.txt"
+          grep -q "^INDEX-E2E-ENDE ok" "$RUNNER_TEMP/index_e2e.txt"
       - name: Goose-Tests der Patches (P-A, P-B)
         if: runner.os == 'Linux'
         env:

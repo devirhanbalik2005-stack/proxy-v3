@@ -153,6 +153,11 @@ fn spelling_as_on_disk() {
     // Does this file system find names in another case?
     let case_blind = root.join("GEHEIM").exists();
     println!("file system ignores case: {case_blind}");
+    // The default file systems of Windows (NTFS) and macOS (APFS) ignore case: there the
+    // spelling check must have run (ADR-020), not only the branch for exact file systems.
+    if cfg!(any(windows, target_os = "macos")) {
+        assert!(case_blind, "expected a file system that ignores case");
+    }
 
     // Exact spelling: rules decide.
     assert_eq!(

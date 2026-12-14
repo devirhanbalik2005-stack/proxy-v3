@@ -67,6 +67,8 @@ pub fn s(x: &str) -> String {
 pub fn regeln(proj: &Path) -> String {
     let p = proj.to_string_lossy();
     let geheim = proj.join("geheim").to_string_lossy().into_owned();
+    // AP 4.F F-V5: langer Name mit 8.3-Kurznamen unter Windows (`GEHEIM~1`)
+    let geheimnisse = proj.join("geheimnisse").to_string_lossy().into_owned();
     format!(
         r#"
 version = 1
@@ -94,7 +96,7 @@ paths = ['{p}']
 id = "geheim-deny"
 effect = "deny"
 categories = ["read"]
-paths = ['{geheim}']
+paths = ['{geheim}', '{geheimnisse}']
 "#
     )
 }
