@@ -407,9 +407,12 @@ jobs:
           New-Item -ItemType Directory -Force $verZustand | Out-Null
           $verText = $text.Replace("arbeit_basis = $arbeit", "arbeit_basis = $verArbeit").Replace("zustand_basis = $zustand", "zustand_basis = $verZustand")
           # B-V4 (AP 4.E-b): Allowlist-Eintrag pruefling; Ordner unter Program Files (fuer den
-          # Container nicht beschreibbar, erbt Lesen/Ausfuehren); die Datei legt der Harness ab.
+          # Container nicht beschreibbar, erbt Lesen/Ausfuehren). Der Broker prueft beim Start jede
+          # Datei der Allowlist (PE-6), daher liegt vorab ein Platzhalter dort; jeder Testlauf
+          # ersetzt ihn durch das Programm seiner Ziehung (Hash-Bindung, WT-5).
           $prOrdner = "C:\Program Files\proxy-verify-pruefling"
           New-Item -ItemType Directory -Force $prOrdner | Out-Null
+          Copy-Item "$rel\psb_testprog.exe" "$prOrdner\pruefling.exe"
           $verText = $verText + "`nprogramm.pruefling = $prOrdner\pruefling.exe"
           $verKonfig = Join-Path $env:RUNNER_TEMP "psb-verify.conf"
           [IO.File]::WriteAllText($verKonfig, $verText + "`n", [Text.UTF8Encoding]::new($false))
