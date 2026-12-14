@@ -111,6 +111,16 @@ fn open_regular(path: &str) -> io::Result<std::fs::File> {
 fn open_regular(path: &str) -> io::Result<std::fs::File> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    // Vorprüfung am Pfad für eine klare Meldung (ein Ordner ließe sich ohne
+    // FILE_FLAG_BACKUP_SEMANTICS gar nicht öffnen: "Zugriff verweigert"); maßgeblich bleibt
+    // die Prüfung am Handle unten.
+    let vorher = std::fs::symlink_metadata(path)?;
+    if is_link(&vorher) {
+        return Err(not_regular("path is a link or reparse point"));
+    }
+    if !vorher.is_file() {
+        return Err(not_regular("not a regular file"));
+    }
     let file = std::fs::OpenOptions::new()
         .read(true)
         .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
