@@ -121,13 +121,15 @@ pub struct Routing {
     pub rollen: BTreeMap<String, Stufe>,
 }
 
-/// Geprüfte Profildatei.
+/// Geprüfte Profildatei. Entsteht nur über [`Profile::aus_toml`]; die Felder sind deshalb privat
+/// und das Routing kann sich darauf verlassen, dass jede geroutete Stufe ein Profil mit einem
+/// Server für diese Stufe hat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Profile {
-    pub gpus: Vec<Gpu>,
-    pub vram_anteil_prozent: u32,
-    pub profile: Vec<Profil>,
-    pub routing: Routing,
+    gpus: Vec<Gpu>,
+    vram_anteil_prozent: u32,
+    profile: Vec<Profil>,
+    routing: Routing,
 }
 
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
@@ -272,6 +274,22 @@ impl Profile {
 
     pub fn profil(&self, name: &str) -> Option<&Profil> {
         self.profile.iter().find(|p| p.name == name)
+    }
+
+    pub fn profile(&self) -> &[Profil] {
+        &self.profile
+    }
+
+    pub fn gpus(&self) -> &[Gpu] {
+        &self.gpus
+    }
+
+    pub fn vram_anteil_prozent(&self) -> u32 {
+        self.vram_anteil_prozent
+    }
+
+    pub fn routing(&self) -> &Routing {
+        &self.routing
     }
 
     /// Grenze für GPU `g` in MiB: `speicher_mib × vram_anteil_prozent / 100`, abgerundet.

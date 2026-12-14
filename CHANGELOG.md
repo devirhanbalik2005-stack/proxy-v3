@@ -312,6 +312,15 @@
   Test hält es mit `bench/ablauf/konfiguration/K1-qwen3-coder-30b.toml` gleich (K1/K2-Regel).
   `proxy_sandbox::ablage::geschuetzt_lesen` liest Konfigurationsdateien mit den Prüfungen des
   Event Store (RM-4, Windows-Test im Job `broker e2e`).
+- AP 4.G, G-V2 (Plan freigegeben 14.12.2026, 23:14, D-G7): Routing und Slots in `proxy-models`.
+  `Profile::waehlen`: Regel (Rolle → Stufe) zuerst, ohne Regel die Antwort des Entscheiders, sonst
+  die Standardstufe mit Grund; eine Antwort gilt nur, wenn sie genau eine geroutete Stufe nennt,
+  im Grund steht höchstens ein Auszug von 64 Zeichen (RM-5). `Profile::entscheider` ist der
+  S1-Server. `Warteschlange` je Profil: nie mehr Belegungen als Slots, Zuteilung nach Stufe
+  (S1 vor S2 vor S3) und Reihenfolge der Anfragen, Frist je Anfrage (abgelaufen geht vor
+  zugeteilt, RM-9), höchstens 64 wartende Anfragen; reine Zustandsverwaltung mit eingespeister
+  Uhr, Warten ändert den Task-Zustand nicht. `Profile` entsteht nur über `aus_toml` (Felder
+  privat, Zugriff über `gpus`, `profile`, `routing`, `vram_anteil_prozent`).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

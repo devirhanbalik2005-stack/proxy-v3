@@ -60,14 +60,14 @@ fn beispiel_ist_die_k1_konfiguration() {
     }
     assert!(!a.contains("api"), "{a}");
     // Routing: alle Stufen auf tief, Standard S2
-    assert_eq!(p.routing.standard_stufe, Stufe::S2);
+    assert_eq!(p.routing().standard_stufe, Stufe::S2);
     for st in Stufe::ALLE {
-        assert_eq!(p.routing.stufen[&st], "tief");
+        assert_eq!(p.routing().stufen[&st], "tief");
         assert!(tief.server_fuer(st).is_some());
     }
-    assert_eq!(p.routing.rollen["coder"], Stufe::S2);
+    assert_eq!(p.routing().rollen["coder"], Stufe::S2);
     // Budget: Spitzen der Vorprüfung unter 90 %
-    assert_eq!(p.vram_grenze_mib(&p.gpus[0]), 14_672);
+    assert_eq!(p.vram_grenze_mib(&p.gpus()[0]), 14_672);
     assert_eq!(tief.vram_bedarf_mib(0), 12_754);
     assert_eq!(tief.vram_bedarf_mib(1), 10_636);
 }
@@ -360,7 +360,7 @@ fn routing_tabelle() {
     );
     assert!(Profile::aus_toml(&ohne_rollen)
         .expect("ohne rollen")
-        .routing
+        .routing()
         .rollen
         .is_empty());
 }
