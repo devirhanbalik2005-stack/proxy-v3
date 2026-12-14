@@ -40,6 +40,8 @@ pub struct Suchergebnis {
     pub links: Vec<String>,
     /// Nicht lesbar (z. B. zweiter Hardlink), mit Grund.
     pub nicht_lesbar: Vec<String>,
+    /// Von der Richtlinie nicht erlaubt (Filter von [`suchen_mit`]): Ordner und Dateien, relativ.
+    pub verweigert: Vec<String>,
     pub hinweis: Option<String>,
 }
 
@@ -80,6 +82,30 @@ pub fn suchen(
     max_zeichen: usize,
     g: &Grenzen,
 ) -> Result<Suchergebnis, IndexFehler> {
+    suchen_mit(
+        ao,
+        bereich,
+        suchtext,
+        ohne_gross_klein,
+        max_zeichen,
+        g,
+        &mut |_| true,
+    )
+}
+
+/// Wie [`suchen`]; `erlaubt` entscheidet über jeden Ordner und jede Datei unterhalb von `bereich`
+/// ([`baum::dateien_mit`]; Richtlinie der Bridge: eine Verbotsregel für einen Unterordner gilt
+/// auch für die Suche darüber). Nicht Erlaubtes wird weder aufgelistet noch gelesen und als
+/// [`Suchergebnis::verweigert`] genannt.
+pub fn suchen_mit(
+    ao: &Arbeitsordner,
+    bereich: &ModellPfad,
+    suchtext: &str,
+    ohne_gross_klein: bool,
+    max_zeichen: usize,
+    g: &Grenzen,
+    erlaubt: &mut dyn FnMut(&ModellPfad) -> bool,
+) -> Result<Suchergebnis, IndexFehler> {
     if suchtext.trim().is_empty() {
         return Err(IndexFehler::Argument("the search text is empty".into()));
     }
@@ -93,7 +119,7 @@ pub fn suchen(
             "the search text must be a single line without control characters".into(),
         ));
     }
-    let bestand = baum::dateien(ao, bereich, g)?;
+    let bestand = baum::dateien_mit(ao, bereich, g, erlaubt)?;
     let nadel_klein = suchtext.to_lowercase();
     let mut e = Suchergebnis {
         suchtext: suchtext.to_owned(),
@@ -107,6 +133,7 @@ pub fn suchen(
         zu_gross: bestand.zu_gross,
         links: bestand.links,
         nicht_lesbar: Vec::new(),
+        verweigert: bestand.verweigert,
         hinweis: bereich.hinweis.clone(),
     };
     let mut zeichen = 0usize;
@@ -213,6 +240,12 @@ impl Suchergebnis {
         }
         if !self.nicht_lesbar.is_empty() {
             ausgelassen.push(format!("not readable: {}", liste(&self.nicht_lesbar)));
+        }
+        if !self.verweigert.is_empty() {
+            ausgelassen.push(format!(
+                "not allowed by the policy: {}",
+                liste(&self.verweigert)
+            ));
         }
         if ausgelassen.is_empty() {
             t

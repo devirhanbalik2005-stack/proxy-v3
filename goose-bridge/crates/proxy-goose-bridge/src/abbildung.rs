@@ -14,6 +14,14 @@
 //! `read` auf den Arbeitsordner der Sitzung: das Werkzeug liest die Dateien des
 //! Rezepts dort (jede Datei prüft es beim Lesen noch einmal einzeln).
 //!
+//! `proxy_index__read` und `proxy_index__search` (AP 4.F, [`crate::lesewerkzeuge`])
+//! bekommen eine Aktion `read` mit dem Pfad, wie das Werkzeug ihn auflöst
+//! ([`proxy_index::Arbeitsordner::aufloesen`]: relativ zum Arbeitsordner, führender
+//! Trenner relativ gelesen); `search` ohne Pfad: der Arbeitsordner. Lässt sich der
+//! Pfad nicht auflösen (`..`, außerhalb), gilt der Arbeitsordner: das Werkzeug lehnt
+//! den Pfad dann selbst ab und liest nichts. Die Werkzeuge von `proxy_knowledge`
+//! lesen keine Dateien des Projekts und bekommen nur die Aktion `mcp`.
+//!
 //! Unabhängig von jeder Regel gesperrt ([`werkzeugregel`]):
 //! - Invarianten der Bridge:
 //!   - `shell` (auch mit Erweiterungspräfix): Prozessstarts für Projektcode
@@ -95,7 +103,8 @@ const C_UND_CPP: [&str; 15] = [
 
 const HINWEIS_SHELL: &str = "The shell tool is not available in this session: the proxy \
 policy blocks it, so every further shell call is denied as well. Work with the other tools \
-in your tool list.";
+in your tool list: read files with proxy_index__read and find text with proxy_index__search, \
+if these tools are in your tool list.";
 const HINWEIS_CODE_MODUS: &str = "execute_javascript is not available in this session: the \
 proxy policy blocks it. Call the tools directly instead.";
 const HINWEIS_ERWEITERUNGEN: &str = "manage_extensions is not available in this session: the \
@@ -188,7 +197,7 @@ pub fn werkzeugregel(name: &str, argumente: Option<&Map<String, Value>>) -> Opti
                 format!(
                     "read_image only reads image files (.png, .jpg, .jpeg, .gif, .webp); \
                      '{}' is not one. Do not use read_image or shell to read text or source \
-                     files; use a tool from your tool list that reads text files, if there is one.",
+                     files; read them with proxy_index__read, if it is in your tool list.",
                     dateiname(roh)
                 ),
             ))
@@ -198,8 +207,9 @@ pub fn werkzeugregel(name: &str, argumente: Option<&Map<String, Value>>) -> Opti
                 "IK-5: analyze kennt kein C/C++",
                 format!(
                     "analyze does not support C or C++ files such as '{}' (supported: Rust, \
-                     Python, JavaScript, TypeScript, Go, Java, Kotlin, Swift, Ruby). Use tree \
-                     to see the files of a directory.",
+                     Python, JavaScript, TypeScript, Go, Java, Kotlin, Swift, Ruby). Read the \
+                     file with proxy_index__read and find text with proxy_index__search, if \
+                     these tools are in your tool list; tree shows the files of a directory.",
                     dateiname(roh)
                 ),
             ))
@@ -245,6 +255,29 @@ pub fn planen(
         aktionen.push(Action {
             category: Category::Read,
             path: Some(pfad.to_owned()),
+            ..grund
+        });
+        return Plan::Aktionen(aktionen);
+    }
+    if name == crate::lesewerkzeuge::LESEN_VOLL || name == crate::lesewerkzeuge::SUCHEN_VOLL {
+        let roh = match argumente.and_then(|a| a.get("path")) {
+            Some(Value::String(s)) => s.as_str(),
+            None | Some(Value::Null) if name == crate::lesewerkzeuge::SUCHEN_VOLL => "",
+            _ => return Plan::Gesperrt("Argument \"path\" fehlt oder ist kein Text".into()),
+        };
+        let Some(ordner) = sitzung.arbeitsordner.to_str() else {
+            return Plan::Gesperrt("Arbeitsordner ist kein gültiges Unicode".into());
+        };
+        let ao = match proxy_index::Arbeitsordner::neu(ordner) {
+            Ok(ao) => ao,
+            Err(e) => return Plan::Gesperrt(format!("Arbeitsordner: {e}")),
+        };
+        let pfad = ao
+            .aufloesen(roh)
+            .map_or_else(|_| ao.wurzel(), |p| p.absolut);
+        aktionen.push(Action {
+            category: Category::Read,
+            path: Some(pfad),
             ..grund
         });
         return Plan::Aktionen(aktionen);
@@ -370,6 +403,111 @@ mod tests {
             };
             assert_eq!(a.len(), 1, "{name}");
         }
+    }
+
+    #[test]
+    fn index_liest_den_aufgeloesten_pfad() {
+        let s = sitzung();
+        let w = |rel: &str| {
+            rel.split('/')
+                .fold(s.arbeitsordner.clone(), |p, t| p.join(t))
+                .to_string_lossy()
+                .into_owned()
+        };
+        for (name, a, erwartet) in [
+            (
+                "proxy_index__read",
+                json!({"path": "src/a.c"}),
+                w("src/a.c"),
+            ),
+            (
+                "proxy_index__read",
+                json!({"path": "/src/a.c"}),
+                w("src/a.c"),
+            ),
+            (
+                "proxy_index__read",
+                json!({"path": r"src\a.c"}),
+                w("src/a.c"),
+            ),
+            ("proxy_index__search", json!({"text": "x"}), w("")),
+            (
+                "proxy_index__search",
+                json!({"text": "x", "path": null}),
+                w(""),
+            ),
+            (
+                "proxy_index__search",
+                json!({"text": "x", "path": "libs"}),
+                w("libs"),
+            ),
+            // nicht auflösbar: der Arbeitsordner (das Werkzeug lehnt selbst ab)
+            ("proxy_index__read", json!({"path": "../x"}), w("")),
+            (
+                "proxy_index__search",
+                json!({"text": "x", "path": "a/../../b"}),
+                w(""),
+            ),
+        ] {
+            let Plan::Aktionen(akt) = planen(name, Some(&args(a.clone())), &s, Some("RUNNING"))
+            else {
+                panic!("{name} {a}: Aktionen erwartet");
+            };
+            assert_eq!(akt.len(), 2, "{name} {a}");
+            assert_eq!(akt[0].category, Category::Mcp);
+            assert_eq!(akt[0].tool.as_deref(), Some(name));
+            assert_eq!(akt[1].category, Category::Read);
+            assert_eq!(
+                akt[1]
+                    .path
+                    .as_deref()
+                    .map(|p| p.trim_end_matches(['/', '\\'])),
+                Some(erwartet.trim_end_matches(['/', '\\'])),
+                "{name} {a}"
+            );
+        }
+        for a in [json!({}), json!({"path": 3})] {
+            assert!(matches!(
+                planen("proxy_index__read", Some(&args(a)), &s, None),
+                Plan::Gesperrt(_)
+            ));
+        }
+        assert!(matches!(
+            planen(
+                "proxy_index__search",
+                Some(&args(json!({"path": ["a"]}))),
+                &s,
+                None
+            ),
+            Plan::Gesperrt(_)
+        ));
+        // Registry-Abfragen und fremde Erweiterungen: nur die Aktion mcp
+        for name in [
+            "proxy_knowledge__find_function",
+            "proxy_knowledge__describe",
+            "read",
+            "fremd__read",
+        ] {
+            let Plan::Aktionen(akt) =
+                planen(name, Some(&args(json!({"path": "src/a.c"}))), &s, None)
+            else {
+                panic!("{name}: Aktionen erwartet");
+            };
+            assert_eq!(akt.len(), 1, "{name}");
+        }
+    }
+
+    #[test]
+    fn hinweise_nennen_die_lesewerkzeuge() {
+        let r = werkzeugregel("shell", None).expect("shell");
+        assert!(r.hinweis.contains("proxy_index__read"), "{}", r.hinweis);
+        let a = args(json!({ "source": "src/main.c" }));
+        let r = werkzeugregel("read_image", Some(&a)).expect("read_image");
+        assert!(r.hinweis.contains("proxy_index__read"), "{}", r.hinweis);
+        let a = args(json!({ "path": "src/main.c" }));
+        let r = werkzeugregel("analyze", Some(&a)).expect("analyze");
+        assert!(r.hinweis.contains("proxy_index__search"), "{}", r.hinweis);
+        assert!(r.hinweis.contains("if these tools are in your tool list"));
     }
 
     #[test]

@@ -225,6 +225,25 @@
   (I-5). Testdaten: echte Ausgabe von `clib_meta registry` für `clib` `db1a0e0` und eine
   v3-Registry mit gesperrten Funktionen. 6 neue Tests; Mutationsprüfung 13 Mutationen, 12
   erkannt, 1 gleichwertig (Zeilengrenze greift wegen der Obergrenzen je Abschnitt nie).
+- AP 4.F, F-V4: eingebaute Goose-Erweiterungen `proxy_index` (`read`, `search`) und
+  `proxy_knowledge` (`find_function`, `describe`, `contract`) im Prozess der Bridge
+  (`proxy-goose-bridge`, Modul `lesewerkzeuge`, `Bridge::lesewerkzeuge`, `erweiterung_index`,
+  `erweiterung_wissen`), wie `proxy_verify` über die Sitzung im `_meta` des Aufrufs. Inspector:
+  `proxy_index__read` und `proxy_index__search` bekommen neben `mcp` die Aktion `read` mit dem
+  Pfad, wie das Werkzeug ihn auflöst (nicht auflösbar: Arbeitsordner, das Werkzeug lehnt dann
+  selbst ab). Das Werkzeug prüft selbst noch einmal und hält fest: `read` die Datei, `search` den
+  Suchbereich und jede Ablehnung darunter; `proxy-index` fragt dafür vor jedem Ordner (vor dem
+  Auflisten) und jeder Datei (`dateien_mit`, `suchen_mit`), ein verbotener Ordner wird weder
+  aufgelistet noch betreten (I-6). Mehr als 50 Ablehnungen in einer Suche: Abbruch ohne Treffer.
+  Antworten bleiben unter der Ausgabegrenze von Goose (IK-1a). Die Hinweise der Registry gehen
+  als Anweisung von `proxy_knowledge` an Goose (D-F7), ohne Registry antwortet es
+  `NOT_SUPPORTED` (K-4); eine Registry, die sich nicht laden lässt, ist ein Fehler bei der
+  Anmeldung. IK-5-Hinweise zu `shell`, `read_image` und `analyze` nennen jetzt
+  `proxy_index__read` und `proxy_index__search` („if these tools are in your tool list“).
+  Gemeinsam genutzt statt verdoppelt: Dienstliste je Erweiterung (`Dienste`), Lese-Entscheidung
+  und ihr Festhalten (`Bridge::lesen_entscheiden`, `entscheidung_festhalten`, auch von `build`).
+  Bridge 84 Tests (14 neu), Kern 256; Mutationsprüfung 14 Mutationen, 13 erkannt, 1 nicht ohne
+  Fehlerinjektion prüfbar (Fehler beim Festhalten einer Ablehnung bricht die Suche ab).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

@@ -3021,6 +3021,8 @@ dependencies = [
  "anyhow",
  "async-trait",
  "goose",
+ "proxy-index",
+ "proxy-knowledge",
  "proxy-policy",
  "proxy-sandbox",
  "proxy-store",
@@ -3032,6 +3034,25 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+]
+
+[[package]]
+name = "proxy-index"
+version = "0.1.0"
+dependencies = [
+ "proxy-policy",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "proxy-knowledge"
+version = "0.1.0"
+dependencies = [
+ "proxy-index",
+ "proxy-policy",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

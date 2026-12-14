@@ -40,21 +40,23 @@ pub mod abbildung;
 pub mod cli;
 pub mod hinweis;
 pub mod inspector;
+pub mod lesewerkzeuge;
 pub mod pruefung;
 pub mod stopgate;
 pub mod umgebung;
 pub mod verknuepfung;
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, RwLock};
+use std::sync::{Arc, Mutex, RwLock, Weak};
 
 use goose::agents::state_machine::{GooseEffect, Operation};
 use goose::hooks::HookManager;
 use goose::session::Session;
 use goose::tool_inspection::ToolInspector;
 use proxy_policy::fs::FsCheck;
-use proxy_policy::{Engine, Policy};
+use proxy_policy::{decision_payload, Action, Category, Decision, Engine, Policy};
 use proxy_sandbox::ablage::Ablage;
+use proxy_tasks::Principal;
 
 pub use abbildung::Sitzung;
 pub use goose::agents::{ExtraInspectors, StateMachineServicesConfig, TurnSettings};
@@ -75,6 +77,72 @@ impl<F: FsCheck> Innen<F> {
             .ok()
             .and_then(|s| s.get(session_id).cloned())
     }
+}
+
+/// Ein Dienst der eingebauten Erweiterungen (je Bridge): bedient die Sitzungen, die er kennt.
+pub(crate) trait Sitzungsdienst: Send + Sync {
+    fn kennt(&self, session_id: &str) -> bool;
+}
+
+/// Angemeldete Dienste einer Erweiterung (prozessweit, schwach: ein Dienst endet mit dem Wert,
+/// den die Anmeldung zurückgibt). Goose startet eingebaute Erweiterungen ohne Zustand; der Server
+/// findet den Dienst über die Sitzung des Aufrufs.
+pub(crate) struct Dienste<T: ?Sized>(Mutex<Vec<Weak<T>>>);
+
+impl<T: ?Sized + Sitzungsdienst> Dienste<T> {
+    pub(crate) const fn neu() -> Self {
+        Dienste(Mutex::new(Vec::new()))
+    }
+
+    pub(crate) fn anmelden(&self, dienst: &Arc<T>) {
+        if let Ok(mut liste) = self.0.lock() {
+            liste.retain(|w| w.strong_count() > 0);
+            liste.push(Arc::downgrade(dienst));
+        }
+    }
+
+    /// Alle lebenden Dienste.
+    pub(crate) fn alle(&self) -> Vec<Arc<T>> {
+        self.0
+            .lock()
+            .map(|l| l.iter().filter_map(Weak::upgrade).collect())
+            .unwrap_or_default()
+    }
+
+    /// Der Dienst, der die Sitzung kennt; genau einer, sonst Ablehnung.
+    pub(crate) fn fuer(&self, session_id: &str, art: &str) -> Result<Arc<T>, String> {
+        let liste = self
+            .0
+            .lock()
+            .map_err(|_| format!("{art} service not available"))?;
+        let mut treffer = liste
+            .iter()
+            .filter_map(Weak::upgrade)
+            .filter(|d| d.kennt(session_id));
+        match (treffer.next(), treffer.next()) {
+            (Some(d), None) => Ok(d),
+            (None, _) => Err("this session is not linked to a proxy task".into()),
+            (Some(_), Some(_)) => Err("this session is linked more than once".into()),
+        }
+    }
+}
+
+/// Hält die Entscheidung eines Werkzeugs der Bridge über eine Datei als `policy.decision` fest:
+/// Aktion, Entscheidung, `goose` (Sitzung, Aufruf, Werkzeug) und `goose.datei` = `rel`.
+pub(crate) fn entscheidung_festhalten(
+    tm: &mut proxy_tasks::TaskManager,
+    task_id: &str,
+    aktion: &Action,
+    d: &Decision,
+    goose: &serde_json::Value,
+    rel: &str,
+) -> Result<(), String> {
+    let mut payload = decision_payload(aktion, d);
+    payload["goose"] = goose.clone();
+    payload["goose"]["datei"] = serde_json::json!(rel);
+    tm.record_policy(Some(task_id), payload, &Principal::System)
+        .map(|_| ())
+        .map_err(|e| format!("decision not recorded: {e}"))
 }
 
 /// Verbindet Goose-Sitzungen mit Policy und Event Store.
@@ -198,6 +266,27 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
             }
         }
         settings
+    }
+
+    /// Aktion `read` eines Werkzeugs der Bridge auf `pfad` (absolut, wie die Datei-Werkzeuge) und
+    /// ihre Entscheidung; festgehalten wird sie mit [`entscheidung_festhalten`].
+    pub(crate) fn lesen_entscheiden(
+        &self,
+        sitzung: &Sitzung,
+        zustand: &str,
+        werkzeug: &str,
+        pfad: &str,
+    ) -> (Action, Decision) {
+        let aktion = Action {
+            project: sitzung.projekt.clone(),
+            task_id: Some(sitzung.task_id.clone()),
+            task_state: Some(zustand.to_owned()),
+            path: Some(pfad.to_owned()),
+            tool: Some(werkzeug.to_owned()),
+            ..Action::new(Principal::Agent(sitzung.rolle.clone()), Category::Read)
+        };
+        let d = self.innen.engine.evaluate(&aktion);
+        (aktion, d)
     }
 
     /// Zugriff auf den Event Store (gemeinsam mit dem Inspector).

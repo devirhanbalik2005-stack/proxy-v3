@@ -33,11 +33,11 @@ use std::collections::BTreeSet;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::sync::{Arc, Mutex};
 
 use goose::agents::ExtensionConfig;
 use proxy_policy::fs::FsCheck;
-use proxy_policy::{decision_payload, Action, Category, Effect};
+use proxy_policy::Effect;
 use proxy_sandbox::diagnose;
 use proxy_sandbox::harness::{BrokerInfo, SandboxDienst};
 use proxy_sandbox::protokoll::Sha256Hex;
@@ -58,7 +58,7 @@ use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{json, Map, Value};
 
 use crate::abbildung::Sitzung;
-use crate::Bridge;
+use crate::{Bridge, Dienste, Sitzungsdienst};
 
 /// Name der Erweiterung in Goose.
 pub const ERWEITERUNG: &str = "proxy_verify";
@@ -334,8 +334,7 @@ pub fn dateien_sammeln(
 // Dienst je Bridge und Anmeldung beim Server
 
 /// Ein Prüfdienst (je Bridge), wie ihn der Server und das Stop-Gate sehen.
-pub(crate) trait Pruefer: Send + Sync {
-    fn kennt(&self, session_id: &str) -> bool;
+pub(crate) trait Pruefer: Sitzungsdienst {
     fn bauen(
         &self,
         session_id: &str,
@@ -370,20 +369,10 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         let pfad_text = pfad
             .to_str()
             .ok_or_else(|| format!("{rel}: path is not valid Unicode"))?;
-        let aktion = Action {
-            project: sitzung.projekt.clone(),
-            task_id: Some(sitzung.task_id.clone()),
-            task_state: Some(zustand.to_owned()),
-            path: Some(pfad_text.to_owned()),
-            tool: Some(werkzeug.to_owned()),
-            ..Action::new(Principal::Agent(sitzung.rolle.clone()), Category::Read)
-        };
-        let d = self.bridge.innen.engine.evaluate(&aktion);
-        let mut payload = decision_payload(&aktion, &d);
-        payload["goose"] = goose.clone();
-        payload["goose"]["datei"] = json!(rel);
-        tm.record_policy(Some(&sitzung.task_id), payload, &Principal::System)
-            .map_err(|e| format!("decision not recorded: {e}"))?;
+        let (aktion, d) = self
+            .bridge
+            .lesen_entscheiden(sitzung, zustand, werkzeug, pfad_text);
+        crate::entscheidung_festhalten(tm, &sitzung.task_id, &aktion, &d, goose, rel)?;
         match d.effect {
             Effect::Allow => Ok(()),
             _ => Err(format!("reading {rel} is not allowed ({})", d.reason)),
@@ -391,11 +380,13 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
     }
 }
 
-impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
+impl<F: FsCheck + Send + Sync + 'static> Sitzungsdienst for Dienst<F> {
     fn kennt(&self, session_id: &str) -> bool {
         self.bridge.innen.sitzung(session_id).is_some()
     }
+}
 
+impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
     fn bauen(
         &self,
         session_id: &str,
@@ -1078,25 +1069,11 @@ pub(crate) fn pruefer_fuer<F: FsCheck + Send + Sync + 'static>(
 }
 
 /// Angemeldete Prüfdienste (schwach: endet mit der [`Pruefung`]).
-fn dienste() -> &'static Mutex<Vec<Weak<dyn Pruefer>>> {
-    static DIENSTE: OnceLock<Mutex<Vec<Weak<dyn Pruefer>>>> = OnceLock::new();
-    DIENSTE.get_or_init(|| Mutex::new(Vec::new()))
-}
+static DIENSTE: Dienste<dyn Pruefer> = Dienste::neu();
 
 /// Der Dienst, der die Sitzung kennt; genau einer, sonst Ablehnung.
 fn dienst_fuer(session_id: &str) -> Result<Arc<dyn Pruefer>, String> {
-    let liste = dienste()
-        .lock()
-        .map_err(|_| "verification service not available".to_owned())?;
-    let mut treffer = liste
-        .iter()
-        .filter_map(Weak::upgrade)
-        .filter(|d| d.kennt(session_id));
-    match (treffer.next(), treffer.next()) {
-        (Some(d), None) => Ok(d),
-        (None, _) => Err("this session is not linked to a proxy task".into()),
-        (Some(_), Some(_)) => Err("this session is linked more than once".into()),
-    }
+    DIENSTE.fuer(session_id, "verification")
 }
 
 /// Angemeldeter Prüfdienst einer Bridge. Solange er lebt, bedient `proxy_verify` die Sitzungen der
@@ -1116,10 +1093,7 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
             zugang: Mutex::new(zugang),
             fristen,
         });
-        if let Ok(mut liste) = dienste().lock() {
-            liste.retain(|w| w.strong_count() > 0);
-            liste.push(Arc::downgrade(&dienst));
-        }
+        DIENSTE.anmelden(&dienst);
         Pruefung { _dienst: dienst }
     }
 }
@@ -1169,14 +1143,14 @@ fn werkzeug() -> Tool {
     Tool::new(WERKZEUG, BESCHREIBUNG, schema)
 }
 
-fn meta_text(meta: &Map<String, Value>, schluessel: &str) -> Option<String> {
+pub(crate) fn meta_text(meta: &Map<String, Value>, schluessel: &str) -> Option<String> {
     meta.get(schluessel)
         .and_then(Value::as_str)
         .filter(|s| !s.is_empty())
         .map(str::to_owned)
 }
 
-fn ergebnis(a: Antwort) -> CallToolResponse {
+pub(crate) fn ergebnis(a: Antwort) -> CallToolResponse {
     let inhalt = vec![ContentBlock::text(a.text)];
     CallToolResponse::Complete(if a.fehler {
         CallToolResult::error(inhalt)

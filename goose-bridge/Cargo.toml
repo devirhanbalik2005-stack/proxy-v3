@@ -17,6 +17,8 @@ publish = false
 [workspace.dependencies]
 goose = { path = "upstream/goose/crates/goose", default-features = false }
 # Kern-Crates des Proxy (Pfad in den Kern-Workspace, unveraendert eingebunden)
+proxy-index = { path = "../crates/proxy-index" }
+proxy-knowledge = { path = "../crates/proxy-knowledge" }
 proxy-policy = { path = "../crates/proxy-policy" }
 proxy-sandbox = { path = "../crates/proxy-sandbox" }
 proxy-store = { path = "../crates/proxy-store" }

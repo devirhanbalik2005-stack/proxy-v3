@@ -164,8 +164,8 @@ pub fn anfrage(id: &str, name: &str, argumente: Value) -> ToolRequest {
     }
 }
 
-pub async fn pruefen(
-    bridge: &Bridge<FakeFs>,
+pub async fn pruefen<F: proxy_policy::fs::FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
     sitzung: &str,
     anfragen: &[ToolRequest],
 ) -> Vec<InspectionResult> {

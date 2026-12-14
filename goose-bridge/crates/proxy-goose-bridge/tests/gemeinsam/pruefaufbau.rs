@@ -77,6 +77,13 @@ effect = "allow"
 categories = ["mcp"]
 tools = ["{WERKZEUG_VOLL}"]
 
+# AP 4.F: lesende Werkzeuge (proxy_index, proxy_knowledge)
+[[rule]]
+id = "lesen"
+effect = "allow"
+categories = ["mcp"]
+tools = ["proxy_index__read", "proxy_index__search", "proxy_knowledge__find_function", "proxy_knowledge__describe", "proxy_knowledge__contract"]
+
 [[rule]]
 id = "proj-read"
 effect = "allow"
@@ -421,8 +428,14 @@ pub fn abschliessen_task<F: FsCheck + Send + Sync + 'static>(
 /// Verbindet einen MCP-Client mit `proxy_verify`, so wie Goose eine eingebaute Erweiterung startet
 /// (`agents/extension_manager/builtin.rs`: zwei Duplex-Ströme, Server aus der Registry).
 pub async fn client() -> RunningService<RoleClient, ()> {
-    let starten = goose::builtin_extension::get_builtin_extension(ERWEITERUNG)
-        .expect("proxy_verify ist angemeldet");
+    client_von(ERWEITERUNG).await
+}
+
+/// Wie [`client`], für die eingebaute Erweiterung `erweiterung` (AP 4.F: `proxy_index`,
+/// `proxy_knowledge`).
+pub async fn client_von(erweiterung: &str) -> RunningService<RoleClient, ()> {
+    let starten = goose::builtin_extension::get_builtin_extension(erweiterung)
+        .expect("Erweiterung ist angemeldet");
     let (server_lesen, client_schreiben) = tokio::io::duplex(65536);
     let (client_lesen, server_schreiben) = tokio::io::duplex(65536);
     starten(server_lesen, server_schreiben);
@@ -437,6 +450,16 @@ pub async fn bauen(
     sitzung: Option<&str>,
     argumente: Value,
 ) -> Antwort {
+    rufen(c, WERKZEUG, sitzung, argumente).await
+}
+
+/// Ruft `werkzeug` wie Goose: Sitzung und Aufrufkennung im `_meta`.
+pub async fn rufen(
+    c: &RunningService<RoleClient, ()>,
+    werkzeug: &str,
+    sitzung: Option<&str>,
+    argumente: Value,
+) -> Antwort {
     let Value::Object(argumente) = argumente else {
         panic!("Objekt erwartet");
     };
@@ -445,7 +468,7 @@ pub async fn bauen(
         meta.insert(META_SITZUNG.into(), json!(sitzung));
     }
     meta.insert(META_AUFRUF.into(), json!("aufruf-1"));
-    let mut p = CallToolRequestParams::new(WERKZEUG).with_arguments(argumente);
+    let mut p = CallToolRequestParams::new(werkzeug.to_owned()).with_arguments(argumente);
     p.meta = Some(RequestMetaObject(MetaObject(meta)));
     let r = c.call_tool(p).await.expect("Antwort");
     let text = r

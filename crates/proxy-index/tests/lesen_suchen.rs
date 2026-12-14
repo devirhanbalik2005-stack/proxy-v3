@@ -4,7 +4,7 @@
 
 use std::path::{Path, PathBuf};
 
-use proxy_index::{dateien, lesen, suchen, Arbeitsordner, Grenzen, IndexFehler};
+use proxy_index::{dateien, lesen, suchen, suchen_mit, Arbeitsordner, Grenzen, IndexFehler};
 
 /// Lange Schreibweise des Temp-Ordners (`/var` → `/private/var`, `RUNNER~1`), ohne `\\?\`.
 fn echt(p: &Path) -> PathBuf {
@@ -401,4 +401,50 @@ fn arbeitsordner_ist_kein_link() {
     assert!(matches!(ao.pruefen(), Err(IndexFehler::Link { .. })));
     let ao = Arbeitsordner::neu(&a.basis.join("fehlt").to_string_lossy()).expect("ordner");
     assert!(ao.pruefen().is_err());
+}
+
+/// Filter der Richtlinie: ein nicht erlaubter Ordner wird weder aufgelistet noch betreten, eine
+/// nicht erlaubte Datei nicht gelesen; beide werden genannt.
+#[test]
+fn search_mit_filter_der_richtlinie() {
+    let a = Aufbau::neu();
+    a.proj("src/a.c", "GEHEIM_NICHT\n");
+    a.proj("src/z_verboten.c", "GEHEIM = 2\n");
+    a.proj("geheim/schluessel.c", "GEHEIM = 1\n");
+    a.proj("geheim/tief/mehr.c", "GEHEIM = 3\n");
+    let wurzel = a.ao.aufloesen("").expect("pfad");
+    let mut gefragt = Vec::new();
+    let e = suchen_mit(
+        &a.ao,
+        &wurzel,
+        "GEHEIM",
+        false,
+        12_288,
+        &Grenzen::default(),
+        &mut |p| {
+            gefragt.push(p.relativ.clone());
+            p.relativ != "geheim" && !p.relativ.ends_with("_verboten.c")
+        },
+    )
+    .expect("search");
+    // geheim nur einmal gefragt: nicht aufgelistet, nicht betreten
+    assert_eq!(
+        gefragt,
+        vec!["geheim", "src", "src/a.c", "src/z_verboten.c"]
+    );
+    assert_eq!(e.verweigert, vec!["geheim", "src/z_verboten.c"]);
+    let t = e.text();
+    assert!(
+        t.starts_with("1 match for \"GEHEIM\" in 1 of 1 files"),
+        "{t}"
+    );
+    assert!(!t.contains("GEHEIM = "), "{t}");
+    assert!(
+        t.ends_with("Skipped: not allowed by the policy: geheim, src/z_verboten.c."),
+        "{t}"
+    );
+    // ohne Filter: alles
+    let e = suchen(&a.ao, &wurzel, "GEHEIM", false, 12_288, &Grenzen::default()).expect("search");
+    assert_eq!(e.treffer.len(), 4);
+    assert!(e.verweigert.is_empty());
 }

@@ -4,6 +4,11 @@
 //! (Name mit `.` am Anfang, z. B. `.git`), die Ordner `target` und `build`, alles, was keine
 //! normale Datei und kein Ordner ist. Eine Datei mit ausdrücklichem Pfad kann [`crate::lesen()`]
 //! trotzdem lesen, solange sie kein Link ist.
+//!
+//! [`dateien_mit`] fragt vor jedem Ordner (vor dem Auflisten) und jeder Datei unterhalb des
+//! Startpfades einen Filter (Richtlinie der Bridge, D-F5). Ein nicht erlaubter Ordner wird weder
+//! aufgelistet noch betreten: Eine Verbotsregel für einen Ordner gilt für alles darunter
+//! (`proxy-policy`: Regeln gelten für ihren Pfad und alles darunter, `deny` geht vor).
 
 use crate::ordner::{anzeige, Arbeitsordner, IndexFehler, ModellPfad};
 
@@ -47,6 +52,8 @@ pub struct Bestand {
     pub links: Vec<String>,
     /// Dateien über [`Grenzen::max_datei_bytes`] (relativ).
     pub zu_gross: Vec<String>,
+    /// Ordner und Dateien, die der Filter von [`dateien_mit`] nicht erlaubt (relativ).
+    pub verweigert: Vec<String>,
 }
 
 fn ausgelassen(name: &str) -> bool {
@@ -61,6 +68,18 @@ pub fn dateien(
     ao: &Arbeitsordner,
     start: &ModellPfad,
     g: &Grenzen,
+) -> Result<Bestand, IndexFehler> {
+    dateien_mit(ao, start, g, &mut |_| true)
+}
+
+/// Wie [`dateien`]; `erlaubt` entscheidet über jeden Ordner und jede Datei unterhalb von `start`
+/// (nicht über `start` selbst). Nicht Erlaubtes steht in [`Bestand::verweigert`], zählt nicht zu
+/// den Grenzen, und ein nicht erlaubter Ordner wird nicht aufgelistet.
+pub fn dateien_mit(
+    ao: &Arbeitsordner,
+    start: &ModellPfad,
+    g: &Grenzen,
+    erlaubt: &mut dyn FnMut(&ModellPfad) -> bool,
 ) -> Result<Bestand, IndexFehler> {
     let md = ao.ohne_links(start)?;
     let mut b = Bestand::default();
@@ -119,9 +138,13 @@ pub fn dateien(
             };
             if proxy_policy::fs::is_link(&md) {
                 b.links.push(kind.relativ);
+            } else if !(md.is_dir() || md.is_file()) {
+                continue;
+            } else if !erlaubt(&kind) {
+                b.verweigert.push(kind.relativ);
             } else if md.is_dir() {
                 unterordner.push(kind);
-            } else if md.is_file() {
+            } else {
                 if md.len() > g.max_datei_bytes {
                     b.zu_gross.push(kind.relativ);
                     continue;
@@ -152,5 +175,6 @@ pub fn dateien(
         .sort_by(|a, c| a.pfad.relativ.cmp(&c.pfad.relativ));
     b.links.sort();
     b.zu_gross.sort();
+    b.verweigert.sort();
     Ok(b)
 }
