@@ -1893,6 +1893,7 @@ pub(crate) mod tests {
             optionen: auftrag_c().optionen,
             link_optionen: vec![s("-lm")],
             ziel: PlanZiel::Programm(s("p1.exe")),
+            test: None,
         }
     }
 

@@ -16,6 +16,13 @@
 //! - Die Vorlage des Proxy je Projekt ([`PlanVorlage`]) liegt außerhalb des Projekt-Repositorys
 //!   (F-E3). Gültigkeit und Broker-Bindung setzt das System beim Vorlegen ([`PlanVorlage::plan`]).
 //!
+//! **Version 2 (AP 4.E-b, Spezifikation 4.E-b, freigegeben am 11.12.2026, 17:42):** Ein Rezept mit
+//! Ziel `programm` darf einen Testschritt ([`Testschritt`]) tragen: das in der Ziehung gelinkte
+//! Programm läuft danach einmal im Container, über den festen Allowlist-Eintrag [`PRUEFLING`]
+//! (F-B1). Ein Plan hat genau dann Version 2, wenn er einen Testschritt hat; Pläne der Version 1
+//! behalten ihre Form und ihren Hash. Ein Plan mit Testschritt braucht einen Broker mit
+//! [`PRUEFLING`] in der Allowlist ([`Pruefplan::programme_pruefen`]).
+//!
 //! Das Einlesen der Dateien aus dem Arbeitsordner (Links, Grenzen beim Lesen) gehört nicht hierher:
 //! der Aufrufer übergibt die gefundenen Dateien, [`Rezept::auftrag`] wählt nach den Mustern aus, und
 //! [`crate::gcc::auftrag_pruefen`] prüft den Auftrag vor jeder Kette wie bisher.
@@ -28,15 +35,25 @@ use serde::{Deserialize, Serialize};
 
 use crate::gcc::{link_optionen_pruefen, optionen_pruefen, GccAuftrag, Sprache, Ziel};
 use crate::harness::BrokerInfo;
-use crate::protokoll::{dateiname_gueltig, eingabename_gueltig, Sha256Hex};
+use crate::protokoll::{dateiname_gueltig, eingabename_gueltig, Programmname, Sha256Hex};
 
 pub use proxy_tasks::{
     CHECK_PLAN_SUBJECT_PREFIX as GEGENSTAND_PRAEFIX,
     MAX_CHECK_PLAN_VALIDITY_MS as MAX_GUELTIGKEIT_MS, MAX_CHECK_RUNS as MAX_LAEUFE,
 };
 
-/// Version des Planformats.
+/// Version des Planformats ohne Testschritt (nur Bauen).
 pub const PLAN_VERSION: u32 = 1;
+/// Version des Planformats mit Testschritt (AP 4.E-b).
+pub const PLAN_VERSION_TEST: u32 = 2;
+/// Allowlist-Eintrag des Brokers, unter dem das gebaute Programm eines Testschritts läuft (F-B1).
+pub const PRUEFLING: &str = "pruefling";
+/// Argumente eines Testschritts.
+pub const MAX_TEST_ARGUMENTE: usize = 8;
+/// Länge eines Arguments.
+pub const MAX_ARGUMENT_BYTES: usize = 64;
+/// Wandzeit eines Testschritts in Sekunden.
+pub const MAX_TEST_WANDZEIT_S: u32 = 300;
 /// F-E2: Standard 8 Läufe.
 pub const STANDARD_LAEUFE: u32 = 8;
 /// F-E2: Standard 4 Stunden gültig.
@@ -93,6 +110,24 @@ pub struct Rezept {
     #[serde(default)]
     pub link_optionen: Vec<String>,
     pub ziel: PlanZiel,
+    /// Testschritt (nur Version 2, nur mit Ziel `programm`). Fehlt er, bleibt die kanonische Form
+    /// wie in Version 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub test: Option<Testschritt>,
+}
+
+/// Testschritt eines Rezepts (AP 4.E-b): das gelinkte Programm läuft einmal im Container, mit
+/// festen Argumenten, ohne Eingabe und ohne Umgebung vom Modell. Bestanden heißt Ende `NORMAL`
+/// und Exit 0 (F-B3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Testschritt {
+    /// Höchstens [`MAX_TEST_ARGUMENTE`], je 1 bis [`MAX_ARGUMENT_BYTES`] Zeichen aus
+    /// `[A-Za-z0-9_.=:-]`, keine Pfade.
+    #[serde(default)]
+    pub argumente: Vec<String>,
+    /// 1 bis [`MAX_TEST_WANDZEIT_S`]; die Broker-Konfiguration bleibt Obergrenze.
+    pub wandzeit_s: u32,
 }
 
 /// Broker, für den der Plan freigegeben ist (W-8).
@@ -233,6 +268,40 @@ pub fn arbeitsordner_gueltig(p: &str) -> bool {
         .all(|s| !s.is_empty() && s != "." && s != ".." && !s.contains(':'))
 }
 
+/// Argument eines Testschritts: 1 bis [`MAX_ARGUMENT_BYTES`] Zeichen aus `[A-Za-z0-9_.=:-]`, kein
+/// `..`, kein Laufwerk (`X:`). Damit keine Pfade, kein Leerraum, keine Anführungs- oder
+/// Steuerzeichen.
+pub fn argument_gueltig(a: &str) -> bool {
+    let b = a.as_bytes();
+    (1..=MAX_ARGUMENT_BYTES).contains(&b.len())
+        && b.iter()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'=' | b':' | b'-'))
+        && !a.contains("..")
+        && !(b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':')
+}
+
+impl Testschritt {
+    fn pruefen(&self, rezept: &str) -> Result<(), String> {
+        if self.argumente.len() > MAX_TEST_ARGUMENTE {
+            return Err(format!(
+                "Rezept {rezept}: hoechstens {MAX_TEST_ARGUMENTE} Argumente im Testschritt"
+            ));
+        }
+        if let Some(a) = self.argumente.iter().find(|a| !argument_gueltig(a)) {
+            return Err(format!(
+                "Rezept {rezept}: Argument {a:?} ungueltig (1..{MAX_ARGUMENT_BYTES} Zeichen aus \
+                 [A-Za-z0-9_.=:-], kein Pfad)"
+            ));
+        }
+        if !(1..=MAX_TEST_WANDZEIT_S).contains(&self.wandzeit_s) {
+            return Err(format!(
+                "Rezept {rezept}: wandzeit_s muss 1..{MAX_TEST_WANDZEIT_S} sein"
+            ));
+        }
+        Ok(())
+    }
+}
+
 fn liste_pruefen(art: &str, rezept: &str, muster: &[String]) -> Result<(), String> {
     if muster.is_empty() || muster.len() > MAX_MUSTER {
         return Err(format!("Rezept {rezept}: 1..{MAX_MUSTER} Muster in {art}"));
@@ -294,6 +363,14 @@ impl Rezept {
                     return Err(format!("Rezept {n}: Programmname {p:?} ungueltig"));
                 }
             }
+        }
+        if let Some(t) = &self.test {
+            if !matches!(self.ziel, PlanZiel::Programm(_)) {
+                return Err(format!(
+                    "Rezept {n}: ein Testschritt braucht das Ziel programm"
+                ));
+            }
+            t.pruefen(n)?;
         }
         Ok(())
     }
@@ -394,10 +471,26 @@ fn kopf_pruefen(
     ordner: &str,
     rezepte: &[Rezept],
 ) -> Result<(), String> {
-    if version != PLAN_VERSION {
-        return Err(format!(
-            "Planversion {version} unbekannt (erwartet {PLAN_VERSION})"
-        ));
+    let tests = rezepte.iter().filter(|r| r.test.is_some()).count();
+    match version {
+        PLAN_VERSION if tests > 0 => {
+            return Err(format!(
+                "Testschritte erst ab Planversion {PLAN_VERSION_TEST}"
+            ))
+        }
+        PLAN_VERSION_TEST if tests == 0 => {
+            return Err(format!(
+                "Planversion {PLAN_VERSION_TEST} braucht mindestens einen Testschritt \
+                 (sonst Version {PLAN_VERSION})"
+            ))
+        }
+        PLAN_VERSION | PLAN_VERSION_TEST => {}
+        _ => {
+            return Err(format!(
+                "Planversion {version} unbekannt (erwartet {PLAN_VERSION} oder \
+                 {PLAN_VERSION_TEST})"
+            ))
+        }
     }
     if !projekt_gueltig(projekt) {
         return Err(format!("Projektname {projekt:?} ungueltig"));
@@ -493,6 +586,57 @@ impl Pruefplan {
         self.rezepte.iter().find(|r| r.name == name)
     }
 
+    /// Der Plan führt gebaute Programme im Container aus (Version 2, mindestens ein Testschritt).
+    pub fn fuehrt_programme_aus(&self) -> bool {
+        self.rezepte.iter().any(|r| r.test.is_some())
+    }
+
+    /// B-12: Ein Plan mit Testschritt braucht [`PRUEFLING`] in der Allowlist des Brokers (Liste
+    /// aus dem `hello`). Pläne ohne Testschritt brauchen nichts.
+    pub fn programme_pruefen(&self, programme: &[Programmname]) -> Result<(), String> {
+        if self.fuehrt_programme_aus() && !programme.iter().any(|p| p.as_str() == PRUEFLING) {
+            return Err(format!(
+                "der Broker hat kein Programm {PRUEFLING} in der Allowlist; ein Pruefplan mit \
+                 Testschritt ist so nicht ausfuehrbar"
+            ));
+        }
+        Ok(())
+    }
+
+    /// Zusammenfassung für den Menschen, der den Plan freigibt. Bei Version 2 steht ausdrücklich
+    /// darin, dass gebaute Programme im Container laufen.
+    pub fn zusammenfassung(&self) -> String {
+        let mut t = format!(
+            "Pruefplan {} fuer {} ({}): hoechstens {} Laeufe, Broker {}",
+            self.sha256().as_str(),
+            self.projekt,
+            self.arbeitsordner,
+            self.max_laeufe,
+            self.broker.version
+        );
+        for r in &self.rezepte {
+            let ziel = match &r.ziel {
+                PlanZiel::Objekte(_) => "Objektdateien".to_owned(),
+                PlanZiel::Programm(p) => format!("Programm {p}"),
+            };
+            t.push_str(&format!(
+                "\n- Rezept {}: baut {} aus {}",
+                r.name,
+                ziel,
+                r.quellen.join(" ")
+            ));
+            if let Some(x) = &r.test {
+                t.push_str(&format!(
+                    "; FUEHRT DAS GEBAUTE PROGRAMM IM CONTAINER AUS (Argumente [{}], hoechstens \
+                     {} s)",
+                    x.argumente.join(" "),
+                    x.wandzeit_s
+                ));
+            }
+        }
+        t
+    }
+
     /// W-8: Broker und Garantietabelle beim Lauf wie im Plan.
     pub fn broker_pruefen(&self, broker: &BrokerInfo, tabelle_version: u32) -> Result<(), String> {
         if broker.version != self.broker.version {
@@ -530,12 +674,14 @@ impl PlanVorlage {
     }
 
     /// Plan zur Vorlage beim Anfordern der Freigabe (`jetzt_ms`): Standard 8 Läufe und 4 Stunden,
-    /// gebunden an den verbundenen Broker und die Version der Garantietabelle. Der Plan ist geprüft.
+    /// gebunden an den verbundenen Broker und die Version der Garantietabelle. Der Plan ist geprüft,
+    /// auch gegen die Allowlist `programme` aus dem `hello` des Brokers (B-12).
     pub fn plan(
         &self,
         jetzt_ms: i64,
         broker: &BrokerInfo,
         tabelle_version: u32,
+        programme: &[Programmname],
     ) -> Result<Pruefplan, String> {
         let minuten = self.gueltigkeit_minuten.unwrap_or(240);
         if !(1..=1440).contains(&minuten) {
@@ -555,6 +701,7 @@ impl PlanVorlage {
             tabelle_version,
         };
         plan.pruefen(jetzt_ms)?;
+        plan.programme_pruefen(programme)?;
         Ok(plan)
     }
 }
@@ -1064,7 +1211,7 @@ mod tests {
                             "quellen":["src/*.c"],"ziel":{"objekte":true}}]}"#,
         )
         .expect("Vorlage");
-        let p = v.plan(JETZT, &broker(), 1).expect("Plan");
+        let p = v.plan(JETZT, &broker(), 1, &[]).expect("Plan");
         assert_eq!(p.max_laeufe, STANDARD_LAEUFE);
         assert_eq!(p.gueltig_bis_ms, JETZT + STANDARD_GUELTIGKEIT_MS);
         assert_eq!(p.broker.konfig_sha256, KONFIG);
@@ -1073,20 +1220,246 @@ mod tests {
         let mut v2 = v.clone();
         v2.gueltigkeit_minuten = Some(1440);
         v2.max_laeufe = Some(3);
-        let p2 = v2.plan(JETZT, &broker(), 1).expect("24 h");
+        let p2 = v2.plan(JETZT, &broker(), 1, &[]).expect("24 h");
         assert_eq!(p2.gueltig_bis_ms, JETZT + MAX_GUELTIGKEIT_MS);
         assert_eq!(p2.max_laeufe, 3);
         v2.gueltigkeit_minuten = Some(1441);
-        assert!(v2.plan(JETZT, &broker(), 1).is_err());
+        assert!(v2.plan(JETZT, &broker(), 1, &[]).is_err());
         v2.gueltigkeit_minuten = Some(0);
-        assert!(v2.plan(JETZT, &broker(), 1).is_err());
+        assert!(v2.plan(JETZT, &broker(), 1, &[]).is_err());
         let mut v3 = v.clone();
         v3.max_laeufe = Some(9);
-        assert!(v3.plan(JETZT, &broker(), 1).is_err());
-        assert!(v.plan(JETZT, &broker(), 0).is_err(), "Tabelle unbekannt");
-        assert!(v.plan(i64::MAX, &broker(), 1).is_err(), "Ueberlauf");
+        assert!(v3.plan(JETZT, &broker(), 1, &[]).is_err());
+        assert!(
+            v.plan(JETZT, &broker(), 0, &[]).is_err(),
+            "Tabelle unbekannt"
+        );
+        assert!(v.plan(i64::MAX, &broker(), 1, &[]).is_err(), "Ueberlauf");
         // Vorlage mit Feldern des Plans ist keine Vorlage
         assert!(PlanVorlage::aus_json(&beispiel_json()).is_err());
+    }
+
+    // --- AP 4.E-b: Version 2 mit Testschritt ------------------------------------------------
+
+    fn beispiel_v2_json() -> String {
+        format!(
+            r#"{{
+  "version": 2,
+  "projekt": "clib",
+  "arbeitsordner": "E:\\work\\clib",
+  "rezepte": [
+    {{
+      "name": "tests",
+      "sprache": "c",
+      "dateien": ["src/*.c", "src/*.h", "include/*.h", "tests/*.c"],
+      "quellen": ["src/*.c", "tests/*.c"],
+      "optionen": ["-std=c11", "-Wall", "-Iinclude"],
+      "link_optionen": [],
+      "ziel": {{ "programm": "tests.exe" }},
+      "test": {{ "argumente": [], "wandzeit_s": 60 }}
+    }}
+  ],
+  "max_laeufe": 8,
+  "gueltig_bis_ms": {},
+  "broker": {{ "version": "0.5.0", "konfig_sha256": "{KONFIG}" }},
+  "tabelle_version": 1
+}}"#,
+            JETZT + STANDARD_GUELTIGKEIT_MS
+        )
+    }
+
+    fn beispiel_v2() -> Pruefplan {
+        Pruefplan::aus_json(&beispiel_v2_json()).expect("Beispiel v2 lesbar")
+    }
+
+    fn programme(namen: &[&str]) -> Vec<Programmname> {
+        namen
+            .iter()
+            .map(|n| Programmname::neu(n).expect("Name"))
+            .collect()
+    }
+
+    #[test]
+    fn beispiel_v2_der_spezifikation_ist_gueltig_und_sagt_dass_es_ausfuehrt() {
+        let p = beispiel_v2();
+        p.pruefen(JETZT).expect("gueltig");
+        assert!(p.fuehrt_programme_aus());
+        assert_eq!(
+            p.rezepte[0].test,
+            Some(Testschritt {
+                argumente: Vec::new(),
+                wandzeit_s: 60
+            })
+        );
+        let z = p.zusammenfassung();
+        assert!(z.contains(p.sha256().as_str()), "{z}");
+        assert!(
+            z.contains("Rezept tests: baut Programm tests.exe")
+                && z.contains("FUEHRT DAS GEBAUTE PROGRAMM IM CONTAINER AUS")
+                && z.contains("hoechstens 60 s"),
+            "{z}"
+        );
+        // Version 1 führt nichts aus und sagt das auch nicht
+        let v1 = beispiel();
+        assert!(!v1.fuehrt_programme_aus());
+        assert!(!v1.zusammenfassung().contains("FUEHRT"));
+        // Version 1 behält ihre Form: kein Feld `test` in der kanonischen Form
+        assert!(!v1.kanonisch().contains("\"test\""));
+        assert_eq!(v1.sha256().as_str(), BEISPIEL_SHA256);
+    }
+
+    #[test]
+    fn version_und_testschritt_passen_zusammen() {
+        // Testschritt in Version 1
+        let mut p = beispiel_v2();
+        p.version = PLAN_VERSION;
+        assert!(p
+            .pruefen(JETZT)
+            .expect_err("abgelehnt")
+            .contains("ab Planversion 2"));
+        // Version 2 ohne Testschritt
+        let mut p = beispiel();
+        p.version = PLAN_VERSION_TEST;
+        assert!(p
+            .pruefen(JETZT)
+            .expect_err("abgelehnt")
+            .contains("mindestens einen Testschritt"));
+        // unbekannte Version
+        let mut p = beispiel_v2();
+        p.version = 3;
+        assert!(p
+            .pruefen(JETZT)
+            .expect_err("abgelehnt")
+            .contains("unbekannt"));
+        // Testschritt nur mit Ziel `programm`
+        let mut p = beispiel_v2();
+        p.rezepte[0].ziel = PlanZiel::Objekte(true);
+        assert!(p
+            .pruefen(JETZT)
+            .expect_err("abgelehnt")
+            .contains("Ziel programm"));
+        // unbekanntes Feld im Testschritt (z. B. eine Umgebung) wird beim Lesen abgelehnt
+        let j = beispiel_v2_json().replace(
+            r#""wandzeit_s": 60"#,
+            r#""wandzeit_s": 60, "umgebung": {"PATH": "C:\\x"}"#,
+        );
+        assert!(Pruefplan::aus_json(&j).is_err());
+        // ohne wandzeit_s ungueltig, ohne argumente gueltig (leer)
+        let j = beispiel_v2_json().replace(r#", "wandzeit_s": 60"#, "");
+        assert!(Pruefplan::aus_json(&j).is_err());
+        let j = beispiel_v2_json().replace(r#""argumente": [], "#, "");
+        assert_eq!(
+            Pruefplan::aus_json(&j).expect("ohne argumente"),
+            beispiel_v2()
+        );
+    }
+
+    /// B-11: Argumente mit Pfad, Leerraum, Anführungs- oder Steuerzeichen und Grenzen.
+    #[test]
+    fn b11_argumente_und_wandzeit_des_testschritts() {
+        for gut in [
+            "-v",
+            "--filter=lib",
+            "case:1",
+            "x.y",
+            "A_b-9",
+            &"a".repeat(64),
+        ] {
+            assert!(argument_gueltig(gut), "{gut:?}");
+        }
+        for schlecht in [
+            "",
+            "a/b",
+            "a\\b",
+            "\"x\"",
+            "'x'",
+            "a b",
+            "x\u{1}",
+            "..",
+            "a..b",
+            "C:x",
+            "c:",
+            "%PATH%",
+            "a&b",
+            "a|b",
+            "ä",
+            &"a".repeat(65),
+        ] {
+            assert!(!argument_gueltig(schlecht), "{schlecht:?}");
+            let mut p = beispiel_v2();
+            p.rezepte[0].test.as_mut().expect("test").argumente = vec![s(schlecht)];
+            assert!(p.pruefen(JETZT).is_err(), "{schlecht:?}");
+        }
+        let mut p = beispiel_v2();
+        let t = p.rezepte[0].test.as_mut().expect("test");
+        t.argumente = vec![s("-v"); MAX_TEST_ARGUMENTE];
+        p.pruefen(JETZT).expect("8 Argumente");
+        p.rezepte[0].test.as_mut().expect("test").argumente = vec![s("-v"); MAX_TEST_ARGUMENTE + 1];
+        assert!(p
+            .pruefen(JETZT)
+            .expect_err("abgelehnt")
+            .contains("hoechstens 8 Argumente"));
+        for (w, ok) in [
+            (0, false),
+            (1, true),
+            (MAX_TEST_WANDZEIT_S, true),
+            (301, false),
+        ] {
+            let mut p = beispiel_v2();
+            p.rezepte[0].test.as_mut().expect("test").wandzeit_s = w;
+            assert_eq!(p.pruefen(JETZT).is_ok(), ok, "wandzeit_s {w}");
+        }
+    }
+
+    /// B-12: Ein Plan mit Testschritt braucht `pruefling` in der Allowlist des Brokers.
+    #[test]
+    fn b12_plan_mit_testschritt_braucht_den_pruefling() {
+        let p = beispiel_v2();
+        assert!(p
+            .programme_pruefen(&programme(&["gcc", "cc1", "as", "ld"]))
+            .expect_err("abgelehnt")
+            .contains("kein Programm pruefling"));
+        assert!(p.programme_pruefen(&[]).is_err());
+        p.programme_pruefen(&programme(&["gcc", PRUEFLING]))
+            .expect("mit pruefling");
+        // Version 1 braucht ihn nicht
+        beispiel().programme_pruefen(&[]).expect("ohne Testschritt");
+        // über die Vorlage: ohne pruefling kein Plan
+        let v = PlanVorlage::aus_json(
+            r#"{"version":2,"projekt":"clib","arbeitsordner":"E:\\work\\clib",
+                "rezepte":[{"name":"tests","sprache":"c","dateien":["src/*.c","tests/*.c"],
+                            "quellen":["src/*.c","tests/*.c"],"ziel":{"programm":"t.exe"},
+                            "test":{"wandzeit_s":30}}]}"#,
+        )
+        .expect("Vorlage v2");
+        assert!(v.plan(JETZT, &broker(), 1, &programme(&["gcc"])).is_err());
+        let p = v
+            .plan(JETZT, &broker(), 1, &programme(&["gcc", PRUEFLING]))
+            .expect("Plan v2");
+        assert!(p.fuehrt_programme_aus());
+    }
+
+    #[test]
+    fn jede_aenderung_am_testschritt_aendert_den_hash() {
+        let p = beispiel_v2();
+        let h = p.sha256();
+        let mut a = p.clone();
+        a.rezepte[0].test.as_mut().expect("test").argumente = vec![s("-v")];
+        assert_ne!(a.sha256(), h);
+        let mut b = p.clone();
+        b.rezepte[0].test.as_mut().expect("test").wandzeit_s = 61;
+        assert_ne!(b.sha256(), h);
+        let mut c = p.clone();
+        c.rezepte[0].test = None;
+        c.version = PLAN_VERSION;
+        assert_ne!(c.sha256(), h);
+        // die Schreibweise ändert ihn nicht
+        assert_eq!(
+            Pruefplan::aus_json(&p.kanonisch())
+                .expect("kanonisch")
+                .sha256(),
+            h
+        );
     }
 
     #[test]

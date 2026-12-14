@@ -686,6 +686,27 @@ fn vorlegen_prueft_kontingent_gueltigkeit_und_hash() {
         .collect();
     assert_eq!(kinds, ["approval.requested", "pruefplan.vorgelegt"]);
     assert_eq!(a.task_id, "h");
+    // Version 1 führt nichts aus: kein Feld im Ereignis
+    let vorgelegt = |m: &TaskManager| -> Value {
+        let e = m
+            .store()
+            .task_events("h")
+            .expect("ev")
+            .into_iter()
+            .rev()
+            .find(|e| e.kind == "pruefplan.vorgelegt")
+            .expect("vorgelegt");
+        serde_json::from_str(&e.payload).expect("json")
+    };
+    assert!(vorgelegt(m).get("fuehrt_programme_aus").is_none());
+    // AP 4.E-b: Testschritt nur in Version 2, das Ereignis nennt die Rezepte mit Testschritt
+    let mut mit_test = plan(8, T0 + STUNDE);
+    mit_test["rezepte"] = json!([{ "name": "lib" },
+                                 { "name": "tests", "test": { "wandzeit_s": 60 } }]);
+    falsch(m, &check_plan_sha256(&mit_test), mit_test.clone());
+    mit_test["version"] = json!(2);
+    vorlegen(m, "h", &mit_test).expect("Version 2 mit Testschritt");
+    assert_eq!(vorgelegt(m)["fuehrt_programme_aus"], json!(["tests"]));
     // abgeschlossener Task
     m.transition("h", TaskState::Failed, ein("x"), &sys())
         .expect("f");

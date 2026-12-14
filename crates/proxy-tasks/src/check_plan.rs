@@ -94,6 +94,20 @@ fn recipe_names(plan: &serde_json::Value) -> Option<Vec<String>> {
     (!names.is_empty()).then_some(names)
 }
 
+/// Names of the recipes with a test step (AP 4.E-b): the plan runs the program such a recipe
+/// links once inside the container. Only plan version 2 has test steps.
+pub(crate) fn test_recipes(plan: &serde_json::Value) -> Vec<String> {
+    plan.get("rezepte")
+        .and_then(|r| r.as_array())
+        .map(|rs| {
+            rs.iter()
+                .filter(|r| r.get("test").is_some_and(|t| !t.is_null()))
+                .filter_map(|r| r.get("name").and_then(|n| n.as_str()).map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// Events of one task as (kind, payload).
 fn task_event_rows(
     conn: &rusqlite::Connection,
@@ -317,7 +331,8 @@ impl TaskTx<'_, '_> {
     /// requests the approval `pruefplan:<sha256>`. Only [`Principal::System`]. `sha256` must be
     /// the hash of the canonical plan ([`check_plan_sha256`]); the plan must name
     /// `max_laeufe` (1 to 8), `gueltig_bis_ms` (in the future, at most 24 hours from now) and at
-    /// least one recipe with a unique name.
+    /// least one recipe with a unique name. Recipes with a test step (AP 4.E-b) need plan version
+    /// 2; the event then names them in `fuehrt_programme_aus` (the plan runs built programs).
     pub fn present_check_plan(
         &mut self,
         task_id: &str,
@@ -363,12 +378,18 @@ impl TaskTx<'_, '_> {
         if recipe_names(plan).is_none() {
             return Err(guard(to, "a check plan needs recipes with unique names"));
         }
-        self.tx.append(NewEvent::new(
-            Some(task_id),
-            "pruefplan.vorgelegt",
-            json!({ "sha256": sha256, "max_laeufe": max_runs, "gueltig_bis_ms": valid_until,
-                    "plan": plan, "by": by }),
-        ))?;
+        // AP 4.E-b: test steps only in plan version 2; the event names them for the approver
+        let tests = test_recipes(plan);
+        if !tests.is_empty() && plan["version"].as_u64() != Some(2) {
+            return Err(guard(to, "test steps need check plan version 2"));
+        }
+        let mut payload = json!({ "sha256": sha256, "max_laeufe": max_runs,
+                                  "gueltig_bis_ms": valid_until, "plan": plan, "by": by });
+        if !tests.is_empty() {
+            payload["fuehrt_programme_aus"] = json!(tests);
+        }
+        self.tx
+            .append(NewEvent::new(Some(task_id), "pruefplan.vorgelegt", payload))?;
         self.insert_approval_request(task_id, &format!("{CHECK_PLAN_SUBJECT_PREFIX}{sha256}"), by)
     }
 

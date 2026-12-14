@@ -133,6 +133,17 @@
   (`ohne_diagnose_gescheitert_wird_neu_gebaut`).
 - AP 4.E-a, Abnahme (11.12.2026, 17:31) mit CI-Lauf 48798293320 zu a6e39e3 (12/12 Jobs grün).
   Start des Brokers aus `proxy-goose` und Freigabe eines Plans per Befehl werden vor 4.G geklärt.
+- AP 4.E-b, B-V1 (Spezifikation 4.E-b, freigegeben 11.12.2026, 17:42): Prüfplan Version 2 in
+  `proxy-sandbox::pruefplan`. Ein Rezept mit Ziel `programm` darf einen Testschritt `test`
+  (`argumente`, `wandzeit_s`) tragen; Version 2 genau dann, wenn ein Testschritt da ist. Pläne der
+  Version 1 behalten Form und Hash (Feld `test` fehlt in der kanonischen Form). Regeln: höchstens 8
+  Argumente aus `[A-Za-z0-9_.=:-]`, je höchstens 64 Zeichen, kein `..`, kein Laufwerk (B-11);
+  `wandzeit_s` 1 bis 300; ein Plan mit Testschritt braucht `pruefling` in der Allowlist des Brokers
+  (`Pruefplan::programme_pruefen`, `PlanVorlage::plan` nimmt dafür die Programme aus dem `hello`,
+  B-12). `Pruefplan::zusammenfassung` nennt für den Freigebenden ausdrücklich, dass das gebaute
+  Programm im Container läuft. `proxy-tasks`: `present_check_plan` verlangt für Testschritte
+  Version 2 und nennt die Rezepte im Ereignis `pruefplan.vorgelegt` unter `fuehrt_programme_aus`.
+  5 neue Tests in `pruefplan`, ein erweiterter Test in `proxy-tasks`.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

@@ -553,6 +553,7 @@ mod tests {
             optionen: vec![s("-std=c11"), s("-Wall"), s("-Iinclude")],
             link_optionen: Vec::new(),
             ziel: PlanZiel::Objekte(true),
+            test: None,
         }
     }
 
