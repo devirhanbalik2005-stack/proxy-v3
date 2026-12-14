@@ -19,6 +19,8 @@ pub enum IndexFehler {
     Ausserhalb { pfad: String },
     #[error("{pfad:?} does not exist in the working directory")]
     Fehlt { pfad: String },
+    #[error("{pfad:?} is not spelled as on disk; use {echt:?} (names must match exactly, including upper and lower case)")]
+    Schreibweise { pfad: String, echt: String },
     #[error("{pfad:?} is a link or reparse point; links are not followed")]
     Link { pfad: String },
     #[error("{pfad:?} is a directory; use search to find text in it")]
@@ -222,6 +224,63 @@ impl Arbeitsordner {
             }
         }
         Ok(md)
+    }
+
+    /// Jeder Bestandteil von `p` steht genau so im Ordner darüber (Groß-/Kleinschreibung,
+    /// Unicode-Form), wie das Modell ihn angibt (I-6). Unter macOS (APFS) und Windows (NTFS) findet
+    /// das Dateisystem eine Datei auch in anderer Schreibweise; die Richtlinie vergleicht unter
+    /// Posix aber genau. Ohne diese Prüfung könnte `GEHEIM/x` unter macOS eine Verbotsregel für
+    /// `geheim` umgehen. Aufzurufen nach der Richtlinie und nach [`Arbeitsordner::ohne_links`]: Die
+    /// Prüfung listet nur Ordner, deren Pfad bis dahin genau stimmt, und hört beim ersten
+    /// abweichenden Bestandteil auf.
+    pub fn wie_auf_platte(&self, p: &ModellPfad) -> Result<(), IndexFehler> {
+        let mut teil = self.pfad_aus(Vec::new(), None);
+        for k in &p.komponenten {
+            let eintraege =
+                std::fs::read_dir(&teil.absolut).map_err(|e| IndexFehler::NichtLesbar {
+                    pfad: anzeige(&teil.relativ),
+                    grund: e.to_string(),
+                })?;
+            let mut genau = false;
+            let mut aehnlich: Vec<String> = Vec::new();
+            let k_klein = k.to_lowercase();
+            for e in eintraege {
+                let e = e.map_err(|e| IndexFehler::NichtLesbar {
+                    pfad: anzeige(&teil.relativ),
+                    grund: e.to_string(),
+                })?;
+                let name = e.file_name();
+                if name.as_os_str() == std::ffi::OsStr::new(k) {
+                    genau = true;
+                    break;
+                }
+                if let Some(n) = name.to_str() {
+                    if n.to_lowercase() == k_klein {
+                        aehnlich.push(n.to_owned());
+                    }
+                }
+            }
+            if !genau {
+                aehnlich.sort();
+                return Err(match aehnlich.into_iter().next() {
+                    Some(n) => {
+                        let mut ks = teil.komponenten.clone();
+                        ks.push(n);
+                        IndexFehler::Schreibweise {
+                            pfad: p.relativ.clone(),
+                            echt: ks.join("/"),
+                        }
+                    }
+                    None => IndexFehler::Fehlt {
+                        pfad: p.relativ.clone(),
+                    },
+                });
+            }
+            let mut ks = teil.komponenten.clone();
+            ks.push(k.clone());
+            teil = self.pfad_aus(ks, None);
+        }
+        Ok(())
     }
 
     /// Kind eines aufgelösten Ordners (für den Durchlauf).

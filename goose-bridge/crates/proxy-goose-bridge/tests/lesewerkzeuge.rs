@@ -210,6 +210,21 @@ async fn i6_verbotener_ordner_bleibt_zu() {
         r.text
     );
 
+    // andere Schreibweise: nie gelesen (Windows: Richtlinie ohne Groß-/Kleinschreibung; macOS:
+    // Name muss genau wie auf der Platte stehen; Linux: gibt es nicht)
+    for (werkzeug, args) in [
+        (LESEN, json!({"path": "GEHEIM/schluessel.txt"})),
+        (LESEN, json!({"path": "Geheim/Schluessel.TXT"})),
+        (SUCHEN, json!({"text": "GEHEIM", "path": "Geheim"})),
+    ] {
+        let r = rufen(&c, werkzeug, Some(&a.sitzung), args.clone()).await;
+        assert!(r.fehler, "{args}: {}", r.text);
+        assert!(
+            !r.text.contains("4711") && !r.text.contains("4712"),
+            "{args}"
+        );
+    }
+
     // Suche über den ganzen Arbeitsordner: geheim ausgelassen und genannt
     let r = rufen(&c, SUCHEN, Some(&a.sitzung), json!({"text": "GEHEIM"})).await;
     assert!(!r.fehler, "{}", r.text);
@@ -227,8 +242,15 @@ async fn i6_verbotener_ordner_bleibt_zu() {
         "{}",
         r.text
     );
+    // Entscheidungen zu genau geschriebenen Pfaden (die anderen Schreibweisen entscheidet die
+    // Richtlinie je nach System: Windows verbietet, sonst erlaubt und das Werkzeug lehnt ab)
+    let genau = |v: Vec<(String, String)>| -> Vec<(String, String)> {
+        v.into_iter()
+            .filter(|(d, _)| d == "." || d.starts_with("geheim"))
+            .collect()
+    };
     assert_eq!(
-        gelesen(&a, SUCHEN_VOLL),
+        genau(gelesen(&a, SUCHEN_VOLL)),
         vec![
             (s("geheim"), s("deny")),
             (s("."), s("allow")),
@@ -236,7 +258,7 @@ async fn i6_verbotener_ordner_bleibt_zu() {
         ]
     );
     assert_eq!(
-        gelesen(&a, LESEN_VOLL),
+        genau(gelesen(&a, LESEN_VOLL)),
         vec![(s("geheim/schluessel.txt"), s("deny"))]
     );
 }

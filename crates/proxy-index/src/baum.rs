@@ -82,6 +82,7 @@ pub fn dateien_mit(
     erlaubt: &mut dyn FnMut(&ModellPfad) -> bool,
 ) -> Result<Bestand, IndexFehler> {
     let md = ao.ohne_links(start)?;
+    ao.wie_auf_platte(start)?;
     let mut b = Bestand::default();
     if md.is_file() {
         if md.len() > g.max_datei_bytes {

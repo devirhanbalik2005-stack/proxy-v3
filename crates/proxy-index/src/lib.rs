@@ -19,6 +19,6 @@ pub mod suchen;
 pub mod text;
 
 pub use baum::{dateien, dateien_mit, Bestand, Eintrag, Grenzen};
-pub use lesen::{datei_text, lesen, Dateitext, Seite, MAX_ZEILEN};
+pub use lesen::{lesen, Dateitext, Seite, MAX_ZEILEN};
 pub use ordner::{Arbeitsordner, IndexFehler, ModellPfad};
 pub use suchen::{suchen, suchen_mit, Suchergebnis, Treffer, MAX_TREFFER};

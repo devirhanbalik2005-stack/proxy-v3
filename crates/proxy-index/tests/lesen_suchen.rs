@@ -448,3 +448,55 @@ fn search_mit_filter_der_richtlinie() {
     assert_eq!(e.treffer.len(), 4);
     assert!(e.verweigert.is_empty());
 }
+
+/// I-6: Namen wie auf der Platte. macOS (APFS) und Windows (NTFS) finden `GEHEIM` auch für
+/// `geheim`; die Richtlinie vergleicht unter Posix genau. `read` und `search` lesen deshalb nur bei
+/// genau gleicher Schreibweise.
+#[test]
+fn i6_schreibweise_wie_auf_der_platte() {
+    let a = Aufbau::neu();
+    a.proj("geheim/x.txt", "GEHEIM\n");
+    a.proj("src/a.c", "int a;\n");
+    let ao = &a.ao;
+    let g = Grenzen::default();
+    let p = |t: &str| ao.aufloesen(t).expect("pfad");
+    ao.wie_auf_platte(&p("src/a.c")).expect("genau");
+    ao.wie_auf_platte(&p("")).expect("arbeitsordner");
+    assert_eq!(
+        ao.wie_auf_platte(&p("GEHEIM/x.txt")),
+        Err(IndexFehler::Schreibweise {
+            pfad: "GEHEIM/x.txt".into(),
+            echt: "geheim".into()
+        })
+    );
+    assert_eq!(
+        ao.wie_auf_platte(&p("src/A.c")),
+        Err(IndexFehler::Schreibweise {
+            pfad: "src/A.c".into(),
+            echt: "src/a.c".into()
+        })
+    );
+    assert_eq!(
+        ao.wie_auf_platte(&p("fehlt/x")),
+        Err(IndexFehler::Fehlt {
+            pfad: "fehlt/x".into()
+        })
+    );
+    // read und search: nie gelesen, ob das Dateisystem die Schreibweise unterscheidet oder nicht
+    let unempfindlich = a.basis.join("proj").join("SRC").exists();
+    let erwartet = |e: &IndexFehler| match e {
+        IndexFehler::Schreibweise { .. } => unempfindlich,
+        IndexFehler::Fehlt { .. } => !unempfindlich,
+        _ => false,
+    };
+    for pfad in ["GEHEIM/x.txt", "Geheim/X.TXT", "geheim/X.txt"] {
+        let e = lesen(ao, &p(pfad), 1, 10, 12_288, &g).expect_err(pfad);
+        assert!(erwartet(&e), "{pfad}: {e} (unempfindlich: {unempfindlich})");
+    }
+    for bereich in ["GEHEIM", "Geheim/x.txt"] {
+        let e = suchen(ao, &p(bereich), "GEHEIM", false, 12_288, &g).expect_err(bereich);
+        assert!(erwartet(&e), "{bereich}: {e}");
+    }
+    // genau geschrieben: gelesen
+    assert!(lesen(ao, &p("geheim/x.txt"), 1, 10, 12_288, &g).is_ok());
+}

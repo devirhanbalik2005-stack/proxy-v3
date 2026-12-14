@@ -244,6 +244,14 @@
   und ihr Festhalten (`Bridge::lesen_entscheiden`, `entscheidung_festhalten`, auch von `build`).
   Bridge 84 Tests (14 neu), Kern 256; Mutationsprüfung 14 Mutationen, 13 erkannt, 1 nicht ohne
   Fehlerinjektion prüfbar (Fehler beim Festhalten einer Ablehnung bricht die Suche ab).
+- AP 4.F, I-6 Schreibweise: `read` und `search` lesen nur, wenn jeder Bestandteil des Pfades
+  genau so im Ordner darüber steht (`Arbeitsordner::wie_auf_platte`, nach Richtlinie und
+  Linkprüfung), sonst Fehler mit dem Namen auf der Platte. Grund: macOS (APFS) und Windows (NTFS)
+  finden `GEHEIM/x` auch für `geheim/x`, die Richtlinie vergleicht unter Posix aber genau; unter
+  macOS hätte eine andere Schreibweise eine Verbotsregel umgehen können. `datei_text` ist nicht
+  mehr öffentlich (nur für Pfade aus dem Durchlauf). Kern 257 Tests; Mutationen 4, 2 unter Linux
+  erkannt, 2 nur auf Dateisystemen ohne Unterscheidung der Schreibweise erkennbar (Windows- und
+  macOS-Jobs).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

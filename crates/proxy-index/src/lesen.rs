@@ -34,8 +34,10 @@ fn als_fehler(pfad: &ModellPfad, e: std::io::Error) -> IndexFehler {
     }
 }
 
-/// Eine Datei des Arbeitsordners als Text lesen (für `read` und `search`).
-pub fn datei_text(
+/// Eine Datei des Arbeitsordners als Text lesen (für `read` und `search`). Prüft nicht die
+/// Schreibweise ([`Arbeitsordner::wie_auf_platte`]): `pfad` kommt aus dem Durchlauf oder ist
+/// schon geprüft.
+pub(crate) fn datei_text(
     ao: &Arbeitsordner,
     pfad: &ModellPfad,
     g: &Grenzen,
@@ -145,6 +147,9 @@ pub fn lesen(
         return Err(IndexFehler::Argument("start_line starts at 1".into()));
     }
     let max_zeilen = max_zeilen.clamp(1, MAX_ZEILEN);
+    // zuerst keine Links (sonst listete die Schreibweisenprüfung einen Ordner hinter einem Link)
+    ao.ohne_links(pfad)?;
+    ao.wie_auf_platte(pfad)?;
     let d = datei_text(ao, pfad, g)?;
     let alle = text::zeilen(&d.text);
     let gesamt = alle.len();
