@@ -54,6 +54,10 @@ enum Slot {
 pub type Simulator =
     Box<dyn FnMut(&StartAuftrag, &mut BTreeMap<String, Vec<u8>>) -> (u32, Vec<u8>) + Send>;
 
+/// AP 4.E-b: Modell eines Programms außerhalb einer Kette (etwa des Prüflings): bekommt den
+/// Auftrag, liefert Exit-Code und Ausgabe.
+pub type Einzellauf = Box<dyn FnMut(&StartAuftrag) -> (u32, Vec<u8>) + Send>;
+
 /// Kette im Modell (AP 4).
 pub struct ModellKette {
     pub id: JobId,
@@ -87,6 +91,12 @@ pub struct TestBroker {
     pub kette: Option<ModellKette>,
     pub ketten: Vec<String>,
     pub simulator: Option<Simulator>,
+    /// AP 4.E-b: Modell für Läufe ohne Kette; ohne Modell Exit 0 und `Hallo`.
+    pub einzellauf: Option<Einzellauf>,
+    /// AP 4.E-b: Ende, das der Broker bei Läufen ohne Kette statt `normal` meldet (der Exit-Code
+    /// bleibt der des Programms).
+    pub ende_statt_normal: Option<Ende>,
+    ende_lauf: Option<Ende>,
     pub starts: usize,
     pub verloren_bei_start: Option<usize>,
     pub geschlossen: usize,
@@ -142,6 +152,9 @@ impl TestBroker {
             kette: None,
             ketten: Vec::new(),
             simulator: None,
+            einzellauf: None,
+            ende_statt_normal: None,
+            ende_lauf: None,
             gekuerzt_bei: None,
             gekuerzt: false,
             starts: 0,
@@ -324,7 +337,7 @@ impl TestBroker {
             ende: if self.abbruch {
                 Ende::Abbruch
             } else {
-                Ende::Normal
+                self.ende_lauf.unwrap_or(Ende::Normal)
             },
             abbruch: if self.abbruch {
                 Abbruch::Auftrag
@@ -657,6 +670,7 @@ impl SandboxDienst for TestBroker {
         self.abbruch = false;
         self.waits = 0;
         self.starts += 1;
+        self.ende_lauf = None;
         // Programm-Modell: laeuft "sofort", das Ergebnis meldet wait
         self.exit_code = 0;
         self.ausgabe_daten = b"Hallo".to_vec();
@@ -668,6 +682,13 @@ impl SandboxDienst for TestBroker {
                 self.exit_code = code;
                 self.ausgabe_daten = aus;
             }
+        } else {
+            if let Some(lauf) = self.einzellauf.as_mut() {
+                let (code, aus) = lauf(a);
+                self.exit_code = code;
+                self.ausgabe_daten = aus;
+            }
+            self.ende_lauf = self.ende_statt_normal;
         }
         if self.verloren_bei_start == Some(self.starts) {
             return Err(SandboxFehler::BrokerVerloren("Testbroker: Pipe zu".into()));

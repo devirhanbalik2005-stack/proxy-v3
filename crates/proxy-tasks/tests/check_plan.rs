@@ -1,5 +1,7 @@
 //! AP 4.E-1: approval per check plan (specification 4.E-1, guards W-1 to W-7, attack cases A-1
 //! to A-7, A-9 to A-11 and A-14; A-8, A-12 and A-13 are tested in `proxy-sandbox`).
+//!
+//! AP 4.E-b: test draws (guards WT-1 to WT-6, attack cases B-2 to B-4 and B-14).
 
 use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::Arc;
@@ -8,7 +10,7 @@ use proxy_store::{Clock, Store};
 use proxy_tasks::{
     check_plan_sha256, ApprovalStatus, CheckStatus, Evidence, Principal, TaskError, TaskManager,
     TaskState, TransitionInput, CHECK_PLAN_EVIDENCE, FILE_STATE_EVIDENCE,
-    MAX_CHECK_PLAN_VALIDITY_MS, RECIPE_EVIDENCE,
+    MAX_CHECK_PLAN_VALIDITY_MS, PROGRAM_STORED_EVENT, RECIPE_EVIDENCE, TEST_EVIDENCE,
 };
 use serde_json::{json, Value};
 
@@ -713,4 +715,401 @@ fn vorlegen_prueft_kontingent_gueltigkeit_und_hash() {
     let r = vorlegen(m, "h", &ok);
     assert!(matches!(r, Err(TaskError::GuardFailed { .. })), "{r:?}");
     assert!(m.projection_matches_events().expect("proj"));
+}
+
+// --- AP 4.E-b: Testlauf aus der Ziehung des Prüf-Task --------------------------------------
+
+/// Plan der Version 2: Rezept `tests` mit Testschritt, Rezept `lib` ohne.
+fn plan_mit_test(max: u32, bis: i64) -> Value {
+    json!({ "version": 2, "projekt": "clib",
+            "rezepte": [{ "name": "lib" }, { "name": "tests", "test": { "wandzeit_s": 60 } }],
+            "max_laeufe": max, "gueltig_bis_ms": bis })
+}
+
+fn plan_mit_test_frei(m: &mut TaskManager, parent: &str, max: u32) -> i64 {
+    let p = plan_mit_test(max, T0 + 4 * STUNDE);
+    let a = vorlegen(m, parent, &p).expect("vorlegen v2");
+    m.decide(a.id, true, &user()).expect("freigeben");
+    a.id
+}
+
+/// Prüf-Task gezogen, Kette bestanden: `VALIDATING`.
+fn kette_bestanden(m: &mut TaskManager, parent: &str, child: &str, aid: i64) {
+    pruef_task(m, parent, child);
+    ziehen(m, child, aid).expect("Ziehung");
+    m.transition(child, TaskState::Running, ein("kette"), &sys())
+        .expect("running");
+    m.transition(child, TaskState::Validating, ein("kette ok"), &sys())
+        .expect("validating");
+}
+
+/// Hält fest, dass der Prüfling von `rezept` aus der Ziehung `k` des Prüf-Task `child` abgelegt
+/// wurde (wie der Harness, WT-3/WT-5).
+fn abgelegt(m: &mut TaskManager, child: &str, rezept: &str, k: u32, hash: &str) {
+    let parent = m.get(child).expect("child").parent_id.expect("parent");
+    let sha = m
+        .check_plan(&parent)
+        .expect("plan")
+        .expect("vorgelegt")
+        .sha256;
+    m.record(
+        child,
+        PROGRAM_STORED_EVENT,
+        json!({ "pruefplan_sha256": sha, "k": k, "rezept": rezept, "programm": "t.exe",
+                "sha256": hash, "groesse": 3 }),
+        &sys(),
+    )
+    .expect("abgelegt");
+}
+
+/// `k` der Prüfplan-Ziehung des Prüf-Task `child`.
+fn ziehung_k(m: &TaskManager, child: &str) -> u32 {
+    let ev = m.store().task_events(child).expect("ev");
+    let e = ev
+        .iter()
+        .find(|e| e.kind == "approval.drawn")
+        .expect("gezogen");
+    let p: Value = serde_json::from_str(&e.payload).expect("json");
+    u32::try_from(p["k"].as_u64().expect("k")).expect("u32")
+}
+
+/// Ablage wie der Harness: Rezept `tests` aus der eigenen Ziehung von `child`.
+fn tests_abgelegt(m: &mut TaskManager, child: &str) {
+    let k = ziehung_k(m, child);
+    abgelegt(m, child, "tests", k, H);
+}
+
+const H: &str = "8f434346648f6b96df89dda901c5176b10a6d83961dd3c1ac88b59b2dc327aa4";
+
+fn test_ziehen(
+    m: &mut TaskManager,
+    test: &str,
+    rezept: &str,
+) -> Result<proxy_tasks::TestDraw, TaskError> {
+    m.draw_test_run(test, rezept, "Testlauf", &sys())
+        .map(|(t, d)| {
+            assert_eq!(t.state, TaskState::Ready);
+            d
+        })
+}
+
+fn test_guard(r: Result<proxy_tasks::TestDraw, TaskError>, teil: &str) {
+    match r {
+        Err(TaskError::GuardFailed { reason, .. }) => {
+            assert!(reason.contains(teil), "{reason:?} enthaelt nicht {teil:?}")
+        }
+        other => panic!("GuardFailed mit {teil:?} erwartet: {other:?}"),
+    }
+}
+
+/// Test-Task bis `COMPLETED` (bestanden) oder `FAILED`.
+fn test_laeuft(m: &mut TaskManager, test: &str, bestanden: bool) {
+    m.transition(test, TaskState::Running, ein("start"), &sys())
+        .expect("running");
+    m.transition(test, TaskState::Validating, ein("ende"), &sys())
+        .expect("validating");
+    if bestanden {
+        m.transition(
+            test,
+            TaskState::Completed,
+            TransitionInput {
+                evidence: vec![ev(TEST_EVIDENCE, "exit 0")],
+                ..ein("Test PASS")
+            },
+            &sys(),
+        )
+        .expect("completed");
+    } else {
+        m.transition(test, TaskState::Failed, ein("Test FAIL"), &sys())
+            .expect("failed");
+    }
+}
+
+#[test]
+fn wt_testlauf_aus_der_ziehung_ohne_kontingent() {
+    let mut u = umgebung();
+    let m = &mut u.m;
+    haupt(m, "h");
+    let aid = plan_mit_test_frei(m, "h", 2);
+    kette_bestanden(m, "h", "c1", aid);
+    pruef_task(m, "c1", "c1.test");
+    // WT-1: nur das System
+    for p in [Principal::Agent("coder".into()), user()] {
+        let r = m.draw_test_run("c1.test", "tests", "x", &p);
+        assert!(matches!(r, Err(TaskError::NotAuthorized(_))), "{r:?}");
+    }
+    // WT-3 / B-2: Rezept ohne Testschritt
+    test_guard(test_ziehen(m, "c1.test", "lib"), "no test step");
+    test_guard(test_ziehen(m, "c1.test", "gibt-es-nicht"), "no test step");
+    // WT-3/WT-5: nur mit festgehaltener Ablage dieses Rezepts aus dieser Ziehung
+    test_guard(test_ziehen(m, "c1.test", "tests"), "no stored program");
+    abgelegt(m, "c1", "tests", 2, H);
+    test_guard(test_ziehen(m, "c1.test", "tests"), "no stored program");
+    abgelegt(m, "c1", "lib", 1, H);
+    test_guard(test_ziehen(m, "c1.test", "tests"), "no stored program");
+    abgelegt(m, "c1", "tests", 1, "kein-hash");
+    test_guard(test_ziehen(m, "c1.test", "tests"), "no stored program");
+    abgelegt(m, "c1", "tests", 1, H);
+    let d = test_ziehen(m, "c1.test", "tests").expect("Testziehung");
+    assert_eq!(d.program_sha256, H);
+    assert_eq!(
+        (
+            d.approval_id,
+            d.check_task.as_str(),
+            d.main_task.as_str(),
+            d.k
+        ),
+        (aid, "c1", "h", 1)
+    );
+    assert_eq!(d.recipe, "tests");
+    // READY über die Testziehung, nicht über eine Prüfplan-Ziehung
+    assert_eq!(m.ready_test_draw("c1.test").expect("rd"), Some(d.clone()));
+    assert_eq!(m.ready_draw("c1.test").expect("rd"), None);
+    assert_eq!(m.ready_approval("c1.test").expect("ra"), Some(aid));
+    assert_eq!(m.ready_test_draw("c1").expect("rd"), None);
+    // kein Kontingent verbraucht: zweite Ziehung möglich, danach verbraucht
+    kette_bestanden(m, "h", "c2", aid);
+    assert_eq!(m.approval(aid).expect("a").status, ApprovalStatus::Consumed);
+    // WT-6: auch nach der letzten Ziehung (verbraucht) darf ihr Testlauf laufen
+    pruef_task(m, "c2", "c2.test");
+    tests_abgelegt(m, "c2");
+    test_ziehen(m, "c2.test", "tests").expect("Test der letzten Ziehung");
+    // B-3 / WT-4: zweiter Testlauf derselben Ziehung
+    pruef_task(m, "c1", "c1.test2");
+    test_guard(
+        test_ziehen(m, "c1.test2", "tests"),
+        "already has its test run",
+    );
+    assert!(m.projection_matches_events().expect("proj"));
+}
+
+#[test]
+fn wt2_kein_testlauf_ohne_bestandene_kette_oder_ziehung() {
+    let mut u = umgebung();
+    let m = &mut u.m;
+    haupt(m, "h");
+    let aid = plan_mit_test_frei(m, "h", 8);
+    // B-4: Kette gescheitert
+    pruef_task(m, "h", "c1");
+    ziehen(m, "c1", aid).expect("z");
+    m.transition("c1", TaskState::Running, ein("k"), &sys())
+        .expect("r");
+    m.transition("c1", TaskState::Failed, ein("Fehler"), &sys())
+        .expect("f");
+    pruef_task(m, "c1", "c1.test");
+    test_guard(test_ziehen(m, "c1.test", "tests"), "not VALIDATING");
+    // Kette läuft noch
+    pruef_task(m, "h", "c2");
+    ziehen(m, "c2", aid).expect("z");
+    m.transition("c2", TaskState::Running, ein("k"), &sys())
+        .expect("r");
+    pruef_task(m, "c2", "c2.test");
+    test_guard(test_ziehen(m, "c2.test", "tests"), "not VALIDATING");
+    // Eltern-Task ohne Ziehung (der Haupt-Task selbst oder ein normaler Kind-Task)
+    pruef_task(m, "h", "h.test");
+    test_guard(test_ziehen(m, "h.test", "tests"), "not a drawn check task");
+    // Test-Task nicht frisch (vom Agenten angelegt)
+    kette_bestanden(m, "h", "c3", aid);
+    m.create(
+        "c3.test",
+        "Test",
+        Some("c3"),
+        &[],
+        &Principal::Agent("coder".into()),
+    )
+    .expect("create");
+    for z in [
+        TaskState::Analyzing,
+        TaskState::Planning,
+        TaskState::AwaitingApproval,
+    ] {
+        m.transition("c3.test", z, ein("x"), &sys()).expect("z");
+    }
+    test_guard(test_ziehen(m, "c3.test", "tests"), "not a fresh check task");
+    // eine Prüfplan-Ziehung für den Test-Task geht auch nicht (Freigabe gehört dem Haupt-Task)
+    pruef_task(m, "c3", "c3.test2");
+    guard(ziehen(m, "c3.test2", aid), "not to the parent");
+    assert!(m.projection_matches_events().expect("proj"));
+}
+
+#[test]
+fn wt6_freigabe_plan_und_haupt_task_beim_testlauf() {
+    let mut u = umgebung();
+    haupt(&mut u.m, "h");
+    let aid = plan_mit_test_frei(&mut u.m, "h", 8);
+    kette_bestanden(&mut u.m, "h", "c1", aid);
+    pruef_task(&mut u.m, "c1", "c1.test");
+    // Plan nach der Ziehung neu vorgelegt (WT-3)
+    let neu = plan_mit_test(7, T0 + 4 * STUNDE);
+    vorlegen(&mut u.m, "h", &neu).expect("neu");
+    test_guard(
+        test_ziehen(&mut u.m, "c1.test", "tests"),
+        "changed since the draw",
+    );
+
+    let mut u = umgebung();
+    haupt(&mut u.m, "h");
+    let aid = plan_mit_test_frei(&mut u.m, "h", 8);
+    kette_bestanden(&mut u.m, "h", "c1", aid);
+    pruef_task(&mut u.m, "c1", "c1.test");
+    tests_abgelegt(&mut u.m, "c1");
+    // abgelaufen
+    u.zeit.store(T0 + 4 * STUNDE, Ordering::SeqCst);
+    test_guard(test_ziehen(&mut u.m, "c1.test", "tests"), "expired");
+    u.zeit.store(T0, Ordering::SeqCst);
+    // zurückgezogen
+    u.m.cancel_approval(aid, &user()).expect("zurueckziehen");
+    let r = test_ziehen(&mut u.m, "c1.test", "tests");
+    assert!(matches!(r, Err(TaskError::ApprovalState { .. })), "{r:?}");
+
+    let mut u = umgebung();
+    haupt(&mut u.m, "h");
+    let aid = plan_mit_test_frei(&mut u.m, "h", 8);
+    kette_bestanden(&mut u.m, "h", "c1", aid);
+    pruef_task(&mut u.m, "c1", "c1.test");
+    tests_abgelegt(&mut u.m, "c1");
+    u.m.transition("h", TaskState::Blocked, ein("halt"), &sys())
+        .expect("blockiert");
+    test_guard(
+        test_ziehen(&mut u.m, "c1.test", "tests"),
+        "not RUNNING or VALIDATING",
+    );
+}
+
+/// B-14: Ein Rezept mit Testschritt schließt nur mit bestandenem Testlauf derselben Ziehung ab.
+#[test]
+fn b14_abschluss_braucht_den_bestandenen_testlauf() {
+    let mut u = umgebung();
+    let m = &mut u.m;
+    haupt(m, "h");
+    let aid = plan_mit_test_frei(m, "h", 8);
+    let pass = |m: &mut TaskManager, child: &str, rezept: &str, test: Option<&str>| {
+        let mut evidence = vec![
+            ev("build", "kette"),
+            ev(FILE_STATE_EVIDENCE, D1),
+            ev(RECIPE_EVIDENCE, rezept),
+        ];
+        if let Some(t) = test {
+            evidence.push(ev(TEST_EVIDENCE, t));
+        }
+        m.transition(
+            child,
+            TaskState::Completed,
+            TransitionInput {
+                evidence,
+                ..ein("PASS")
+            },
+            &sys(),
+        )
+        .expect("completed");
+    };
+    // lib (ohne Testschritt) wie bisher
+    kette_bestanden(m, "h", "c-lib", aid);
+    pass(m, "c-lib", "lib", None);
+    let geprueft = |m: &TaskManager, child: &str, rezept: &str| {
+        let sha = check_plan_sha256(&plan_mit_test(8, T0 + 4 * STUNDE));
+        m.check_run_passed("h", &sha, rezept, &format!("{child}:{D1}"))
+            .expect("check")
+    };
+    assert!(geprueft(m, "c-lib", "lib"));
+    // tests ohne Testlauf
+    kette_bestanden(m, "h", "c1", aid);
+    pass(m, "c1", "tests", None);
+    assert!(!geprueft(m, "c1", "tests"), "ohne Test-Nachweis");
+    // tests mit gescheitertem Testlauf
+    kette_bestanden(m, "h", "c2", aid);
+    pruef_task(m, "c2", "c2.test");
+    tests_abgelegt(m, "c2");
+    test_ziehen(m, "c2.test", "tests").expect("tz");
+    test_laeuft(m, "c2.test", false);
+    pass(m, "c2", "tests", Some("c2.test"));
+    assert!(!geprueft(m, "c2", "tests"), "Test gescheitert");
+    // Nachweis nennt den Testlauf einer anderen Ziehung
+    kette_bestanden(m, "h", "c3", aid);
+    pruef_task(m, "c3", "c3.test");
+    tests_abgelegt(m, "c3");
+    test_ziehen(m, "c3.test", "tests").expect("tz");
+    test_laeuft(m, "c3.test", true);
+    kette_bestanden(m, "h", "c4", aid);
+    pass(m, "c4", "tests", Some("c3.test"));
+    assert!(!geprueft(m, "c4", "tests"), "fremder Testlauf");
+    // richtig: eigener bestandener Testlauf
+    pass(m, "c3", "tests", Some("c3.test"));
+    assert!(geprueft(m, "c3", "tests"));
+    // Abschluss des Haupt-Task braucht beide Rezepte
+    m.transition("h", TaskState::Validating, ein("pruefen"), &sys())
+        .expect("v");
+    let abschluss = |m: &mut TaskManager, refs: &[&str]| {
+        m.transition(
+            "h",
+            TaskState::Completed,
+            TransitionInput {
+                evidence: refs
+                    .iter()
+                    .map(|r| ev(CHECK_PLAN_EVIDENCE, &format!("{r}:{D1}")))
+                    .collect(),
+                ..ein("fertig")
+            },
+            &sys(),
+        )
+    };
+    for refs in [
+        vec!["c-lib"],
+        vec!["c-lib", "c1"],
+        vec!["c-lib", "c2"],
+        vec!["c-lib", "c4"],
+    ] {
+        let r = abschluss(m, &refs);
+        assert!(
+            matches!(r, Err(TaskError::GuardFailed { .. })),
+            "{refs:?}: {r:?}"
+        );
+    }
+    abschluss(m, &["c-lib", "c3"]).expect("Abschluss mit Testlauf");
+    assert!(m.projection_matches_events().expect("proj"));
+}
+
+/// B-14: Der Testlauf zählt nur für das Rezept, für das er gezogen wurde, auch wenn der Plan
+/// mehrere Rezepte mit Testschritt hat.
+#[test]
+fn b14_testlauf_zaehlt_nur_fuer_sein_rezept() {
+    let mut u = umgebung();
+    let m = &mut u.m;
+    haupt(m, "h");
+    let plan = json!({ "version": 2, "projekt": "clib",
+        "rezepte": [{ "name": "t1", "test": { "wandzeit_s": 60 } },
+                    { "name": "t2", "test": { "wandzeit_s": 60 } }],
+        "max_laeufe": 8, "gueltig_bis_ms": T0 + 4 * STUNDE });
+    let a = vorlegen(m, "h", &plan).expect("vorlegen");
+    m.decide(a.id, true, &user()).expect("freigeben");
+    kette_bestanden(m, "h", "c1", a.id);
+    pruef_task(m, "c1", "c1.test");
+    let k = ziehung_k(m, "c1");
+    abgelegt(m, "c1", "t1", k, H);
+    test_ziehen(m, "c1.test", "t1").expect("tz");
+    test_laeuft(m, "c1.test", true);
+    // Prüf-Task meldet ein anderes Rezept als das des Testlaufs
+    m.transition(
+        "c1",
+        TaskState::Completed,
+        TransitionInput {
+            evidence: vec![
+                ev("build", "kette"),
+                ev(FILE_STATE_EVIDENCE, D1),
+                ev(RECIPE_EVIDENCE, "t2"),
+                ev(TEST_EVIDENCE, "c1.test"),
+            ],
+            ..ein("PASS")
+        },
+        &sys(),
+    )
+    .expect("completed");
+    let sha = check_plan_sha256(&plan);
+    for r in ["t1", "t2"] {
+        assert!(
+            !m.check_run_passed("h", &sha, r, &format!("c1:{D1}"))
+                .expect("check"),
+            "{r}"
+        );
+    }
 }

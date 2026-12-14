@@ -14,6 +14,8 @@
 //!   Dateisystem, kanonische Form mit SHA-256, Auswahl der Dateien eines Rezepts, Dateistand.
 //! - [`prueflauf`]: ein Prüflauf aus dem freigegebenen Prüfplan (AP 4.E-a): Prüf-Task anlegen,
 //!   ziehen, GCC-Kette, Nachweis für den Abschluss des Haupt-Task (F-E4).
+//! - [`pruefling`]: Ablage des Prüflings für Testschritte (AP 4.E-b, F-B1): Datei mit
+//!   Hash-Bindung, Garantien eines Testlaufs.
 //! - [`diagnose`]: Diagnosen aus der Ausgabe von GCC, `as` und `ld` für das Modell (AP 4.E).
 //! - [`garantien`]: Garantietabelle (B-2, ADR-016): je Backend, Protokoll- und Broker-Version
 //!   `ENFORCED` mit CI-Beleg oder `NOT_SUPPORTED` mit Grund; Gate vor jedem Lauf (fail closed).
@@ -33,6 +35,7 @@ pub mod harness;
 pub mod journal;
 pub mod protokoll;
 pub mod prueflauf;
+pub mod pruefling;
 pub mod pruefplan;
 
 /// Modell des Brokers, nur fuer Tests (auch der Goose-Bridge ueber das Feature `testbroker`,

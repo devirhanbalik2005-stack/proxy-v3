@@ -20,8 +20,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub use check_plan::{
-    check_plan_sha256, CheckDraw, CheckPlan, CHECK_PLAN_EVIDENCE, CHECK_PLAN_SUBJECT_PREFIX,
-    FILE_STATE_EVIDENCE, MAX_CHECK_PLAN_VALIDITY_MS, MAX_CHECK_RUNS, RECIPE_EVIDENCE,
+    check_plan_sha256, CheckDraw, CheckPlan, TestDraw, CHECK_PLAN_EVIDENCE,
+    CHECK_PLAN_SUBJECT_PREFIX, FILE_STATE_EVIDENCE, MAX_CHECK_PLAN_VALIDITY_MS, MAX_CHECK_RUNS,
+    PROGRAM_STORED_EVENT, RECIPE_EVIDENCE, TEST_EVIDENCE,
 };
 pub use state::{TaskState, ALL_STATES};
 
@@ -424,7 +425,7 @@ impl TaskManager {
         for e in self.store.task_events(task_id)? {
             match e.kind.as_str() {
                 // AP 4.E-1: a draw from the check-plan approval of the parent
-                "approval.consumed" | "approval.drawn" => {
+                "approval.consumed" | "approval.drawn" | "approval.test_drawn" => {
                     pending = e.payload_value()?["approval_id"].as_i64();
                 }
                 "task.transition" => {

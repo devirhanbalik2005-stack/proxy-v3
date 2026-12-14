@@ -13,6 +13,12 @@
 //! state change, and cannot be requested through [`TaskTx::request_approval`]. A task with a
 //! presented plan completes only with a passed check run of its latest plan for every recipe, at
 //! the file state named in the evidence (F-E4, A-11).
+//!
+//! AP 4.E-b (specification 4.E-b, approved 2026-12-11): a recipe with a test step (plan version 2)
+//! also runs the program it links, once, as a *test task* (child of the check task). A *test draw*
+//! (`approval.test_drawn`) moves it into `READY` through the draw of its parent check task, without
+//! using the quota (guards WT-1 to WT-6 in [`TaskTx::draw_test_run`]). For such a recipe, F-E4 also
+//! needs the evidence `test` of the check task naming a completed test task of that draw.
 
 use sha2::{Digest, Sha256};
 
@@ -30,6 +36,13 @@ pub const CHECK_PLAN_EVIDENCE: &str = "pruefplan";
 pub const FILE_STATE_EVIDENCE: &str = "dateistand";
 /// Evidence of a check task: reference = recipe name.
 pub const RECIPE_EVIDENCE: &str = "rezept";
+/// AP 4.E-b: evidence of a check task with a test step (reference = id of its passed test task)
+/// and of the test task itself.
+pub const TEST_EVIDENCE: &str = "test";
+/// AP 4.E-b: event on the check task when the linked program was stored as `pruefling`
+/// (payload: `pruefplan_sha256`, `k`, `rezept`, `programm`, `sha256`, `groesse`). Recorded by the
+/// sandbox harness through [`crate::TaskManager::record`]; `draw_test_run` requires it (WT-3, WT-5).
+pub const PROGRAM_STORED_EVENT: &str = "sandbox.pruefling_abgelegt";
 
 /// The latest check plan presented for a task.
 #[derive(Debug, Clone, PartialEq)]
@@ -50,6 +63,22 @@ pub struct CheckDraw {
     pub k: u32,
     pub max_runs: u32,
     pub plan_sha256: String,
+}
+
+/// AP 4.E-b: a test draw, a test task in `READY` through the draw of its parent check task.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestDraw {
+    pub approval_id: i64,
+    /// The check task (parent of the test task).
+    pub check_task: String,
+    /// The task with the check plan (parent of the check task).
+    pub main_task: String,
+    pub recipe: String,
+    /// Draw `k` of the check task.
+    pub k: u32,
+    pub plan_sha256: String,
+    /// SHA-256 of the stored program the test run starts (from [`PROGRAM_STORED_EVENT`]).
+    pub program_sha256: String,
 }
 
 pub(crate) fn is_check_plan_subject(subject: &str) -> bool {
@@ -241,6 +270,113 @@ fn check_fresh_check_task(conn: &rusqlite::Connection, child: &Task, parent: &st
     Ok(())
 }
 
+/// The draw of a check task (`approval.drawn`): approval, task with the plan, `k`, plan hash.
+fn check_task_draw(
+    conn: &rusqlite::Connection,
+    check_task: &str,
+) -> Result<Option<(i64, String, u32, String)>> {
+    let rows = task_event_rows(conn, check_task)?;
+    let Some((_, p)) = rows.iter().find(|(k, _)| k == "approval.drawn") else {
+        return Ok(None);
+    };
+    let parsed = (|| {
+        Some((
+            p["approval_id"].as_i64()?,
+            p["parent_id"].as_str()?.to_owned(),
+            u32::try_from(p["k"].as_u64()?).ok()?,
+            p["pruefplan_sha256"].as_str()?.to_owned(),
+        ))
+    })();
+    parsed.map(Some).ok_or_else(|| {
+        guard(
+            TaskState::RecoveryRequired,
+            "malformed approval.drawn event",
+        )
+    })
+}
+
+/// Test draws (`approval.test_drawn`) for the check task `check_task`, from the events.
+fn test_draws_for(conn: &rusqlite::Connection, check_task: &str) -> Result<Vec<String>> {
+    let mut stmt = conn.prepare(
+        "SELECT task_id, payload FROM events WHERE kind = 'approval.test_drawn' ORDER BY seq",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
+    })?;
+    let mut aus = Vec::new();
+    for r in rows {
+        let (task, payload) = r?;
+        let p: serde_json::Value = serde_json::from_str(&payload).map_err(json_err)?;
+        if p["check_task"].as_str() == Some(check_task) {
+            aus.push(task.unwrap_or_default());
+        }
+    }
+    Ok(aus)
+}
+
+/// The plan with hash `sha256` as presented for `task_id` (newest such event).
+fn plan_with_sha(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+    sha256: &str,
+) -> Result<Option<serde_json::Value>> {
+    Ok(task_event_rows(conn, task_id)?
+        .into_iter()
+        .rev()
+        .find(|(k, p)| k == "pruefplan.vorgelegt" && p["sha256"].as_str() == Some(sha256))
+        .map(|(_, p)| p["plan"].clone()))
+}
+
+/// Evidence of the last transition of `task` into `COMPLETED`/`COMPLETED_WITH_WARNINGS`.
+fn completion_evidence(rows: &[(String, serde_json::Value)]) -> Result<Option<Vec<Evidence>>> {
+    let Some((_, done)) = rows.iter().rev().find(|(k, p)| {
+        k == "task.transition"
+            && matches!(
+                p["to"].as_str(),
+                Some("COMPLETED") | Some("COMPLETED_WITH_WARNINGS")
+            )
+    }) else {
+        return Ok(None);
+    };
+    serde_json::from_value(done["input"]["evidence"].clone())
+        .map(Some)
+        .map_err(json_err)
+}
+
+/// AP 4.E-b: `test_task` is a completed test task of `check_task` for `recipe` of the plan
+/// `sha256`, with a passed `test` evidence.
+fn passed_test_run(
+    conn: &rusqlite::Connection,
+    check_task: &str,
+    test_task: &str,
+    recipe: &str,
+    sha256: &str,
+) -> Result<bool> {
+    let Some(t) = load_task(conn, test_task)? else {
+        return Ok(false);
+    };
+    if t.parent_id.as_deref() != Some(check_task)
+        || !matches!(
+            t.state,
+            TaskState::Completed | TaskState::CompletedWithWarnings
+        )
+    {
+        return Ok(false);
+    }
+    let rows = task_event_rows(conn, test_task)?;
+    let drawn = rows.iter().any(|(k, p)| {
+        k == "approval.test_drawn"
+            && p["check_task"].as_str() == Some(check_task)
+            && p["rezept"].as_str() == Some(recipe)
+            && p["pruefplan_sha256"].as_str() == Some(sha256)
+    });
+    let passed = completion_evidence(&rows)?.is_some_and(|ev| {
+        ev.iter()
+            .any(|e| e.check == TEST_EVIDENCE && e.status == CheckStatus::Passed)
+    });
+    Ok(drawn && passed)
+}
+
 /// The check task `reference` = `<child>:<file state>` passed the recipe of the plan `sha256`
 /// of `parent` at exactly that file state.
 fn passed_check_run(
@@ -268,23 +404,32 @@ fn passed_check_run(
     let drawn = rows
         .iter()
         .any(|(k, p)| k == "approval.drawn" && p["pruefplan_sha256"].as_str() == Some(sha256));
-    let Some((_, done)) = rows.iter().rev().find(|(k, p)| {
-        k == "task.transition"
-            && matches!(
-                p["to"].as_str(),
-                Some("COMPLETED") | Some("COMPLETED_WITH_WARNINGS")
-            )
-    }) else {
+    let Some(evidence) = completion_evidence(&rows)? else {
         return Ok(false);
     };
-    let evidence: Vec<Evidence> =
-        serde_json::from_value(done["input"]["evidence"].clone()).map_err(json_err)?;
     let has = |check: &str, reference: &str| {
         evidence.iter().any(|e| {
             e.check == check && e.reference == reference && e.status == CheckStatus::Passed
         })
     };
-    Ok(drawn && has(FILE_STATE_EVIDENCE, file_state) && has(RECIPE_EVIDENCE, recipe))
+    if !(drawn && has(FILE_STATE_EVIDENCE, file_state) && has(RECIPE_EVIDENCE, recipe)) {
+        return Ok(false);
+    }
+    // AP 4.E-b: a recipe with a test step also needs its passed test run (B-14)
+    let with_test = plan_with_sha(conn, parent, sha256)?
+        .is_some_and(|plan| test_recipes(&plan).iter().any(|r| r == recipe));
+    if !with_test {
+        return Ok(true);
+    }
+    for e in evidence
+        .iter()
+        .filter(|e| e.check == TEST_EVIDENCE && e.status == CheckStatus::Passed)
+    {
+        if passed_test_run(conn, child_id, &e.reference, recipe, sha256)? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// F-E4 / A-11: completion guard of a task with a presented check plan.
@@ -533,6 +678,199 @@ impl TaskTx<'_, '_> {
             plan_sha256: plan.sha256,
         };
         Ok((self.get(child_id)?, draw))
+    }
+}
+
+impl TaskTx<'_, '_> {
+    /// AP 4.E-b: moves the test task `child_id` (a fresh child of a check task, created by the
+    /// system) from `AWAITING_APPROVAL` into `READY` through the draw of its parent check task, for
+    /// the test step of `recipe`. Guards: WT-1 only the system; WT-2 the parent check task has a
+    /// draw and is `VALIDATING` (its chain passed); WT-3 the latest plan is the drawn one and
+    /// `recipe` has a test step; WT-4 at most one test draw per check task; WT-6 the approval is
+    /// still granted (the last draw may have consumed it), not cancelled, the plan not expired, the
+    /// task with the plan `RUNNING` or `VALIDATING`. Records `approval.test_drawn`; uses no quota.
+    pub fn draw_test_run(
+        &mut self,
+        child_id: &str,
+        recipe: &str,
+        reason: &str,
+        by: &Principal,
+    ) -> Result<(Task, TestDraw)> {
+        let to = TaskState::Ready;
+        // WT-1
+        if *by != Principal::System {
+            return Err(TaskError::NotAuthorized(by.label()));
+        }
+        let child = self.get(child_id)?;
+        if child.state != TaskState::AwaitingApproval {
+            return Err(TaskError::TransitionNotAllowed {
+                from: child.state,
+                to,
+            });
+        }
+        let check_task = child
+            .parent_id
+            .clone()
+            .ok_or_else(|| guard(to, format!("task {child_id} has no parent")))?;
+        check_fresh_check_task(self.sql(), &child, &check_task)?;
+        // WT-2
+        let (approval_id, main_task, k, sha) = check_task_draw(self.sql(), &check_task)?
+            .ok_or_else(|| guard(to, format!("{check_task} is not a drawn check task")))?;
+        let parent = self.get(&check_task)?;
+        if parent.state != TaskState::Validating {
+            return Err(guard(
+                to,
+                format!(
+                    "check task {check_task} is {}, not VALIDATING (its chain did not pass)",
+                    parent.state
+                ),
+            ));
+        }
+        // WT-3
+        let plan = latest_plan(self.sql(), &main_task)?
+            .ok_or_else(|| guard(to, format!("no check plan presented for {main_task}")))?;
+        if plan.sha256 != sha {
+            return Err(guard(
+                to,
+                format!(
+                    "check plan of {main_task} changed since the draw ({} instead of {sha})",
+                    plan.sha256
+                ),
+            ));
+        }
+        if !test_recipes(&plan.plan).iter().any(|r| r == recipe) {
+            return Err(guard(
+                to,
+                format!("recipe {recipe:?} has no test step in check plan {sha}"),
+            ));
+        }
+        // WT-3 and WT-5: the program of exactly this recipe was stored for this draw
+        let program_sha256 = task_event_rows(self.sql(), &check_task)?
+            .into_iter()
+            .rev()
+            .find(|(kind, _)| kind == PROGRAM_STORED_EVENT)
+            .and_then(|(_, p)| {
+                let bound = p["pruefplan_sha256"].as_str() == Some(sha.as_str())
+                    && p["k"].as_u64() == Some(u64::from(k))
+                    && p["rezept"].as_str() == Some(recipe);
+                p["sha256"]
+                    .as_str()
+                    .filter(|h| bound && sha256_hex(h))
+                    .map(str::to_owned)
+            })
+            .ok_or_else(|| {
+                guard(
+                    to,
+                    format!(
+                        "check task {check_task} has no stored program of recipe {recipe:?} \
+                         for draw {k}"
+                    ),
+                )
+            })?;
+        // WT-4 (from events)
+        if !test_draws_for(self.sql(), &check_task)?.is_empty() {
+            return Err(guard(
+                to,
+                format!("check task {check_task} already has its test run"),
+            ));
+        }
+        // WT-6
+        let h = approval_history(self.sql(), approval_id)?;
+        if h.task_id.as_deref() != Some(main_task.as_str()) || !h.granted || h.cancelled {
+            return Err(TaskError::ApprovalState {
+                id: approval_id,
+                status: if h.cancelled {
+                    "CANCELLED".into()
+                } else {
+                    "not granted according to the events".into()
+                },
+                expected: "GRANTED".into(),
+            });
+        }
+        if self.now_ms() >= plan.valid_until_ms {
+            return Err(guard(to, format!("check plan {sha} has expired")));
+        }
+        let main = self.get(&main_task)?;
+        if !matches!(main.state, TaskState::Running | TaskState::Validating) {
+            return Err(guard(
+                to,
+                format!("{main_task} is {}, not RUNNING or VALIDATING", main.state),
+            ));
+        }
+        self.tx.append(NewEvent::new(
+            Some(child_id),
+            "approval.test_drawn",
+            json!({ "approval_id": approval_id, "check_task": check_task,
+                    "main_task": main_task, "rezept": recipe, "k": k,
+                    "pruefplan_sha256": sha, "programm_sha256": program_sha256, "by": by }),
+        ))?;
+        let input = TransitionInput {
+            reason: reason.to_owned(),
+            approval_id: Some(approval_id),
+            ..Default::default()
+        };
+        let ev = self.tx.append(NewEvent::new(
+            Some(child_id),
+            "task.transition",
+            json!({ "from": child.state.as_str(), "to": to.as_str(), "input": input, "by": by }),
+        ))?;
+        set_state(self.tx, child_id, to, ev.seq)?;
+        let draw = TestDraw {
+            approval_id,
+            check_task,
+            main_task,
+            recipe: recipe.to_owned(),
+            k,
+            plan_sha256: sha,
+            program_sha256,
+        };
+        Ok((self.get(child_id)?, draw))
+    }
+}
+
+impl TaskManager {
+    /// See [`TaskTx::draw_test_run`].
+    pub fn draw_test_run(
+        &mut self,
+        child_id: &str,
+        recipe: &str,
+        reason: &str,
+        by: &Principal,
+    ) -> Result<(Task, TestDraw)> {
+        self.atomic(|t| t.draw_test_run(child_id, recipe, reason, by))
+    }
+
+    /// AP 4.E-b: the test draw behind the current `READY` state of a test task, if any.
+    pub fn ready_test_draw(&self, task_id: &str) -> Result<Option<TestDraw>> {
+        let Some(aid) = self.ready_approval(task_id)? else {
+            return Ok(None);
+        };
+        let rows = task_event_rows(self.store.conn(), task_id)?;
+        let Some((_, p)) = rows
+            .iter()
+            .rev()
+            .find(|(k, p)| k == "approval.test_drawn" && p["approval_id"].as_i64() == Some(aid))
+        else {
+            return Ok(None);
+        };
+        let text = |name: &str| p[name].as_str().map(str::to_owned);
+        let parsed = (|| {
+            Some(TestDraw {
+                approval_id: aid,
+                check_task: text("check_task")?,
+                main_task: text("main_task")?,
+                recipe: text("rezept")?,
+                k: u32::try_from(p["k"].as_u64()?).ok()?,
+                plan_sha256: text("pruefplan_sha256")?,
+                program_sha256: text("programm_sha256")?,
+            })
+        })();
+        parsed.map(Some).ok_or_else(|| {
+            guard(
+                TaskState::RecoveryRequired,
+                "malformed approval.test_drawn event",
+            )
+        })
     }
 }
 

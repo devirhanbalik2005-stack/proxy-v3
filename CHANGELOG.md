@@ -144,6 +144,28 @@
   Programm im Container läuft. `proxy-tasks`: `present_check_plan` verlangt für Testschritte
   Version 2 und nennt die Rezepte im Ereignis `pruefplan.vorgelegt` unter `fuehrt_programme_aus`.
   5 neue Tests in `pruefplan`, ein erweiterter Test in `proxy-tasks`.
+- AP 4.E-b, B-V2 (F-B1 A, F-B2, F-B3): Testlauf aus derselben Ziehung. `proxy-tasks`:
+  `draw_test_run` setzt einen frischen Test-Task `<prüf-task>.test` über die Ziehung seines
+  Prüf-Task auf `READY` (Ereignis `approval.test_drawn`, kein Kontingent) mit den Wächtern WT-1
+  (nur System), WT-2 (Prüf-Task gezogen und `VALIDATING`), WT-3 (Plan unverändert, Rezept mit
+  Testschritt), WT-3/WT-5 (Ereignis `sandbox.pruefling_abgelegt` dieses Rezepts aus dieser Ziehung
+  mit SHA-256, Konstante `PROGRAM_STORED_EVENT`; der Hash steht in der Testziehung), WT-4 (ein
+  Testlauf je Ziehung) und WT-6 (Freigabe gültig, nicht zurückgezogen, Plan nicht abgelaufen,
+  Haupt-Task `RUNNING` oder `VALIDATING`); `ready_test_draw`; Abschlussregel F-E4 verlangt bei
+  Rezepten mit Testschritt den Nachweis `test` mit einem bestandenen Testlauf derselben Ziehung und
+  desselben Rezepts (B-14). `proxy-sandbox`: Modul `pruefling` (`PrueflingAblage`, `DateiAblage`
+  schreibt über eine Nebendatei und Umbenennen, folgt keinem Link, liest zurück und hasht;
+  `PRUEFLING_GARANTIEN` = Mindestgarantien plus G-19 und G-08, WT-7); `prueflauf::ausfuehren`
+  nimmt eine Ablage, prüft vor der Ziehung Ablage und Allowlist (B-12), legt nach bestandener Kette
+  das gelinkte Programm ab, prüft den Hash (B-5), zieht den Testlauf, prüft unmittelbar vor dem
+  Start Testziehung und Datei noch einmal (WT-5, B-1) und startet `pruefling` mit den Argumenten und
+  der Wandzeit des Plans; bestanden nur bei Ende `normal` und Exit 0 (F-B3, B-8), sonst FAIL mit
+  Auszug der Ausgabe (`sandbox.test_ausgabe`, höchstens 4 KiB). Harness: `pruefling_starten` nur
+  über eine Testziehung und nur für `pruefling`; ein normaler Einzellauf startet `pruefling` nie
+  (B-1) und läuft nicht über eine Testziehung. Prüf-Tasks werden nur über `<haupt>.pruef-<n>`
+  gezählt (Test-Tasks zählen nicht mit). Bridge ruft `ausfuehren` vorerst ohne Ablage (B-V3).
+  18 neue Tests (5 `proxy-tasks`, 5 `pruefling`, 7 `prueflauf`, 1 Harness; davon 1 in
+  `proxy-tasks` und 2 in `prueflauf` aus der Mutationsprüfung).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

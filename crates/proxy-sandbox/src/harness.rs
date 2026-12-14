@@ -571,13 +571,68 @@ pub fn im_sandbox_ausfuehren(
     broker: &BrokerInfo,
     abbruch: &AtomicBool,
 ) -> Result<LaufBericht, HarnessFehler> {
-    let (approval, anker, g) = lauf_vorpruefen(tm, task_id, dienst, MINDESTGARANTIEN)?;
-    // AP 4.E-1: eine Ziehung aus einer Pruefplan-Freigabe traegt nur GCC-Ketten
-    if tm.ready_draw(task_id)?.is_some() {
+    // AP 4.E-1: eine Ziehung aus einer Pruefplan-Freigabe traegt nur GCC-Ketten; AP 4.E-b: ein
+    // Testlauf aus einer Ziehung laeuft nur ueber `prueflauf` (Pruefling derselben Ziehung)
+    if tm.ready_draw(task_id)?.is_some() || tm.ready_test_draw(task_id)?.is_some() {
         return Err(HarnessFehler::NichtZulaessig(
-            "Pruefplan-Freigaben gelten nur fuer GCC-Ketten (AP 4.E-a)".into(),
+            "Pruefplan-Freigaben gelten nur fuer GCC-Ketten und ihre Testlaeufe (AP 4.E)".into(),
         ));
     }
+    // AP 4.E-b, B-1: der Pruefling laeuft nur ueber eine Testziehung (an den SHA-256 gebunden),
+    // nie ueber eine Einzelfreigabe (sonst liefe eine aeltere Datei ohne Bindung)
+    if lauf.programm.as_str() == crate::pruefplan::PRUEFLING {
+        return Err(HarnessFehler::NichtZulaessig(format!(
+            "{} startet nur als Testlauf aus einer Pruefplan-Ziehung (AP 4.E-b)",
+            crate::pruefplan::PRUEFLING
+        )));
+    }
+    lauf_mit_freigabe(tm, task_id, dienst, lauf, broker, abbruch, MINDESTGARANTIEN)
+}
+
+/// AP 4.E-b: Startet den Pruefling (Allowlist-Eintrag [`crate::pruefplan::PRUEFLING`]) fuer einen
+/// Test-Task, der ueber eine Testziehung `READY` ist (WT-1 bis WT-6 in `proxy-tasks`), mit den
+/// Garantien [`crate::pruefling::PRUEFLING_GARANTIEN`] (WT-7). Die Bindung an das Programm der
+/// Ziehung (WT-5) prueft der Aufrufer (`prueflauf`) unmittelbar davor.
+pub(crate) fn pruefling_starten(
+    tm: &mut TaskManager,
+    task_id: &str,
+    dienst: &mut dyn SandboxDienst,
+    lauf: &Lauf,
+    broker: &BrokerInfo,
+    abbruch: &AtomicBool,
+) -> Result<LaufBericht, HarnessFehler> {
+    if tm.ready_test_draw(task_id)?.is_none() {
+        return Err(HarnessFehler::NichtZulaessig(format!(
+            "{task_id} ist nicht ueber eine Testziehung READY"
+        )));
+    }
+    if lauf.programm.as_str() != crate::pruefplan::PRUEFLING {
+        return Err(HarnessFehler::NichtZulaessig(format!(
+            "ein Testlauf startet nur {}",
+            crate::pruefplan::PRUEFLING
+        )));
+    }
+    lauf_mit_freigabe(
+        tm,
+        task_id,
+        dienst,
+        lauf,
+        broker,
+        abbruch,
+        crate::pruefling::PRUEFLING_GARANTIEN,
+    )
+}
+
+fn lauf_mit_freigabe(
+    tm: &mut TaskManager,
+    task_id: &str,
+    dienst: &mut dyn SandboxDienst,
+    lauf: &Lauf,
+    broker: &BrokerInfo,
+    abbruch: &AtomicBool,
+    verlangt: &[Garantie],
+) -> Result<LaufBericht, HarnessFehler> {
+    let (approval, anker, g) = lauf_vorpruefen(tm, task_id, dienst, verlangt)?;
     let auftrag = StartAuftrag {
         job_id: lauf.job_id.clone(),
         approval_id: approval.to_string(),
@@ -601,7 +656,7 @@ pub fn im_sandbox_ausfuehren(
                 "warten": warten_text(lauf.warten),
                 "broker": broker.version,
                 "konfig_sha256": broker.konfig_sha256,
-                "garantien": g.nachweis(MINDESTGARANTIEN),
+                "garantien": g.nachweis(verlangt),
             }),
             &Principal::System,
         )?;
@@ -784,6 +839,24 @@ pub(crate) mod tests {
         assert_eq!(anker_lesen(&tm).expect("anker").expect("da").n, 5);
         assert!(tm.projection_matches_events().expect("rebuild"));
         assert!(tm.store().verify_chain().is_ok());
+    }
+
+    /// AP 4.E-b, B-1: Auch mit menschlicher Einzelfreigabe startet der Prüfling nicht; er läuft
+    /// nur als Testlauf aus einer Prüfplan-Ziehung (gebunden an den SHA-256 der Kette).
+    #[test]
+    fn pruefling_nicht_ueber_einzelfreigabe() {
+        let (_d, mut tm) = manager();
+        let mut b = bereiter_broker(&mut tm);
+        b.programme.push(crate::pruefplan::PRUEFLING.into());
+        bis_ready(&mut tm, "a");
+        let mut l = lauf();
+        l.programm = Programmname::neu(crate::pruefplan::PRUEFLING).expect("name");
+        let e = im_sandbox_ausfuehren(&mut tm, "a", &mut b, &l, &info(), &AtomicBool::new(false))
+            .expect_err("abgelehnt");
+        assert!(e.to_string().contains("nur als Testlauf"), "{e}");
+        assert_eq!(tm.get("a").expect("task").state, TaskState::Ready);
+        assert_eq!(b.starts, 0);
+        assert!(arten(&tm, "a").is_empty());
     }
 
     #[test]

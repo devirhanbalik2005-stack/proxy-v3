@@ -16,6 +16,14 @@
 //!    hinterlässt (`FAILED` oder `CANCELLED`), dazu der Auszug der Compiler-Ausgabe für
 //!    [`crate::diagnose::bericht`].
 //!
+//! 5. AP 4.E-b, Rezept mit Testschritt (Plan Version 2): nach PASS der Kette legt der Harness das
+//!    gelinkte Programm in der [`PrueflingAblage`] ab (`sandbox.pruefling_abgelegt` mit SHA-256),
+//!    legt den Test-Task `<prüf-task>.test` an, zieht ihn über die Ziehung des Prüf-Task
+//!    (`draw_test_run`, WT-1 bis WT-6), prüft den Hash der abgelegten Datei noch einmal (WT-5) und
+//!    startet den Prüfling (WT-7). PASS nur bei Ende `NORMAL` und Exit 0 (F-B3): Test-Task und
+//!    Prüf-Task `COMPLETED`, der Prüf-Task zusätzlich mit dem Nachweis `test`. Sonst beide `FAILED`,
+//!    die Ausgabe des Tests steht in `sandbox.test_ausgabe` des Prüf-Task.
+//!
 //! Das Einlesen der Dateien gehört nicht hierher (siehe [`crate::pruefplan`]): der Aufrufer prüft
 //! Links und Grenzen beim Lesen und übergibt Namen relativ zum Arbeitsordner.
 
@@ -24,14 +32,15 @@ use std::time::Duration;
 
 use proxy_tasks::{
     ApprovalStatus, CheckStatus, Evidence, Principal, Task, TaskManager, TaskState,
-    TransitionInput, FILE_STATE_EVIDENCE, RECIPE_EVIDENCE,
+    TransitionInput, FILE_STATE_EVIDENCE, PROGRAM_STORED_EVENT, RECIPE_EVIDENCE, TEST_EVIDENCE,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
-use crate::gcc::{auftrag_pruefen, gcc_kette_ausfuehren};
-use crate::harness::{BrokerInfo, HarnessFehler, SandboxDienst};
-use crate::protokoll::{JobId, Programmname, Sha256Hex};
-use crate::pruefplan::{dateistand, Pruefplan, Rezept};
+use crate::gcc::{auftrag_pruefen, gcc_kette_ausfuehren, GccBericht};
+use crate::harness::{pruefling_starten, BrokerInfo, HarnessFehler, Lauf, SandboxDienst};
+use crate::protokoll::{Ende, Grenzen, JobId, Programmname, Sha256Hex, Warten};
+use crate::pruefling::PrueflingAblage;
+use crate::pruefplan::{dateistand, PlanZiel, Pruefplan, Rezept, Testschritt, PRUEFLING};
 
 /// Name des Nachweises für die gebaute Kette (Referenz: Kettenkennung).
 pub const BUILD_NACHWEIS: &str = "build";
@@ -41,6 +50,12 @@ pub const STANDARD_SCHRITT: Duration = Duration::from_secs(300);
 pub const STANDARD_KETTE: Duration = Duration::from_secs(20 * 60);
 /// Präfix der Prüf-Tasks: `<haupt>.pruef-<n>`.
 pub const KIND_PRAEFIX: &str = ".pruef-";
+/// AP 4.E-b: Endung des Test-Task eines Prüf-Task: `<prüf-task>.test`.
+pub const TEST_ENDUNG: &str = ".test";
+/// Länge des Auszugs der Testausgabe im Event Store (Bytes, das Ende der Ausgabe).
+pub const TEST_AUSZUG: usize = 4096;
+/// Frist des Harness über der Wandzeit des Testschritts.
+pub const TEST_ZUSCHLAG: Duration = Duration::from_secs(30);
 
 /// Der zuletzt vorgelegte Prüfplan eines Haupt-Task mit seiner erteilten Freigabe.
 #[derive(Debug, Clone)]
@@ -84,14 +99,29 @@ pub enum PruefErgebnis {
         gcc_version: String,
         /// Referenz für den Nachweis `pruefplan` des Haupt-Task: `<prüf-task>:<dateistand>`.
         nachweis: String,
+        /// AP 4.E-b: der bestandene Test-Task, wenn das Rezept einen Testschritt hat.
+        test: Option<String>,
     },
-    /// FAIL: die Kette ist gescheitert; der Prüf-Task steht in `endzustand`.
+    /// FAIL: die Kette oder (AP 4.E-b) der Testlauf ist gescheitert; der Prüf-Task steht in
+    /// `endzustand`.
     Gescheitert {
         grund: String,
         endzustand: TaskState,
-        /// Auszug der Ausgabe des gescheiterten Schritts (leer, wenn es keinen gibt).
+        /// Auszug der Ausgabe des gescheiterten Schritts oder des Tests (leer, wenn es keinen
+        /// gibt).
         ausgabe: String,
+        /// AP 4.E-b: gesetzt, wenn der Testlauf scheiterte (nicht die Kette).
+        test: Option<TestFehlschlag>,
     },
+}
+
+/// AP 4.E-b: ein gescheiterter Testlauf.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TestFehlschlag {
+    pub test_task: String,
+    /// `normal`, `wandzeit`, `cpuzeit`, `abbruch`, `fehler` oder `platte`.
+    pub ende: String,
+    pub exit_code: u32,
 }
 
 /// Ein durchgeführter Prüflauf.
@@ -209,11 +239,15 @@ pub fn rezept_waehlen<'a>(plan: &'a Pruefplan, name: Option<&str>) -> Result<&'a
     }
 }
 
-/// Nächste freie Kennung `<haupt>.pruef-<n>`.
+/// Nächste freie Kennung `<haupt>.pruef-<n>` (Test-Tasks `<haupt>.pruef-<n>.test` zählen nicht).
 fn kind_kennung(tm: &TaskManager, haupt: &str) -> Result<String, String> {
     let alle = tm.list().map_err(|e| e.to_string())?;
     let praefix = format!("{haupt}{KIND_PRAEFIX}");
-    let mut n = alle.iter().filter(|t| t.id.starts_with(&praefix)).count() + 1;
+    let mut n = alle
+        .iter()
+        .filter(|t| kind_nummer(haupt, &t.id).is_some())
+        .count()
+        + 1;
     loop {
         let id = format!("{praefix}{n}");
         if id.len() > 128 {
@@ -397,7 +431,8 @@ pub fn fehlerfolge(
 
 /// Führt einen Prüflauf für den Haupt-Task `haupt` aus (siehe Modul). `vorhanden`: Dateien aus dem
 /// Arbeitsordner (Name relativ mit `/`, Inhalt); `programme` und `broker` aus `hello` des
-/// abgeglichenen Brokers.
+/// abgeglichenen Brokers; `ablage`: Ablageort des Prüflings (nur für Rezepte mit Testschritt
+/// nötig, AP 4.E-b).
 #[allow(clippy::too_many_arguments)]
 pub fn ausfuehren(
     tm: &mut TaskManager,
@@ -410,9 +445,20 @@ pub fn ausfuehren(
     broker: &BrokerInfo,
     fristen: Fristen,
     abbruch: &AtomicBool,
+    ablage: Option<&mut dyn PrueflingAblage>,
 ) -> Result<Prueflauf, PruefFehler> {
-    // 1. ohne Ziehung: Rezept, Auftrag, Broker (W-8)
+    // 1. ohne Ziehung: Rezept, Auftrag, Broker (W-8); bei Testschritt Ablage und Allowlist
     let r = rezept_waehlen(&frei.plan, rezept).map_err(PruefFehler::vorher)?;
+    if r.test.is_some() {
+        if ablage.is_none() {
+            return Err(PruefFehler::vorher(
+                "fuer den Testschritt ist kein Ablageort des Prueflings eingerichtet",
+            ));
+        }
+        frei.plan
+            .programme_pruefen(programme)
+            .map_err(PruefFehler::vorher)?;
+    }
     let a = r
         .auftrag(vorhanden, fristen.schritt, Some(fristen.kette))
         .map_err(PruefFehler::vorher)?;
@@ -467,6 +513,36 @@ pub fn ausfuehren(
 
     // 3. Kette
     match gcc_kette_ausfuehren(tm, &kind, dienst, &a, programme, broker, abbruch) {
+        Ok(bericht) if r.test.is_some() => {
+            // 5. AP 4.E-b: Testlauf aus derselben Ziehung
+            let (Some(t), Some(ablage)) = (r.test.as_ref(), ablage) else {
+                // vor der Ziehung geprüft; hier nur, damit kein Pfad ohne Ablage weiterläuft
+                let grund = "kein Ablageort des Prueflings eingerichtet".to_owned();
+                scheitern(tm, &kind, &grund);
+                return Err(PruefFehler {
+                    grund,
+                    ziehung: Some(ziehung),
+                });
+            };
+            let lage = TestLage {
+                kind: &kind,
+                rezept: r,
+                test: t,
+                plan_sha256: frei.plan.sha256(),
+                stand: &stand,
+                ziehung: &ziehung,
+            };
+            testlauf(tm, &lage, &bericht, dienst, broker, abbruch, ablage).map(|ergebnis| {
+                Prueflauf {
+                    ziehung: ziehung.clone(),
+                    rezept: r.name.clone(),
+                    dateistand: stand.clone(),
+                    dateien: a.dateien.len(),
+                    quellen: a.quellen.len(),
+                    ergebnis,
+                }
+            })
+        }
         Ok(bericht) => {
             // 4. PASS mit Nachweis
             let nachweis = |check: &str, reference: &str| Evidence {
@@ -505,6 +581,7 @@ pub fn ausfuehren(
                     kette_id: bericht.kette_id,
                     gcc_version: bericht.gcc_version,
                     nachweis: format!("{kind}:{}", stand.as_str()),
+                    test: None,
                 },
             })
         }
@@ -517,6 +594,7 @@ pub fn ausfuehren(
                 ausgabe: letzte_ausgabe(tm, &kind),
                 grund,
                 endzustand,
+                test: None,
             },
             ziehung,
         }),
@@ -531,12 +609,278 @@ pub fn ausfuehren(
     }
 }
 
+/// AP 4.E-b: Angaben eines Prüflaufs für den Testlauf.
+struct TestLage<'a> {
+    kind: &'a str,
+    rezept: &'a Rezept,
+    test: &'a Testschritt,
+    plan_sha256: Sha256Hex,
+    stand: &'a Sha256Hex,
+    ziehung: &'a Ziehung,
+}
+
+fn ende_wort(e: Ende) -> &'static str {
+    match e {
+        Ende::Normal => "normal",
+        Ende::Wandzeit => "wandzeit",
+        Ende::Cpuzeit => "cpuzeit",
+        Ende::Abbruch => "abbruch",
+        Ende::Fehler => "fehler",
+        Ende::Platte => "platte",
+    }
+}
+
+/// Auszug vom Ende der Ausgabe, höchstens [`TEST_AUSZUG`] Bytes, an einer Zeichengrenze.
+fn auszug(daten: &[u8]) -> String {
+    let text = String::from_utf8_lossy(daten);
+    if text.len() <= TEST_AUSZUG {
+        return text.into_owned();
+    }
+    let mut i = text.len() - TEST_AUSZUG;
+    while !text.is_char_boundary(i) {
+        i += 1;
+    }
+    text[i..].to_owned()
+}
+
+/// Ausgabe des letzten Testlaufs eines Prüf-Task (`sandbox.test_ausgabe`), leer ohne Testlauf.
+pub fn letzte_testausgabe(tm: &TaskManager, kind: &str) -> String {
+    tm.store()
+        .task_events(kind)
+        .ok()
+        .and_then(|ev| {
+            ev.into_iter()
+                .rev()
+                .find(|e| e.kind == "sandbox.test_ausgabe")
+        })
+        .and_then(|e| serde_json::from_str::<Value>(&e.payload).ok())
+        .and_then(|p| p["ausgabe_auszug"].as_str().map(str::to_owned))
+        .unwrap_or_default()
+}
+
+/// Bringt einen Task nach einem Fehler in einen Endzustand, ohne einen Fehler zu melden.
+fn scheitern(tm: &mut TaskManager, task: &str, grund: &str) {
+    if let Ok(t) = tm.get(task) {
+        let ziel = match t.state {
+            TaskState::Ready | TaskState::AwaitingApproval => TaskState::Cancelled,
+            TaskState::Running | TaskState::Validating => TaskState::Failed,
+            _ => return,
+        };
+        let _ = tm.transition(task, ziel, uebergang(grund), &Principal::System);
+    }
+}
+
+/// AP 4.E-b, Schritt 5 (siehe Modul): Ablage, Test-Task, Testziehung, WT-5, Lauf, Ergebnis.
+fn testlauf(
+    tm: &mut TaskManager,
+    l: &TestLage<'_>,
+    bericht: &GccBericht,
+    dienst: &mut dyn SandboxDienst,
+    broker: &BrokerInfo,
+    abbruch: &AtomicBool,
+    ablage: &mut dyn PrueflingAblage,
+) -> Result<PruefErgebnis, PruefFehler> {
+    let sys = Principal::System;
+    let kind = l.kind;
+    let test_id = format!("{kind}{TEST_ENDUNG}");
+    let fehler = |tm: &mut TaskManager, grund: String| {
+        scheitern(tm, &test_id, &grund);
+        scheitern(tm, kind, &format!("Testlauf nicht moeglich: {grund}"));
+        PruefFehler {
+            grund,
+            ziehung: Some(l.ziehung.clone()),
+        }
+    };
+    // gelinktes Programm der Kette
+    let PlanZiel::Programm(name) = &l.rezept.ziel else {
+        return Err(fehler(tm, "Testschritt ohne Programm".into()));
+    };
+    let Some((_, daten, sha)) = bericht.ergebnisse.iter().find(|(n, _, _)| n == name) else {
+        return Err(fehler(tm, format!("die Kette hat {name} nicht geliefert")));
+    };
+    // ablegen, zurückgelesen und gebunden
+    let abgelegt = match ablage.ablegen(daten) {
+        Ok(h) => h,
+        Err(e) => return Err(fehler(tm, format!("Pruefling nicht abgelegt: {e}"))),
+    };
+    if abgelegt != *sha {
+        return Err(fehler(
+            tm,
+            format!("abgelegter Pruefling hat SHA-256 {abgelegt} statt {sha}"),
+        ));
+    }
+    if let Err(e) = tm.record(
+        kind,
+        PROGRAM_STORED_EVENT,
+        json!({ "pruefplan_sha256": l.plan_sha256.as_str(), "k": l.ziehung.k,
+                "rezept": l.rezept.name, "programm": name, "sha256": sha.as_str(),
+                "groesse": daten.len() }),
+        &sys,
+    ) {
+        return Err(fehler(tm, format!("Ablage nicht festgehalten: {e}")));
+    }
+    // Test-Task anlegen und über die Ziehung des Prüf-Task ziehen (WT-1 bis WT-6)
+    if let Err(e) = tm.create(
+        &test_id,
+        &format!("Testlauf {}", l.rezept.name),
+        Some(kind),
+        &[],
+        &sys,
+    ) {
+        return Err(fehler(tm, format!("Test-Task nicht angelegt: {e}")));
+    }
+    for z in [
+        TaskState::Analyzing,
+        TaskState::Planning,
+        TaskState::AwaitingApproval,
+    ] {
+        if let Err(e) = tm.transition(&test_id, z, uebergang("Testlauf"), &sys) {
+            return Err(fehler(tm, format!("Test-Task {test_id}: {e}")));
+        }
+    }
+    let gezogen = match tm.draw_test_run(
+        &test_id,
+        &l.rezept.name,
+        &format!("Testlauf {} (Ziehung {})", l.rezept.name, l.ziehung.k),
+        &sys,
+    ) {
+        Ok((_, d)) => d,
+        Err(e) => return Err(fehler(tm, format!("keine Testziehung: {e}"))),
+    };
+    // WT-5: in der Ziehung festgehaltene Ablage und Datei passen unmittelbar vor dem Start zum
+    // Programm der Kette
+    let jetzt = ablage.hash();
+    if gezogen.program_sha256 != sha.as_str() || jetzt.as_ref().ok() != Some(sha) {
+        let grund = match jetzt {
+            Ok(h) if h != *sha => format!("Pruefling seit der Ablage geaendert ({h})"),
+            Err(e) => format!("Pruefling nicht pruefbar: {e}"),
+            _ => "Ablage des Prueflings nicht festgehalten".into(),
+        };
+        return Err(fehler(tm, grund));
+    }
+    // Lauf (WT-7 im Harness)
+    let job_id = match JobId::zufaellig() {
+        Ok(j) => j,
+        Err(e) => return Err(fehler(tm, format!("keine Auftragskennung: {e}"))),
+    };
+    let lauf = Lauf {
+        job_id: job_id.clone(),
+        programm: Programmname::neu(PRUEFLING).expect("gueltiger Name"),
+        argv: l.test.argumente.clone(),
+        grenzen: Some(Grenzen {
+            wandzeit_ms: Some(l.test.wandzeit_s.saturating_mul(1000)),
+            ..Default::default()
+        }),
+        warten: Warten::Job,
+        max_dauer: Duration::from_secs(u64::from(l.test.wandzeit_s)) + TEST_ZUSCHLAG,
+    };
+    let b = match pruefling_starten(tm, &test_id, dienst, &lauf, broker, abbruch) {
+        Ok(b) => b,
+        Err(e) => return Err(fehler(tm, format!("Testlauf: {e}"))),
+    };
+    if b.endzustand != TaskState::Validating {
+        return Err(fehler(
+            tm,
+            format!("Testlauf {job_id} abgebrochen ({})", b.endzustand),
+        ));
+    }
+    let ende = ende_wort(b.ergebnis.ende);
+    let exit_code = b.ergebnis.exit_code;
+    let text = auszug(&b.ausgabe.daten);
+    if let Err(e) = tm.record(
+        kind,
+        "sandbox.test_ausgabe",
+        json!({ "test_task": test_id, "job_id": job_id.as_str(), "ende": ende,
+                "exit_code": exit_code, "ausgabe_auszug": text,
+                "ausgabe_sha256": b.ausgabe.sha256.as_str(), "gekuerzt": b.ausgabe.gekuerzt }),
+        &sys,
+    ) {
+        return Err(fehler(tm, format!("Testausgabe nicht festgehalten: {e}")));
+    }
+    let nachweis = |check: &str, status: CheckStatus, reference: &str| Evidence {
+        check: check.to_owned(),
+        status,
+        reference: reference.to_owned(),
+    };
+    // F-B3: bestanden nur bei Ende NORMAL und Exit 0
+    if b.ergebnis.ende == Ende::Normal && exit_code == 0 {
+        let fertig = tm
+            .transition(
+                &test_id,
+                TaskState::Completed,
+                TransitionInput {
+                    reason: format!("Testlauf {job_id}: Exit 0"),
+                    evidence: vec![nachweis(
+                        TEST_EVIDENCE,
+                        CheckStatus::Passed,
+                        job_id.as_str(),
+                    )],
+                    ..Default::default()
+                },
+                &sys,
+            )
+            .and_then(|_| {
+                tm.transition(
+                    kind,
+                    TaskState::Completed,
+                    TransitionInput {
+                        reason: format!(
+                            "Prueflauf {}/{}: Rezept {} gebaut (GCC {}) und getestet",
+                            l.ziehung.k, l.ziehung.max_laeufe, l.rezept.name, bericht.gcc_version
+                        ),
+                        evidence: vec![
+                            nachweis(
+                                crate::prueflauf::BUILD_NACHWEIS,
+                                CheckStatus::Passed,
+                                bericht.kette_id.as_str(),
+                            ),
+                            nachweis(FILE_STATE_EVIDENCE, CheckStatus::Passed, l.stand.as_str()),
+                            nachweis(RECIPE_EVIDENCE, CheckStatus::Passed, &l.rezept.name),
+                            nachweis(TEST_EVIDENCE, CheckStatus::Passed, &test_id),
+                        ],
+                        ..Default::default()
+                    },
+                    &sys,
+                )
+            });
+        if let Err(e) = fertig {
+            return Err(fehler(
+                tm,
+                format!("Pruef-Task {kind} nicht abgeschlossen: {e}"),
+            ));
+        }
+        return Ok(PruefErgebnis::Bestanden {
+            kette_id: bericht.kette_id.clone(),
+            gcc_version: bericht.gcc_version.clone(),
+            nachweis: format!("{kind}:{}", l.stand.as_str()),
+            test: Some(test_id),
+        });
+    }
+    let grund = format!(
+        "Test von Rezept {} gescheitert (Ende {ende}, Exit {exit_code})",
+        l.rezept.name
+    );
+    scheitern(tm, &test_id, &grund);
+    scheitern(tm, kind, &grund);
+    Ok(PruefErgebnis::Gescheitert {
+        endzustand: tm.get(kind).map(|t| t.state).unwrap_or(TaskState::Failed),
+        ausgabe: text,
+        test: Some(TestFehlschlag {
+            test_task: test_id,
+            ende: ende.to_owned(),
+            exit_code,
+        }),
+        grund,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::gcc::tests::broker_mit_gcc;
     use crate::harness::tests::{bis_ready, info, manager, mensch};
-    use crate::pruefplan::{BrokerBindung, PlanSprache, PlanZiel};
+    use crate::pruefling::SpeicherAblage;
+    use crate::pruefplan::{BrokerBindung, PlanSprache};
     use crate::testbroker::TestBroker;
     use proxy_tasks::{CHECK_PLAN_EVIDENCE, MAX_CHECK_RUNS};
 
@@ -558,9 +902,19 @@ mod tests {
     }
 
     fn plan(tm: &TaskManager, b: &TestBroker, max: u32, rezepte: Vec<Rezept>) -> Pruefplan {
+        plan_in_version(tm, b, max, rezepte, 1)
+    }
+
+    fn plan_in_version(
+        tm: &TaskManager,
+        b: &TestBroker,
+        max: u32,
+        rezepte: Vec<Rezept>,
+        version: u32,
+    ) -> Pruefplan {
         let jetzt = tm.store().now_ms();
         let p = Pruefplan {
-            version: 1,
+            version,
             projekt: s("clib"),
             arbeitsordner: s("/w/clib"),
             rezepte,
@@ -633,6 +987,7 @@ mod tests {
             &info(),
             Fristen::default(),
             &AtomicBool::new(false),
+            None,
         )
     }
 
@@ -839,6 +1194,7 @@ mod tests {
             &info(),
             Fristen::default(),
             &AtomicBool::new(false),
+            None,
         )
         .expect_err("W-6");
         assert!(e.grund.contains("keine Ziehung"), "{}", e.grund);
@@ -998,5 +1354,370 @@ mod tests {
         // PASS beendet jede Folge
         lauf(&mut tm, &mut b, None, &dateien(false)).expect("7");
         assert_eq!(fehlerfolge(&tm, "h", &sha).expect("f"), None);
+    }
+
+    // --- AP 4.E-b: Testschritt -------------------------------------------------------------
+
+    fn rezept_mit_test(argumente: &[&str]) -> Rezept {
+        Rezept {
+            name: s("tests"),
+            sprache: PlanSprache::C,
+            dateien: vec![s("src/*.c"), s("include/*.h")],
+            quellen: vec![s("src/*.c")],
+            optionen: vec![s("-std=c11"), s("-Wall"), s("-Iinclude")],
+            link_optionen: Vec::new(),
+            ziel: PlanZiel::Programm(s("tests.exe")),
+            test: Some(Testschritt {
+                argumente: argumente.iter().map(|a| s(a)).collect(),
+                wandzeit_s: 60,
+            }),
+        }
+    }
+
+    fn plan_v2(tm: &TaskManager, b: &TestBroker, max: u32) -> Pruefplan {
+        plan_in_version(
+            tm,
+            b,
+            max,
+            vec![rezept_mit_test(&["--alle"])],
+            crate::pruefplan::PLAN_VERSION_TEST,
+        )
+    }
+
+    /// Aufzeichnung der Läufe des Prüflings im Testbroker.
+    #[derive(Default)]
+    struct Starts {
+        argv: Vec<Vec<String>>,
+    }
+
+    /// Broker mit GCC und `pruefling`. Der Prüfling „läuft“ mit dem, was in der Ablage liegt:
+    /// enthält es `TEST_ROT`, endet er mit Exit 1 und einer Assert-Meldung (die auch `PASS`
+    /// enthält, B-8), sonst mit Exit 0.
+    fn broker_mit_pruefling(
+        tm: &mut TaskManager,
+        ablage: &SpeicherAblage,
+    ) -> (TestBroker, std::sync::Arc<std::sync::Mutex<Starts>>) {
+        let mut b = broker_mit_gcc(tm);
+        b.programme.push(s(PRUEFLING));
+        let inhalt = ablage.inhalt();
+        let starts = std::sync::Arc::new(std::sync::Mutex::new(Starts::default()));
+        let st = starts.clone();
+        b.einzellauf = Some(Box::new(move |a| {
+            assert_eq!(a.programm.as_str(), PRUEFLING);
+            st.lock().expect("starts").argv.push(a.argv.clone());
+            let prog = inhalt.lock().expect("ablage").clone().unwrap_or_default();
+            if String::from_utf8_lossy(&prog).contains("TEST_ROT") {
+                (
+                    1,
+                    b"PASS: test_a\nsrc/b.c:3: test_b: Assertion `b() == 3' failed.\n".to_vec(),
+                )
+            } else {
+                (0, b"2 Tests bestanden\n".to_vec())
+            }
+        }));
+        (b, starts)
+    }
+
+    fn dateien_test(fehler: bool) -> Vec<(String, Vec<u8>)> {
+        let mut d = dateien(false);
+        if fehler {
+            d[1].1 = b"int b(void){return 2;} /* TEST_ROT */".to_vec();
+        }
+        d
+    }
+
+    fn lauf_mit(
+        tm: &mut TaskManager,
+        b: &mut TestBroker,
+        ablage: Option<&mut dyn PrueflingAblage>,
+        vorhanden: &[(String, Vec<u8>)],
+    ) -> Result<Prueflauf, PruefFehler> {
+        let frei = freigegebener_plan(tm, "h").map_err(PruefFehler::vorher)?;
+        let p = b.programmnamen();
+        ausfuehren(
+            tm,
+            "h",
+            &frei,
+            None,
+            vorhanden,
+            b,
+            &p,
+            &info(),
+            Fristen::default(),
+            &AtomicBool::new(false),
+            ablage,
+        )
+    }
+
+    fn ereignis(tm: &TaskManager, task: &str, art: &str) -> Option<Value> {
+        tm.store()
+            .task_events(task)
+            .expect("ev")
+            .into_iter()
+            .rev()
+            .find(|e| e.kind == art)
+            .map(|e| serde_json::from_str(&e.payload).expect("json"))
+    }
+
+    #[test]
+    fn testschritt_pass_legt_ab_testet_und_schliesst_ab() {
+        let (_d, mut tm) = manager();
+        let mut ablage = SpeicherAblage::default();
+        let (mut b, starts) = broker_mit_pruefling(&mut tm, &ablage);
+        let p = plan_v2(&tm, &b, 8);
+        vorlegen(&mut tm, &p, true);
+        let l = lauf_mit(&mut tm, &mut b, Some(&mut ablage), &dateien_test(false)).expect("lauf");
+        let PruefErgebnis::Bestanden { nachweis, test, .. } = &l.ergebnis else {
+            panic!("PASS erwartet: {:?}", l.ergebnis);
+        };
+        assert_eq!(test.as_deref(), Some("h.pruef-1.test"));
+        // Ablage: das gelinkte Programm, festgehalten mit Hash
+        let prog = ablage
+            .inhalt()
+            .lock()
+            .expect("a")
+            .clone()
+            .expect("abgelegt");
+        assert!(prog.starts_with(b"MZ"));
+        let abgelegt = ereignis(&tm, "h.pruef-1", PROGRAM_STORED_EVENT).expect("ev");
+        assert_eq!(abgelegt["sha256"], Sha256Hex::von_bytes(&prog).as_str());
+        assert_eq!(abgelegt["programm"], "tests.exe");
+        assert_eq!(abgelegt["k"], 1);
+        // genau ein Lauf des Prüflings mit den Argumenten des Plans
+        assert_eq!(starts.lock().expect("s").argv, vec![vec![s("--alle")]]);
+        // Test-Task und Prüf-Task abgeschlossen, Haupt-Task schließt mit dem Nachweis ab
+        assert_eq!(
+            tm.get("h.pruef-1.test").expect("t").state,
+            TaskState::Completed
+        );
+        assert_eq!(tm.get("h.pruef-1").expect("p").state, TaskState::Completed);
+        let start = ereignis(&tm, "h.pruef-1.test", "sandbox.angefordert").expect("start");
+        assert_eq!(start["programm"], PRUEFLING);
+        assert!(
+            start["garantien"].to_string().contains("LaeufeGetrennt"),
+            "{start}"
+        );
+        let ausgabe = ereignis(&tm, "h.pruef-1", "sandbox.test_ausgabe").expect("ausgabe");
+        assert_eq!(
+            (ausgabe["exit_code"].as_u64(), ausgabe["ende"].as_str()),
+            (Some(0), Some("normal"))
+        );
+        abschluss(&mut tm, &[nachweis]).expect("abschluss");
+        assert!(tm.projection_matches_events().expect("proj"));
+    }
+
+    /// B-8, B-14: Exit ≠ 0 ist FAIL, auch wenn die Ausgabe `PASS` enthält; ohne Test-PASS kein
+    /// Abschluss. Der nächste Lauf ist `h.pruef-2` (Test-Tasks zählen nicht mit).
+    #[test]
+    fn testschritt_fail_liefert_die_testausgabe_und_keinen_abschluss() {
+        let (_d, mut tm) = manager();
+        let mut ablage = SpeicherAblage::default();
+        let (mut b, _) = broker_mit_pruefling(&mut tm, &ablage);
+        let p = plan_v2(&tm, &b, 8);
+        vorlegen(&mut tm, &p, true);
+        let l = lauf_mit(&mut tm, &mut b, Some(&mut ablage), &dateien_test(true)).expect("lauf");
+        let PruefErgebnis::Gescheitert {
+            endzustand,
+            ausgabe,
+            test,
+            grund,
+        } = &l.ergebnis
+        else {
+            panic!("FAIL erwartet: {:?}", l.ergebnis);
+        };
+        assert_eq!(*endzustand, TaskState::Failed);
+        assert!(ausgabe.contains("Assertion `b() == 3' failed"), "{ausgabe}");
+        assert!(grund.contains("Exit 1"), "{grund}");
+        assert_eq!(
+            test.as_ref(),
+            Some(&TestFehlschlag {
+                test_task: s("h.pruef-1.test"),
+                ende: s("normal"),
+                exit_code: 1
+            })
+        );
+        assert_eq!(
+            tm.get("h.pruef-1.test").expect("t").state,
+            TaskState::Failed
+        );
+        assert_eq!(letzte_testausgabe(&tm, "h.pruef-1"), *ausgabe);
+        assert!(abschluss(&mut tm, &[&format!("h.pruef-1:{}", l.dateistand)]).is_err());
+        // korrigiert: zweite Ziehung, PASS
+        let l2 = lauf_mit(&mut tm, &mut b, Some(&mut ablage), &dateien_test(false)).expect("2");
+        assert_eq!((l2.ziehung.kind.as_str(), l2.ziehung.k), ("h.pruef-2", 2));
+        let PruefErgebnis::Bestanden { nachweis, .. } = &l2.ergebnis else {
+            panic!("PASS erwartet: {:?}", l2.ergebnis);
+        };
+        abschluss(&mut tm, &[nachweis]).expect("abschluss");
+    }
+
+    /// B-12 zur Laufzeit und fehlende Ablage: kein Lauf, keine Ziehung.
+    #[test]
+    fn testschritt_ohne_ablage_oder_pruefling_zieht_nicht() {
+        let (_d, mut tm) = manager();
+        let mut ablage = SpeicherAblage::default();
+        let (mut b, starts) = broker_mit_pruefling(&mut tm, &ablage);
+        let p = plan_v2(&tm, &b, 8);
+        vorlegen(&mut tm, &p, true);
+        let e = lauf_mit(&mut tm, &mut b, None, &dateien_test(false)).expect_err("ohne Ablage");
+        assert!(e.grund.contains("Ablageort"), "{}", e.grund);
+        assert_eq!(e.ziehung, None);
+        b.programme.retain(|p| p != PRUEFLING);
+        let e = lauf_mit(&mut tm, &mut b, Some(&mut ablage), &dateien_test(false))
+            .expect_err("ohne pruefling");
+        assert!(e.grund.contains("kein Programm pruefling"), "{}", e.grund);
+        assert_eq!(e.ziehung, None);
+        assert!(tm.get("h.pruef-1").is_err(), "kein Pruef-Task angelegt");
+        assert!(starts.lock().expect("s").argv.is_empty());
+    }
+
+    /// B-1, B-5: Passt die abgelegte Datei nicht zum Programm der Kette, startet kein Test.
+    #[test]
+    fn b5_abgelegt_ist_nicht_gelinkt_startet_keinen_test() {
+        let (_d, mut tm) = manager();
+        let mut ablage = SpeicherAblage::default();
+        ablage.verfaelschen = true;
+        let (mut b, starts) = broker_mit_pruefling(&mut tm, &ablage);
+        let p = plan_v2(&tm, &b, 8);
+        vorlegen(&mut tm, &p, true);
+        let e =
+            lauf_mit(&mut tm, &mut b, Some(&mut ablage), &dateien_test(false)).expect_err("Hash");
+        assert!(e.grund.contains("SHA-256"), "{}", e.grund);
+        assert_eq!(
+            e.ziehung.map(|z| z.k),
+            Some(1),
+            "die Ziehung ist verbraucht"
+        );
+        assert_eq!(tm.get("h.pruef-1").expect("p").state, TaskState::Failed);
+        assert!(tm.get("h.pruef-1.test").is_err(), "kein Test-Task");
+        assert!(starts.lock().expect("s").argv.is_empty());
+        assert!(tm.projection_matches_events().expect("proj"));
+    }
+
+    /// B-1, WT-5: Wird die Datei nach der Ablage ausgetauscht, startet der Test nicht; der
+    /// Test-Task wird abgebrochen, ohne dass der Prüfling lief, der Prüf-Task scheitert.
+    #[test]
+    fn wt5_ausgetauschter_pruefling_startet_nicht() {
+        let (_d, mut tm) = manager();
+        let mut ablage = SpeicherAblage::default();
+        ablage.danach_austauschen = true;
+        let (mut b, starts) = broker_mit_pruefling(&mut tm, &ablage);
+        let p = plan_v2(&tm, &b, 8);
+        vorlegen(&mut tm, &p, true);
+        let e = lauf_mit(&mut tm, &mut b, Some(&mut ablage), &dateien_test(false))
+            .expect_err("ausgetauscht");
+        assert!(e.grund.contains("seit der Ablage geaendert"), "{}", e.grund);
+        assert_eq!(e.ziehung.map(|z| z.k), Some(1));
+        // nie gelaufen: abgebrochen, nicht gescheitert
+        assert_eq!(
+            tm.get("h.pruef-1.test").expect("t").state,
+            TaskState::Cancelled
+        );
+        assert_eq!(tm.get("h.pruef-1").expect("p").state, TaskState::Failed);
+        assert!(starts.lock().expect("s").argv.is_empty(), "kein Start");
+        assert!(tm.projection_matches_events().expect("proj"));
+    }
+
+    /// F-B3: Exit 0 reicht nicht, das Ende muss `normal` sein (z. B. nicht `wandzeit`).
+    #[test]
+    fn fb3_exit_0_ohne_normales_ende_ist_fail() {
+        let (_d, mut tm) = manager();
+        let mut ablage = SpeicherAblage::default();
+        let (mut b, _) = broker_mit_pruefling(&mut tm, &ablage);
+        b.ende_statt_normal = Some(Ende::Wandzeit);
+        let p = plan_v2(&tm, &b, 8);
+        vorlegen(&mut tm, &p, true);
+        let l = lauf_mit(&mut tm, &mut b, Some(&mut ablage), &dateien_test(false)).expect("lauf");
+        let PruefErgebnis::Gescheitert { test, grund, .. } = &l.ergebnis else {
+            panic!("PASS trotz Ende wandzeit: {:?}", l.ergebnis);
+        };
+        let t = test
+            .as_ref()
+            .expect("Testlauf gescheitert, nicht die Kette");
+        assert_eq!((t.ende.as_str(), t.exit_code), ("wandzeit", 0));
+        assert!(grund.contains("Ende wandzeit, Exit 0"), "{grund}");
+        assert_eq!(tm.get("h.pruef-1").expect("p").state, TaskState::Failed);
+    }
+
+    /// Ein Test-Task aus einer Testziehung läuft nur als Prüfling; ein normaler Einzellauf
+    /// startet keinen Prüfling über eine Testziehung (B-1, B-3).
+    #[test]
+    fn testziehung_nur_fuer_den_pruefling() {
+        use crate::harness::tests::lauf_mit as einzel;
+        use crate::harness::{im_sandbox_ausfuehren, pruefling_starten};
+        let (_d, mut tm) = manager();
+        let ablage = SpeicherAblage::default();
+        let (mut b, _) = broker_mit_pruefling(&mut tm, &ablage);
+        let p = plan_v2(&tm, &b, 8);
+        let aid = vorlegen(&mut tm, &p, true);
+        // Prüf-Task mit bestandener Kette, Test-Task über die Testziehung READY
+        let sys = Principal::System;
+        tm.create("h.pruef-1", "p", Some("h"), &[], &sys)
+            .expect("c");
+        for z in [
+            TaskState::Analyzing,
+            TaskState::Planning,
+            TaskState::AwaitingApproval,
+        ] {
+            tm.transition("h.pruef-1", z, uebergang("x"), &sys)
+                .expect("z");
+        }
+        tm.draw_check_run("h.pruef-1", aid, "x", &sys)
+            .expect("Ziehung");
+        tm.transition("h.pruef-1", TaskState::Running, uebergang("k"), &sys)
+            .expect("r");
+        tm.transition("h.pruef-1", TaskState::Validating, uebergang("k"), &sys)
+            .expect("v");
+        tm.create("h.pruef-1.test", "t", Some("h.pruef-1"), &[], &sys)
+            .expect("c");
+        for z in [
+            TaskState::Analyzing,
+            TaskState::Planning,
+            TaskState::AwaitingApproval,
+        ] {
+            tm.transition("h.pruef-1.test", z, uebergang("x"), &sys)
+                .expect("z");
+        }
+        tm.record(
+            "h.pruef-1",
+            PROGRAM_STORED_EVENT,
+            json!({ "pruefplan_sha256": p.sha256().as_str(), "k": 1, "rezept": "tests",
+                    "programm": "t.exe", "sha256": "a".repeat(64), "groesse": 1 }),
+            &sys,
+        )
+        .expect("abgelegt");
+        tm.draw_test_run("h.pruef-1.test", "tests", "x", &sys)
+            .expect("Testziehung");
+        let ab = AtomicBool::new(false);
+        // normaler Einzellauf mit der Testziehung: abgelehnt
+        let e = im_sandbox_ausfuehren(
+            &mut tm,
+            "h.pruef-1.test",
+            &mut b,
+            &einzel(crate::harness::tests::JOB),
+            &info(),
+            &ab,
+        )
+        .expect_err("kein Einzellauf");
+        assert!(e.to_string().contains("Testlaeufe"), "{e}");
+        // anderes Programm als der Prüfling: abgelehnt
+        let e = pruefling_starten(
+            &mut tm,
+            "h.pruef-1.test",
+            &mut b,
+            &einzel(crate::harness::tests::JOB),
+            &info(),
+            &ab,
+        )
+        .expect_err("nur pruefling");
+        assert!(e.to_string().contains("nur pruefling"), "{e}");
+        // ein normaler READY-Task ist keine Testziehung
+        bis_ready(&mut tm, "n");
+        let mut l = einzel(crate::harness::tests::JOB);
+        l.programm = Programmname::neu(PRUEFLING).expect("name");
+        let e = pruefling_starten(&mut tm, "n", &mut b, &l, &info(), &ab)
+            .expect_err("keine Testziehung");
+        assert!(e.to_string().contains("Testziehung"), "{e}");
+        assert_eq!(b.starts, 0);
     }
 }
