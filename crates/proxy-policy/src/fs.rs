@@ -49,16 +49,91 @@ impl FsCheck for RealFs {
     }
 }
 
+/// True if the metadata (from `symlink_metadata`, not following links) describes a symbolic
+/// link, a junction or any other reparse point. The same test [`RealFs`] applies to every path
+/// component.
 #[cfg(windows)]
-fn is_link(md: &std::fs::Metadata) -> bool {
+pub fn is_link(md: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
     const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
     md.file_type().is_symlink() || md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0
 }
 
+/// True if the metadata (from `symlink_metadata`, not following links) describes a symbolic
+/// link. The same test [`RealFs`] applies to every path component.
 #[cfg(not(windows))]
-fn is_link(md: &std::fs::Metadata) -> bool {
+pub fn is_link(md: &std::fs::Metadata) -> bool {
     md.file_type().is_symlink()
+}
+
+/// Opens an existing regular file for reading, without following a link at the last
+/// component, and only if the file has exactly one hard link (AP 4.F, read-only tools).
+///
+/// The caller checks the path and its components first (policy, [`RealFs`]); this is the
+/// enforcing open for the last component: the checks apply to the opened handle, so a file
+/// replaced between check and open is detected (Unix: device and inode of the handle equal
+/// those of the checked path; Windows: opened with `FILE_FLAG_OPEN_REPARSE_POINT`, attributes
+/// and link count taken from the handle). Earlier components are not re-checked here
+/// (docs/POLICY.md, "Grenzen").
+pub fn open_regular_file(path: &str) -> io::Result<std::fs::File> {
+    open_regular(path)
+}
+
+fn not_regular(what: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidInput, what.to_owned())
+}
+
+#[cfg(unix)]
+fn open_regular(path: &str) -> io::Result<std::fs::File> {
+    use std::os::unix::fs::MetadataExt;
+    let vorher = std::fs::symlink_metadata(path)?;
+    if is_link(&vorher) {
+        return Err(not_regular("path is a link"));
+    }
+    if !vorher.is_file() {
+        return Err(not_regular("not a regular file"));
+    }
+    let file = std::fs::File::open(path)?;
+    let md = file.metadata()?;
+    if md.dev() != vorher.dev() || md.ino() != vorher.ino() {
+        return Err(not_regular("file was replaced while it was opened"));
+    }
+    if !md.is_file() {
+        return Err(not_regular("not a regular file"));
+    }
+    if md.nlink() > 1 {
+        return Err(not_regular("file has more than one hard link"));
+    }
+    Ok(file)
+}
+
+#[cfg(windows)]
+fn open_regular(path: &str) -> io::Result<std::fs::File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(path)?;
+    let md = file.metadata()?;
+    if md.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 || md.file_type().is_symlink() {
+        return Err(not_regular("path is a link or reparse point"));
+    }
+    if !md.is_file() {
+        return Err(not_regular("not a regular file"));
+    }
+    if win::hard_links_of(&file)? > 1 {
+        return Err(not_regular("file has more than one hard link"));
+    }
+    Ok(file)
+}
+
+#[cfg(not(any(unix, windows)))]
+fn open_regular(_path: &str) -> io::Result<std::fs::File> {
+    Err(io::Error::new(
+        io::ErrorKind::Unsupported,
+        "opening without following links is not supported",
+    ))
 }
 
 #[cfg(unix)]
@@ -100,6 +175,11 @@ mod win {
             .access_mode(0)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(path)?;
+        hard_links_of(&file)
+    }
+
+    /// Link count of an open file (the handle, not a path: no race with a replaced path).
+    pub fn hard_links_of(file: &std::fs::File) -> io::Result<u64> {
         // SAFETY: BY_HANDLE_FILE_INFORMATION is a plain C struct of integers and FILETIMEs;
         // all-zero bytes are a valid value.
         let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };

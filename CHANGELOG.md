@@ -198,6 +198,20 @@
   (`fehler_nach_dem_bau_verbraucht_den_lauf`).
 - AP 4.E-b, Abnahme (14.12.2026, 18:18, „Abnehmen, sobald macOS grün“) mit CI-Lauf 49331234712 zu
   b5b99b8 (12/12 Jobs grün; macOS-Jobs erst im zweiten bzw. dritten Versuch mit Runner).
+- AP 4.F, F-V1 (Plan `ap4/AP4_4F_PLAN.md`, Freigabe ausstehend; Teil aller Optionen außer
+  „Plan überarbeiten“): neues Crate `proxy-index` mit `Arbeitsordner` (Pfadangaben des Modells
+  relativ, `/` und `\` als Trenner, `/libs/…` relativ mit Hinweis, `..` und Pfade außerhalb
+  abgelehnt, Windows-Regeln je Komponente über `proxy_policy::path`), Durchlauf `dateien` (sortiert,
+  ohne Links und Reparse Points, ohne versteckte Einträge, `target`, `build`; Grenzen 20.000
+  Dateien, 2 MiB je Datei, 64 MiB gesamt), `lesen` (`read`: höchstens 200 Zeilen je Aufruf mit
+  Zeilennummern und Zeichenbudget, Binärdateien abgelehnt, ungültiges UTF-8 mit Ersatzzeichen) und
+  `suchen` (`search`: fester Text, optional ohne Groß-/Kleinschreibung, höchstens 50 Treffer, Auszug
+  um die Fundstelle, Auslassungen genannt). Inhalte sind als Daten gekennzeichnet; Steuerzeichen,
+  Bidi-Steuerung und Unicode-Tags erscheinen als `<U+XXXX>`. `proxy-policy::fs`: `is_link`
+  öffentlich, neu `open_regular_file` (öffnet ohne Link am letzten Bestandteil, nur normale Dateien
+  mit einem Hardlink, Prüfung am geöffneten Handle; Windows: Linkzahl über den Handle, gleiche
+  `unsafe`-Stelle). 16 neue Tests (I-1, I-2, I-4, I-5, I-6; Mutationsprüfung 18 Mutationen, 16
+  erkannt, 2 gleichwertig).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

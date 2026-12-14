@@ -1,0 +1,24 @@
+//! Lesende Werkzeuge für das Modell im Proxy (AP 4.F, Plan `ap4/AP4_4F_PLAN.md`, D-F1 bis D-F5).
+//!
+//! In einer Proxy-Sitzung ist `shell` gesperrt, und Goose hat dann kein Werkzeug, das Textdateien
+//! liest (IK-5). Dieses Crate liefert die Logik der Werkzeuge der Erweiterung `proxy_index`
+//! deterministisch und ohne Goose: [`lesen()`] (`read`) und [`suchen()`] (`search`); Symbole,
+//! Include-Graph und Aufrufer folgen mit tree-sitter (F-V2).
+//!
+//! Sicherheitsregeln (D-F5): Die Bridge prüft jeden Aufruf vorher mit `proxy-policy` als `read`
+//! mit dem aufgelösten Pfad ([`ModellPfad::absolut`]). Dieses Crate liest zusätzlich nur innerhalb
+//! des [`Arbeitsordner`], folgt keinem Link und keinem Reparse Point (jeder Bestandteil unterhalb
+//! des Arbeitsordners, beim Durchlauf jeder Eintrag), öffnet nur normale Dateien mit genau einem
+//! Hardlink und prüft am geöffneten Handle ([`proxy_policy::fs::open_regular_file`]). Alles ist
+//! nur lesend; Dateiinhalte gehen als Daten an das Modell (Steuer- und Formatzeichen sichtbar).
+
+pub mod baum;
+pub mod lesen;
+pub mod ordner;
+pub mod suchen;
+pub mod text;
+
+pub use baum::{dateien, Bestand, Eintrag, Grenzen};
+pub use lesen::{datei_text, lesen, Dateitext, Seite, MAX_ZEILEN};
+pub use ordner::{Arbeitsordner, IndexFehler, ModellPfad};
+pub use suchen::{suchen, Suchergebnis, Treffer, MAX_TREFFER};

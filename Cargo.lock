@@ -238,6 +238,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "proxy-index"
+version = "0.1.0"
+dependencies = [
+ "proxy-policy",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "proxy-policy"
 version = "0.1.0"
 dependencies = [

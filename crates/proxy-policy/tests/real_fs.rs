@@ -89,3 +89,42 @@ fn real_files_links_and_hard_links() {
     assert_eq!(d.effect, Effect::Deny, "{}", d.reason);
     assert!(d.reason.contains("hard link"), "{}", d.reason);
 }
+
+/// AP 4.F: the enforcing open of the read-only tools. Regular file with one link: opened;
+/// directory, link (Unix: symbolic link to a file; Windows: junction), second hard link: refused.
+#[test]
+fn open_regular_file_only_for_regular_files_with_one_link() {
+    use proxy_policy::fs::open_regular_file;
+    use std::io::Read;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = real(tmp.path());
+    std::fs::create_dir_all(base.join("dir")).expect("mkdir");
+    std::fs::write(base.join("a.txt"), "inhalt").expect("write");
+    std::fs::write(base.join("b.txt"), "b").expect("write");
+
+    let mut text = String::new();
+    open_regular_file(&s(&base.join("a.txt")))
+        .expect("regular file")
+        .read_to_string(&mut text)
+        .expect("read");
+    assert_eq!(text, "inhalt");
+
+    let e = open_regular_file(&s(&base.join("dir"))).expect_err("directory");
+    assert!(e.to_string().contains("regular"), "{e}");
+
+    assert!(open_regular_file(&s(&base.join("fehlt.txt"))).is_err());
+
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(base.join("a.txt"), base.join("link.txt")).expect("symlink");
+        let e = open_regular_file(&s(&base.join("link.txt"))).expect_err("link");
+        assert!(e.to_string().contains("link"), "{e}");
+    }
+    make_dir_link(&base.join("dir"), &base.join("junction"));
+    assert!(open_regular_file(&s(&base.join("junction"))).is_err());
+
+    std::fs::hard_link(base.join("b.txt"), base.join("b2.txt")).expect("hard link");
+    let e = open_regular_file(&s(&base.join("b.txt"))).expect_err("hard link");
+    assert!(e.to_string().contains("hard link"), "{e}");
+}

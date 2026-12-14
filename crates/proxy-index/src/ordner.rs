@@ -1,0 +1,349 @@
+//! Arbeitsordner einer Sitzung und Pfadangaben des Modells (D-F5, IK-5).
+//!
+//! Das Modell gibt Pfade relativ zum Arbeitsordner an. Angenommen werden auch `/` und `\` als
+//! Trenner, ein absoluter Pfad im Arbeitsordner und ein Pfad mit führendem Trenner (`/libs/core`,
+//! häufig bei kleinen Modellen): Er wird relativ gelesen, und die Antwort sagt das (Hinweis).
+//! Abgelehnt werden `..`, Pfade außerhalb und alles, was [`proxy_policy::path::canonicalize`]
+//! ablehnt (Gerätepfade, UNC, Datenströme, reservierte Namen, 8.3-Namen, Punkt oder Leerzeichen am
+//! Ende). Die Prüfung ist lexikalisch; Links prüft [`Arbeitsordner::ohne_links`] am Dateisystem.
+
+use proxy_policy::path::{canonicalize, CanonPath, PathFlavor};
+
+/// Fehler der lesenden Werkzeuge. Der Text geht an das Modell (Englisch wie bei `build`);
+/// Pfade stehen darin relativ zum Arbeitsordner.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum IndexFehler {
+    #[error("invalid path {pfad:?}: {grund}")]
+    Pfad { pfad: String, grund: String },
+    #[error("{pfad:?} is outside the working directory; only files inside it can be read")]
+    Ausserhalb { pfad: String },
+    #[error("{pfad:?} does not exist in the working directory")]
+    Fehlt { pfad: String },
+    #[error("{pfad:?} is a link or reparse point; links are not followed")]
+    Link { pfad: String },
+    #[error("{pfad:?} is a directory; use search to find text in it")]
+    Ordner { pfad: String },
+    #[error("{pfad:?} is not a directory")]
+    KeinOrdner { pfad: String },
+    #[error("{pfad:?} is a binary file and is not shown")]
+    Binaer { pfad: String },
+    #[error("{pfad:?} is larger than {max} bytes and is not read")]
+    ZuGross { pfad: String, max: u64 },
+    #[error("{pfad:?} cannot be read: {grund}")]
+    NichtLesbar { pfad: String, grund: String },
+    #[error("more than {max} files below {pfad:?}; narrow the search with a path")]
+    ZuVieleDateien { pfad: String, max: usize },
+    #[error("the files below {pfad:?} exceed {max} bytes in total; narrow the search with a path")]
+    ZuVielText { pfad: String, max: u64 },
+    #[error("invalid argument: {0}")]
+    Argument(String),
+}
+
+/// Anzeige eines relativen Pfades: leer ist der Arbeitsordner selbst.
+pub(crate) fn anzeige(relativ: &str) -> String {
+    if relativ.is_empty() {
+        ".".to_owned()
+    } else {
+        relativ.to_owned()
+    }
+}
+
+/// Der Arbeitsordner einer Sitzung: absolut und lexikalisch kanonisch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Arbeitsordner {
+    wurzel: CanonPath,
+}
+
+/// Ein aufgelöster Pfad des Modells.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModellPfad {
+    /// Relativ zum Arbeitsordner, Trenner `/`; leer für den Arbeitsordner selbst.
+    pub relativ: String,
+    /// Absolut in der Schreibweise des Systems (für Richtlinie und Dateisystem).
+    pub absolut: String,
+    /// Komponenten unterhalb des Arbeitsordners.
+    pub komponenten: Vec<String>,
+    /// Hinweis an das Modell, wenn die Angabe umgedeutet wurde (`/libs/x` → `libs/x`).
+    pub hinweis: Option<String>,
+}
+
+impl Arbeitsordner {
+    /// Arbeitsordner aus einem absoluten Pfad dieses Systems. Prüft nur die Schreibweise;
+    /// [`Arbeitsordner::pruefen`] prüft den Ordner am Dateisystem.
+    pub fn neu(pfad: &str) -> Result<Self, IndexFehler> {
+        Self::mit_schreibweise(pfad, PathFlavor::native())
+    }
+
+    /// Wie [`Arbeitsordner::neu`], mit fester Schreibweise (Tests der Windows-Regeln auf jedem
+    /// System; nur die Auflösung, kein Dateizugriff).
+    pub fn mit_schreibweise(pfad: &str, schreibweise: PathFlavor) -> Result<Self, IndexFehler> {
+        let wurzel = canonicalize(pfad, schreibweise).map_err(|e| IndexFehler::Pfad {
+            pfad: pfad.to_owned(),
+            grund: e.to_string(),
+        })?;
+        Ok(Arbeitsordner { wurzel })
+    }
+
+    /// Der Ordner existiert, ist ein Ordner und selbst kein Link.
+    pub fn pruefen(&self) -> Result<(), IndexFehler> {
+        let w = self.wurzel.to_string();
+        let md = std::fs::symlink_metadata(&w).map_err(|e| IndexFehler::NichtLesbar {
+            pfad: ".".into(),
+            grund: e.to_string(),
+        })?;
+        if proxy_policy::fs::is_link(&md) {
+            return Err(IndexFehler::Link { pfad: ".".into() });
+        }
+        if !md.is_dir() {
+            return Err(IndexFehler::KeinOrdner { pfad: ".".into() });
+        }
+        Ok(())
+    }
+
+    /// Absoluter Pfad des Arbeitsordners.
+    pub fn wurzel(&self) -> String {
+        self.wurzel.to_string()
+    }
+
+    fn trenner(&self) -> char {
+        match self.wurzel.flavor() {
+            PathFlavor::Windows => '\\',
+            PathFlavor::Posix => '/',
+        }
+    }
+
+    fn pfad_aus(&self, komponenten: Vec<String>, hinweis: Option<String>) -> ModellPfad {
+        let mut absolut = self.wurzel.to_string();
+        for k in &komponenten {
+            if !absolut.ends_with(self.trenner()) {
+                absolut.push(self.trenner());
+            }
+            absolut.push_str(k);
+        }
+        ModellPfad {
+            relativ: komponenten.join("/"),
+            absolut,
+            komponenten,
+            hinweis,
+        }
+    }
+
+    /// Pfadangabe des Modells auflösen (lexikalisch).
+    pub fn aufloesen(&self, roh: &str) -> Result<ModellPfad, IndexFehler> {
+        let t = roh.trim();
+        let fehler = |grund: &str| IndexFehler::Pfad {
+            pfad: roh.to_owned(),
+            grund: grund.to_owned(),
+        };
+        if t.chars().any(char::is_control) {
+            return Err(fehler("control characters are not allowed"));
+        }
+        if t.is_empty() || t == "." || t == "./" {
+            return Ok(self.pfad_aus(Vec::new(), None));
+        }
+        // absoluter Pfad dieses Systems: im Arbeitsordner erlaubt, sonst abgelehnt
+        let schreibweise = self.wurzel.flavor();
+        if let Ok(c) = canonicalize(t, schreibweise) {
+            if c.starts_with(&self.wurzel) {
+                let k = c.components()[self.wurzel.components().len()..].to_vec();
+                return Ok(self.pfad_aus(k, None));
+            }
+        }
+        let fuehrend = t.starts_with('/') || t.starts_with('\\');
+        let laufwerk = t.len() >= 2 && t.as_bytes()[1] == b':';
+        if laufwerk || t.starts_with("//") || t.starts_with("\\\\") {
+            return Err(IndexFehler::Ausserhalb { pfad: roh.into() });
+        }
+        let rest = t.trim_start_matches(['/', '\\']);
+        let mut komponenten = Vec::new();
+        for k in rest.split(['/', '\\']) {
+            match k {
+                "" | "." => {}
+                ".." => {
+                    return Err(fehler(
+                        "'..' is not allowed; give the path from the working directory",
+                    ))
+                }
+                k => komponenten.push(k.to_owned()),
+            }
+        }
+        if komponenten.is_empty() {
+            return Ok(self.pfad_aus(Vec::new(), None));
+        }
+        // jede Komponente nach den Regeln des Systems (reservierte Namen, Datenströme, 8.3 ...)
+        let p = self.pfad_aus(komponenten, None);
+        let c = canonicalize(&p.absolut, schreibweise).map_err(|e| fehler(&e.to_string()))?;
+        if !c.starts_with(&self.wurzel)
+            || c.components().len() != self.wurzel.components().len() + p.komponenten.len()
+        {
+            return Err(IndexFehler::Ausserhalb { pfad: roh.into() });
+        }
+        let hinweis = fuehrend.then(|| {
+            format!(
+                "Paths are relative to the working directory: '{}' was read as '{}'.",
+                t, p.relativ
+            )
+        });
+        Ok(ModellPfad { hinweis, ..p })
+    }
+
+    /// Kein Bestandteil von `p` unterhalb des Arbeitsordners ist ein Link oder Reparse Point
+    /// (der Arbeitsordner selbst und alles darüber prüft die Richtlinie). Fehlt ein Bestandteil:
+    /// [`IndexFehler::Fehlt`].
+    pub fn ohne_links(&self, p: &ModellPfad) -> Result<std::fs::Metadata, IndexFehler> {
+        let mut teil = self.pfad_aus(Vec::new(), None);
+        let mut md =
+            std::fs::symlink_metadata(&teil.absolut).map_err(|e| IndexFehler::NichtLesbar {
+                pfad: ".".into(),
+                grund: e.to_string(),
+            })?;
+        for k in &p.komponenten {
+            let mut ks = teil.komponenten.clone();
+            ks.push(k.clone());
+            teil = self.pfad_aus(ks, None);
+            md = match std::fs::symlink_metadata(&teil.absolut) {
+                Ok(md) => md,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    return Err(IndexFehler::Fehlt {
+                        pfad: p.relativ.clone(),
+                    })
+                }
+                Err(e) => {
+                    return Err(IndexFehler::NichtLesbar {
+                        pfad: teil.relativ.clone(),
+                        grund: e.to_string(),
+                    })
+                }
+            };
+            if proxy_policy::fs::is_link(&md) {
+                return Err(IndexFehler::Link {
+                    pfad: teil.relativ.clone(),
+                });
+            }
+        }
+        Ok(md)
+    }
+
+    /// Kind eines aufgelösten Ordners (für den Durchlauf).
+    pub(crate) fn kind(&self, ordner: &ModellPfad, name: &str) -> ModellPfad {
+        let mut ks = ordner.komponenten.clone();
+        ks.push(name.to_owned());
+        self.pfad_aus(ks, None)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn posix() -> Arbeitsordner {
+        Arbeitsordner::mit_schreibweise("/proj/clib", PathFlavor::Posix).expect("ordner")
+    }
+
+    fn win() -> Arbeitsordner {
+        Arbeitsordner::mit_schreibweise(r"C:\proj\clib", PathFlavor::Windows).expect("ordner")
+    }
+
+    #[test]
+    fn relative_und_absolute_angaben() {
+        let a = posix();
+        let p = a.aufloesen("libs/core/src/a.c").expect("relativ");
+        assert_eq!(p.relativ, "libs/core/src/a.c");
+        assert_eq!(p.absolut, "/proj/clib/libs/core/src/a.c");
+        assert_eq!(p.hinweis, None);
+        assert_eq!(
+            a.aufloesen("./libs\\core").expect("trenner").relativ,
+            "libs/core"
+        );
+        assert_eq!(
+            a.aufloesen("/proj/clib/libs").expect("absolut").relativ,
+            "libs"
+        );
+        assert_eq!(a.aufloesen("/proj/clib").expect("wurzel").relativ, "");
+        assert_eq!(a.aufloesen("").expect("leer").relativ, "");
+        assert_eq!(a.aufloesen(" . ").expect("punkt").absolut, "/proj/clib");
+    }
+
+    /// IK-5: `/libs/...` wird relativ gelesen, mit Hinweis; außerhalb wird nie gelesen.
+    #[test]
+    fn fuehrender_trenner_wird_relativ_mit_hinweis() {
+        let a = posix();
+        let p = a.aufloesen("/libs/core").expect("relativ");
+        assert_eq!(p.relativ, "libs/core");
+        assert_eq!(p.absolut, "/proj/clib/libs/core");
+        assert!(
+            p.hinweis
+                .as_deref()
+                .is_some_and(|h| h.contains("'libs/core'")),
+            "{p:?}"
+        );
+        // /etc/passwd ist nie die Datei des Systems, sondern etc/passwd im Arbeitsordner
+        let p = a.aufloesen("/etc/passwd").expect("relativ");
+        assert_eq!(p.absolut, "/proj/clib/etc/passwd");
+        let w = win();
+        let p = w.aufloesen("/libs/core").expect("relativ");
+        assert_eq!(p.absolut, r"C:\proj\clib\libs\core");
+        assert!(p.hinweis.is_some());
+    }
+
+    /// I-1: `..`, anderes Laufwerk, UNC, Gerätepfade, Steuerzeichen.
+    #[test]
+    fn i1_ausserhalb_und_ungueltig() {
+        let a = posix();
+        for roh in ["../x", "libs/../../x", "a/..", "/proj/clib/../x"] {
+            assert!(
+                matches!(a.aufloesen(roh), Err(IndexFehler::Pfad { .. })),
+                "{roh}: {:?}",
+                a.aufloesen(roh)
+            );
+        }
+        assert!(
+            matches!(a.aufloesen("/proj/clib-evil/x").map(|p| p.absolut), Ok(p) if p == "/proj/clib/proj/clib-evil/x")
+        );
+        assert!(a.aufloesen("a\nb").is_err());
+        let w = win();
+        for roh in [
+            r"D:\x",
+            r"C:\Windows\system.ini",
+            r"\\server\share\x",
+            r"\\?\C:\proj\clib\a.c",
+            r"//server/share",
+            "C:a.c",
+        ] {
+            assert!(
+                matches!(w.aufloesen(roh), Err(IndexFehler::Ausserhalb { .. })),
+                "{roh}: {:?}",
+                w.aufloesen(roh)
+            );
+        }
+        assert_eq!(
+            w.aufloesen(r"c:\PROJ\clib\libs")
+                .expect("gross/klein")
+                .relativ,
+            "libs"
+        );
+    }
+
+    /// I-6: Windows-Regeln je Komponente (8.3, reservierte Namen, Datenströme, Punkt am Ende).
+    #[test]
+    fn i6_windows_komponenten() {
+        let w = win();
+        for roh in [
+            "PROGRA~1/x",
+            "libs/nul.txt",
+            "a.c:stream",
+            "libs./a.c",
+            "CON",
+        ] {
+            assert!(
+                matches!(w.aufloesen(roh), Err(IndexFehler::Pfad { .. })),
+                "{roh}: {:?}",
+                w.aufloesen(roh)
+            );
+        }
+        assert_eq!(
+            w.aufloesen("libs/core/a.c").expect("ok").absolut,
+            r"C:\proj\clib\libs\core\a.c"
+        );
+    }
+}
