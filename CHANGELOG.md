@@ -297,6 +297,8 @@
   sicher läuft. Regel `geheim-deny` der Bridge-Tests zusätzlich für `geheimnisse`.
 - AP 4.F, F-V6: ADR-021 (lesende Werkzeuge und clib-Wissen), `docs/STATUS.md` Zeile 4.F,
   `goose-bridge/README.md` Abschnitt `proxy_index` und `proxy_knowledge`.
+- AP 4.F, Abnahme (14.12.2026, 22:17, „Abnehmen, sobald CI grün“) mit CI-Lauf 49394725965 zu
+  e19d785 (12/12 Jobs grün, beide macOS-Jobs im zweiten Versuch).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

@@ -538,7 +538,8 @@ nicht anders angegeben.
 ## ADR-021: Lesende Werkzeuge und clib-Wissen für das Modell (AP 4.F)
 
 - **Status:** Plan mit D-F1 bis D-F8 freigegeben am 14.12.2026, 21:17 (Karte „Wie empfohlen
-  freigeben“); umgesetzt in F-V1 bis F-V5. Abnahme: siehe `docs/STATUS.md`, Zeile 4.F.
+  freigeben“); umgesetzt in F-V1 bis F-V6. **4.F abgenommen am 14.12.2026, 22:17** (Karte
+  „Abnehmen, sobald CI grün“; CI-Lauf 49394725965 zu `e19d785` 12/12 Jobs PASS).
 - **Kontext:** In einer Proxy-Sitzung ist `shell` gesperrt (ADR-012, 4.C). Goose `9cb35ed` hat dann
   kein Werkzeug, das Textdateien liest; in K1 scheiterten 41 `analyze`-Aufrufe an C-Dateien und
   34 `read_image`-Aufrufe an Textdateien (IK-5). Die `clib`-Registry war für das Modell nicht
