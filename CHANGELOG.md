@@ -179,6 +179,23 @@
   Dateien nach einem Test, der von selbst mit Exit ≠ 0 endete, werden nicht neu gebaut, nach
   Zeitgrenze, Abbruch oder Fehler des Laufs schon. 12 neue Tests (2 `diagnose`, 1 `prueflauf`,
   9 Bridge in `tests/testlauf.rs`).
+- AP 4.E-b, B-V4: E2E `goose-bridge/.../tests/e2e_verify.rs` (nur Windows) mit
+  `programm.pruefling` und `DateiAblage` (Pfad aus `PSB_VERIFY_PRUEFLING`): VERIFY-06 Test rot über
+  `build` (Kopf mit `exit 1, normal`), VERIFY-07 Stop-Gate hält unveränderte Dateien ohne Ziehung,
+  VERIFY-08 Test grün über das Gate mit Abschluss, SHA-256 der abgelegten Datei gleich dem der
+  Testziehung, VERIFY-09 B-7 (Kindprozess, Schreiben außerhalb, 3 GiB Speicher, Endlosschleife
+  bis zur Wandzeit), VERIFY-10 B-9 (kein Rest eines Testlaufs im nächsten), VERIFY-11 B-6
+  (Ordner des Prüflings für AppContainer beschreibbar, Junction statt Ordner: Lauf verbraucht,
+  Fehler gemeldet, danach wieder PASS; nur mit `PSB_VERIFY_ACL=ci` im Wegwerf-Runner), VERIFY-12
+  Hash-Kette.
+- AP 4.E-b, B-V5: `docs/TASK_STATES.md` (Ablauf des Testlaufs, Wächter WT-1 bis WT-7, Ereignisse
+  `approval.test_drawn`, `sandbox.pruefling_abgelegt`, `sandbox.test_ausgabe`), ADR-019 Nachtrag
+  4.E-b, Anleitung `docs/PRUEFLING_ZIELRECHNER.md` für die Einrichtung auf dem Zielrechner (nicht
+  ausgeführt, F-B4), `goose-bridge/README.md`. Meldung von `build`, wenn ein Lauf nach der Ziehung
+  abbricht (die Kette kann schon gebaut haben, etwa bei einem Fehler im Testlauf): `Check aborted:
+  <grund>. Check run <k> of <m> was used and did not complete.` statt `Build not run: …` (gefunden
+  in der Ausgabe von VERIFY-11); ohne Ziehung unverändert. 1 neuer Test
+  (`fehler_nach_dem_bau_verbraucht_den_lauf`).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
@@ -257,6 +274,14 @@
 - Der Arbeitsordner des Abnahmelaufs wird erst im Abnahmeschritt angelegt, weil das Aufräumen von
   `<AC>\Temp` durch den vorherigen Broker ihn sonst löscht (f0001d5).
 - Lauf 48160497024 zu f0001d5: 8/8 Jobs grün (G-00..G-08, E2E-T5, E2E-T7, Abnahme T1/T2 PASS).
+- AP 4.E-b, B-V4: Job `gcc-einzelschritte` legt den Ordner `C:\Program Files\proxy-verify-pruefling`
+  an, darin `pruefling.exe` als Platzhalter (Kopie von `psb_testprog.exe`: der Broker prüft jede
+  Datei der Allowlist schon beim Start, PE-6), ergänzt `programm.pruefling` in der
+  Verify-Konfiguration, setzt `PSB_VERIFY_PRUEFLING` und nur dort `PSB_VERIFY_ACL=ci` und verlangt
+  `VERIFY-06`, `VERIFY-08` bis `VERIFY-11 ok` sowie `VERIFY-ENDE ok`; das Aufräumen entfernt die
+  Ordner. Lauf 49326383516 zu 1a1fe6d: E2E FAIL (ohne Platzhalter meldete der Broker
+  „Programm pruefling: Programm nicht lesbar (Fehler 2)“ und startete nicht), behoben in 3648968;
+  Lauf 49326931269 zu 3648968: E2E PASS (VERIFY-00 bis VERIFY-12, Hash-Kette mit 969 Ereignissen).
 
 ## [Unveröffentlicht] – AP 3, Abschluss (S-1, S3-1, SB-1 bis SB-7)
 

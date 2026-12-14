@@ -388,8 +388,8 @@ nicht anders angegeben.
 
 ## ADR-019: Freigabe je Prüfplan (AP 4.E-1)
 
-- **Status:** angenommen; 4.E-a (V-1 bis V-6) abgenommen am 11.12.2026, 17:31; 4.E-b mit eigener
-  Spezifikation offen. Spezifikation 4.E-1 freigegeben am 11.12.2026, 02:08 (F-E1 bis F-E4 wie empfohlen, Standard 8 Läufe und 4 Stunden).
+- **Status:** angenommen; 4.E-a (V-1 bis V-6) abgenommen am 11.12.2026, 17:31; 4.E-b
+  (Spezifikation freigegeben am 11.12.2026, 17:42) mit B-V1 bis B-V5 umgesetzt, Abnahme offen. Spezifikation 4.E-1 freigegeben am 11.12.2026, 02:08 (F-E1 bis F-E4 wie empfohlen, Standard 8 Läufe und 4 Stunden).
 - **Kontext:** Bis AP 4.C braucht jeder Lauf `READY` mit einer eigenen menschlichen Freigabe, und
   eine Freigabe gilt für genau eine GCC-Kette. Das Stop-Gate (IK-4) soll vor dem Abschluss eines
   Task mehrfach bauen, ohne jeden Bau einzeln freizugeben (E-3 aus 4.B).
@@ -459,6 +459,36 @@ nicht anders angegeben.
   Fehler: Lagemeldung nach 3 Läufen, dann `NOT_VERIFIED`; Hash-Kette geprüft. Das Stop-Gate wird
   als Goose-Operation direkt aufgerufen, ohne Modell und ohne Agentenschleife (Zug mit Modell in
   4.G). Unter Linux und macOS gibt es keinen echten Lauf (fail closed, Modelltests).
+- **Testlauf (Nachtrag 4.E-b; Spezifikation `ap4/AP4_4E_B_SPEZIFIKATION_ENTWURF.md`, F-B1 A,
+  F-B2, F-B3, F-B4):** Ein Plan der Version 2 darf je Rezept mit Ziel `programm` einen Testschritt
+  tragen (höchstens 8 Argumente aus `[A-Za-z0-9_.=:-]`, Wandzeit 1 bis 300 s); die Freigabe nennt
+  ausdrücklich, dass das gebaute Programm im Container läuft, und ein Broker ohne
+  `programm.pruefling` macht den Plan ungültig (B-11, B-12). Nach bestandener Kette legt der
+  Harness das gelinkte Programm unter dem Pfad von `programm.pruefling` ab (neue Datei, dann
+  Umbenennen; keine Links), liest es zurück und vergleicht den SHA-256
+  (`sandbox.pruefling_abgelegt`). Der Test-Task `<prüf-task>.test` wird über die Ziehung seines
+  Prüf-Task `READY` (`approval.test_drawn`, kein weiteres Kontingent), Wächter WT-1 bis WT-6 in
+  `proxy-tasks` (Testziehung an Plan, `k`, Rezept und SHA-256 der Ablage gebunden), WT-5 und WT-7
+  im Harness unmittelbar vor `start`. Bestanden nur mit Ende `normal` und Exit 0; F-E4 verlangt bei
+  Rezepten mit Testschritt den Nachweis `test` eines bestandenen Testlaufs derselben Ziehung
+  (B-14). Rückmeldung an das Modell: Kopf `FAIL: tests of recipe '<name>' failed (exit <n>,
+  <ende>)`, die letzten höchstens 40 Zeilen der Ausgabe, jede mit `| ` als Daten markiert (B-13).
+  Bricht ein Lauf nach der Ziehung ab (etwa Ablage oder Testlauf), meldet `build` `Check aborted:
+  <grund>. Check run <k> of <m> was used and did not complete.` (nicht „Build not run“).
+  IK-2 zählt gleiche Testfehler (Fingerabdruck aus `datei:zeile:`-Zeilen ohne Zeilennummer, sonst
+  Ende, Exit-Code und die ersten 3 Zeilen ohne Ziffern; getrennt von dem der Compiler-Diagnosen).
+  Über die Spezifikation hinaus, als Verschärfung: Ein Einzellauf startet `pruefling` nie, auch
+  nicht mit eigener Freigabe (sonst liefe eine ältere Datei ohne Bindung, B-1). [Annahme] Das
+  Stop-Gate baut Dateien, die seit einem Test mit Ende `normal` und Exit ≠ 0 unverändert sind,
+  nicht neu (dasselbe Programm liefert dasselbe Urteil); nach Zeitgrenze, Abbruch oder Fehler des
+  Laufs schon. Der Broker prüft jede Datei der Allowlist schon beim Start; deshalb muss vorab ein
+  Platzhalter `pruefling.exe` liegen, den nur eine Testziehung ersetzt und startet. E2E (B-V4) im
+  Job `gcc einzelschritte`: Ordner `C:\Program Files\proxy-verify-pruefling`, VERIFY-06 bis
+  VERIFY-12 (Test rot über `build`, Stop-Gate ohne Ziehung, Test grün über das Gate mit Abschluss
+  und Hash der abgelegten Datei, B-7 Kindprozess, Schreiben außerhalb, Speicher und Wandzeit, B-9
+  kein Rest, B-6 beschreibbarer Ordner und Junction nur im Wegwerf-Runner, Hash-Kette). Netz
+  (G-01 bis G-05) prüft das E2E des Brokers, ein Testlauf verlangt diese Garantien (WT-7).
+  Zielrechner: Anleitung `docs/PRUEFLING_ZIELRECHNER.md`, nicht ausgeführt (F-B4).
 - **Tests:** `crates/proxy-tasks/tests/check_plan.rs` (A-1 bis A-7, A-9 bis A-11, A-14, W-7),
   `proxy-sandbox` `pruefplan` (A-12, W-8 als Planprüfung) und `gcc` (A-8, A-13, Rezeptbindung,
   Plan nach der Ziehung geändert, kein Einzellauf aus einer Ziehung), `prueflauf` (PASS mit
@@ -470,4 +500,10 @@ nicht anders angegeben.
   A03-3 aus `tests/daten/k1_folgen.json`: Fehler bis PASS und Abschluss, Stillstand mit
   Lagemeldung und `NOT_VERIFIED`, neue Fehler beenden die Folge, Rundengrenze, Kontingent,
   unveränderte Dateien, Fehlschlag ohne Diagnosen, keine Freigabe, kein Broker, kein Prüfdienst,
-  Richtlinie, Stillstand über `build`) und `tests/e2e_verify.rs` (V-6, oben).
+  Richtlinie, Stillstand über `build`) und `tests/e2e_verify.rs` (V-6, oben). 4.E-b:
+  `proxy-tasks/tests/check_plan.rs` (WT-1 bis WT-6, B-2 bis B-4, B-14), `proxy-sandbox`
+  `pruefplan` (B-11, B-12), `pruefling` (Ablage, Links), `prueflauf` (PASS und FAIL mit Test,
+  B-1, B-5, B-8, WT-5, F-B3, IK-2 mit Testläufen), `harness` (Prüfling nie über eine
+  Einzelfreigabe), `diagnose` (Bericht und Fingerabdruck der Testausgabe),
+  `goose-bridge/.../tests/testlauf.rs` (`build` und Stop-Gate mit Test, B-13, IK-2, unveränderte
+  Dateien, Zeitgrenze) und `tests/e2e_verify.rs` (VERIFY-06 bis VERIFY-12).

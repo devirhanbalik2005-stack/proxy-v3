@@ -232,6 +232,41 @@ async fn plan_ohne_testschritt_startet_keinen_pruefling() {
     c.cancel().await.expect("schliessen");
 }
 
+/// Fehler nach der Ziehung, wenn die Kette schon gebaut hat (B-5: Ablage liefert einen anderen
+/// Hash): der Lauf ist verbraucht, die Meldung sagt „Check aborted“, nicht „Build not run“, und
+/// der Prüfling startet nicht.
+#[tokio::test]
+async fn fehler_nach_dem_bau_verbraucht_den_lauf() {
+    let a = aufbau("test-abgebrochen", |_| FakeFs::default());
+    let (b, mut ablage, st) = a.broker_mit_pruefling();
+    ablage.verfaelschen = true;
+    let proj = a.proj.clone();
+    a.plan(&b, &proj, rezept_mit_test(&DATEIEN, &[]), 8, true);
+    let _p = a.pruefung_mit(b, Some(ablage));
+    let c = client().await;
+    let r = bauen(&c, Some(&a.sitzung), json!({})).await;
+    assert!(r.fehler, "{}", r.text);
+    assert!(r.text.starts_with("Check aborted: "), "{}", r.text);
+    assert!(
+        r.text.contains("abgelegter Pruefling hat SHA-256"),
+        "{}",
+        r.text
+    );
+    assert!(
+        r.text
+            .ends_with("Check run 1 of 8 was used and did not complete."),
+        "{}",
+        r.text
+    );
+    assert!(!r.text.contains("Build not run"), "{}", r.text);
+    assert!(starts(&st).is_empty());
+    assert_eq!(
+        a.tm(|tm| tm.get("t1.pruef-1").expect("pruef").state),
+        TaskState::Failed
+    );
+    c.cancel().await.expect("schliessen");
+}
+
 /// IK-2 mit Testausgaben: dieselbe Assert-Meldung in verschobenen Zeilen ist derselbe Fehler;
 /// Lagemeldung nach [`STILLSTAND_LAEUFE`] Läufen, danach `NOT_VERIFIED`.
 #[tokio::test]

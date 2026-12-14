@@ -104,6 +104,42 @@ Freigegeben am 11.12.2026 (F-E1 bis F-E4). Code: `crates/proxy-tasks/src/check_p
 `sandbox.kette_begonnen` hält bei einer Ziehung zusätzlich `pruefplan` fest: Freigabe-ID, `k`,
 `max_laeufe`, Plan-Hash, Rezept und Dateistand (SHA-256 über Namen und SHA-256 der Dateien).
 
+## Testlauf aus einer Ziehung (AP 4.E-b, ADR-019)
+
+Spezifikation freigegeben am 11.12.2026, 17:42 (F-B1 A, F-B2, F-B3, F-B4). Code:
+`crates/proxy-tasks/src/check_plan.rs` (`draw_test_run`), `crates/proxy-sandbox/src/prueflauf.rs`,
+`pruefling.rs`, `harness.rs` (`pruefling_starten`).
+
+1. Ein Rezept mit Ziel `programm` darf in einem Plan der Version 2 einen Testschritt tragen
+   (Argumente aus dem Plan, Wandzeit 1 bis 300 s). Nach bestandener Kette legt `prueflauf` das
+   gelinkte Programm unter dem Pfad des Allowlist-Eintrags `programm.pruefling` ab, liest es zurück
+   und vergleicht den SHA-256 mit dem der Kette (Ereignis `sandbox.pruefling_abgelegt` am
+   Prüf-Task).
+2. Das System legt den Test-Task `<prüf-task>.test` als Kind des Prüf-Task an und führt ihn mit
+   `draw_test_run` nach `READY` (Ereignis `approval.test_drawn`, Freigabe des Plans, kein weiteres
+   Kontingent).
+3. Unmittelbar vor dem Start prüft der Harness die Datei noch einmal gegen den Hash der Testziehung
+   (WT-5) und startet nur `pruefling` (`pruefling_starten`, Garantien WT-7). Das Ergebnis steht in
+   `sandbox.test_ausgabe` am Prüf-Task. Bestanden nur mit Ende `normal` und Exit 0: Test-Task
+   `COMPLETED` mit Nachweis `test`, Prüf-Task `COMPLETED` mit `build`, `dateistand`, `rezept` und
+   `test` (= Test-Task). Sonst `FAILED` (der Test-Task `CANCELLED`, wenn er nicht gestartet wurde).
+4. Abschlusswächter F-E4: Bei einem Rezept mit Testschritt zählt ein Prüflauf nur mit dem Nachweis
+   `test`, der einen bestandenen Testlauf derselben Ziehung, desselben Rezepts und desselben Plans
+   nennt.
+5. Ein Einzellauf (`im_sandbox_ausfuehren`) startet `pruefling` nie, auch nicht mit einer eigenen
+   Freigabe, und läuft nie über eine Ziehung oder Testziehung.
+
+| Nr. | Wächter der Testziehung (alle in einer Transaktion) |
+|---|---|
+| WT-1 | Nur `Principal::System` |
+| WT-2 | Eltern-Task ist ein gezogener Prüf-Task in `VALIDATING` (seine Kette hat bestanden); Test-Task frisch wie bei W-7 |
+| WT-3 | Plan seit der Ziehung unverändert; das Rezept hat dort einen Testschritt |
+| WT-3/WT-5 | `sandbox.pruefling_abgelegt` des Prüf-Task nennt diesen Plan, diese Ziehung `k`, dieses Rezept und einen SHA-256; er steht in der Testziehung |
+| WT-4 | Höchstens ein Testlauf je Ziehung (aus den Ereignissen) |
+| WT-6 | Freigabe laut Ereignissen erteilt, nicht zurückgezogen, Plan nicht abgelaufen; Haupt-Task `RUNNING` oder `VALIDATING` (auch nach der letzten Ziehung) |
+| WT-5 (Harness) | Unmittelbar vor `start`: Datei am Pfad hat den SHA-256 der Testziehung |
+| WT-7 (Harness) | Mindestgarantien und G-19, G-08 `ENFORCED` |
+
 ## Ereignisse
 
 Jede Änderung ist ein Ereignis im Event Store; die Tabellen `tasks`,
@@ -121,6 +157,9 @@ Ereignissen neu auf und vergleicht.
 | `approval.consumed` | Freigabe-ID, Auslöser |
 | `pruefplan.vorgelegt` | SHA-256, `max_laeufe`, `gueltig_bis_ms`, Plan, Auslöser (AP 4.E-1) |
 | `approval.drawn` | Freigabe-ID, Eltern-Task, `k`, `max_laeufe`, Plan-Hash, Auslöser; am Prüf-Task (AP 4.E-1) |
+| `approval.test_drawn` | Freigabe-ID, Prüf-Task, Haupt-Task, Rezept, `k`, Plan-Hash, SHA-256 des Programms, Auslöser; am Test-Task (AP 4.E-b) |
+| `sandbox.pruefling_abgelegt` | Plan-Hash, `k`, Rezept, Programmname, SHA-256, Größe; am Prüf-Task (AP 4.E-b) |
+| `sandbox.test_ausgabe` | Test-Task, Auftrag, Ende, Exit-Code, Auszug der Ausgabe (Ende, höchstens 4 KiB), SHA-256 der Ausgabe, gekürzt; am Prüf-Task (AP 4.E-b) |
 | `policy.decision` | Aktion und Entscheidung der Policy Engine (`crates/proxy-policy`) |
 | `goose.stop_gate` | Entscheidung des Stop-Gate: `ergebnis` (`PASS` mit Nachweisen, `FAIL`, `ANGEHALTEN` mit `ziehung`, `NOT_VERIFIED` mit Grund und Nachweis), Sitzung (AP 4.E-a, V-5) |
 | `goose.lagemeldung` | Lagemeldung an das Modell (IK-2): `anlass` (`stillstand`, `rundengrenze`), Fingerabdruck, Prüf-Task, Läufe in Folge (AP 4.E-a, V-5) |

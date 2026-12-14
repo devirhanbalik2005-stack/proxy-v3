@@ -147,18 +147,17 @@ pub struct Antwort {
 }
 
 impl Antwort {
+    /// Lauf kam nicht zustande. Nach einer Ziehung kann die Kette schon gebaut haben (Fehler im
+    /// Testlauf, 4.E-b); dann heißt es „Check aborted“, nicht „Build not run“.
     fn nicht(grund: &str, gezogen: Option<&prueflauf::Ziehung>) -> Self {
-        let lauf = match gezogen {
+        let text = match gezogen {
             Some(z) => format!(
-                " Check run {} of {} was used and did not complete.",
+                "Check aborted: {grund}. Check run {} of {} was used and did not complete.",
                 z.k, z.max_laeufe
             ),
-            None => " No check run was used.".into(),
+            None => format!("Build not run: {grund}. No check run was used."),
         };
-        Antwort {
-            text: format!("Build not run: {grund}.{lauf}"),
-            fehler: true,
-        }
+        Antwort { text, fehler: true }
     }
 }
 
