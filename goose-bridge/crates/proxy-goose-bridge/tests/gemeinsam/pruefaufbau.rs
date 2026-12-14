@@ -345,11 +345,19 @@ pub fn gelesen<F: FsCheck + Send + Sync + 'static>(
 }
 
 pub fn kinder<F: FsCheck + Send + Sync + 'static>(a: &Aufbau<F>) -> Vec<(String, TaskState)> {
+    kinder_von(a, "t1")
+}
+
+/// Kind-Tasks von `haupt` mit Zustand.
+pub fn kinder_von<F: FsCheck + Send + Sync + 'static>(
+    a: &Aufbau<F>,
+    haupt: &str,
+) -> Vec<(String, TaskState)> {
     a.tm(|tm| {
         tm.list()
             .expect("list")
             .into_iter()
-            .filter(|t| t.parent_id.as_deref() == Some("t1"))
+            .filter(|t| t.parent_id.as_deref() == Some(haupt))
             .map(|t| (t.id, t.state))
             .collect()
     })
@@ -369,11 +377,20 @@ pub fn abschliessen<F: FsCheck + Send + Sync + 'static>(
     a: &Aufbau<F>,
     nachweis: &str,
 ) -> Result<(), proxy_tasks::TaskError> {
+    abschliessen_task(a, "t1", nachweis)
+}
+
+/// Schließt `task` mit dem Nachweis `pruefplan` = `nachweis` ab (über `VALIDATING`).
+pub fn abschliessen_task<F: FsCheck + Send + Sync + 'static>(
+    a: &Aufbau<F>,
+    task: &str,
+    nachweis: &str,
+) -> Result<(), proxy_tasks::TaskError> {
     a.tm(|tm| {
         let sys = Principal::System;
-        if tm.get("t1").expect("t1").state == TaskState::Running {
+        if tm.get(task).expect("task").state == TaskState::Running {
             tm.transition(
-                "t1",
+                task,
                 TaskState::Validating,
                 TransitionInput {
                     reason: s("pruefen"),
@@ -384,7 +401,7 @@ pub fn abschliessen<F: FsCheck + Send + Sync + 'static>(
             .expect("validating");
         }
         tm.transition(
-            "t1",
+            task,
             TaskState::Completed,
             TransitionInput {
                 reason: s("fertig"),

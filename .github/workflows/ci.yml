@@ -406,10 +406,17 @@ jobs:
           $verZustand = Join-Path $env:RUNNER_TEMP "psb-verify-zustand"
           New-Item -ItemType Directory -Force $verZustand | Out-Null
           $verText = $text.Replace("arbeit_basis = $arbeit", "arbeit_basis = $verArbeit").Replace("zustand_basis = $zustand", "zustand_basis = $verZustand")
+          # B-V4 (AP 4.E-b): Allowlist-Eintrag pruefling; Ordner unter Program Files (fuer den
+          # Container nicht beschreibbar, erbt Lesen/Ausfuehren); die Datei legt der Harness ab.
+          $prOrdner = "C:\Program Files\proxy-verify-pruefling"
+          New-Item -ItemType Directory -Force $prOrdner | Out-Null
+          $verText = $verText + "`nprogramm.pruefling = $prOrdner\pruefling.exe"
           $verKonfig = Join-Path $env:RUNNER_TEMP "psb-verify.conf"
           [IO.File]::WriteAllText($verKonfig, $verText + "`n", [Text.UTF8Encoding]::new($false))
+          Get-Content $verKonfig
           "PSB_VERIFY_KONFIG=$verKonfig" >> $env:GITHUB_ENV
           "PSB_VERIFY_ARBEIT=$verArbeit" >> $env:GITHUB_ENV
+          "PSB_VERIFY_PRUEFLING=$prOrdner\pruefling.exe" >> $env:GITHUB_ENV
       - name: GCC-Einzelschritte E2E (G-00 bis G-08)
         run: |
           cargo test -p proxy-sandbox --test e2e_gcc --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
@@ -429,16 +436,22 @@ jobs:
           if (-not ($aus | Select-String 'ABNAHME-ENDE ok')) { throw "Abnahmelauf nicht vollstaendig" }
       - name: Goose holen (9cb35ed mit P-A, P-B) fuer das E2E von proxy_verify
         run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
-      - name: proxy_verify E2E (V-6, build ueber MCP, Stop-Gate, echter Broker und GCC)
+      - name: proxy_verify E2E (V-6 und B-V4, build ueber MCP, Stop-Gate, Testlauf, echter Broker und GCC)
         working-directory: goose-bridge
         env:
           RUST_MIN_STACK: "8388608"
           GOOSE_DISABLE_KEYRING: "1"
+          # B-6: nur hier im Wegwerf-Runner aendert das E2E Rechte des Pruefling-Ordners (icacls)
+          # und ersetzt ihn kurz durch eine Junction; beides wird danach zurueckgesetzt.
+          PSB_VERIFY_ACL: ci
         run: |
           New-Item -ItemType Directory -Force $env:PSB_VERIFY_ARBEIT | Out-Null
           cargo test -p proxy-goose-bridge --test e2e_verify --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($aus | Select-String 'VERIFY-ENDE ok')) { throw "E2E von proxy_verify nicht vollstaendig ausgefuehrt" }
+          foreach ($k in @('VERIFY-06 ok', 'VERIFY-08 ok', 'VERIFY-09 ok', 'VERIFY-10 ok', 'VERIFY-11 ok')) {
+            if (-not ($aus | Select-String $k)) { throw "4.E-b: $k fehlt" }
+          }
       - name: Journal anzeigen
         if: always()
         run: |
@@ -453,6 +466,8 @@ jobs:
           & "build-broker\Release\psb_ci_profil.exe" entfernen $env:PROFIL
           Remove-Item -Recurse -Force $env:TC -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force "C:\Program Files\proxy-abnahme-t2" -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "C:\Program Files\proxy-verify-pruefling" -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "C:\Program Files\proxy-verify-pruefling-echt" -ErrorAction SilentlyContinue
           exit 0
 
   # Abnahmepaket fuer den Zielrechner (W-1, W-2): Release-Dateien mit statischer C- und Rust-Laufzeit,
