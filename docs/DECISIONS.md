@@ -389,7 +389,7 @@ nicht anders angegeben.
 ## ADR-019: Freigabe je Prüfplan (AP 4.E-1)
 
 - **Status:** angenommen; 4.E-a (V-1 bis V-6) abgenommen am 11.12.2026, 17:31; 4.E-b
-  (Spezifikation freigegeben am 11.12.2026, 17:42) mit B-V1 bis B-V5 umgesetzt, Abnahme offen. Spezifikation 4.E-1 freigegeben am 11.12.2026, 02:08 (F-E1 bis F-E4 wie empfohlen, Standard 8 Läufe und 4 Stunden).
+  (Spezifikation freigegeben am 11.12.2026, 17:42, B-V1 bis B-V5) abgenommen am 14.12.2026, 18:18. Spezifikation 4.E-1 freigegeben am 11.12.2026, 02:08 (F-E1 bis F-E4 wie empfohlen, Standard 8 Läufe und 4 Stunden).
 - **Kontext:** Bis AP 4.C braucht jeder Lauf `READY` mit einer eigenen menschlichen Freigabe, und
   eine Freigabe gilt für genau eine GCC-Kette. Das Stop-Gate (IK-4) soll vor dem Abschluss eines
   Task mehrfach bauen, ohne jeden Bau einzeln freizugeben (E-3 aus 4.B).

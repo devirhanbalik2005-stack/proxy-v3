@@ -196,6 +196,8 @@
   <grund>. Check run <k> of <m> was used and did not complete.` statt `Build not run: …` (gefunden
   in der Ausgabe von VERIFY-11); ohne Ziehung unverändert. 1 neuer Test
   (`fehler_nach_dem_bau_verbraucht_den_lauf`).
+- AP 4.E-b, Abnahme (14.12.2026, 18:18, „Abnehmen, sobald macOS grün“) mit CI-Lauf 49331234712 zu
+  b5b99b8 (12/12 Jobs grün; macOS-Jobs erst im zweiten bzw. dritten Versuch mit Runner).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
