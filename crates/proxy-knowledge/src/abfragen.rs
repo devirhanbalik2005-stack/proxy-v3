@@ -101,11 +101,11 @@ fn punkte(f: &Funktion, frage: &[String]) -> (u32, Vec<String>) {
     (summe, gruende)
 }
 
-fn qualifiziert(f: &Funktion) -> String {
+pub(crate) fn qualifiziert(f: &Funktion) -> String {
     format!("{}::{}", f.library, f.name)
 }
 
-fn sperre(f: &Funktion) -> Option<String> {
+pub(crate) fn sperre(f: &Funktion) -> Option<String> {
     let g = f.gesperrt();
     if g.is_empty() {
         return None;
@@ -186,7 +186,7 @@ pub fn finden(r: &Registry, aufgabe: &str) -> String {
     t
 }
 
-fn aehnliche(r: &Registry, name: &str) -> Vec<String> {
+pub(crate) fn aehnliche(r: &Registry, name: &str) -> Vec<String> {
     let n = falten(name);
     let mut v: Vec<String> = r
         .functions

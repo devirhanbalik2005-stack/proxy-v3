@@ -261,6 +261,29 @@
   abweichende Schreibweise ab. Angriffsfälle X09, X10, W33; `docs/POLICY.md`,
   `docs/POLICY_ATTACK_CASES.md`. Kern 259 Tests; Mutationen 5: 3 unter Linux erkannt, 2 nur
   unter Windows und macOS erkennbar (`spelling_as_on_disk`).
+- AP 4.F, F-V2: C und C++ mit tree-sitter (D-F2: `tree-sitter` 0.27, `tree-sitter-c` 0.24,
+  `tree-sitter-cpp` 0.23, ohne Standard-Features; neu im Kern-`Cargo.lock` dazu
+  `tree-sitter-language`, `streaming-iterator`, `regex`, `regex-automata`, `regex-syntax`,
+  `aho-corasick`; `cargo deny` Lizenzen, Quellen, Verbote ok). `proxy-index::quelle` findet je
+  Datei Definitionen und Deklarationen (Funktionen, Makros, `typedef`, `struct`, `union`, `enum`,
+  Klassen) mit Zeilen, Includes und Aufrufe mit umgebender Funktion; Fehlerknoten (etwa
+  Windows-Makros) werden genannt. `proxy-index::index`: Index im Speicher je Bridge, bei jeder
+  Abfrage nach Größe und Änderungszeit nachgeführt (D-F4), gelesen wie `read` und `search`
+  (Filter der Richtlinie, keine Links, Schreibweise wie auf der Platte); Antworten `symbols`
+  (Datei, Ordner oder Name: definiert, nur deklariert, ähnliche Namen), `includes` (eingebunden,
+  aufgelöst im Arbeitsordner, und einbindende Dateien), `callers` (höchstens 50 Aufrufstellen
+  mit Funktion und Zeile). `search` filtert optional nach Endung (`extension`: `c`, `.h`,
+  `*.cpp`, mehrere mit Komma; `Suchauftrag`), der Filter wirkt nach der Richtlinie.
+  `proxy-knowledge::nutzung` (`check_usage`, K-4): Aufrufe einer Datei gegen Registry und
+  Sperrliste: gesperrt (`DO NOT USE` mit `id` und Ersatz), alter Name, veraltet, bekannte Fehler
+  geringerer Schwere, Namen mit Präfix einer Bibliothek, die nicht in der Registry stehen. Bridge:
+  `proxy_index__symbols`, `proxy_index__includes`, `proxy_index__callers` und
+  `proxy_knowledge__check_usage`; Inspector mit Aktion `read` auf den aufgelösten Pfad (ohne Pfad
+  der Arbeitsordner; `includes` und `check_usage` brauchen `path`); das Werkzeug prüft Datei oder
+  Bereich und jeden Eintrag darunter (`includes` zusätzlich den Arbeitsordner) und hält jede
+  Ablehnung fest, mehr als 50 brechen ab. IK-5-Hinweise zu `shell` und `analyze` nennen auch
+  `proxy_index__symbols` (D-F6). Kern 276 Tests (17 neu, darunter Broker-Quellen als Fixture),
+  Bridge 87 (3 neu); Mutationsprüfung 13 Mutationen, alle erkannt.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

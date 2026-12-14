@@ -3,12 +3,14 @@
 //!
 //! Quelle ist allein `clib_registry.json` aus `clib_meta registry` ([`Registry::laden`]); Proxy
 //! liest sie nur. Abfragen: [`abfragen::finden`] (`find_function`), [`abfragen::beschreiben`]
-//! (`describe`), [`abfragen::vertrag`] (`contract`); knappe Hinweise für den Systemprompt:
+//! (`describe`), [`abfragen::vertrag`] (`contract`), [`nutzung::nutzung_pruefen`] (`check_usage`,
+//! Aufrufe einer C/C++-Datei gegen Registry und Sperrliste); knappe Hinweise für den Systemprompt:
 //! [`hinweise::hinweise`]. Sperrliste: `known_issues` mit `severity: high` (Schema v3); eine
 //! gesperrte Funktion wird nie als geeignet genannt. Alle Texte aus der Registry sind Daten.
 
 pub mod abfragen;
 pub mod hinweise;
+pub mod nutzung;
 pub mod registry;
 
 pub use registry::{Funktion, Registry, RegistryFehler};

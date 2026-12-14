@@ -1,6 +1,6 @@
 [package]
 name = "proxy-index"
-description = "Lesende Werkzeuge fuer das Modell: Lesen, Suchen im Arbeitsordner (AP 4.F)"
+description = "Lesende Werkzeuge fuer das Modell: Lesen, Suchen, Symbole, Includes und Aufrufer im Arbeitsordner (AP 4.F)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -9,6 +9,9 @@ publish.workspace = true
 [dependencies]
 proxy-policy.workspace = true
 thiserror.workspace = true
+tree-sitter.workspace = true
+tree-sitter-c.workspace = true
+tree-sitter-cpp.workspace = true
 
 [dev-dependencies]
 tempfile.workspace = true

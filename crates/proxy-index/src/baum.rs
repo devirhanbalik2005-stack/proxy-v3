@@ -41,6 +41,8 @@ pub const AUSGELASSENE_ORDNER: [&str; 2] = ["target", "build"];
 pub struct Eintrag {
     pub pfad: ModellPfad,
     pub groesse: u64,
+    /// Änderungszeit, wenn das System sie liefert (Nachführen des Index, D-F4).
+    pub geaendert: Option<std::time::SystemTime>,
 }
 
 /// Ergebnis eines Durchlaufs.
@@ -91,6 +93,7 @@ pub fn dateien_mit(
             b.dateien.push(Eintrag {
                 pfad: start.clone(),
                 groesse: md.len(),
+                geaendert: md.modified().ok(),
             });
         }
         return Ok(b);
@@ -160,6 +163,7 @@ pub fn dateien_mit(
                 b.dateien.push(Eintrag {
                     pfad: kind,
                     groesse: md.len(),
+                    geaendert: md.modified().ok(),
                 });
                 if b.dateien.len() > g.max_dateien {
                     return Err(IndexFehler::ZuVieleDateien {

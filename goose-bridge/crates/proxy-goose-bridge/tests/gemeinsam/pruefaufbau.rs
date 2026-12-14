@@ -82,7 +82,7 @@ tools = ["{WERKZEUG_VOLL}"]
 id = "lesen"
 effect = "allow"
 categories = ["mcp"]
-tools = ["proxy_index__read", "proxy_index__search", "proxy_knowledge__find_function", "proxy_knowledge__describe", "proxy_knowledge__contract"]
+tools = ["proxy_index__read", "proxy_index__search", "proxy_index__symbols", "proxy_index__includes", "proxy_index__callers", "proxy_knowledge__find_function", "proxy_knowledge__describe", "proxy_knowledge__contract", "proxy_knowledge__check_usage"]
 
 [[rule]]
 id = "proj-read"

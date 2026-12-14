@@ -14,6 +14,74 @@ pub const MAX_TREFFER: usize = 50;
 pub const MAX_SUCHTEXT: usize = 200;
 /// Längster Auszug einer Trefferzeile in Zeichen.
 pub const MAX_AUSZUG: usize = 200;
+/// Höchstens so viele Endungen im Filter.
+pub const MAX_ENDUNGEN: usize = 8;
+
+/// Was gesucht wird (D-F3: fester Text, optional ohne Groß-/Kleinschreibung, optional nur Dateien
+/// mit bestimmten Endungen; der Ordner ist der Bereich der Suche).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Suchauftrag {
+    pub suchtext: String,
+    pub ohne_gross_klein: bool,
+    /// Nur Dateien mit diesen Endungen (klein, ohne Punkt, sortiert); leer: alle Dateien.
+    pub endungen: Vec<String>,
+    /// Größe der Trefferliste in Zeichen (Ausgabegrenze der Bridge).
+    pub max_zeichen: usize,
+}
+
+impl Suchauftrag {
+    pub fn neu(suchtext: &str, ohne_gross_klein: bool, max_zeichen: usize) -> Self {
+        Self {
+            suchtext: suchtext.to_owned(),
+            ohne_gross_klein,
+            endungen: Vec::new(),
+            max_zeichen,
+        }
+    }
+
+    /// Filter nach Endung, so wie das Modell ihn angibt: `c`, `.h`, `*.cpp`, mehrere durch
+    /// Komma oder Leerzeichen getrennt. Groß-/Kleinschreibung zählt nicht.
+    pub fn mit_endungen(mut self, angabe: &str) -> Result<Self, IndexFehler> {
+        let falsch = || {
+            IndexFehler::Argument(format!(
+                "the extension filter must look like c, .h or *.cpp (at most {MAX_ENDUNGEN}, \
+                 separated by commas)"
+            ))
+        };
+        let mut v = Vec::new();
+        for teil in angabe.split(|c: char| c == ',' || c == ';' || c.is_whitespace()) {
+            let e = teil.strip_prefix('*').unwrap_or(teil);
+            let e = e.strip_prefix('.').unwrap_or(e);
+            if teil.is_empty() {
+                continue;
+            }
+            let gut = !e.is_empty()
+                && e.len() <= 16
+                && e.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '_' | '-'));
+            if !gut {
+                return Err(falsch());
+            }
+            v.push(e.to_ascii_lowercase());
+        }
+        v.sort();
+        v.dedup();
+        if v.is_empty() || v.len() > MAX_ENDUNGEN {
+            return Err(falsch());
+        }
+        self.endungen = v;
+        Ok(self)
+    }
+
+    /// Ob eine Datei (relativer Pfad) zum Filter passt.
+    pub fn passt(&self, datei: &str) -> bool {
+        self.endungen.is_empty()
+            || std::path::Path::new(datei)
+                .extension()
+                .and_then(|e| e.to_str())
+                .is_some_and(|e| self.endungen.iter().any(|x| x.eq_ignore_ascii_case(e)))
+    }
+}
 
 /// Ein Treffer.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -28,6 +96,8 @@ pub struct Treffer {
 pub struct Suchergebnis {
     pub suchtext: String,
     pub ohne_gross_klein: bool,
+    /// Filter nach Endung ([`Suchauftrag::endungen`]).
+    pub endungen: Vec<String>,
     /// Durchsuchter Pfad (relativ, `.` für den Arbeitsordner).
     pub bereich: String,
     pub treffer: Vec<Treffer>,
@@ -85,9 +155,7 @@ pub fn suchen(
     suchen_mit(
         ao,
         bereich,
-        suchtext,
-        ohne_gross_klein,
-        max_zeichen,
+        &Suchauftrag::neu(suchtext, ohne_gross_klein, max_zeichen),
         g,
         &mut |_| true,
     )
@@ -96,16 +164,18 @@ pub fn suchen(
 /// Wie [`suchen`]; `erlaubt` entscheidet über jeden Ordner und jede Datei unterhalb von `bereich`
 /// ([`baum::dateien_mit`]; Richtlinie der Bridge: eine Verbotsregel für einen Unterordner gilt
 /// auch für die Suche darüber). Nicht Erlaubtes wird weder aufgelistet noch gelesen und als
-/// [`Suchergebnis::verweigert`] genannt.
+/// [`Suchergebnis::verweigert`] genannt. Der Filter nach Endung wirkt erst nach der Richtlinie:
+/// auch Dateien mit anderer Endung gehen durch `erlaubt` (strenger, nie lockerer).
 pub fn suchen_mit(
     ao: &Arbeitsordner,
     bereich: &ModellPfad,
-    suchtext: &str,
-    ohne_gross_klein: bool,
-    max_zeichen: usize,
+    auftrag: &Suchauftrag,
     g: &Grenzen,
     erlaubt: &mut dyn FnMut(&ModellPfad) -> bool,
 ) -> Result<Suchergebnis, IndexFehler> {
+    let suchtext = auftrag.suchtext.as_str();
+    let ohne_gross_klein = auftrag.ohne_gross_klein;
+    let max_zeichen = auftrag.max_zeichen;
     if suchtext.trim().is_empty() {
         return Err(IndexFehler::Argument("the search text is empty".into()));
     }
@@ -119,11 +189,14 @@ pub fn suchen_mit(
             "the search text must be a single line without control characters".into(),
         ));
     }
-    let bestand = baum::dateien_mit(ao, bereich, g, erlaubt)?;
+    let mut bestand = baum::dateien_mit(ao, bereich, g, erlaubt)?;
+    bestand.dateien.retain(|d| auftrag.passt(&d.pfad.relativ));
+    bestand.zu_gross.retain(|d| auftrag.passt(d));
     let nadel_klein = suchtext.to_lowercase();
     let mut e = Suchergebnis {
         suchtext: suchtext.to_owned(),
         ohne_gross_klein,
+        endungen: auftrag.endungen.clone(),
         bereich: anzeige(&bereich.relativ),
         treffer: Vec::new(),
         weitere: 0,
@@ -206,8 +279,14 @@ impl Suchergebnis {
         } else {
             self.bereich.clone()
         };
+        let filter = if self.endungen.is_empty() {
+            String::new()
+        } else {
+            let e: Vec<String> = self.endungen.iter().map(|e| format!("*.{e}")).collect();
+            format!(" ({})", e.join(", "))
+        };
         t.push_str(&format!(
-            "{gesamt} {} for \"{}\"{art} in {} of {} files searched below {wo}",
+            "{gesamt} {} for \"{}\"{art} in {} of {} files{filter} searched below {wo}",
             if gesamt == 1 { "match" } else { "matches" },
             text::sichtbar(&self.suchtext, MAX_SUCHTEXT),
             self.dateien_mit_treffern,
@@ -255,7 +334,7 @@ impl Suchergebnis {
     }
 }
 
-fn liste(v: &[String]) -> String {
+pub(crate) fn liste(v: &[String]) -> String {
     let mut s: Vec<String> = v.iter().take(5).map(|x| text::sichtbar(x, 120)).collect();
     if v.len() > 5 {
         s.push(format!("and {} more", v.len() - 5));

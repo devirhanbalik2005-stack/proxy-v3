@@ -14,13 +14,15 @@
 //! `read` auf den Arbeitsordner der Sitzung: das Werkzeug liest die Dateien des
 //! Rezepts dort (jede Datei prüft es beim Lesen noch einmal einzeln).
 //!
-//! `proxy_index__read` und `proxy_index__search` (AP 4.F, [`crate::lesewerkzeuge`])
+//! Die Werkzeuge von `proxy_index` (AP 4.F, [`crate::lesewerkzeuge`]: `read`,
+//! `search`, `symbols`, `includes`, `callers`) und `proxy_knowledge__check_usage`
 //! bekommen eine Aktion `read` mit dem Pfad, wie das Werkzeug ihn auflöst
 //! ([`proxy_index::Arbeitsordner::aufloesen`]: relativ zum Arbeitsordner, führender
-//! Trenner relativ gelesen); `search` ohne Pfad: der Arbeitsordner. Lässt sich der
-//! Pfad nicht auflösen (`..`, außerhalb), gilt der Arbeitsordner: das Werkzeug lehnt
-//! den Pfad dann selbst ab und liest nichts. Die Werkzeuge von `proxy_knowledge`
-//! lesen keine Dateien des Projekts und bekommen nur die Aktion `mcp`.
+//! Trenner relativ gelesen); `search`, `symbols` und `callers` ohne Pfad: der
+//! Arbeitsordner. Lässt sich der Pfad nicht auflösen (`..`, außerhalb), gilt der
+//! Arbeitsordner: das Werkzeug lehnt den Pfad dann selbst ab und liest nichts. Die
+//! übrigen Werkzeuge von `proxy_knowledge` lesen keine Dateien des Projekts und
+//! bekommen nur die Aktion `mcp`.
 //!
 //! Unabhängig von jeder Regel gesperrt ([`werkzeugregel`]):
 //! - Invarianten der Bridge:
@@ -103,8 +105,8 @@ const C_UND_CPP: [&str; 15] = [
 
 const HINWEIS_SHELL: &str = "The shell tool is not available in this session: the proxy \
 policy blocks it, so every further shell call is denied as well. Work with the other tools \
-in your tool list: read files with proxy_index__read and find text with proxy_index__search, \
-if these tools are in your tool list.";
+in your tool list: read files with proxy_index__read, find text with proxy_index__search and \
+C/C++ functions and types with proxy_index__symbols, if these tools are in your tool list.";
 const HINWEIS_CODE_MODUS: &str = "execute_javascript is not available in this session: the \
 proxy policy blocks it. Call the tools directly instead.";
 const HINWEIS_ERWEITERUNGEN: &str = "manage_extensions is not available in this session: the \
@@ -207,9 +209,10 @@ pub fn werkzeugregel(name: &str, argumente: Option<&Map<String, Value>>) -> Opti
                 "IK-5: analyze kennt kein C/C++",
                 format!(
                     "analyze does not support C or C++ files such as '{}' (supported: Rust, \
-                     Python, JavaScript, TypeScript, Go, Java, Kotlin, Swift, Ruby). Read the \
-                     file with proxy_index__read and find text with proxy_index__search, if \
-                     these tools are in your tool list; tree shows the files of a directory.",
+                     Python, JavaScript, TypeScript, Go, Java, Kotlin, Swift, Ruby). List its \
+                     functions and types with proxy_index__symbols, read the file with \
+                     proxy_index__read and find text with proxy_index__search, if these tools \
+                     are in your tool list; tree shows the files of a directory.",
                     dateiname(roh)
                 ),
             ))
@@ -225,6 +228,17 @@ fn aufloesen(roh: &str, arbeitsordner: &Path) -> PathBuf {
         pfad.to_path_buf()
     } else {
         arbeitsordner.join(pfad)
+    }
+}
+
+/// Lesende Werkzeuge der Proxy mit Argument `path` ([`crate::lesewerkzeuge`]): `Some(true)`,
+/// wenn `path` Pflicht ist; ohne `path` gilt sonst der Arbeitsordner.
+fn lesepfad(name: &str) -> Option<bool> {
+    use crate::lesewerkzeuge as l;
+    match name {
+        l::LESEN_VOLL | l::INCLUDES_VOLL | l::NUTZUNG_VOLL => Some(true),
+        l::SUCHEN_VOLL | l::SYMBOLE_VOLL | l::AUFRUFER_VOLL => Some(false),
+        _ => None,
     }
 }
 
@@ -259,10 +273,10 @@ pub fn planen(
         });
         return Plan::Aktionen(aktionen);
     }
-    if name == crate::lesewerkzeuge::LESEN_VOLL || name == crate::lesewerkzeuge::SUCHEN_VOLL {
+    if let Some(pflicht) = lesepfad(name) {
         let roh = match argumente.and_then(|a| a.get("path")) {
             Some(Value::String(s)) => s.as_str(),
-            None | Some(Value::Null) if name == crate::lesewerkzeuge::SUCHEN_VOLL => "",
+            None | Some(Value::Null) if !pflicht => "",
             _ => return Plan::Gesperrt("Argument \"path\" fehlt oder ist kein Text".into()),
         };
         let Some(ordner) = sitzung.arbeitsordner.to_str() else {
@@ -441,6 +455,28 @@ mod tests {
                 json!({"text": "x", "path": "libs"}),
                 w("libs"),
             ),
+            ("proxy_index__symbols", json!({"name": "main"}), w("")),
+            (
+                "proxy_index__symbols",
+                json!({"path": "src/a.c"}),
+                w("src/a.c"),
+            ),
+            (
+                "proxy_index__includes",
+                json!({"path": "inc/a.h"}),
+                w("inc/a.h"),
+            ),
+            ("proxy_index__callers", json!({"name": "f"}), w("")),
+            (
+                "proxy_index__callers",
+                json!({"name": "f", "path": "libs"}),
+                w("libs"),
+            ),
+            (
+                "proxy_knowledge__check_usage",
+                json!({"path": "src/a.c"}),
+                w("src/a.c"),
+            ),
             // nicht auflösbar: der Arbeitsordner (das Werkzeug lehnt selbst ab)
             ("proxy_index__read", json!({"path": "../x"}), w("")),
             (
@@ -466,11 +502,20 @@ mod tests {
                 "{name} {a}"
             );
         }
-        for a in [json!({}), json!({"path": 3})] {
-            assert!(matches!(
-                planen("proxy_index__read", Some(&args(a)), &s, None),
-                Plan::Gesperrt(_)
-            ));
+        for name in [
+            "proxy_index__read",
+            "proxy_index__includes",
+            "proxy_knowledge__check_usage",
+        ] {
+            for a in [json!({}), json!({"path": 3})] {
+                assert!(
+                    matches!(
+                        planen(name, Some(&args(a.clone())), &s, None),
+                        Plan::Gesperrt(_)
+                    ),
+                    "{name} {a}"
+                );
+            }
         }
         assert!(matches!(
             planen(
@@ -507,6 +552,9 @@ mod tests {
         let a = args(json!({ "path": "src/main.c" }));
         let r = werkzeugregel("analyze", Some(&a)).expect("analyze");
         assert!(r.hinweis.contains("proxy_index__search"), "{}", r.hinweis);
+        assert!(r.hinweis.contains("proxy_index__symbols"), "{}", r.hinweis);
+        let r = werkzeugregel("shell", None).expect("shell");
+        assert!(r.hinweis.contains("proxy_index__symbols"), "{}", r.hinweis);
         assert!(r.hinweis.contains("if these tools are in your tool list"));
     }
 

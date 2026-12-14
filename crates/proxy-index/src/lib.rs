@@ -2,8 +2,9 @@
 //!
 //! In einer Proxy-Sitzung ist `shell` gesperrt, und Goose hat dann kein Werkzeug, das Textdateien
 //! liest (IK-5). Dieses Crate liefert die Logik der Werkzeuge der Erweiterung `proxy_index`
-//! deterministisch und ohne Goose: [`lesen()`] (`read`) und [`suchen()`] (`search`); Symbole,
-//! Include-Graph und Aufrufer folgen mit tree-sitter (F-V2).
+//! deterministisch und ohne Goose: [`lesen()`] (`read`) und [`suchen()`] (`search`); für C und
+//! C++ mit tree-sitter ([`quelle`]) der [`Index`] im Speicher und die Antworten von `symbols`,
+//! `includes` und `callers` ([`index`], F-V2).
 //!
 //! Sicherheitsregeln (D-F5): Die Bridge prüft jeden Aufruf vorher mit `proxy-policy` als `read`
 //! mit dem aufgelösten Pfad ([`ModellPfad::absolut`]). Dieses Crate liest zusätzlich nur innerhalb
@@ -13,12 +14,16 @@
 //! nur lesend; Dateiinhalte gehen als Daten an das Modell (Steuer- und Formatzeichen sichtbar).
 
 pub mod baum;
+pub mod index;
 pub mod lesen;
 pub mod ordner;
+pub mod quelle;
 pub mod suchen;
 pub mod text;
 
 pub use baum::{dateien, dateien_mit, Bestand, Eintrag, Grenzen};
+pub use index::{Datei, Index, Stand};
 pub use lesen::{lesen, Dateitext, Seite, MAX_ZEILEN};
 pub use ordner::{Arbeitsordner, IndexFehler, ModellPfad};
-pub use suchen::{suchen, suchen_mit, Suchergebnis, Treffer, MAX_TREFFER};
+pub use quelle::{Quelle, Sprache};
+pub use suchen::{suchen, suchen_mit, Suchauftrag, Suchergebnis, Treffer, MAX_TREFFER};
