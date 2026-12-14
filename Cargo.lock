@@ -271,6 +271,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "proxy-models"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "thiserror",
+ "toml",
+]
+
+[[package]]
 name = "proxy-policy"
 version = "0.1.0"
 dependencies = [

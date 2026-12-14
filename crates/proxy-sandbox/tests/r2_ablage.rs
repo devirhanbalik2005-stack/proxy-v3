@@ -95,3 +95,43 @@ fn r2_5_fremde_schreibrechte_abgelehnt() {
     abgelehnt(&db, "S-1-1-0", "Datei");
     println!("R2-5 ok: Schreibrechte fuer S-1-5-11 (Ordner) und S-1-1-0 (Datei) abgelehnt");
 }
+
+/// AP 4.G, RM-4 (nur Windows, nur in der CI): eine Konfigurationsdatei des Harness wird mit
+/// fremden Schreibrechten auf Ordner oder Datei nicht gelesen (`geschuetzt_lesen`).
+#[cfg(windows)]
+#[test]
+#[ignore = "nur in der CI (broker e2e, SB_CI_WEGWERFPROFIL=1): aendert Rechte eines Test-Ordners"]
+fn rm4_geschuetzt_lesen_fremde_schreibrechte_abgelehnt() {
+    assert_eq!(
+        std::env::var("SB_CI_WEGWERFPROFIL").as_deref(),
+        Ok("1"),
+        "RM-4 NICHT AUSGEFUEHRT - nur in der CI"
+    );
+    use proxy_sandbox::ablage::geschuetzt_lesen;
+    use std::path::Path;
+    let icacls = |pfad: &Path, recht: &str| {
+        let a = Command::new("icacls")
+            .arg(pfad)
+            .args(["/grant", recht])
+            .output()
+            .expect("icacls");
+        assert!(a.status.success(), "icacls {recht}");
+    };
+    let abgelehnt = |p: &Path, sid: &str, was: &str| match geschuetzt_lesen(p, 4096) {
+        Err(AblageFehler::Rechte(t)) => assert!(t.contains(sid) && t.starts_with(was), "{t}"),
+        Err(e) => panic!("falscher Fehler: {e}"),
+        Ok(_) => panic!("{was} mit Schreibrecht fuer {sid} gelesen"),
+    };
+    let d = tempfile::tempdir().expect("tempdir");
+    let p = d.path().join("profile.toml");
+    std::fs::write(&p, "format = 1\n").expect("schreiben");
+    assert_eq!(geschuetzt_lesen(&p, 4096).expect("vorher"), "format = 1\n");
+    icacls(d.path(), "*S-1-5-11:(OI)(CI)M");
+    abgelehnt(&p, "S-1-5-11", "Ordner");
+    let d = tempfile::tempdir().expect("tempdir");
+    let p = d.path().join("profile.toml");
+    std::fs::write(&p, "format = 1\n").expect("schreiben");
+    icacls(&p, "*S-1-1-0:M");
+    abgelehnt(&p, "S-1-1-0", "Datei");
+    println!("RM-4 ok: Profildatei mit Schreibrecht fuer S-1-5-11 (Ordner) und S-1-1-0 (Datei) nicht gelesen");
+}

@@ -8,6 +8,7 @@ members = [
     "crates/proxy-bench",
     "crates/proxy-index",
     "crates/proxy-knowledge",
+    "crates/proxy-models",
 ]
 # Eigener Workspace (ADR-018). Ohne exclude erbt Goose dort beim gemeinsamen
 # Laden die Workspace-Felder dieses Workspace statt seiner eigenen.
@@ -28,6 +29,7 @@ proxy-sandbox = { path = "crates/proxy-sandbox" }
 proxy-bench = { path = "crates/proxy-bench" }
 proxy-index = { path = "crates/proxy-index" }
 proxy-knowledge = { path = "crates/proxy-knowledge" }
+proxy-models = { path = "crates/proxy-models" }
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

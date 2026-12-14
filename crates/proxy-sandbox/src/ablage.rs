@@ -97,6 +97,49 @@ pub fn oeffnen(datei: &Path) -> Result<Ablage, AblageFehler> {
     })
 }
 
+/// Liest eine Konfigurationsdatei des Harness (z. B. die Profile des Resource Manager, AP 4.G)
+/// mit denselben Pruefungen wie den Event Store (R-2 a): Ordner und Datei sind kein Link oder
+/// Reparse Point, schreiben duerfen nur der eigene Benutzer, SYSTEM und Administratoren. Liest
+/// hoechstens `max_bytes` Bytes; groessere Dateien und ungueltiges UTF-8 werden abgelehnt.
+/// Nimmt keine Sperre und legt nichts an.
+pub fn geschuetzt_lesen(datei: &Path, max_bytes: u64) -> Result<String, AblageFehler> {
+    use std::io::Read;
+    let ordner = match datei.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p.to_path_buf(),
+        _ => PathBuf::from("."),
+    };
+    let besitzer = plattform::ordner_pruefen(&ordner)?;
+    plattform::datei_pruefen(datei, &besitzer)?;
+    let f = File::open(datei).map_err(io_fehler(format!("Datei {}", datei.display())))?;
+    let m = f
+        .metadata()
+        .map_err(io_fehler(format!("Datei {}", datei.display())))?;
+    if !m.is_file() {
+        return Err(AblageFehler::Rechte(format!(
+            "{}: keine Datei",
+            datei.display()
+        )));
+    }
+    // Hoechstens ein Byte mehr lesen als erlaubt: auch eine Datei, die waehrend des Lesens
+    // waechst, bleibt in der Grenze.
+    let mut bytes = Vec::new();
+    f.take(max_bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .map_err(io_fehler(format!("Datei {}", datei.display())))?;
+    if bytes.len() as u64 > max_bytes {
+        return Err(AblageFehler::Rechte(format!(
+            "{}: groesser als {max_bytes} Bytes",
+            datei.display()
+        )));
+    }
+    String::from_utf8(bytes).map_err(|_| {
+        io_fehler(format!("Datei {}", datei.display()))(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "kein gueltiges UTF-8",
+        ))
+    })
+}
+
 /// Datei und die Begleitdateien von SQLite im WAL-Modus.
 fn begleitdateien(datei: &Path) -> [PathBuf; 3] {
     let mit = |endung: &str| {
@@ -657,6 +700,60 @@ mod tests {
             assert!(matches!(
                 oeffnen(&s.path().join("e.db")),
                 Err(AblageFehler::Rechte(_))
+            ));
+        }
+
+        /// AP 4.G, RM-4: Konfigurationsdatei nur aus geschuetztem Ordner, ohne Links, mit Grenze.
+        #[test]
+        fn rm4_geschuetzt_lesen() {
+            let d = tempfile::tempdir().expect("tempdir");
+            let p = d.path().join("profile.toml");
+            std::fs::write(&p, "format = 1\n").expect("schreiben");
+            modus(&p, 0o600);
+            assert_eq!(geschuetzt_lesen(&p, 64).expect("ok"), "format = 1\n");
+            // Grenze: genau 11 Bytes erlaubt, 10 nicht
+            assert!(geschuetzt_lesen(&p, 11).is_ok());
+            assert!(matches!(
+                geschuetzt_lesen(&p, 10),
+                Err(AblageFehler::Rechte(t)) if t.contains("groesser als 10")
+            ));
+            for m in [0o620, 0o602, 0o666] {
+                modus(&p, m);
+                assert!(
+                    matches!(geschuetzt_lesen(&p, 64), Err(AblageFehler::Rechte(_))),
+                    "Datei {m:o}"
+                );
+            }
+            modus(&p, 0o600);
+            for m in [0o770, 0o702, 0o777] {
+                modus(d.path(), m);
+                assert!(
+                    matches!(geschuetzt_lesen(&p, 64), Err(AblageFehler::Rechte(_))),
+                    "Ordner {m:o}"
+                );
+            }
+            modus(d.path(), 0o700);
+            // Datei als Symlink, Ordner als Symlink
+            let z = d.path().join("ziel.toml");
+            std::fs::rename(&p, &z).expect("mv");
+            symlink(&z, &p).expect("ln");
+            assert!(matches!(
+                geschuetzt_lesen(&p, 64),
+                Err(AblageFehler::Rechte(_))
+            ));
+            let w = tempfile::tempdir().expect("tempdir");
+            let l = w.path().join("link");
+            symlink(d.path(), &l).expect("ln");
+            assert!(matches!(
+                geschuetzt_lesen(&l.join("ziel.toml"), 64),
+                Err(AblageFehler::Rechte(_))
+            ));
+            // Ordner statt Datei, ungueltiges UTF-8
+            assert!(geschuetzt_lesen(d.path(), 64).is_err());
+            std::fs::write(&z, [0xff, 0xfe]).expect("schreiben");
+            assert!(matches!(
+                geschuetzt_lesen(&z, 64),
+                Err(AblageFehler::Io { .. })
             ));
         }
     }

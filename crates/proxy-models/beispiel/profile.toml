@@ -1,0 +1,59 @@
+# Beispiel-Profildatei für den Resource Manager (AP 4.G, ADR-022). Die echte Datei liegt
+# außerhalb des Repositorys in einem Ordner, in den nur du schreiben darfst (wie der Event Store).
+#
+# Profil "tief" ist die K1-Konfiguration aus 4.D-6 (bench/ablauf/konfiguration/
+# K1-qwen3-coder-30b.toml): gleiche Modelldatei, gleicher Hash, gleicher Kontext, gleiche
+# Serverparameter, ein Slot. So nutzen K1 und K2 dieselben Modelldateien und Serverparameter
+# (AP4_BENCHMARK_PLAN.md). Der Test `beispiel_ist_die_k1_konfiguration` prüft das.
+#
+# Der Pfad der Modelldatei ist der Pfad im Abbild der WSL-VM k1-bench. Am Messort (D-E6) muss er
+# dem Pfad entsprechen, mit dem der Server gestartet wird (`model_path` in /props).
+# VRAM-Bedarf: gemessene Spitzen der Vorprüfung vom 10.12.2026 (16:00 bis 16:08 Uhr).
+
+format = 1
+vram_anteil_prozent = 90
+
+[[gpu]]
+nr = 0
+name = "RTX 5070 Ti"
+speicher_mib = 16303
+
+[[gpu]]
+nr = 1
+name = "RTX 5060 Ti"
+speicher_mib = 16311
+
+[[profil]]
+name = "tief"
+
+[[profil.server]]
+name = "k1"
+stufen = ["S1", "S2", "S3"]
+engine = "llama.cpp"
+url = "http://127.0.0.1:8080"
+modell_alias = "k1"
+modell_datei = "/opt/k1/modelle/qwen3-coder-30b-a3b-instruct-q4_k_m.gguf"
+modell_sha256 = "1194192cf2a187eb02722edcc3f77b11d21f537048ce04b67ccf8ba78863006a"
+kontext = 32768
+slots = 1
+vram_mib = [12754, 10636]
+server_args = [
+    "--fit", "off",
+    "--n-gpu-layers", "99",
+    "--split-mode", "layer",
+    "--tensor-split", "1,1",
+    "--temp", "0.7",
+    "--top-p", "0.8",
+    "--top-k", "20",
+    "--min-p", "0",
+    "--repeat-penalty", "1.05",
+]
+api_key_env = "PROXY_MODELL_SCHLUESSEL"
+
+# Profil "standard" (S2 auf GPU 0, S1 auf GPU 1) bekommt Modelle erst nach einer
+# Auswahlmessung mit eigener Freigabe (D-G3). Bis dahin zeigen alle Stufen auf "tief".
+
+[routing]
+standard_stufe = "S2"
+stufen = { S1 = "tief", S2 = "tief", S3 = "tief" }
+rollen = { coder = "S2", planer = "S3", reviewer = "S3" }

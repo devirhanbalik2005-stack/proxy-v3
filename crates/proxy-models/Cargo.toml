@@ -1,0 +1,15 @@
+[package]
+name = "proxy-models"
+description = "Resource Manager des Proxy (AP 4.G): Profile, VRAM-Budget, Slots, Routing nach Stufe"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+toml.workspace = true
+
+[lints]
+workspace = true

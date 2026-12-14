@@ -299,6 +299,19 @@
   `goose-bridge/README.md` Abschnitt `proxy_index` und `proxy_knowledge`.
 - AP 4.F, Abnahme (14.12.2026, 22:17, „Abnehmen, sobald CI grün“) mit CI-Lauf 49394725965 zu
   e19d785 (12/12 Jobs grün, beide macOS-Jobs im zweiten Versuch).
+- AP 4.G, G-V1 (Plan `ap4/AP4_4G_PLAN.md`, Freigabe ausstehend; Teil aller Optionen außer
+  „Erst besprechen“): neues Crate `proxy-models` (ohne Dateizugriff, Netz und Prozesse) mit der
+  Profildatei des Resource Manager: GPUs, Profile mit Modellservern, Routing Rolle → Stufe → Profil.
+  `Profile::aus_toml` prüft Format 1 (sonst `NOT_SUPPORTED`), nur Loopback-Adressen (RM-1),
+  absolute lokale Pfade, SHA-256, Kontext je Slot, Slots, `server_args` nur aus einer Allowlist
+  (keine Download-, Werkzeug- oder Web-Optionen; Modell, Adresse, Kontext, Slots und Schlüssel
+  setzt das Profil), API-Schlüssel nur als Name einer Umgebungsvariablen, VRAM-Budget je Profil
+  und GPU (Standard 90 %, RM-3) und die Routing-Tabelle; nennt alle Fehler. `Server::argumente`
+  (`--ctx-size` = Kontext × Slots, `--no-webui`) und `Server::identitaet_pruefen` gegen
+  `/props` von `llama-server` (RM-2). Beispielprofil `tief` = K1-Konfiguration aus 4.D-6; ein
+  Test hält es mit `bench/ablauf/konfiguration/K1-qwen3-coder-30b.toml` gleich (K1/K2-Regel).
+  `proxy_sandbox::ablage::geschuetzt_lesen` liest Konfigurationsdateien mit den Prüfungen des
+  Event Store (RM-4, Windows-Test im Job `broker e2e`).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

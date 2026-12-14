@@ -281,11 +281,12 @@ jobs:
           $erkannt = $false
           try { & $skript -Art e2e -Ausgabe $ohne } catch { $erkannt = $true; Write-Host "Gegenprobe: $_" }
           if (-not $erkannt) { throw "T-5 Gegenprobe: fehlender Beleg E2E-T7 nicht erkannt" }
-      - name: R-2 Rechte des Event Store (R2-5, aendert nur Rechte eines Test-Ordners)
+      - name: R-2 Rechte des Event Store (R2-5, RM-4 aus 4.G; aendert nur Rechte von Test-Ordnern)
         run: |
           cargo test -p proxy-sandbox --test r2_ablage --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($aus | Select-String 'R2-5 ok')) { throw "R2-5 nicht ausgefuehrt" }
+          if (-not ($aus | Select-String 'RM-4 ok')) { throw "RM-4 (4.G, geschuetzt_lesen) nicht ausgefuehrt" }
       - name: Journal anzeigen
         if: always()
         run: |
