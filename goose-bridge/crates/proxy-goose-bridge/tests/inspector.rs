@@ -300,6 +300,7 @@ async fn links_und_harte_links_werden_abgelehnt() {
         links: vec![link],
         hard_links: vec![(hart, 2)],
         errors: vec![unter("kaputt")],
+        ..FakeFs::default()
     });
     let anfragen = [
         anfrage("link", "write", json!({"path": "src/x.c", "content": ""})),

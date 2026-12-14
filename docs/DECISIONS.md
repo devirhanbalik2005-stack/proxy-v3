@@ -507,3 +507,30 @@ nicht anders angegeben.
   Einzelfreigabe), `diagnose` (Bericht und Fingerabdruck der Testausgabe),
   `goose-bridge/.../tests/testlauf.rs` (`build` und Stop-Gate mit Test, B-13, IK-2, unveränderte
   Dateien, Zeitgrenze) und `tests/e2e_verify.rs` (VERIFY-06 bis VERIFY-12).
+
+## ADR-020: Schreibweise auf der Platte in der Dateisystemprüfung der Richtlinie (AP 4.F, Befund I-6)
+
+- **Status:** entschieden am 14.12.2026, 21:16 (Karte „Genaue Schreibweise erzwingen“).
+- **Befund:** `proxy-policy` vergleicht Pfade unter Posix mit Groß-/Kleinschreibung. APFS (Standard
+  unter macOS) findet Dateien aber auch in anderer Schreibweise und Unicode-Form. Unter macOS
+  hätte `.GIT/config` eine Verbotsregel für `<proj>/.git` und `GEHEIM/x` eine für `<proj>/geheim`
+  umgangen: keine Verbotsregel passt, die Erlaubnis für das Projekt schon, und das Dateisystem
+  öffnet die verbotene Datei. Betroffen waren die Goose-Werkzeuge mit Pfad seit 4.C, nur unter
+  macOS; eine Sitzung mit Modell lief bis dahin nicht.
+- **Entscheidung:** `RealFs` verlangt für jeden vorhandenen Bestandteil des Pfades genau die
+  Schreibweise, mit der ihn der Ordner darüber auflistet (`FsInfo::misspelled_component`); sonst
+  `deny` als Invariante („spelled differently on disk“). Auf allen Systemen, also auch unter
+  Windows (`SRC\a.c` für `src\a.c` wird abgelehnt). Nicht vorhandene Bestandteile (neue Dateien)
+  prüft sie nicht. Die Regeln selbst vergleichen weiter wie bisher (Windows ohne, Posix mit
+  Groß-/Kleinschreibung).
+- **Verworfen:** unter macOS ohne Groß-/Kleinschreibung vergleichen (auf Volumes mit
+  Unterscheidung würden Erlaubnisregeln weiter, Unicode-Formen blieben offen); nur dokumentieren.
+- **Folgen:** Pfade in Konfiguration und Aufrufen müssen so geschrieben sein wie auf der Platte.
+  Je vorhandenem Bestandteil eine Auflistung des übergeordneten Ordners (Kosten bei `search` über
+  viele Dateien). `proxy-index` prüft die Schreibweise zusätzlich selbst und nennt dem Modell den
+  Namen auf der Platte (`Arbeitsordner::wie_auf_platte`). Momentaufnahme wie die Linkprüfung.
+- **Tests:** `proxy-policy` `fs` (Vergleich mit der Auflistung), `tests/attack_cases.rs` X09, X10,
+  W33 (simuliert), `tests/real_fs.rs` `spelling_as_on_disk` (echtes Dateisystem; greift unter
+  Windows und macOS, unter Linux findet das Dateisystem keine andere Schreibweise),
+  `proxy-knowledge` `k2_laden_ohne_links`, `proxy-index` `i6_schreibweise_wie_auf_der_platte`,
+  Bridge `i6_verbotener_ordner_bleibt_zu`.

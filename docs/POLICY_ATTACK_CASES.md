@@ -33,6 +33,7 @@ Buchstaben ist deshalb nicht belegt.
 | UNC | W06, W07 |
 | Leerer Pfad | W08 |
 | Groß/klein | W09, W10, E04, X04 |
+| Schreibweise auf der Platte (APFS, NTFS; Entscheidung 14.12.2026) | X09, X10, W33 |
 | Symlink / Junction | W29, W30, X08 |
 
 ## Tabelle
@@ -124,4 +125,7 @@ Buchstaben ist deshalb nicht belegt.
 | X06 | Posix: Windows-Pfad | Posix | Deny |
 | X07 | Posix: gesperrter Ordner über doppelte Trenner | Posix | Deny |
 | X08 | Posix: Symlink im Pfad | Posix | Deny |
+| X09 | Posix: gesperrter Ordner in anderer Schreibweise (macOS) | Posix | Deny |
+| X10 | Posix: andere Unicode-Form eines Namens (macOS) | Posix | Deny |
+| W33 | Datei in anderer Schreibweise als auf der Platte | Windows | Deny |
 <!-- cases:end -->

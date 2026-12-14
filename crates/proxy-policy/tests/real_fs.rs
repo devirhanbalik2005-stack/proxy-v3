@@ -128,3 +128,70 @@ fn open_regular_file_only_for_regular_files_with_one_link() {
     let e = open_regular_file(&s(&base.join("b.txt"))).expect_err("hard link");
     assert!(e.to_string().contains("hard link"), "{e}");
 }
+
+/// Spelling as on disk (decision of 14.12.2026): on NTFS and APFS (the macOS default)
+/// `GEHEIM` opens `geheim`, but the rules compare Posix paths exactly. Every existing
+/// component must be spelled exactly as listed in its parent directory.
+#[test]
+fn spelling_as_on_disk() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let base = real(tmp.path());
+    let root = base.join("root");
+    std::fs::create_dir_all(root.join("geheim")).expect("mkdir");
+    std::fs::create_dir_all(root.join("src")).expect("mkdir");
+    std::fs::write(root.join("geheim").join("x.txt"), "x").expect("write");
+    std::fs::write(root.join("src").join("a.txt"), "a").expect("write");
+    let rules = format!(
+        "version = 1\n[[rule]]\nid = \"root\"\neffect = \"allow\"\ncategories = [\"read\", \"write\"]\npaths = ['{}']\n[[rule]]\nid = \"geheim\"\neffect = \"deny\"\ncategories = [\"read\", \"write\"]\npaths = ['{}']\n",
+        s(&root),
+        s(&root.join("geheim"))
+    );
+    let e = Engine::new(
+        Policy::from_toml(&rules, PathFlavor::native()).expect("rules"),
+        RealFs,
+    );
+    // Does this file system find names in another case?
+    let case_blind = root.join("GEHEIM").exists();
+    println!("file system ignores case: {case_blind}");
+
+    // Exact spelling: rules decide.
+    assert_eq!(
+        e.evaluate(&read(&root.join("src").join("a.txt"))).effect,
+        Effect::Allow
+    );
+    assert_eq!(
+        e.evaluate(&read(&root.join("geheim").join("x.txt"))).effect,
+        Effect::Deny
+    );
+    // Another case never reaches the denied file.
+    for p in [
+        root.join("GEHEIM").join("x.txt"),
+        root.join("Geheim").join("X.TXT"),
+        root.join("geheim").join("X.txt"),
+    ] {
+        let d = e.evaluate(&read(&p));
+        if case_blind {
+            assert_eq!(d.effect, Effect::Deny, "{p:?}: {}", d.reason);
+        } else {
+            // a different, non-existing path: nothing to open
+            assert!(!p.exists(), "{p:?}");
+        }
+    }
+    // Where names are found in another case, a misspelled allowed path is denied as well.
+    let d = e.evaluate(&read(&root.join("SRC").join("a.txt")));
+    if case_blind {
+        assert_eq!(d.effect, Effect::Deny, "{}", d.reason);
+        assert!(
+            d.reason.contains("spelled differently on disk"),
+            "{}",
+            d.reason
+        );
+    } else {
+        assert_eq!(d.effect, Effect::Allow, "{}", d.reason);
+    }
+    // A new file below an exactly spelled folder is allowed.
+    assert_eq!(
+        e.evaluate(&read(&root.join("src").join("neu.txt"))).effect,
+        Effect::Allow
+    );
+}

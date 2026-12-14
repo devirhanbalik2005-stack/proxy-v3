@@ -290,6 +290,11 @@ impl Registry {
                 "{pfad}: path goes through a link or reparse point at {l}"
             )));
         }
+        if let Some(c) = info.misspelled_component {
+            return Err(RegistryFehler::NichtLesbar(format!(
+                "{pfad}: {c} is spelled differently on disk"
+            )));
+        }
         let datei = proxy_policy::fs::open_regular_file(&c.to_string())
             .map_err(|e| RegistryFehler::NichtLesbar(format!("{pfad}: {e}")))?;
         let mut daten = Vec::new();

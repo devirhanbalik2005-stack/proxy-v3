@@ -831,6 +831,47 @@ fn cases() -> Vec<Case> {
             ),
             links("/srv/proj/link"),
         ),
+        // Schreibweise auf der Platte (Entscheidung 14.12.2026): APFS und NTFS finden
+        // `SECRETS` auch für `secrets`; die Regel vergleicht unter Posix genau.
+        with_fs(
+            case(
+                "X09",
+                "Posix: gesperrter Ordner in anderer Schreibweise (macOS)",
+                Posix,
+                read("/srv/proj/SECRETS/key"),
+                Deny,
+            ),
+            FakeFs {
+                misspelled: vec!["/srv/proj/SECRETS".into()],
+                ..FakeFs::default()
+            },
+        ),
+        with_fs(
+            case(
+                "X10",
+                "Posix: andere Unicode-Form eines Namens (macOS)",
+                Posix,
+                read("/srv/proj/cafe\u{301}/a"),
+                Deny,
+            ),
+            FakeFs {
+                misspelled: vec!["/srv/proj/cafe\u{301}".into()],
+                ..FakeFs::default()
+            },
+        ),
+        with_fs(
+            case(
+                "W33",
+                "Datei in anderer Schreibweise als auf der Platte",
+                Win,
+                read(r"E:\work\proj\SRC\a.rs"),
+                Deny,
+            ),
+            FakeFs {
+                misspelled: vec![r"E:\work\proj\SRC".into()],
+                ..FakeFs::default()
+            },
+        ),
     ]
 }
 

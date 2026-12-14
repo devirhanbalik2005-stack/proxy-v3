@@ -1,5 +1,13 @@
 //! File system checks that a lexical path check cannot do: symbolic links,
-//! junctions and other reparse points on any component, and hard links.
+//! junctions and other reparse points on any component, hard links, and the
+//! spelling of every existing component as it is stored on disk.
+//!
+//! Spelling: NTFS and APFS (the macOS default) find a file under another
+//! upper/lower case, APFS also under another Unicode normalization, while the
+//! rules compare Posix paths exactly. Without this check `.GIT/config` would
+//! miss a deny rule for `.git` on macOS. Every component that exists must
+//! therefore be listed in its parent directory with exactly the spelling of
+//! the request (decision of 14.12.2026, all platforms).
 //!
 //! The check is a point-in-time inspection (time of check). The enforcing
 //! layer (sandbox / broker) must open files without following links; see
@@ -15,6 +23,9 @@ pub struct FsInfo {
     pub link_component: Option<String>,
     /// Hard-link count of the final file, if it exists and is a regular file.
     pub hard_links: Option<u64>,
+    /// First component (as a path string) that exists but is stored on disk
+    /// with another spelling (upper/lower case, Unicode normalization).
+    pub misspelled_component: Option<String>,
 }
 
 /// Inspects the real or a simulated file system.
@@ -41,12 +52,31 @@ impl FsCheck for RealFs {
                 info.link_component = Some(p.clone());
                 return Ok(info);
             }
+            if i > 0 && !spelled_as_on_disk(&prefixes[i - 1], p)? {
+                info.misspelled_component = Some(p.clone());
+                return Ok(info);
+            }
             if i + 1 == prefixes.len() && md.is_file() {
                 info.hard_links = Some(hard_links(p, &md)?);
             }
         }
         Ok(info)
     }
+}
+
+/// True if `parent` lists the last component of `path` with exactly this
+/// spelling (byte-for-byte as the OS returns names, no case folding). The
+/// caller has checked that `path` exists and that `parent` is no link.
+fn spelled_as_on_disk(parent: &str, path: &str) -> io::Result<bool> {
+    let Some(name) = std::path::Path::new(path).file_name() else {
+        return Ok(true);
+    };
+    for entry in std::fs::read_dir(parent)? {
+        if entry?.file_name() == name {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// True if the metadata (from `symlink_metadata`, not following links) describes a symbolic
@@ -212,6 +242,8 @@ pub struct FakeFs {
     pub hard_links: Vec<(String, u64)>,
     /// Paths whose inspection fails.
     pub errors: Vec<String>,
+    /// Paths that exist on disk with another spelling.
+    pub misspelled: Vec<String>,
 }
 
 impl FsCheck for FakeFs {
@@ -225,6 +257,10 @@ impl FsCheck for FakeFs {
                 info.link_component = Some(p.clone());
                 return Ok(info);
             }
+            if self.misspelled.contains(p) {
+                info.misspelled_component = Some(p.clone());
+                return Ok(info);
+            }
         }
         if let Some(last) = prefixes.last() {
             info.hard_links = self
@@ -234,5 +270,28 @@ impl FsCheck for FakeFs {
                 .map(|(_, n)| *n);
         }
         Ok(info)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn spelling_against_the_listing() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        std::fs::create_dir(tmp.path().join("geheim")).expect("mkdir");
+        let dir = tmp.path().to_string_lossy().into_owned();
+        let unter = |n: &str| tmp.path().join(n).to_string_lossy().into_owned();
+        assert!(spelled_as_on_disk(&dir, &unter("geheim")).expect("listing"));
+        for anders in ["GEHEIM", "Geheim", "geheim2", "gehei"] {
+            assert!(
+                !spelled_as_on_disk(&dir, &unter(anders)).expect("listing"),
+                "{anders}"
+            );
+        }
+        // a root has no name: nothing to compare
+        let wurzel = if cfg!(windows) { r"C:\" } else { "/" };
+        assert!(spelled_as_on_disk(wurzel, wurzel).expect("root"));
     }
 }

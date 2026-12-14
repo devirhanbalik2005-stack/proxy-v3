@@ -500,6 +500,12 @@ impl<F: FsCheck> Engine<F> {
                             "invariant: path goes through a link or reparse point at {link}"
                         ));
                     }
+                    if let Some(c) = info.misspelled_component {
+                        return Decision::deny(format!(
+                            "invariant: {c} is spelled differently on disk (upper/lower case \
+                             or Unicode form); give names exactly as listed"
+                        ));
+                    }
                     if info.hard_links.is_some_and(|n| n > 1) {
                         return Decision::deny("invariant: file has more than one hard link");
                     }

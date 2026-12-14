@@ -252,6 +252,15 @@
   mehr öffentlich (nur für Pfade aus dem Durchlauf). Kern 257 Tests; Mutationen 4, 2 unter Linux
   erkannt, 2 nur auf Dateisystemen ohne Unterscheidung der Schreibweise erkennbar (Windows- und
   macOS-Jobs).
+- AP 4.F, ADR-020 (Entscheidung 14.12.2026, 21:16): Die Dateisystemprüfung der Richtlinie
+  (`RealFs`) verlangt für jeden vorhandenen Bestandteil eines Pfades genau die Schreibweise auf
+  der Platte, sonst `deny` („spelled differently on disk“), auf allen Systemen. Schließt die
+  Lücke, dass unter macOS (APFS) `.GIT/config` oder `GEHEIM/x` eine Verbotsregel umgehen konnte
+  (Goose-Werkzeuge mit Pfad seit 4.C). Unter Windows wird `SRC\a.c` für `src\a.c` jetzt
+  abgelehnt. `FsInfo::misspelled_component`, `FakeFs::misspelled`; `Registry::laden` lehnt eine
+  abweichende Schreibweise ab. Angriffsfälle X09, X10, W33; `docs/POLICY.md`,
+  `docs/POLICY_ATTACK_CASES.md`. Kern 259 Tests; Mutationen 5: 3 unter Linux erkannt, 2 nur
+  unter Windows und macOS erkennbar (`spelling_as_on_disk`).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

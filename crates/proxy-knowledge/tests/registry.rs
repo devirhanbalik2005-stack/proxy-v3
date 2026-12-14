@@ -118,6 +118,12 @@ fn k2_laden_ohne_links() {
     std::fs::copy(daten("sort_v3.json"), &datei).expect("copy");
     let r = Registry::laden(&datei.to_string_lossy()).expect("laden");
     assert_eq!(r.functions.len(), 5);
+    // andere Schreibweise: nur wo das Dateisystem sie findet (Windows, macOS), dort abgelehnt
+    let anders = basis.join("CLIB_REGISTRY.json");
+    if anders.exists() {
+        let e = Registry::laden(&anders.to_string_lossy()).expect_err("schreibweise");
+        assert!(e.to_string().contains("spelled differently on disk"), "{e}");
+    }
     assert!(matches!(
         Registry::laden("clib_registry.json"),
         Err(RegistryFehler::NichtLesbar(_))

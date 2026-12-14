@@ -58,6 +58,16 @@ und `<>"|?*`. Unter Posix: relative Pfade, jedes `..`, Steuerzeichen.
 Vergleiche erfolgen je Komponente, nie als Zeichenkettenpräfix; unter Windows
 ohne Beachtung der Groß-/Kleinschreibung, unter Posix mit.
 
+**Schreibweise auf der Platte** (Entscheidung 14.12.2026, alle Systeme): NTFS und
+APFS (Standard unter macOS) finden eine Datei auch in anderer Groß-/Kleinschreibung,
+APFS auch in anderer Unicode-Form. Unter macOS hätte `.GIT/config` so eine
+Verbotsregel für `.git` umgangen. Die Dateisystemprüfung (`RealFs`) verlangt deshalb
+für jeden vorhandenen Bestandteil des Pfades genau die Schreibweise, mit der ihn der
+Ordner darüber auflistet; sonst `deny` mit dem Grund „spelled differently on disk“.
+Das gilt auch unter Windows: `SRC\a.c` wird für `src\a.c` abgelehnt. Nicht vorhandene
+Bestandteile (neue Dateien) prüft sie nicht. Kosten: eine Auflistung des
+übergeordneten Ordners je vorhandenem Bestandteil und Prüfung.
+
 ## Werkzeugnamen
 
 Werkzeuge sind Namen, keine Pfade (`cargo`, `filesystem/read_file`). Unter
@@ -82,7 +92,8 @@ Abgelehnt werden numerische Sonderformen (`127.1`, `0177.0.0.1`, `0x7f.0.0.1`,
 - **Groß-/Kleinschreibung unter NTFS:** Verglichen wird mit Unicode-Kleinschreibung,
   nicht mit der Upcase-Tabelle von NTFS. Abweichungen sind nur bei exotischen
   Zeichen möglich. Ordner mit aktivierter Groß-/Kleinschreibung (WSL-Option) sind
-  nicht berücksichtigt.
+  nicht berücksichtigt. Für vorhandene Bestandteile gilt zusätzlich die genaue
+  Schreibweise auf der Platte (oben); auch sie ist eine Momentaufnahme.
 - **DNS:** Namen werden nicht aufgelöst. Schutz gegen DNS-Rebinding gehört in die
   durchsetzende Schicht (siehe ADR-009).
 - **Hardlinks auf Verzeichnisse** gibt es unter Windows nicht; unter Posix
