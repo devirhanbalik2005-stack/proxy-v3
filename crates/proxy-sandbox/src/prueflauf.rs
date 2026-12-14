@@ -398,9 +398,9 @@ pub struct Fehlerfolge {
 }
 
 /// Die Folge gleicher Fehler am Ende der Prüfläufe von `haupt` aus dem Prüfplan `plan_sha256`,
-/// wenn der letzte Lauf mit Kette mit Compiler-Fehlern scheiterte. Läufe ohne Kette zählen nicht;
-/// ein bestandener, anders gescheiterter oder aus einem anderen Plan gezogener Lauf beendet die
-/// Folge.
+/// wenn der letzte Lauf mit Kette mit Compiler-Fehlern oder mit einem gescheiterten Test (AP 4.E-b)
+/// endete ([`fehler_fingerabdruck`]). Läufe ohne Kette zählen nicht; ein bestandener, anders
+/// gescheiterter oder aus einem anderen Plan gezogener Lauf beendet die Folge.
 pub fn fehlerfolge(
     tm: &TaskManager,
     haupt: &str,
@@ -409,9 +409,7 @@ pub fn fehlerfolge(
     let mut folge: Option<Fehlerfolge> = None;
     for l in kettenlaeufe(tm, haupt)?.into_iter().rev() {
         let fp = if l.task.state == TaskState::Failed && l.plan_sha256 == plan_sha256.as_str() {
-            crate::diagnose::fingerabdruck(&crate::diagnose::zerlegen(&letzte_ausgabe(
-                tm, &l.task.id,
-            )))
+            fehler_fingerabdruck(tm, &l.task.id)
         } else {
             None
         };
@@ -645,17 +643,62 @@ fn auszug(daten: &[u8]) -> String {
 
 /// Ausgabe des letzten Testlaufs eines Prüf-Task (`sandbox.test_ausgabe`), leer ohne Testlauf.
 pub fn letzte_testausgabe(tm: &TaskManager, kind: &str) -> String {
-    tm.store()
-        .task_events(kind)
-        .ok()
-        .and_then(|ev| {
-            ev.into_iter()
-                .rev()
-                .find(|e| e.kind == "sandbox.test_ausgabe")
-        })
-        .and_then(|e| serde_json::from_str::<Value>(&e.payload).ok())
-        .and_then(|p| p["ausgabe_auszug"].as_str().map(str::to_owned))
+    letzter_testlauf(tm, kind)
+        .map(|t| t.ausgabe)
         .unwrap_or_default()
+}
+
+/// Ergebnis eines Testlaufs, wie es `sandbox.test_ausgabe` festhält.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Testausgabe {
+    pub test_task: String,
+    /// `normal`, `wandzeit`, `cpuzeit`, `abbruch`, `fehler`, `platte`.
+    pub ende: String,
+    pub exit_code: u32,
+    /// Auszug vom Ende der Ausgabe (höchstens 4 KiB).
+    pub ausgabe: String,
+}
+
+impl Testausgabe {
+    /// Bestanden (F-B3): Ende `normal` und Exit 0.
+    pub fn bestanden(&self) -> bool {
+        self.ende == "normal" && self.exit_code == 0
+    }
+}
+
+/// Der letzte Testlauf eines Prüf-Task (`sandbox.test_ausgabe`), `None` ohne Testlauf.
+pub fn letzter_testlauf(tm: &TaskManager, kind: &str) -> Option<Testausgabe> {
+    let p = tm
+        .store()
+        .task_events(kind)
+        .ok()?
+        .into_iter()
+        .rev()
+        .find(|e| e.kind == "sandbox.test_ausgabe")
+        .and_then(|e| serde_json::from_str::<Value>(&e.payload).ok())?;
+    Some(Testausgabe {
+        test_task: p["test_task"].as_str()?.to_owned(),
+        ende: p["ende"].as_str()?.to_owned(),
+        exit_code: u32::try_from(p["exit_code"].as_u64()?).ok()?,
+        ausgabe: p["ausgabe_auszug"].as_str()?.to_owned(),
+    })
+}
+
+/// Fingerabdruck der Fehler eines gescheiterten Prüf-Task (IK-2): nach einem Testlauf der des
+/// Tests ([`crate::diagnose::test_fingerabdruck`], AP 4.E-b), sonst der der Compiler-Diagnosen;
+/// `None`, wenn keiner zu erkennen ist (etwa ein Absturz von GCC ohne Diagnose).
+pub fn fehler_fingerabdruck(tm: &TaskManager, kind: &str) -> Option<Sha256Hex> {
+    match letzter_testlauf(tm, kind) {
+        Some(t) if !t.bestanden() => Some(crate::diagnose::test_fingerabdruck(
+            &t.ende,
+            t.exit_code,
+            &t.ausgabe,
+        )),
+        Some(_) => None,
+        None => {
+            crate::diagnose::fingerabdruck(&crate::diagnose::zerlegen(&letzte_ausgabe(tm, kind)))
+        }
+    }
 }
 
 /// Bringt einen Task nach einem Fehler in einen Endzustand, ohne einen Fehler zu melden.
@@ -1637,6 +1680,50 @@ mod tests {
         assert_eq!((t.ende.as_str(), t.exit_code), ("wandzeit", 0));
         assert!(grund.contains("Ende wandzeit, Exit 0"), "{grund}");
         assert_eq!(tm.get("h.pruef-1").expect("p").state, TaskState::Failed);
+        // zählt für IK-2 als Testfehler
+        assert!(!letzter_testlauf(&tm, "h.pruef-1").expect("t").bestanden());
+        assert!(fehler_fingerabdruck(&tm, "h.pruef-1").is_some());
+    }
+
+    /// IK-2 mit Testläufen: gleiche Testfehler bilden eine Folge, ein Übersetzungsfehler dazwischen
+    /// beendet sie (eigener Fingerabdruck).
+    #[test]
+    fn fehlerfolge_mit_testlaeufen() {
+        let (_d, mut tm) = manager();
+        let mut ablage = SpeicherAblage::default();
+        let (mut b, _) = broker_mit_pruefling(&mut tm, &ablage);
+        let p = plan_v2(&tm, &b, 8);
+        vorlegen(&mut tm, &p, true);
+        let sha = p.sha256();
+        let mut lauf = |tm: &mut TaskManager, d: &[(String, Vec<u8>)]| {
+            let l = lauf_mit(tm, &mut b, Some(&mut ablage), d).expect("lauf");
+            assert!(matches!(l.ergebnis, PruefErgebnis::Gescheitert { .. }));
+        };
+        let folge = |tm: &TaskManager| {
+            fehlerfolge(tm, "h", &sha)
+                .expect("f")
+                .map(|f| f.kinder)
+                .unwrap_or_default()
+        };
+        lauf(&mut tm, &dateien_test(true));
+        lauf(&mut tm, &dateien_test(true));
+        assert_eq!(folge(&tm), ["h.pruef-1", "h.pruef-2"]);
+        let t = letzter_testlauf(&tm, "h.pruef-2").expect("Testlauf");
+        assert_eq!((t.ende.as_str(), t.exit_code), ("normal", 1));
+        assert!(!t.bestanden());
+        assert_eq!(
+            fehler_fingerabdruck(&tm, "h.pruef-2"),
+            Some(crate::diagnose::test_fingerabdruck("normal", 1, &t.ausgabe))
+        );
+        lauf(&mut tm, &dateien(true));
+        assert_eq!(
+            folge(&tm),
+            ["h.pruef-3"],
+            "Übersetzungsfehler beendet die Folge"
+        );
+        assert_eq!(letzter_testlauf(&tm, "h.pruef-3"), None);
+        lauf(&mut tm, &dateien_test(true));
+        assert_eq!(folge(&tm), ["h.pruef-4"]);
     }
 
     /// Ein Test-Task aus einer Testziehung läuft nur als Prüfling; ein normaler Einzellauf

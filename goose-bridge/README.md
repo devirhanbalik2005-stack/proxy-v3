@@ -72,6 +72,14 @@ Broker (Linux, macOS) meldet `build` „nicht verfügbar“. Wie `proxy-goose` d
 Broker unter Windows startet, ist noch offen (Rücksprache, ADR-019); das E2E
 `tests/e2e_verify.rs` startet ihn über den Launcher (V-6).
 
+AP 4.E-b: Hat das Rezept im freigegebenen Plan (Version 2) einen Testschritt,
+läuft das gebaute Programm danach einmal im Container (Allowlist-Eintrag
+`programm.pruefling`, abgelegt über `Verbindung::ablage` und an den SHA-256
+der Kette gebunden). PASS heißt dann gebaut und Testprogramm mit Ende
+`normal` und Exit 0; bei FAIL bekommt das Modell Ende, Exit-Code und die
+letzten 40 Zeilen der Testausgabe, jede mit `| ` als Daten markiert. Ohne
+Ablage wird ein Rezept mit Testschritt ohne Ziehung abgelehnt.
+
 ## Stop-Gate (AP 4.E-a, V-5)
 
 `stopgate::StopGate` ist eine P-B-Operation (`Bridge::operationen`, nach den
@@ -83,7 +91,9 @@ Dieselben Fehler in 3 Läufen in Folge oder nur noch ein Lauf übrig: erst eine
 Lagemeldung, danach endet der Task mit `NOT_VERIFIED`. Ohne Freigabe, ohne
 Broker oder ohne Prüfdienst endet er ebenfalls mit `NOT_VERIFIED`. Dateien,
 die seit einem Fehlschlag mit Compiler-Diagnosen unverändert sind, baut das
-Gate nicht neu. Die Entscheidungen stehen als `goose.stop_gate` und
+Gate nicht neu; ebenso nach einem Test, der von selbst mit Exit ≠ 0 endete
+(AP 4.E-b). Gleiche Testfehler zählen für die Lagemeldung wie gleiche
+Compiler-Fehler (Fingerabdruck ohne Zeilennummern). Die Entscheidungen stehen als `goose.stop_gate` und
 `goose.lagemeldung` im Event Store.
 
 ## E2E unter Windows (AP 4.E-a, V-6)

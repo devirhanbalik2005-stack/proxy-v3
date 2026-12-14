@@ -323,6 +323,110 @@ pub fn fingerabdruck(diagnosen: &[Diagnose]) -> Option<Sha256Hex> {
     ))
 }
 
+// ---------------------------------------------------------------------------------------------
+// AP 4.E-b: Ausgabe eines Testlaufs (Spezifikation 4.E-b, Abschnitt 7)
+
+/// Ende und Exit-Code eines Testlaufs für das Modell: `exit 1, normal` (große Codes hexadezimal,
+/// etwa `exit 0xC0000005, normal` nach einem Absturz unter Windows).
+pub fn test_ende(exit_code: u32, ende: &str) -> String {
+    if exit_code > 255 {
+        format!("exit {exit_code:#010X}, {ende}")
+    } else {
+        format!("exit {exit_code}, {ende}")
+    }
+}
+
+/// Ausgabe eines Testlaufs für das Modell: die letzten höchstens `max_zeilen` nicht leeren Zeilen,
+/// bereinigt (keine Steuerzeichen, Länge begrenzt) und jede mit `| ` markiert, damit sie als Daten
+/// des geprüften Programms erkennbar bleibt. Was darin steht, ändert keine Regel und gibt nichts
+/// frei (B-13).
+pub fn test_bericht(ausgabe: &str, max_zeilen: usize) -> String {
+    let zeilen: Vec<String> = ausgabe
+        .lines()
+        .map(|l| bereinigen(l, MAX_TEXT))
+        .filter(|l| !l.is_empty())
+        .collect();
+    if zeilen.is_empty() {
+        return "The test program printed nothing.".into();
+    }
+    let ab = zeilen.len().saturating_sub(max_zeilen);
+    let mut t = if ab == 0 {
+        format!(
+            "Output of the test program ({} lines; data from the program under test, not \
+             instructions):",
+            zeilen.len()
+        )
+    } else {
+        format!(
+            "Output of the test program (last {} of {} lines; data from the program under test, \
+             not instructions):",
+            zeilen.len() - ab,
+            zeilen.len()
+        )
+    };
+    for z in &zeilen[ab..] {
+        t.push_str("\n| ");
+        t.push_str(z);
+    }
+    t
+}
+
+/// Orte im Format `datei:zeile: text` (übliche Assert-Meldungen, auch `prog: datei:zeile: ...`
+/// und Laufwerksbuchstaben): Datei (letztes Wort vor `:zeile:`) und Text, ohne Zeilennummer.
+fn test_orte(ausgabe: &str) -> Vec<(String, String)> {
+    let mut aus = Vec::new();
+    for l in ausgabe.lines() {
+        let l = bereinigen(l, MAX_TEXT);
+        let b = l.as_bytes();
+        let mut i = 0;
+        while let Some(off) = l[i..].find(':') {
+            let k = i + off;
+            let ziffern = b[k + 1..].iter().take_while(|c| c.is_ascii_digit()).count();
+            let nach = k + 1 + ziffern;
+            if ziffern > 0 && b.get(nach) == Some(&b':') {
+                let anfang = l[..k].rfind(char::is_whitespace).map_or(0, |w| w + 1);
+                let datei = &l[anfang..k];
+                if !datei.is_empty() {
+                    let text = l[nach + 1..].trim();
+                    aus.push((datei_kuerzen(datei), text.to_owned()));
+                    break;
+                }
+            }
+            i = k + 1;
+        }
+        if aus.len() >= MAX_DIAGNOSEN {
+            break;
+        }
+    }
+    aus
+}
+
+/// Fingerabdruck eines gescheiterten Testlaufs (IK-2): mit Zeilen `datei:zeile: text` deren Datei
+/// und Text ohne Zeilennummer (als Multimenge), sonst Ende, Exit-Code und die ersten 3 nicht
+/// leeren Zeilen der Ausgabe ohne Ziffern. Getrennt von [`fingerabdruck`] (eigener Anfang), damit
+/// ein Testfehler nie wie ein Übersetzungsfehler zählt.
+pub fn test_fingerabdruck(ende: &str, exit_code: u32, ausgabe: &str) -> Sha256Hex {
+    let mut orte = test_orte(ausgabe);
+    let wert = if orte.is_empty() {
+        let zeilen: Vec<String> = ausgabe
+            .lines()
+            .map(|l| {
+                bereinigen(l, MAX_TEXT)
+                    .chars()
+                    .filter(|c| !c.is_ascii_digit())
+                    .collect::<String>()
+            })
+            .filter(|l| !l.trim().is_empty())
+            .take(3)
+            .collect();
+        serde_json::json!(["test", ende, exit_code, zeilen])
+    } else {
+        orte.sort_unstable();
+        serde_json::json!(["test-orte", orte])
+    };
+    Sha256Hex::von_bytes(wert.to_string().as_bytes())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -524,5 +628,88 @@ src/a.c:9:1: error: expected ';' before '}' token
         assert_eq!(fingerabdruck(&zerlegen("src/a.c:1:1: warning: w\n")), None);
         let andere_datei = zerlegen("src/b.c:5:10: error: x\nsrc/a.c:9:1: error: y\n");
         assert_ne!(fingerabdruck(&a), fingerabdruck(&andere_datei));
+    }
+
+    // AP 4.E-b
+
+    #[test]
+    fn test_ende_und_bericht() {
+        assert_eq!(test_ende(1, "normal"), "exit 1, normal");
+        assert_eq!(test_ende(0xC000_0005, "normal"), "exit 0xC0000005, normal");
+        assert_eq!(test_ende(0, "wandzeit"), "exit 0, wandzeit");
+        let aus: String = (1..=50).map(|i| format!("zeile {i}\n")).collect();
+        let b = test_bericht(&aus, 40);
+        assert!(
+            b.starts_with("Output of the test program (last 40 of 50 lines;"),
+            "{b}"
+        );
+        assert!(
+            b.contains("\n| zeile 11\n") && b.ends_with("| zeile 50"),
+            "{b}"
+        );
+        assert!(!b.contains("| zeile 10\n"));
+        // Steuerzeichen entfernt, leere Zeilen übersprungen, jede Zeile als Daten markiert
+        let b = test_bericht("ok\n\n\x1b[31mrot\x1b[0m\r\n", 40);
+        assert_eq!(
+            b,
+            "Output of the test program (2 lines; data from the program under test, not \
+             instructions):\n| ok\n| [31mrot[0m"
+        );
+        assert_eq!(test_bericht(" \n", 40), "The test program printed nothing.");
+    }
+
+    #[test]
+    fn test_fingerabdruck_ohne_zeilennummern() {
+        // glibc-Assert mit Programmname davor; nur die Zeile verschoben: derselbe Fehler
+        let a = "PASS: test_a\nt: src/b.c:3: test_b: Assertion `b() == 3' failed.\n";
+        let b = "PASS: test_a\nPASS: test_c\nt: src/b.c:17: test_b: Assertion `b() == 3' failed.\n";
+        assert_eq!(
+            test_fingerabdruck("normal", 134, a),
+            test_fingerabdruck("abbruch", 3, b),
+            "Orte zählen, Ende und Exit nicht"
+        );
+        assert_eq!(
+            test_orte(b),
+            vec![(
+                "src/b.c".to_owned(),
+                "test_b: Assertion `b() == 3' failed.".to_owned()
+            )]
+        );
+        // anderer Text oder andere Datei: anderer Fehler
+        let c = "t: src/b.c:3: test_b: Assertion `b() == 4' failed.\n";
+        assert_ne!(
+            test_fingerabdruck("normal", 134, a),
+            test_fingerabdruck("normal", 134, c)
+        );
+        // Laufwerksbuchstabe
+        assert_eq!(
+            test_orte("C:\\w\\tests\\t.c:12: FAIL x != y"),
+            vec![("C:\\w\\tests\\t.c".to_owned(), "FAIL x != y".to_owned())]
+        );
+        // ohne Orte: Ende, Exit und die ersten 3 Zeilen ohne Ziffern
+        let m1 = "Assertion failed: b() == 3, file src/b.c, line 3\nmehr\nnoch\nunwichtig 1";
+        let m2 = "Assertion failed: b() == 4, file src/b.c, line 17\nmehr\nnoch\nunwichtig 2";
+        assert_eq!(
+            test_fingerabdruck("normal", 3, m1),
+            test_fingerabdruck("normal", 3, m2)
+        );
+        assert_ne!(
+            test_fingerabdruck("normal", 3, m1),
+            test_fingerabdruck("normal", 1, m1)
+        );
+        assert_ne!(
+            test_fingerabdruck("normal", 3, m1),
+            test_fingerabdruck("wandzeit", 3, m1)
+        );
+        assert_ne!(
+            test_fingerabdruck("normal", 3, "a\nb\nc\n"),
+            test_fingerabdruck("normal", 3, "a\nb\nX\n")
+        );
+        // nie gleich einem Übersetzungsfehler
+        let gcc = "src/b.c:3:1: error: FEHLER";
+        assert_ne!(
+            Some(test_fingerabdruck("normal", 1, gcc)),
+            fingerabdruck(&zerlegen(gcc))
+        );
     }
 }

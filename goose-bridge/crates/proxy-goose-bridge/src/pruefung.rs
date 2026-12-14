@@ -22,6 +22,12 @@
 //!
 //! V-5: Derselbe Prüfdienst entscheidet für das Stop-Gate ([`crate::stopgate`], [`Tor`]); die
 //! Stillstandserkennung (IK-2, Lagemeldung, [`STILLSTAND_LAEUFE`]) gilt für Läufe beider Wege.
+//!
+//! AP 4.E-b, B-V3: Hat das Rezept im freigegebenen Plan einen Testschritt, läuft nach dem Bauen das
+//! gebaute Programm einmal im Container (über die Ablage [`Verbindung::ablage`]). Das Modell bekommt
+//! dann PASS nur mit bestandenem Test oder FAIL mit Ende, Exit-Code und den letzten Zeilen der
+//! Testausgabe, als Daten markiert ([`diagnose::test_bericht`]). IK-2 zählt gleiche Testfehler wie
+//! gleiche Compiler-Fehler ([`prueflauf::fehler_fingerabdruck`]).
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -37,6 +43,7 @@ use proxy_sandbox::harness::{BrokerInfo, SandboxDienst};
 use proxy_sandbox::protokoll::Sha256Hex;
 use proxy_sandbox::protokoll::{Programmname, MAX_DATEI_BYTES, MAX_KETTE_BYTES, MAX_KETTE_DATEIEN};
 use proxy_sandbox::prueflauf::{self, Fehlerfolge, Freigegeben, Fristen, PruefErgebnis, Prueflauf};
+use proxy_sandbox::pruefling::PrueflingAblage;
 use proxy_sandbox::pruefplan::{dateistand, muster_passt, Rezept};
 use proxy_tasks::{
     CheckStatus, Evidence, Principal, TaskManager, TaskState, TransitionInput, CHECK_PLAN_EVIDENCE,
@@ -83,10 +90,13 @@ pub const MAX_OHNE_ZIEHUNG: usize = 2;
 pub const TOR_PRAEFIX: &str = "[proxy check]";
 
 const BESCHREIBUNG: &str = "Build the project with the approved check plan of this task: \
-compile (and link, if the plan says so) with GCC inside the proxy sandbox. Nothing is executed. \
-Each call uses one run of the approved quota. On failure you get the compiler diagnostics. Call \
-it after changing source files and before you finish: the task can only be completed with a \
-passing build of the current files.";
+compile (and link, if the plan says so) with GCC inside the proxy sandbox. If the approved plan \
+has a test step for the recipe, the built program then runs once inside the sandbox with the \
+arguments of the plan and passes only if it exits with code 0; nothing else is executed. Each \
+call uses one run of the approved quota. On failure you get the compiler diagnostics or the end \
+of the test output. Call it after changing source files and before you finish: the task can \
+only be completed with a passing build (and passing tests, if the plan has them) of the current \
+files.";
 
 /// Abgeglichene Verbindung zum Broker für einen Prüflauf.
 pub struct Verbindung<'a> {
@@ -94,6 +104,9 @@ pub struct Verbindung<'a> {
     /// Allowlist des Brokers (aus `hello`).
     pub programme: Vec<Programmname>,
     pub info: BrokerInfo,
+    /// AP 4.E-b: Ablage des Prüflings (Pfad von `programm.pruefling` der Broker-Konfiguration);
+    /// nur für Rezepte mit Testschritt nötig, ohne Ablage werden diese ohne Ziehung abgelehnt.
+    pub ablage: Option<&'a mut dyn PrueflingAblage>,
 }
 
 /// Woher die Bridge den Broker für einen Prüflauf bekommt. Die Verbindung muss abgeglichen sein
@@ -154,12 +167,47 @@ pub fn antwort(l: &Prueflauf) -> Antwort {
     let z = &l.ziehung;
     let rest = z.max_laeufe.saturating_sub(z.k);
     let text = match &l.ergebnis {
-        PruefErgebnis::Bestanden { gcc_version, .. } => format!(
-            "PASS: recipe '{}' built (check run {} of {}; {} files, {} sources, GCC {gcc_version}).\n\
+        PruefErgebnis::Bestanden {
+            gcc_version, test, ..
+        } => format!(
+            "PASS: recipe '{}' {} (check run {} of {}; {} files, {} sources, GCC {gcc_version}).\n\
              This build is recorded as evidence for the current files. If you change any file, \
              build again before you finish.",
-            l.rezept, z.k, z.max_laeufe, l.dateien, l.quellen
+            l.rezept,
+            if test.is_some() {
+                "built and its tests passed"
+            } else {
+                "built"
+            },
+            z.k,
+            z.max_laeufe,
+            l.dateien,
+            l.quellen
         ),
+        PruefErgebnis::Gescheitert {
+            ausgabe,
+            test: Some(t),
+            ..
+        } => {
+            let weiter = if rest == 0 {
+                "No check runs are left: a human has to approve a new check plan.".to_owned()
+            } else {
+                format!(
+                    "Fix the code so that the tests pass and call build again ({rest} check runs \
+                     left)."
+                )
+            };
+            format!(
+                "FAIL: tests of recipe '{}' failed ({}), check run {} of {}. The recipe was \
+                 built; the test program did not pass (only exit code 0 with a normal end \
+                 passes).\n{}\n{weiter}",
+                l.rezept,
+                diagnose::test_ende(t.exit_code, &t.ende),
+                z.k,
+                z.max_laeufe,
+                diagnose::test_bericht(ausgabe, MAX_DIAGNOSE_ZEILEN)
+            )
+        }
         PruefErgebnis::Gescheitert { grund, ausgabe, .. } => {
             let diagnosen = if ausgabe.trim().is_empty() {
                 format!("No compiler output; reason: {grund}")
@@ -414,7 +462,7 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
             &v.info,
             self.fristen,
             abbruch,
-            None,
+            v.ablage,
         ) {
             Ok(l) => {
                 let mut a = antwort(&l);
@@ -798,6 +846,8 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
 
         // Dateien unverändert seit einem Lauf, der mit Compiler-Fehlern scheiterte: GCC liefert
         // dasselbe Ergebnis, keine Ziehung. Ohne erkannte Fehler (etwa ein Absturz) wird neu gebaut.
+        // AP 4.E-b: ebenso nach einem Test, der von selbst mit Exit ≠ 0 endete (dasselbe Programm
+        // meldet dasselbe); nach Zeitgrenze, Abbruch oder Fehler des Laufs wird neu gebaut.
         let laeufe = prueflauf::kettenlaeufe(tm, haupt)?;
         for Offen {
             rezept: r, stand, ..
@@ -812,22 +862,37 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             else {
                 continue;
             };
-            let ausgabe = prueflauf::letzte_ausgabe(tm, &l.task.id);
-            if diagnose::fingerabdruck(&diagnose::zerlegen(&ausgabe)).is_none() {
-                continue;
-            }
-            let diagnosen = format!("\n{}", diagnose::bericht(&ausgabe, MAX_DIAGNOSE_ZEILEN));
+            let (was, bericht) = match prueflauf::letzter_testlauf(tm, &l.task.id) {
+                Some(t) if t.ende == "normal" && t.exit_code != 0 => (
+                    "whose tests failed",
+                    format!(
+                        "\nThe tests failed ({}).\n{}",
+                        diagnose::test_ende(t.exit_code, &t.ende),
+                        diagnose::test_bericht(&t.ausgabe, MAX_DIAGNOSE_ZEILEN)
+                    ),
+                ),
+                Some(_) => continue,
+                None => {
+                    let ausgabe = prueflauf::letzte_ausgabe(tm, &l.task.id);
+                    if diagnose::fingerabdruck(&diagnose::zerlegen(&ausgabe)).is_none() {
+                        continue;
+                    }
+                    (
+                        "which failed",
+                        format!("\n{}", diagnose::bericht(&ausgabe, MAX_DIAGNOSE_ZEILEN)),
+                    )
+                }
+            };
             return anhalten_ohne(
                 tm,
                 haupt,
                 goose,
                 &frei,
                 &format!(
-                    "the files of recipe '{}' are unchanged since check run {} of {}, which \
-                     failed",
+                    "the files of recipe '{}' are unchanged since check run {} of {}, {was}",
                     r.name, l.k, l.max_laeufe
                 ),
-                &diagnosen,
+                &bericht,
             );
         }
 
@@ -835,7 +900,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         let Ok(mut zugang) = self.zugang.lock() else {
             return Err("sandbox broker not available".into());
         };
-        let v = match zugang.verbinden(tm) {
+        let mut v = match zugang.verbinden(tm) {
             Ok(v) => v,
             Err(g) => {
                 return beenden(
@@ -862,7 +927,10 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 &v.info,
                 self.fristen,
                 abbruch,
-                None,
+                // Neuausleihe je Lauf (die Lebensdauer des Objekts wird dabei gekürzt)
+                v.ablage
+                    .as_mut()
+                    .map(|a| &mut **a as &mut dyn PrueflingAblage),
             );
             match lauf {
                 Ok(l) => match &l.ergebnis {
@@ -938,9 +1006,12 @@ fn nach_fail(
         );
     }
     let diagnosen = antwort(l).text;
+    let test = matches!(l.ergebnis, PruefErgebnis::Gescheitert { test: Some(_), .. });
     let hinweis = format!(
-        "Proxy check: build failed (check run {} of {}); the turn continues.",
-        z.k, z.max_laeufe
+        "Proxy check: {} failed (check run {} of {}); the turn continues.",
+        if test { "tests" } else { "build" },
+        z.k,
+        z.max_laeufe
     );
     let lage = match stillstand(tm, haupt, &frei.plan.sha256())? {
         Stillstand::Erschoepft(f) => {
@@ -978,9 +1049,10 @@ fn nach_fail(
     )?;
     let kopf = match &lage {
         Some(t) => t.clone(),
-        None => {
-            format!("{TOR_PRAEFIX} The task cannot end yet: the build of the current files failed.")
-        }
+        None => format!(
+            "{TOR_PRAEFIX} The task cannot end yet: the {} of the current files failed.",
+            if test { "tests" } else { "build" }
+        ),
     };
     Ok(Tor::Weiter {
         text: format!("{kopf}\n{diagnosen}"),

@@ -166,6 +166,19 @@
   gezählt (Test-Tasks zählen nicht mit). Bridge ruft `ausfuehren` vorerst ohne Ablage (B-V3).
   18 neue Tests (5 `proxy-tasks`, 5 `pruefling`, 7 `prueflauf`, 1 Harness; davon 1 in
   `proxy-tasks` und 2 in `prueflauf` aus der Mutationsprüfung).
+- AP 4.E-b, B-V3 (Spezifikation 4.E-b, Abschnitt 7): `build` und Stop-Gate mit Testergebnis.
+  `proxy-sandbox::diagnose`: `test_ende`, `test_bericht` (letzte höchstens 40 Zeilen, bereinigt,
+  jede mit `| ` als Daten des geprüften Programms markiert, B-13) und `test_fingerabdruck`
+  (Zeilen `datei:zeile: text` ohne Zeilennummer, sonst Ende, Exit-Code und die ersten 3 Zeilen
+  ohne Ziffern; getrennt vom Fingerabdruck der Compiler-Diagnosen). `prueflauf`:
+  `letzter_testlauf`, `fehler_fingerabdruck`; `fehlerfolge` (IK-2) zählt gleiche Testfehler.
+  Bridge: `Verbindung::ablage` (Ablage des Prüflings, ohne Ablage wird ein Rezept mit Testschritt
+  ohne Ziehung abgelehnt); Antwort von `build` bei PASS „built and its tests passed“, bei FAIL Kopf
+  `FAIL: tests of recipe '<name>' failed (exit <n>, <ende>)` mit Testausgabe; Beschreibung des
+  Werkzeugs nennt den Testlauf. Stop-Gate: Kopf und Hinweis nennen gescheiterte Tests; unveränderte
+  Dateien nach einem Test, der von selbst mit Exit ≠ 0 endete, werden nicht neu gebaut, nach
+  Zeitgrenze, Abbruch oder Fehler des Laufs schon. 12 neue Tests (2 `diagnose`, 1 `prueflauf`,
+  9 Bridge in `tests/testlauf.rs`).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

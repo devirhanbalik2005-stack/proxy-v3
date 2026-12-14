@@ -70,6 +70,7 @@ impl BrokerZugang for EchterZugang {
             dienst: &mut self.client,
             programme: self.programme.clone(),
             info: self.info.clone(),
+            ablage: None,
         })
     }
 }
