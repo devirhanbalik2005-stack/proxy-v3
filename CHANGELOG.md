@@ -295,6 +295,8 @@
   `\\?\`. Die Tests der Schreibweise (`spelling_as_on_disk`, `i6_schreibweise_wie_auf_der_platte`)
   verlangen unter Windows und macOS ein Dateisystem ohne Unterscheidung, damit der Zweig dort
   sicher läuft. Regel `geheim-deny` der Bridge-Tests zusätzlich für `geheimnisse`.
+- AP 4.F, F-V6: ADR-021 (lesende Werkzeuge und clib-Wissen), `docs/STATUS.md` Zeile 4.F,
+  `goose-bridge/README.md` Abschnitt `proxy_index` und `proxy_knowledge`.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

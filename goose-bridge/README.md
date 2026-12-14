@@ -96,6 +96,30 @@ Gate nicht neu; ebenso nach einem Test, der von selbst mit Exit ≠ 0 endete
 Compiler-Fehler (Fingerabdruck ohne Zeilennummern). Die Entscheidungen stehen als `goose.stop_gate` und
 `goose.lagemeldung` im Event Store.
 
+## Erweiterungen `proxy_index` und `proxy_knowledge` (AP 4.F, ADR-021)
+
+Zwei eingebaute Goose-Erweiterungen im Prozess der Bridge, eingerichtet mit
+`Bridge::lesewerkzeuge(registry, kontext_tokens)`; `lesewerkzeuge::erweiterung_index()`
+und `erweiterung_wissen()` sind die Konfigurationen für eine Goose-Sitzung.
+
+- `proxy_index` (Logik in `crates/proxy-index`): `read` (Datei mit Zeilennummern,
+  höchstens 200 Zeilen je Aufruf), `search` (fester Text, optional `ignore_case`
+  und `extension`), für C und C++ mit tree-sitter `symbols` (Datei, Ordner oder
+  Name), `includes` (eingebunden und einbindend) und `callers` (Aufrufstellen).
+- `proxy_knowledge` (Logik in `crates/proxy-knowledge`): `find_function`,
+  `describe`, `contract` über `clib_registry.json` und `check_usage` (Aufrufe
+  einer C/C++-Datei gegen Registry und Sperrliste). Ohne Registry antwortet es
+  `NOT_SUPPORTED`. Die Hinweise der Registry gehen als Anweisung der Erweiterung
+  in den Systemprompt.
+
+Der Inspector prüft jeden Aufruf als `mcp` und als `read` mit dem aufgelösten
+Pfad; das Werkzeug prüft Datei oder Bereich und jeden Eintrag darunter noch
+einmal und hält jede Ablehnung im Event Store fest (mehr als 50: Abbruch).
+Antworten bleiben unter der Ausgabegrenze (IK-1a). Windows-E2E mit echten
+Pfaden (Junction, 8.3-Kurzname, Schreibweise, Laufwerk, UNC):
+`tests/lesewerkzeuge_windows.rs`, nur mit `--ignored`, eigener Schritt im CI-Job
+`goose-bridge (windows-2025)`.
+
 ## E2E unter Windows (AP 4.E-a, V-6)
 
 `tests/e2e_verify.rs` läuft nur unter Windows und nur mit `--ignored` (CI-Job

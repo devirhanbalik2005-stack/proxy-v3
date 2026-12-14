@@ -534,3 +534,64 @@ nicht anders angegeben.
   Windows und macOS, unter Linux findet das Dateisystem keine andere Schreibweise),
   `proxy-knowledge` `k2_laden_ohne_links`, `proxy-index` `i6_schreibweise_wie_auf_der_platte`,
   Bridge `i6_verbotener_ordner_bleibt_zu`.
+
+## ADR-021: Lesende Werkzeuge und clib-Wissen für das Modell (AP 4.F)
+
+- **Status:** Plan mit D-F1 bis D-F8 freigegeben am 14.12.2026, 21:17 (Karte „Wie empfohlen
+  freigeben“); umgesetzt in F-V1 bis F-V5. Abnahme: siehe `docs/STATUS.md`, Zeile 4.F.
+- **Kontext:** In einer Proxy-Sitzung ist `shell` gesperrt (ADR-012, 4.C). Goose `9cb35ed` hat dann
+  kein Werkzeug, das Textdateien liest; in K1 scheiterten 41 `analyze`-Aufrufe an C-Dateien und
+  34 `read_image`-Aufrufe an Textdateien (IK-5). Die `clib`-Registry war für das Modell nicht
+  erreichbar (IK-8).
+- **Entscheidung:**
+  - Zwei eingebaute Goose-Erweiterungen im Prozess der Bridge (D-F1), wie `proxy_verify`:
+    `proxy_index` mit `read`, `search`, `symbols`, `includes`, `callers` und `proxy_knowledge` mit
+    `find_function`, `describe`, `contract`, `check_usage` (D-F3, englische Namen und Antworten).
+    Die Logik liegt in den Kern-Crates `proxy-index` und `proxy-knowledge` (ohne Goose,
+    deterministisch); kein neuer Prozess, keine Änderung am Launcher.
+  - C und C++ mit tree-sitter 0.27, `tree-sitter-c` 0.24, `tree-sitter-cpp` 0.23 (D-F2; reiner
+    C-Code, MIT); keine Rust-Symbole (die Textsuche deckt sie ab). `search` sucht festen Text, kein
+    Regex, optional ohne Groß-/Kleinschreibung und nur in Dateien mit bestimmten Endungen.
+  - Index im Speicher je Bridge, bei jeder Abfrage nach Größe und Änderungszeit nachgeführt
+    (D-F4); keine Datenbank. Grenzen 20.000 Dateien, 2 MiB je Datei, 64 MiB gesamt; ausgelassen
+    werden Links und Reparse Points, versteckte Einträge, `target`, `build`.
+  - Richtlinie (D-F5): Der Inspector prüft jeden Aufruf als `mcp` und als `read` mit dem Pfad, wie
+    das Werkzeug ihn auflöst (ohne Pfad: der Arbeitsordner). Das Werkzeug prüft selbst noch
+    einmal: die Datei, oder den Bereich und jeden Ordner und jede Datei darunter vor dem Auflisten
+    oder Lesen (`includes` zusätzlich den Arbeitsordner). Jede Ablehnung steht im Event Store,
+    mehr als 50 je Aufruf brechen ab. Gelesen wird nur innerhalb des Arbeitsordners, ohne Links,
+    nur normale Dateien mit einem Hardlink, geprüft am geöffneten Handle, mit der Schreibweise wie
+    auf der Platte (ADR-020). Inhalte und Registry-Texte sind als Daten gekennzeichnet,
+    Steuerzeichen sichtbar. Alle Werkzeuge lesen nur; keine Regel wurde gelockert.
+  - IK-5-Hinweise (D-F6): Die Ablehnungen von `shell`, `read_image` auf Text und `analyze` auf
+    C/C++ bleiben; ihr Hinweis nennt `proxy_index__read`, `__search` und `__symbols` („if these
+    tools are in your tool list“).
+  - `proxy_knowledge` liest nur `clib_registry.json` aus `clib_meta registry` (D-F7; `kind:
+    clib-registry`, `schema_version` 2, sonst `NOT_SUPPORTED`). Sperrliste = `known_issues` mit
+    `severity: high`; eine gesperrte Funktion wird nie als geeignet genannt, immer mit „DO NOT USE“
+    und Ersatz. Die knappen Hinweise (unter 200 Zeilen, deterministisch) gehen als Anweisung der
+    Erweiterung in den Systemprompt; in den Arbeitsordner wird nichts geschrieben. Der Pfad zur
+    Registry ist ein Parameter von `Bridge::lesewerkzeuge`; `proxy-goose` reicht ihn mit dem Zug
+    durch, sobald Sitzungen mit Modell laufen (4.G), wie bei `Bridge::pruefung`.
+  - Antworten bleiben unter der Ausgabegrenze von Goose (IK-1a, 12.288 Zeichen bei 32k Kontext,
+    davon 1.000 Reserve), sonst legte Goose sie in eine Datei, die das Modell ohne `shell` nicht
+    lesen könnte.
+  - Nachweis ohne Messung (D-F8): Tests und Angriffsfälle I-1 bis I-6, K-1 bis K-5; E2E unter
+    Windows mit echten Pfaden; Auswertung der Fragen D01 bis D05 ohne Modell. Die Messung „Gruppe D
+    besser als K1“ folgt nach 4.G mit eigener Freigabe.
+- **Verworfen:** stdio-MCP-Server über den Launcher (eigener Prozess, Änderung am Launcher); eigener
+  Scanner statt tree-sitter (versteht den Broker-Code nicht, keine Aufrufer); persistenter Index in
+  SQLite (zweiter Zustand, der veralten kann); Regex-Suche; `AGENTS.md` im Arbeitsordner; Lesen der
+  `library.json` statt der Registry.
+- **Folgen:** Neue Abhängigkeiten im Kern: `tree-sitter`, `tree-sitter-language`, `tree-sitter-c`,
+  `tree-sitter-cpp`, `streaming-iterator`, `regex` mit `regex-automata`, `regex-syntax`,
+  `aho-corasick` (cargo-deny PASS). Je vorhandenem Pfadbestandteil eine Auflistung (ADR-020) und
+  je Eintrag eines Bereichs eine Entscheidung der Richtlinie: eine Suche über viele Dateien kostet
+  Zeit (lokal: die 13 Aufrufe der Auswertung D01 bis D05 am Baum `e32301c` zusammen 0,7 s,
+  Debug-Build). `search` nennt
+  die umgebende Funktion eines Treffers nicht (Format nach D-F3); das Modell leitet sie aus
+  `symbols` ab. `clib` `db1a0e0` hat nur `libs/core` mit Schema v2, die Sperrliste ist dort leer.
+- **Tests:** `proxy-index` (`tests/lesen_suchen.rs`, `tests/symbole.rs` mit Broker-Quellen als
+  Fixture, `tests/aufgaben_d.rs` mit `--ignored`), `proxy-knowledge` (`tests/registry.rs`, K-1
+  bis K-5), Bridge (`tests/lesewerkzeuge.rs`, `tests/lesewerkzeuge_anweisung.rs`,
+  `tests/lesewerkzeuge_windows.rs` mit `--ignored`), `abbildung` (Inspector, Hinweise).
