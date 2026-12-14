@@ -212,6 +212,19 @@
   mit einem Hardlink, Prüfung am geöffneten Handle; Windows: Linkzahl über den Handle, gleiche
   `unsafe`-Stelle). 16 neue Tests (I-1, I-2, I-4, I-5, I-6; Mutationsprüfung 18 Mutationen, 16
   erkannt, 2 gleichwertig).
+- AP 4.F, F-V3 (Teil ohne `check_usage`, das die Aufrufe aus F-V2 braucht): neues Crate
+  `proxy-knowledge`. `Registry::laden` liest `clib_registry.json` (absoluter Pfad, kein Link in
+  keinem Bestandteil, eine normale Datei mit einem Hardlink, höchstens 16 MiB) und nimmt nur
+  `kind: clib-registry` mit `schema_version` 2 an, sonst `NOT_SUPPORTED`; geprüft werden Namen,
+  Verweise auf Bibliotheken, doppelte Funktionen, Schwere der `known_issues` und Plattformwerte
+  (K-1, K-2). Abfragen `finden` (`find_function`: Wörter mit Umlaut-Faltung und Trennung von
+  CamelCase, Punkte nach Feld, höchstens 8 Kandidaten mit Begründung), `beschreiben`
+  (`describe`) und `vertrag` (`contract`); Sperrliste = `known_issues` mit `severity: high`, nie
+  als geeignet, immer mit „DO NOT USE“ und Ersatz (K-3). `hinweise` erzeugt den knappen Text für
+  den Systemprompt deterministisch, höchstens 200 Zeilen (K-5, IK-8). Registry-Texte sind Daten
+  (I-5). Testdaten: echte Ausgabe von `clib_meta registry` für `clib` `db1a0e0` und eine
+  v3-Registry mit gesperrten Funktionen. 6 neue Tests; Mutationsprüfung 13 Mutationen, 12
+  erkannt, 1 gleichwertig (Zeilengrenze greift wegen der Obergrenzen je Abschnitt nie).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

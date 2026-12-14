@@ -247,6 +247,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "proxy-knowledge"
+version = "0.1.0"
+dependencies = [
+ "proxy-index",
+ "proxy-policy",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
+]
+
+[[package]]
 name = "proxy-policy"
 version = "0.1.0"
 dependencies = [

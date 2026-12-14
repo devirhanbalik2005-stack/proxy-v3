@@ -1,0 +1,882 @@
+{
+  "schema_version": 2,
+  "kind": "clib-registry",
+  "generator": "clib_meta 0.1.0",
+  "clib_version": "0.1.0",
+  "dependency_order": ["core"],
+  "libraries": [
+    {
+      "library": "core",
+      "version": "0.1.0",
+      "description": "Gemeinsame Grundlage aller clib-Bibliotheken: Statuscodes (ClibStatus), zentrale Speicherverwaltung (ClibAllocator), Groessenberechnung mit Ueberlaufpruefung und Versionsabfrage. Haengt von keiner anderen clib-Bibliothek ab.",
+      "include": "clib/core.h",
+      "headers": ["clib/core.h", "clib/core/allocator.h", "clib/core/checked.h", "clib/core/export.h", "clib/core/status.h", "clib/core/version.h"],
+      "generated_headers": ["clib/core_export.h", "clib/core_version.h"],
+      "source_dir": "libs/core",
+      "sources": ["libs/core/src/allocator.c", "libs/core/src/checked.c", "libs/core/src/status.c", "libs/core/src/version.c"],
+      "cmake_target": "clib::core",
+      "depends": [],
+      "system_libs": [],
+      "categories": ["core.status", "core.speicher", "core.arithmetik", "core.version"],
+      "prefixes": ["Clib_"],
+      "function_count": 14,
+      "type_count": 2
+    }
+  ],
+  "types": [
+    {
+      "library": "core",
+      "name": "ClibStatus",
+      "kind": "enum",
+      "header": "clib/core/status.h",
+      "description": "Ergebnis jeder clib-Funktion, die scheitern kann. Nummern sind fest: 0 Erfolg, 1-49 allgemein, 50-79 Ein-/Ausgabe, 100-149 database.",
+      "values": [
+        {
+          "name": "CLIB_OK",
+          "value": 0,
+          "description": "Erfolg"
+        },
+        {
+          "name": "CLIB_ERR_NULL_ARG",
+          "value": 1,
+          "description": "Pflichtzeiger ist NULL"
+        },
+        {
+          "name": "CLIB_ERR_INVALID_ARG",
+          "value": 2,
+          "description": "Wert ausserhalb des erlaubten Bereichs"
+        },
+        {
+          "name": "CLIB_ERR_OUT_OF_RANGE",
+          "value": 3,
+          "description": "Index ausserhalb"
+        },
+        {
+          "name": "CLIB_ERR_NO_MEMORY",
+          "value": 4,
+          "description": "Speicher nicht verfuegbar"
+        },
+        {
+          "name": "CLIB_ERR_OVERFLOW",
+          "value": 5,
+          "description": "Groessen- oder Rechenueberlauf"
+        },
+        {
+          "name": "CLIB_ERR_NOT_FOUND",
+          "value": 6,
+          "description": "Gesuchtes Element existiert nicht"
+        },
+        {
+          "name": "CLIB_ERR_EMPTY",
+          "value": 7,
+          "description": "Eingabe oder Container ist leer"
+        },
+        {
+          "name": "CLIB_ERR_FULL",
+          "value": 8,
+          "description": "Kapazitaet erschoepft"
+        },
+        {
+          "name": "CLIB_ERR_UNSUPPORTED",
+          "value": 9,
+          "description": "Eingabe wird nicht unterstuetzt"
+        },
+        {
+          "name": "CLIB_ERR_STATE",
+          "value": 10,
+          "description": "Aufruf im falschen Zustand"
+        },
+        {
+          "name": "CLIB_ERR_BUFFER_TOO_SMALL",
+          "value": 11,
+          "description": "Puffer des Aufrufers zu klein"
+        },
+        {
+          "name": "CLIB_ERR_IO",
+          "value": 50,
+          "description": "Lesen oder Schreiben fehlgeschlagen"
+        },
+        {
+          "name": "CLIB_ERR_FORMAT",
+          "value": 51,
+          "description": "Datei beschaedigt oder fremdes Format"
+        },
+        {
+          "name": "CLIB_ERR_VERSION",
+          "value": 52,
+          "description": "Dateiformat zu neu"
+        },
+        {
+          "name": "CLIB_ERR_DB_SCHEMA",
+          "value": 100,
+          "description": "Schema ungueltig oder unbekannt"
+        },
+        {
+          "name": "CLIB_ERR_DB_TYPE",
+          "value": 101,
+          "description": "Wert passt nicht zum Spaltentyp"
+        },
+        {
+          "name": "CLIB_ERR_DB_NOT_NULL",
+          "value": 102,
+          "description": "NULL in NOT-NULL-Spalte"
+        },
+        {
+          "name": "CLIB_ERR_DB_DUPLICATE",
+          "value": 103,
+          "description": "Schluessel bereits vorhanden"
+        },
+        {
+          "name": "CLIB_ERR_DB_FOREIGN_KEY",
+          "value": 104,
+          "description": "Fremdschluessel verletzt"
+        },
+        {
+          "name": "CLIB_ERR_DB_QUERY",
+          "value": 105,
+          "description": "Abfrage ungueltig"
+        }
+      ]
+    },
+    {
+      "library": "core",
+      "name": "ClibAllocator",
+      "kind": "struct",
+      "header": "clib/core/allocator.h",
+      "description": "Satz aus drei Speicherfunktionen und einem Kontextzeiger. NULL anstelle eines Allokators bedeutet ueberall den Standard-Allokator. Eigene Allokatoren muessen Speicher fuer jeden Grundtyp ausgerichtet liefern und bei reallocate-Fehler den alten Block gueltig lassen.",
+      "fields": [
+        {
+          "name": "allocate",
+          "type": "void *(*)(void *context, size_t size)",
+          "description": "Holt size Bytes (size > 0); NULL bei Fehler."
+        },
+        {
+          "name": "reallocate",
+          "type": "void *(*)(void *context, void *block, size_t new_size)",
+          "description": "Aendert die Groesse eines Blocks; NULL bei Fehler, der alte Block bleibt gueltig."
+        },
+        {
+          "name": "deallocate",
+          "type": "void (*)(void *context, void *block)",
+          "description": "Gibt einen Block frei (nie NULL)."
+        },
+        {
+          "name": "context",
+          "type": "void *",
+          "description": "Beliebiger Zeiger, wird an alle drei Funktionen durchgereicht."
+        }
+      ]
+    }
+  ],
+  "functions": [
+    {
+      "qualified_name": "core::Clib_StatusName",
+      "library": "core",
+      "name": "Clib_StatusName",
+      "signature": "const char *Clib_StatusName(ClibStatus status)",
+      "header": "clib/core/status.h",
+      "description": "Liefert den Namen eines Statuscodes, z. B. \"CLIB_ERR_NO_MEMORY\".",
+      "category": "core.status",
+      "params": [
+        {
+          "name": "status",
+          "type": "ClibStatus",
+          "direction": "in",
+          "nullable": false,
+          "description": "Beliebiger Statuswert; unbekannte Werte sind erlaubt."
+        }
+      ],
+      "returns": {
+        "type": "const char *",
+        "meaning": "Statische Zeichenkette mit dem Namen; \"CLIB_STATUS_UNKNOWN\" fuer unbekannte Werte; nie NULL."
+      },
+      "errors": [],
+      "postconditions": ["Der zurueckgegebene Text darf nicht freigegeben werden."],
+      "side_effects": ["none"],
+      "complexity": {
+        "time": "O(1)",
+        "space": "O(1)"
+      },
+      "use_when": ["Fehlercodes in Protokollen oder Meldungen lesbar ausgeben"],
+      "thread_safety": "reentrant",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_StatusMessage"],
+      "example": "libs/core/examples/status_and_checks.c",
+      "tags": ["status", "fehlercode", "name", "error code", "status name"],
+      "aliases": ["Namen eines Fehlercodes ermitteln", "Statuscode als Text"]
+    },
+    {
+      "qualified_name": "core::Clib_StatusMessage",
+      "library": "core",
+      "name": "Clib_StatusMessage",
+      "signature": "const char *Clib_StatusMessage(ClibStatus status)",
+      "header": "clib/core/status.h",
+      "description": "Liefert eine kurze deutsche Beschreibung eines Statuscodes (ASCII, Umlaute umschrieben).",
+      "category": "core.status",
+      "params": [
+        {
+          "name": "status",
+          "type": "ClibStatus",
+          "direction": "in",
+          "nullable": false,
+          "description": "Beliebiger Statuswert; unbekannte Werte sind erlaubt."
+        }
+      ],
+      "returns": {
+        "type": "const char *",
+        "meaning": "Statische Zeichenkette; \"Unbekannter Statuscode\" fuer unbekannte Werte; nie NULL."
+      },
+      "errors": [],
+      "side_effects": ["none"],
+      "complexity": {
+        "time": "O(1)",
+        "space": "O(1)"
+      },
+      "use_when": ["Fehlermeldung fuer Benutzer ausgeben"],
+      "thread_safety": "reentrant",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_StatusName"],
+      "example": "libs/core/examples/status_and_checks.c",
+      "tags": ["status", "fehlermeldung", "beschreibung", "error message", "description"],
+      "aliases": ["Fehlermeldung zu einem Statuscode", "Statuscode erklaeren"]
+    },
+    {
+      "qualified_name": "core::Clib_GetDefaultAllocator",
+      "library": "core",
+      "name": "Clib_GetDefaultAllocator",
+      "signature": "const ClibAllocator *Clib_GetDefaultAllocator(void)",
+      "header": "clib/core/allocator.h",
+      "description": "Liefert den aktuellen Standard-Allokator, den clib verwendet, wenn kein Allokator angegeben ist.",
+      "category": "core.speicher",
+      "params": [],
+      "returns": {
+        "type": "const ClibAllocator *",
+        "meaning": "Zeiger auf den Standard-Allokator; nie NULL; gueltig bis zum naechsten erfolgreichen Clib_SetDefaultAllocator."
+      },
+      "errors": [],
+      "side_effects": ["none"],
+      "complexity": {
+        "time": "O(1)",
+        "space": "O(1)"
+      },
+      "use_when": ["Eigener Allokator soll an den Standard weiterreichen"],
+      "thread_safety": "reentrant",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_SetDefaultAllocator"],
+      "example": "libs/core/examples/allocator_basics.c",
+      "tags": ["allokator", "standard", "speicher", "allocator", "default"],
+      "aliases": ["Standard-Allokator abfragen"]
+    },
+    {
+      "qualified_name": "core::Clib_SetDefaultAllocator",
+      "library": "core",
+      "name": "Clib_SetDefaultAllocator",
+      "signature": "ClibStatus Clib_SetDefaultAllocator(const ClibAllocator *allocator)",
+      "header": "clib/core/allocator.h",
+      "description": "Ersetzt den Standard-Allokator (Kopie der Struktur) oder setzt ihn mit NULL auf malloc/realloc/free zurueck.",
+      "category": "core.speicher",
+      "params": [
+        {
+          "name": "allocator",
+          "type": "const ClibAllocator *",
+          "direction": "in",
+          "nullable": true,
+          "ownership": "none",
+          "constraints": "alle drei Funktionen gesetzt; Kontext bleibt gueltig, solange der Allokator aktiv ist",
+          "description": "Neuer Allokator oder NULL fuer den eingebauten."
+        }
+      ],
+      "returns": {
+        "type": "ClibStatus",
+        "meaning": "CLIB_OK bei Erfolg."
+      },
+      "errors": [
+        {
+          "code": "CLIB_ERR_INVALID_ARG",
+          "when": "eine der drei Funktionen fehlt"
+        },
+        {
+          "code": "CLIB_ERR_STATE",
+          "when": "mit CLIB_ALLOCATOR_TRACKING: Bloecke des bisherigen Standard-Allokators sind noch offen"
+        }
+      ],
+      "preconditions": ["Kein Block des bisherigen Standard-Allokators ist offen.", "Kein anderer Thread nutzt clib gleichzeitig."],
+      "postconditions": ["Bei Fehler bleibt der bisherige Allokator aktiv."],
+      "side_effects": ["global_state"],
+      "complexity": {
+        "time": "O(1)",
+        "space": "O(1)"
+      },
+      "use_when": ["Am Programmstart einen eigenen Speicherverwalter fuer ganz clib setzen", "In Tests Speichermangel simulieren"],
+      "avoid_when": ["Waehrend andere Threads clib verwenden", "Wenn nur ein einzelnes Objekt einen anderen Allokator braucht (dann den Allokator direkt uebergeben)"],
+      "thread_safety": "not_thread_safe",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_GetDefaultAllocator", "Clib_GetDefaultAllocatorOutstanding"],
+      "example": "libs/core/examples/allocator_basics.c",
+      "tags": ["allokator", "standard", "setzen", "allocator", "default", "set"],
+      "aliases": ["Eigenen Speicherverwalter einsetzen", "Standard-Allokator ersetzen"]
+    },
+    {
+      "qualified_name": "core::Clib_GetDefaultAllocatorOutstanding",
+      "library": "core",
+      "name": "Clib_GetDefaultAllocatorOutstanding",
+      "signature": "ClibStatus Clib_GetDefaultAllocatorOutstanding(size_t *out_count)",
+      "header": "clib/core/allocator.h",
+      "description": "Liefert die Anzahl offener Bloecke des Standard-Allokators. Nur verfuegbar, wenn core mit CLIB_ALLOCATOR_TRACKING gebaut wurde (Test- und Debug-Builds).",
+      "category": "core.speicher",
+      "params": [
+        {
+          "name": "out_count",
+          "type": "size_t *",
+          "direction": "out",
+          "nullable": false,
+          "description": "Erhaelt die Anzahl offener Bloecke."
+        }
+      ],
+      "returns": {
+        "type": "ClibStatus",
+        "meaning": "CLIB_OK bei Erfolg."
+      },
+      "errors": [
+        {
+          "code": "CLIB_ERR_NULL_ARG",
+          "when": "out_count ist NULL"
+        },
+        {
+          "code": "CLIB_ERR_UNSUPPORTED",
+          "when": "core wurde ohne CLIB_ALLOCATOR_TRACKING gebaut; out_count bleibt unveraendert"
+        }
+      ],
+      "side_effects": ["none"],
+      "complexity": {
+        "time": "O(1)",
+        "space": "O(1)"
+      },
+      "use_when": ["Speicherlecks in Tests erkennen"],
+      "thread_safety": "not_thread_safe",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_SetDefaultAllocator"],
+      "example": "libs/core/examples/allocator_basics.c",
+      "tags": ["allokator", "leck", "zaehlen", "allocator", "leak", "tracking"],
+      "aliases": ["Offene Speicherbloecke zaehlen"]
+    },
+    {
+      "qualified_name": "core::Clib_Allocate",
+      "library": "core",
+      "name": "Clib_Allocate",
+      "signature": "ClibStatus Clib_Allocate(const ClibAllocator *allocator, size_t size, void **out_block)",
+      "header": "clib/core/allocator.h",
+      "description": "Holt einen Speicherblock von size Bytes ueber den angegebenen oder den Standard-Allokator.",
+      "category": "core.speicher",
+      "params": [
+        {
+          "name": "allocator",
+          "type": "const ClibAllocator *",
+          "direction": "in",
+          "nullable": true,
+          "ownership": "borrowed",
+          "description": "Allokator oder NULL fuer den Standard-Allokator."
+        },
+        {
+          "name": "size",
+          "type": "size_t",
+          "direction": "in",
+          "constraints": "size > 0",
+          "description": "Groesse in Bytes."
+        },
+        {
+          "name": "out_block",
+          "type": "void **",
+          "direction": "out",
+          "nullable": false,
+          "ownership": "transfer",
+          "description": "Erhaelt den Block; bei Fehler NULL."
+        }
+      ],
+      "returns": {
+        "type": "ClibStatus",
+        "meaning": "CLIB_OK bei Erfolg."
+      },
+      "errors": [
+        {
+          "code": "CLIB_ERR_NULL_ARG",
+          "when": "out_block ist NULL"
+        },
+        {
+          "code": "CLIB_ERR_INVALID_ARG",
+          "when": "size ist 0 oder der Allokator ist unvollstaendig"
+        },
+        {
+          "code": "CLIB_ERR_NO_MEMORY",
+          "when": "der Allokator liefert keinen Speicher"
+        }
+      ],
+      "postconditions": ["Der Block muss mit Clib_Deallocate und demselben Allokator freigegeben werden.", "Der Inhalt ist nicht initialisiert."],
+      "side_effects": ["allocates"],
+      "complexity": {
+        "time": "wie der Allokator",
+        "space": "size Bytes"
+      },
+      "use_when": ["Speicher fuer einen Block bekannter Groesse holen"],
+      "avoid_when": ["Groesse ergibt sich aus Anzahl mal Elementgroesse (dann Clib_AllocateArray wegen Ueberlaufpruefung)"],
+      "lifecycle": {
+        "release_with": "Clib_Deallocate"
+      },
+      "thread_safety": "reentrant",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_AllocateArray", "Clib_Reallocate", "Clib_Deallocate"],
+      "example": "libs/core/examples/allocator_basics.c",
+      "tags": ["speicher", "allozieren", "holen", "memory", "allocate", "malloc"],
+      "aliases": ["Speicher reservieren", "Speicherblock anfordern"]
+    },
+    {
+      "qualified_name": "core::Clib_AllocateArray",
+      "library": "core",
+      "name": "Clib_AllocateArray",
+      "signature": "ClibStatus Clib_AllocateArray(const ClibAllocator *allocator, size_t count, size_t element_size, void **out_block)",
+      "header": "clib/core/allocator.h",
+      "description": "Holt Speicher fuer count Elemente zu je element_size Bytes und prueft die Multiplikation auf Ueberlauf.",
+      "category": "core.speicher",
+      "params": [
+        {
+          "name": "allocator",
+          "type": "const ClibAllocator *",
+          "direction": "in",
+          "nullable": true,
+          "ownership": "borrowed",
+          "description": "Allokator oder NULL fuer den Standard-Allokator."
+        },
+        {
+          "name": "count",
+          "type": "size_t",
+          "direction": "in",
+          "constraints": "count > 0",
+          "description": "Anzahl Elemente."
+        },
+        {
+          "name": "element_size",
+          "type": "size_t",
+          "direction": "in",
+          "constraints": "element_size > 0",
+          "description": "Groesse eines Elements in Bytes."
+        },
+        {
+          "name": "out_block",
+          "type": "void **",
+          "direction": "out",
+          "nullable": false,
+          "ownership": "transfer",
+          "description": "Erhaelt den Block; bei Fehler NULL."
+        }
+      ],
+      "returns": {
+        "type": "ClibStatus",
+        "meaning": "CLIB_OK bei Erfolg."
+      },
+      "errors": [
+        {
+          "code": "CLIB_ERR_NULL_ARG",
+          "when": "out_block ist NULL"
+        },
+        {
+          "code": "CLIB_ERR_INVALID_ARG",
+          "when": "count oder element_size ist 0"
+        },
+        {
+          "code": "CLIB_ERR_OVERFLOW",
+          "when": "count * element_size passt nicht in size_t"
+        },
+        {
+          "code": "CLIB_ERR_NO_MEMORY",
+          "when": "der Allokator liefert keinen Speicher"
+        }
+      ],
+      "postconditions": ["Der Inhalt ist nicht initialisiert."],
+      "side_effects": ["allocates"],
+      "complexity": {
+        "time": "wie der Allokator",
+        "space": "count * element_size Bytes"
+      },
+      "use_when": ["Array mit variabler Elementzahl anlegen"],
+      "lifecycle": {
+        "release_with": "Clib_Deallocate"
+      },
+      "thread_safety": "reentrant",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_Allocate", "Clib_ReallocateArray", "Clib_MulSize"],
+      "example": "libs/core/examples/allocator_basics.c",
+      "tags": ["speicher", "array", "ueberlauf", "memory", "array allocation", "calloc"],
+      "aliases": ["Speicher fuer ein Array reservieren", "Array sicher allozieren"]
+    },
+    {
+      "qualified_name": "core::Clib_Reallocate",
+      "library": "core",
+      "name": "Clib_Reallocate",
+      "signature": "ClibStatus Clib_Reallocate(const ClibAllocator *allocator, void **in_out_block, size_t new_size)",
+      "header": "clib/core/allocator.h",
+      "description": "Aendert die Groesse eines Blocks; ein NULL-Block wird neu geholt. Bei Fehler bleibt der alte Block unveraendert gueltig.",
+      "category": "core.speicher",
+      "params": [
+        {
+          "name": "allocator",
+          "type": "const ClibAllocator *",
+          "direction": "in",
+          "nullable": true,
+          "ownership": "borrowed",
+          "description": "Allokator, mit dem der Block geholt wurde, oder NULL."
+        },
+        {
+          "name": "in_out_block",
+          "type": "void **",
+          "direction": "inout",
+          "nullable": false,
+          "ownership": "transfer",
+          "description": "Zeiger auf den Block (oder auf NULL fuer einen neuen); bei Erfolg der neue Block."
+        },
+        {
+          "name": "new_size",
+          "type": "size_t",
+          "direction": "in",
+          "constraints": "new_size > 0",
+          "description": "Neue Groesse in Bytes."
+        }
+      ],
+      "returns": {
+        "type": "ClibStatus",
+        "meaning": "CLIB_OK bei Erfolg."
+      },
+      "errors": [
+        {
+          "code": "CLIB_ERR_NULL_ARG",
+          "when": "in_out_block ist NULL"
+        },
+        {
+          "code": "CLIB_ERR_INVALID_ARG",
+          "when": "new_size ist 0 oder der Allokator ist unvollstaendig"
+        },
+        {
+          "code": "CLIB_ERR_NO_MEMORY",
+          "when": "der Allokator liefert keinen Speicher; der alte Block bleibt gueltig"
+        }
+      ],
+      "postconditions": ["Inhalt bis zur kleineren der beiden Groessen bleibt erhalten.", "Bei Fehler ist *in_out_block unveraendert."],
+      "side_effects": ["allocates", "modifies_input"],
+      "complexity": {
+        "time": "wie der Allokator, meist O(n)",
+        "space": "new_size Bytes"
+      },
+      "lifecycle": {
+        "release_with": "Clib_Deallocate"
+      },
+      "thread_safety": "reentrant",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_ReallocateArray", "Clib_Allocate"],
+      "example": "libs/core/examples/allocator_basics.c",
+      "tags": ["speicher", "vergroessern", "realloc", "memory", "resize", "grow"],
+      "aliases": ["Speicherblock vergroessern", "Speicherblock verkleinern"]
+    },
+    {
+      "qualified_name": "core::Clib_ReallocateArray",
+      "library": "core",
+      "name": "Clib_ReallocateArray",
+      "signature": "ClibStatus Clib_ReallocateArray(const ClibAllocator *allocator, void **in_out_block, size_t count, size_t element_size)",
+      "header": "clib/core/allocator.h",
+      "description": "Aendert die Groesse eines Blocks auf count Elemente zu je element_size Bytes, mit Ueberlaufpruefung.",
+      "category": "core.speicher",
+      "params": [
+        {
+          "name": "allocator",
+          "type": "const ClibAllocator *",
+          "direction": "in",
+          "nullable": true,
+          "ownership": "borrowed",
+          "description": "Allokator, mit dem der Block geholt wurde, oder NULL."
+        },
+        {
+          "name": "in_out_block",
+          "type": "void **",
+          "direction": "inout",
+          "nullable": false,
+          "ownership": "transfer",
+          "description": "Zeiger auf den Block (oder auf NULL fuer einen neuen); bei Erfolg der neue Block."
+        },
+        {
+          "name": "count",
+          "type": "size_t",
+          "direction": "in",
+          "constraints": "count > 0",
+          "description": "Neue Anzahl Elemente."
+        },
+        {
+          "name": "element_size",
+          "type": "size_t",
+          "direction": "in",
+          "constraints": "element_size > 0",
+          "description": "Groesse eines Elements in Bytes."
+        }
+      ],
+      "returns": {
+        "type": "ClibStatus",
+        "meaning": "CLIB_OK bei Erfolg."
+      },
+      "errors": [
+        {
+          "code": "CLIB_ERR_NULL_ARG",
+          "when": "in_out_block ist NULL"
+        },
+        {
+          "code": "CLIB_ERR_INVALID_ARG",
+          "when": "count oder element_size ist 0"
+        },
+        {
+          "code": "CLIB_ERR_OVERFLOW",
+          "when": "count * element_size passt nicht in size_t"
+        },
+        {
+          "code": "CLIB_ERR_NO_MEMORY",
+          "when": "der Allokator liefert keinen Speicher; der alte Block bleibt gueltig"
+        }
+      ],
+      "postconditions": ["Bei Fehler ist *in_out_block unveraendert."],
+      "side_effects": ["allocates", "modifies_input"],
+      "complexity": {
+        "time": "wie der Allokator, meist O(n)",
+        "space": "count * element_size Bytes"
+      },
+      "use_when": ["Dynamisches Array wachsen lassen"],
+      "lifecycle": {
+        "release_with": "Clib_Deallocate"
+      },
+      "thread_safety": "reentrant",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_Reallocate", "Clib_AllocateArray"],
+      "example": "libs/core/examples/allocator_basics.c",
+      "tags": ["speicher", "array", "vergroessern", "memory", "grow array", "resize"],
+      "aliases": ["Array vergroessern"]
+    },
+    {
+      "qualified_name": "core::Clib_Deallocate",
+      "library": "core",
+      "name": "Clib_Deallocate",
+      "signature": "void Clib_Deallocate(const ClibAllocator *allocator, void *block)",
+      "header": "clib/core/allocator.h",
+      "description": "Gibt einen Block frei, der mit demselben Allokator geholt wurde. NULL ist erlaubt und bewirkt nichts.",
+      "category": "core.speicher",
+      "params": [
+        {
+          "name": "allocator",
+          "type": "const ClibAllocator *",
+          "direction": "in",
+          "nullable": true,
+          "ownership": "borrowed",
+          "description": "Allokator, mit dem der Block geholt wurde, oder NULL fuer den Standard-Allokator."
+        },
+        {
+          "name": "block",
+          "type": "void *",
+          "direction": "in",
+          "nullable": true,
+          "ownership": "transfer",
+          "description": "Freizugebender Block oder NULL."
+        }
+      ],
+      "returns": {
+        "type": "void",
+        "meaning": "kein Rueckgabewert"
+      },
+      "errors": [],
+      "preconditions": ["block stammt von genau diesem Allokator und wurde noch nicht freigegeben."],
+      "side_effects": ["deallocates"],
+      "complexity": {
+        "time": "wie der Allokator",
+        "space": "O(1)"
+      },
+      "thread_safety": "reentrant",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_Allocate"],
+      "example": "libs/core/examples/allocator_basics.c",
+      "tags": ["speicher", "freigeben", "memory", "free", "deallocate"],
+      "aliases": ["Speicher freigeben"]
+    },
+    {
+      "qualified_name": "core::Clib_AddSize",
+      "library": "core",
+      "name": "Clib_AddSize",
+      "signature": "ClibStatus Clib_AddSize(size_t a, size_t b, size_t *out_sum)",
+      "header": "clib/core/checked.h",
+      "description": "Addiert zwei Groessen und meldet einen Ueberlauf statt still falsch zu rechnen.",
+      "category": "core.arithmetik",
+      "params": [
+        {
+          "name": "a",
+          "type": "size_t",
+          "direction": "in",
+          "description": "Erster Summand."
+        },
+        {
+          "name": "b",
+          "type": "size_t",
+          "direction": "in",
+          "description": "Zweiter Summand."
+        },
+        {
+          "name": "out_sum",
+          "type": "size_t *",
+          "direction": "out",
+          "nullable": false,
+          "description": "Erhaelt die Summe; bei Fehler unveraendert."
+        }
+      ],
+      "returns": {
+        "type": "ClibStatus",
+        "meaning": "CLIB_OK bei Erfolg."
+      },
+      "errors": [
+        {
+          "code": "CLIB_ERR_NULL_ARG",
+          "when": "out_sum ist NULL"
+        },
+        {
+          "code": "CLIB_ERR_OVERFLOW",
+          "when": "a + b ist groesser als SIZE_MAX"
+        }
+      ],
+      "side_effects": ["none"],
+      "complexity": {
+        "time": "O(1)",
+        "space": "O(1)"
+      },
+      "use_when": ["Speichergroessen aus mehreren Teilen zusammenrechnen"],
+      "thread_safety": "reentrant",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_MulSize"],
+      "example": "libs/core/examples/status_and_checks.c",
+      "tags": ["addition", "ueberlauf", "groesse", "overflow", "checked add", "size_t"],
+      "aliases": ["Groessen sicher addieren"]
+    },
+    {
+      "qualified_name": "core::Clib_MulSize",
+      "library": "core",
+      "name": "Clib_MulSize",
+      "signature": "ClibStatus Clib_MulSize(size_t a, size_t b, size_t *out_product)",
+      "header": "clib/core/checked.h",
+      "description": "Multipliziert zwei Groessen und meldet einen Ueberlauf statt still falsch zu rechnen.",
+      "category": "core.arithmetik",
+      "params": [
+        {
+          "name": "a",
+          "type": "size_t",
+          "direction": "in",
+          "description": "Erster Faktor."
+        },
+        {
+          "name": "b",
+          "type": "size_t",
+          "direction": "in",
+          "description": "Zweiter Faktor."
+        },
+        {
+          "name": "out_product",
+          "type": "size_t *",
+          "direction": "out",
+          "nullable": false,
+          "description": "Erhaelt das Produkt; bei Fehler unveraendert."
+        }
+      ],
+      "returns": {
+        "type": "ClibStatus",
+        "meaning": "CLIB_OK bei Erfolg."
+      },
+      "errors": [
+        {
+          "code": "CLIB_ERR_NULL_ARG",
+          "when": "out_product ist NULL"
+        },
+        {
+          "code": "CLIB_ERR_OVERFLOW",
+          "when": "a * b ist groesser als SIZE_MAX"
+        }
+      ],
+      "side_effects": ["none"],
+      "complexity": {
+        "time": "O(1)",
+        "space": "O(1)"
+      },
+      "use_when": ["Speicherbedarf aus Anzahl und Elementgroesse berechnen"],
+      "thread_safety": "reentrant",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_AddSize", "Clib_AllocateArray"],
+      "example": "libs/core/examples/status_and_checks.c",
+      "tags": ["multiplikation", "ueberlauf", "groesse", "overflow", "checked multiply", "size_t"],
+      "aliases": ["Groessen sicher multiplizieren"]
+    },
+    {
+      "qualified_name": "core::Clib_GetVersion",
+      "library": "core",
+      "name": "Clib_GetVersion",
+      "signature": "const char *Clib_GetVersion(void)",
+      "header": "clib/core/version.h",
+      "description": "Liefert den Versionstext der gelinkten Bibliothek core, z. B. \"0.1.0\".",
+      "category": "core.version",
+      "params": [],
+      "returns": {
+        "type": "const char *",
+        "meaning": "Statische Zeichenkette; nie NULL."
+      },
+      "errors": [],
+      "side_effects": ["none"],
+      "complexity": {
+        "time": "O(1)",
+        "space": "O(1)"
+      },
+      "use_when": ["Pruefen, ob Header und gelinkte Bibliothek zusammenpassen"],
+      "thread_safety": "reentrant",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_GetVersionNumber"],
+      "example": "libs/core/examples/status_and_checks.c",
+      "tags": ["version", "versionstext", "version string"],
+      "aliases": ["Version von core abfragen"]
+    },
+    {
+      "qualified_name": "core::Clib_GetVersionNumber",
+      "library": "core",
+      "name": "Clib_GetVersionNumber",
+      "signature": "long Clib_GetVersionNumber(void)",
+      "header": "clib/core/version.h",
+      "description": "Liefert die Version der gelinkten Bibliothek core als Zahl: MAJOR * 10000 + MINOR * 100 + PATCH.",
+      "category": "core.version",
+      "params": [],
+      "returns": {
+        "type": "long",
+        "meaning": "Versionsnummer, z. B. 100 fuer 0.1.0."
+      },
+      "errors": [],
+      "side_effects": ["none"],
+      "complexity": {
+        "time": "O(1)",
+        "space": "O(1)"
+      },
+      "use_when": ["Mindestversion zur Laufzeit pruefen"],
+      "thread_safety": "reentrant",
+      "stability": "stable",
+      "since": "0.1.0",
+      "see_also": ["Clib_GetVersion"],
+      "example": "libs/core/examples/status_and_checks.c",
+      "tags": ["version", "versionsnummer", "version number"],
+      "aliases": ["Versionsnummer von core abfragen"]
+    }
+  ]
+}
