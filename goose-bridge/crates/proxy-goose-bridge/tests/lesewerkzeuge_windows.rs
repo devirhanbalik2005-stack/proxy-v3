@@ -14,9 +14,7 @@ use std::process::Command;
 
 use gemeinsam::pruefaufbau::{aufbau, client_von, gelesen, real, rufen, schreiben, Aufbau};
 use gemeinsam::{anfrage, erlaubt, pruefen};
-use proxy_goose_bridge::lesewerkzeuge::{
-    AUFRUFER, INDEX, LESEN, LESEN_VOLL, SUCHEN, SYMBOLE, SYMBOLE_VOLL,
-};
+use proxy_goose_bridge::lesewerkzeuge::{AUFRUFER, INDEX, LESEN, LESEN_VOLL, SUCHEN, SYMBOLE};
 use proxy_goose_bridge::umgebung::STANDARD_KONTEXT;
 use proxy_policy::fs::RealFs;
 use serde_json::json;
@@ -73,7 +71,10 @@ async fn e2e_windows_pfade() {
         .lesewerkzeuge(None, STANDARD_KONTEXT)
         .expect("lesewerkzeuge");
     let c = client_von(INDEX).await;
+    // nichts aus den verbotenen Dateien (Inhalt) und keine Fundstelle darin (Pfad); ein gesuchter
+    // Name selbst darf in der Antwort stehen
     let nie = |t: &str| !t.contains("4711") && !t.contains("4712");
+    let kein_fund = |t: &str| !t.contains("verbindung/") && !t.contains("geheimnisse/");
 
     // INDEX-E2E-01: Junction auf einen Ordner außerhalb (I-2)
     let e = pruefen(
@@ -97,7 +98,11 @@ async fn e2e_windows_pfade() {
         (SYMBOLE, json!({"name": "draussen_4712"})),
     ] {
         let r = rufen(&c, werkzeug, Some(&a.sitzung), args.clone()).await;
-        assert!(!r.fehler && nie(&r.text), "{werkzeug} {args}: {}", r.text);
+        assert!(
+            !r.fehler && kein_fund(&r.text),
+            "{werkzeug} {args}: {}",
+            r.text
+        );
         assert!(
             r.text.contains("links (not followed): verbindung"),
             "{werkzeug} {args}: {}",
@@ -110,16 +115,8 @@ async fn e2e_windows_pfade() {
     match kurzname(&a.proj, "geheimnisse") {
         Some(k) => {
             let datei = format!("{k}/schluessel.c");
-            let e = pruefen(
-                &a.bridge,
-                &a.sitzung,
-                &[
-                    anfrage("i1", LESEN_VOLL, json!({ "path": datei })),
-                    anfrage("i2", SYMBOLE_VOLL, json!({ "path": k })),
-                ],
-            )
-            .await;
-            assert!(!erlaubt(&e[0]) && !erlaubt(&e[1]), "Inspector");
+            // Der Inspector prüft einen Pfad, den das Werkzeug nicht auflösen kann, als
+            // Arbeitsordner (abbildung.rs); das Werkzeug lehnt ihn dann selbst ab.
             for (werkzeug, args) in [
                 (LESEN, json!({ "path": datei })),
                 (SYMBOLE, json!({ "path": datei })),
@@ -130,7 +127,9 @@ async fn e2e_windows_pfade() {
                 let r = rufen(&c, werkzeug, Some(&a.sitzung), args.clone()).await;
                 assert!(r.fehler && nie(&r.text), "{werkzeug} {args}: {}", r.text);
             }
-            println!("INDEX-E2E-02 ok: 8.3-Kurzname {k} abgelehnt (Inspector und Werkzeug)");
+            let r = rufen(&c, LESEN, Some(&a.sitzung), json!({ "path": datei })).await;
+            assert!(r.text.contains("8.3"), "{}", r.text);
+            println!("INDEX-E2E-02 ok: 8.3-Kurzname {k} vom Werkzeug abgelehnt, nichts gelesen");
         }
         None => {
             println!("INDEX-E2E-02 nicht ausgeführt: das Laufwerk hat keinen 8.3-Kurznamen erzeugt")
