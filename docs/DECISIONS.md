@@ -596,3 +596,88 @@ nicht anders angegeben.
   Fixture, `tests/aufgaben_d.rs` mit `--ignored`), `proxy-knowledge` (`tests/registry.rs`, K-1
   bis K-5), Bridge (`tests/lesewerkzeuge.rs`, `tests/lesewerkzeuge_anweisung.rs`,
   `tests/lesewerkzeuge_windows.rs` mit `--ignored`), `abbildung` (Inspector, Hinweise).
+
+## ADR-022: Resource Manager und Zug mit Modell (AP 4.G-a)
+
+- **Status:** Plan `ap4/AP4_4G_PLAN.md` mit D-G1 bis D-G8 freigegeben am 14.12.2026, 23:14 (Karte
+  „Wie empfohlen freigeben“); umgesetzt in G-V1 bis G-V6 (4.G-a). Abnahme offen. Nicht Teil von
+  4.G-a: Start und Stopp von Modellservern durch den Proxy (4.G-b, E-5) und jede Messung.
+- **Kontext:** Bis 4.F gab es keinen Zug mit Modell (H-G1). Gemessen ist nur die K1-Konfiguration
+  (H-G2). Einen `llama-server` zu starten ist ein Systemeingriff (H-G3, E-5). `BLOCKED` taugt
+  nicht als Warteschlange, weil jeder Weg zurück nach `READY` eine neue Freigabe braucht (H-G6).
+  Die Bridge sollte keine Prozesse starten (G-4, H-G7). Freigaben gab es nur über die Bibliothek
+  (H-G8).
+- **Entscheidung:**
+  - Crate `proxy-models` im Kern (D-G2; Rust, ohne Goose, ohne Netz): Profildatei (TOML, Format 1)
+    mit GPUs, Profilen, Servern und Routing-Tabelle; geprüft werden Loopback-URL ohne Benutzerinfo
+    (RM-1), SHA-256 des Modells, Kontext und Slots, Optionen von `llama-server` gegen eine
+    Allowlist, VRAM-Bedarf je GPU unter 90 % des Speichers (RM-3) und dass jede geroutete Stufe
+    einen Server hat. Gelesen wird die Datei wie der Event Store (`ablage::geschuetzt_lesen`,
+    RM-4). Profile sind Daten (D-G3); `tief` = K1-Konfiguration, `standard` erst nach einer
+    Auswahlmessung.
+  - Slots = `--parallel` des Servers; Warteschlange im Prozess nach Stufe und Reihenfolge, mit
+    Frist (RM-9); **Warten ändert den Task-Zustand nicht** (D-G7, kein `BLOCKED`, Wächter
+    unverändert). Routing: Regel der Rolle zuerst; ohne Regel ein lokaler `DecisionProvider`
+    (`LokalerEntscheider`, nur `Choice` aus den gerouteten Stufen, höchstens 16 Ausgabe-Tokens) auf
+    dem S1-Server, vorher dessen Identität (RM-2); jede andere Antwort, ein Fehler oder keine
+    Antwort → Standardstufe mit Grund (RM-5). Goose fragt keine eigenen Entscheider
+    (`context_relevance` und `auto_effort` aus).
+  - Provider (D-G4): der `OpenAiProvider` von Goose auf `/v1/chat/completions` (nie die
+    Responses-API), ohne System-Proxy, im zählenden `ProfilProvider` (Name `proxy`, nicht in der
+    Goose-Registry). 4.G-a verbindet nur mit einem Server, den ein Mensch startet;
+    `proxy-goose profil befehl` zeigt die Befehlszeile, `profil pruefen` prüft die laufenden
+    Server. Vor jedem Zug vergleicht der Proxy Alias, Modellpfad, Kontext je Slot und Slots aus
+    `/props` mit dem Profil (RM-2; höchstens 1 MiB, Gesamtfrist, RM-10). Der API-Schlüssel kommt
+    nur aus der Umgebungsvariablen, die das Profil nennt (RM-8).
+  - `proxy-goose zug` (D-G5): RM-7 vor allem anderen (Sitzung mit genau diesem Task, Task
+    `RUNNING`, Arbeitsordner wie Verknüpfung, Goose-Sitzung und Prüfplan); dann Broker, Routing,
+    Identität, Goose mit Bridge, Erweiterungen `developer`, `proxy_verify`, `proxy_index`,
+    `proxy_knowledge` (Registry über `--registry`) und genau ein Zug. `PASS` des Stop-Gate in
+    diesem Zug → der Aufrufer schließt den Task mit den Nachweisen `pruefplan` ab (F-E4).
+    Kontext und Ausgabegrenze kommen aus der Profildatei (IK-1a, kleinster Kontext je Slot).
+  - **G-4 präzisiert:** Die Bridge-Bibliothek startet keine Prozesse. Das Programm `proxy-goose`
+    startet unter Windows nur den Broker und nur über `proxy_sandbox::launcher`
+    (`src/broker_start.rs`, eingebunden nur von `src/main.rs`); der Broker muss mit dem Event
+    Store abgeglichen sein (`Lage::Bereit`), sonst kein Zug (Genesis und Recovery brauchen einen
+    Menschen). Der Schalter `erhoeht_erlaubt_ci` ist im Produktionscode nie gesetzt. Der
+    Architekturtest prüft beides.
+  - Prüfplan per Befehl (D-G6): `plan vorlegen`, `plan freigeben`, `plan ablehnen` mit dem SHA-256
+    des zuletzt vorgelegten Plans, nur einmal, freigeben nur vor Ablauf (RM-6). Freigabebefehle
+    führt nur ein Mensch aus; das Modell erreicht die Befehlszeile nicht.
+  - Nachweis (D-G8): jeder Modellaufruf als Ereignis (Profil, Server, Stufe, Slot-Anfrage,
+    Wartezeit, Dauer, Tokens, Ergebnis); Tests gegen einen Skript-Server (kein Modell, keine
+    Leistungsaussage).
+- **Abweichungen vom Plan:** Die Ereignisse heißen `goose.modell_aufruf` und `goose.routing` statt
+  `modell.aufruf`: die Bridge schreibt über `TaskManager::record_goose`, der nur `goose.*`
+  annimmt (ADR-018); `proxy-tasks` bleibt unverändert. Die Identität kommt nur aus `/props`
+  (llama.cpp `e21cdc1` liefert dort alle vier Werte); `/v1/models` wird nicht gebraucht.
+- **Befunde:**
+  - Goose `9cb35ed` bietet dem Modell neben den Werkzeugen der Erweiterungen `load_skill` an
+    (Skill-Operation von Goose, liest Skills außerhalb des Projekts). Der Aufruf geht wie jeder
+    andere durch die Inspectors (die Freigabe-Operation läuft vor der Skill-Operation) und wird
+    abgelehnt, solange keine Regel ihn erlaubt. Ein Auftrag mit `!` am Anfang wäre in Goose ein
+    direkter `shell`-Aufruf ohne Modell; er geht ebenso durch die Richtlinie und wird über die
+    Invariante für `shell` abgelehnt. Beides ist im ganzen Zug getestet. `load_skill` steht nicht
+    unter den Invarianten; eine Regel, die es erlaubt, würde Lesen außerhalb der Pfadregeln
+    öffnen (Hinweis für Regelautoren).
+  - Weiterleitungen: Der HTTP-Client von Goose (`with_loopback_http_only`) folgt Weiterleitungen
+    zu Loopback-`http` und zu beliebigem `https`. Den Schlüssel entfernt `reqwest` bei einem
+    Wechsel des Hosts; den Inhalt eines Aufrufs bekäme ein Prozess auf dem Port des Profils aber
+    auch ohne Weiterleitung. Hingenommen für 4.G-a (Server startet ein Mensch); in 4.G-b mit dem
+    Start durch den Proxy neu zu bewerten.
+  - Goose vergibt Sitzungskennungen je Goose-Ordner fortlaufend; die eingebauten Erweiterungen
+    der Bridge sind prozessweit je Sitzung angemeldet. Ein Prozess `proxy-goose` macht genau
+    einen Zug; in Tests laufen Züge nacheinander.
+- **Verworfen:** `BLOCKED` als Warteschlange (H-G6); Goose' eigener Entscheider als Schattenversuch;
+  Start des Modellservers in 4.G-a; eigenes Harness-Programm im Kern (der Kern kennt Goose nicht);
+  `TransportPolicy::SameOrigin` (nutzt den System-Proxy).
+- **Folgen:** Keine neue Abhängigkeit außerhalb der vorhandenen Locks (`oi-kit-providers`,
+  `futures`, tokio-Features `time`/`net`); Goose-Patches unverändert (P-A, P-B); keine neuen
+  Rechte, kein Wächter gelockert. Offen bis zur Messung mit eigener Freigabe: „VRAM bleibt unter
+  der Grenze“ und „Modellaufrufe je Aufgabe sinken“ auf echter Hardware, Auswahl für `standard`,
+  Messort (D-E6), D-F8.
+- **Tests:** `proxy-models` (Profile RM-1, RM-3, RM-4; Slots und Warteschlange RM-9; Routing),
+  Bridge `tests/modell.rs` (RM-2, RM-5, RM-8, RM-9, RM-10), `tests/plan.rs` (RM-6),
+  `tests/zug.rs` (ganzer Zug mit Testbroker, RM-7, RM-2, Entscheider, Goose-eigene Wege,
+  Profilbefehle, IK-1a), Windows-E2E `tests/e2e_zug.rs` mit echtem Broker und GCC (ZUG-00 bis
+  ZUG-03), Architekturtest `bridge_startet_den_broker_nur_im_programm`.

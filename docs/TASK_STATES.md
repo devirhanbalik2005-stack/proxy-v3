@@ -163,3 +163,5 @@ Ereignissen neu auf und vergleicht.
 | `policy.decision` | Aktion und Entscheidung der Policy Engine (`crates/proxy-policy`) |
 | `goose.stop_gate` | Entscheidung des Stop-Gate: `ergebnis` (`PASS` mit Nachweisen, `FAIL`, `ANGEHALTEN` mit `ziehung`, `NOT_VERIFIED` mit Grund und Nachweis), Sitzung (AP 4.E-a, V-5) |
 | `goose.lagemeldung` | Lagemeldung an das Modell (IK-2): `anlass` (`stillstand`, `rundengrenze`), Fingerabdruck, Prüf-Task, Läufe in Folge (AP 4.E-a, V-5) |
+| `goose.routing` | Wahl der Stufe für einen Zug: Rolle, Stufe, Profil, Server, `herkunft` (`rule`, `decider`, `default` mit Grund) (AP 4.G, D-G7) |
+| `goose.modell_aufruf` | ein Modellaufruf: Profil, Server, Stufe, Slot-Anfrage, Wartezeit und Dauer in ms, Eingabe- und Ausgabe-Tokens, `ergebnis` (`ok`, `fehler`, `abgebrochen`, `kein_slot`), gekürzter Fehlertext; nie ein Schlüssel (AP 4.G, D-G8) |

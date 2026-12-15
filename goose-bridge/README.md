@@ -48,6 +48,15 @@ proxy-goose sitzungen --db <events.db>
 proxy-goose abmelden --db <events.db> --session <id>
 proxy-goose pruefen --db <events.db>
 proxy-goose umgebung --db <events.db> [--kontext <tokens>]
+proxy-goose zug --db <events.db> --task <id> --session <id> --arbeitsordner <ordner>
+                --regeln <datei> --profile <datei> --auftrag <text>
+                [--registry <datei>] [--max-schritte <n>]
+                [--broker <exe> --broker-konfig <datei> [--pruefling <exe>]]
+proxy-goose profil pruefen --profile <datei> [--profil <name>]
+proxy-goose profil befehl --profile <datei> --profil <name>
+proxy-goose plan vorlegen --db <events.db> --task <id> --plan <datei>
+proxy-goose plan freigeben --db <events.db> --task <id> --sha256 <hash> [--von <name>]
+proxy-goose plan ablehnen --db <events.db> --task <id> --sha256 <hash> [--von <name>]
 ```
 
 `starten` legt eine Goose-Sitzung im Goose-Ordner `<Ordner von events.db>/goose`
@@ -56,8 +65,52 @@ Umgebung für Goose (`umgebung` zeigt sie): eigener Goose-Ordner
 (`GOOSE_PATH_ROOT`, Konfiguration und Sitzungen des Benutzers bleiben außen
 vor), Ausgabegrenze `GOOSE_MAX_TOOL_RESPONSE_SIZE` aus der Kontextgröße
 (IK-1a, Standard 32.768 Token → 12.288 Zeichen), kein Schlüsselbund; andere
-`GOOSE_*`-Variablen werden entfernt. Ein Zug mit einem Modell läuft noch nicht:
-Modell und Kontextgröße kommen aus den Profilen (4.G).
+`GOOSE_*`-Variablen werden entfernt. Für `zug` kommt die Kontextgröße aus der
+Profildatei (kleinster Kontext je Slot unter den gerouteten Servern).
+
+## Zug mit Modell (AP 4.G, ADR-022)
+
+`zug` führt einen Zug von Goose für eine mit `starten` verknüpfte Sitzung aus:
+
+1. **RM-7 zuerst:** Sitzung mit genau diesem Task verknüpft, Task `RUNNING`,
+   Arbeitsordner wie in der Verknüpfung, in der Goose-Sitzung und im Prüfplan.
+   Sonst Abbruch, bevor irgendetwas startet.
+2. Regeln (`--regeln`, `proxy-policy`) und Profile (`--profile`, `proxy-models`)
+   werden wie der Event Store geschützt gelesen (kein Link, nur für den
+   eigenen Benutzer beschreibbar).
+3. Unter Windows mit `--broker`: Broker über `proxy_sandbox::launcher`
+   starten (`src/broker_start.rs`, nur im Programm, nie in der Bibliothek)
+   und mit dem Event Store abgleichen; ohne Journal oder mit offenem Auftrag
+   bricht `zug` ab (das braucht die Entscheidung eines Menschen). Ohne
+   Broker (Linux, macOS): `build` meldet `NOT_SUPPORTED`, das Gate endet mit
+   `NOT_VERIFIED`.
+4. Routing: Regel der Rolle → Stufe; ohne Regel fragt der lokale Entscheider
+   auf dem S1-Server (eine Wahl aus festen Stufen); sonst die Standardstufe.
+   Die Wahl steht als `goose.routing` im Event Store. Vor dem Zug prüft
+   `/props` die Identität des Servers (RM-2).
+5. Goose mit Bridge (Richtlinie als erster Inspector, Hinweis, Stop-Gate),
+   den Erweiterungen `developer`, `proxy_verify`, `proxy_index`,
+   `proxy_knowledge` und dem Provider der gewählten Stufe; jeder
+   Modellaufruf belegt einen Slot und steht als `goose.modell_aufruf` im
+   Event Store.
+6. Endet der Zug mit `PASS` des Stop-Gate, schließt `zug` den Task mit den
+   Nachweisen `pruefplan` ab (`VALIDATING` → `COMPLETED`).
+
+Die Ausgabe ist JSON (Wahl, Antworten, Notizen, Stop-Gate, Modellaufrufe,
+Zustand). Den Modellserver startet `zug` nicht (D-G4): `profil befehl` zeigt
+die Befehlszeile für `llama-server` aus dem Profil (Schlüssel nur über die
+Umgebungsvariable `LLAMA_API_KEY`, nie auf der Befehlszeile), `profil pruefen
+--profil <name>` prüft die laufenden Server (Exit 4 bei Abweichung).
+
+Prüfpläne legt `plan vorlegen` vor; `plan freigeben` und `plan ablehnen` trägt
+ein Mensch ein, nur mit dem SHA-256 des zuletzt vorgelegten Plans (RM-6). Das
+Modell erreicht die Befehlszeile nicht (`shell` ist gesperrt).
+
+Goose bietet dem Modell neben den Werkzeugen der Erweiterungen `load_skill`
+an; der Aufruf geht wie jeder andere durch die Richtlinie und wird abgelehnt,
+solange keine Regel ihn erlaubt. Ein Auftrag, der mit `!` beginnt, wäre in
+Goose ein direkter `shell`-Aufruf; auch er wird abgelehnt (Test
+`goose_eigene_wege_gehen_durch_die_richtlinie`).
 
 ## Erweiterung `proxy_verify` (AP 4.E-a, V-4)
 
@@ -127,3 +180,9 @@ Pfaden (Junction, 8.3-Kurzname, Schreibweise, Laufwerk, UNC):
 Broker und GCC im AppContainer, `build` mit FAIL und PASS, Stop-Gate mit
 Nachweis und Abschluss, Stillstand mit Lagemeldung und `NOT_VERIFIED`. Das
 Gate wird dort als Goose-Operation direkt aufgerufen, noch ohne Modell.
+
+`tests/e2e_zug.rs` (AP 4.G, G-V5, ebenfalls `gcc einzelschritte`, Variable
+`PSB_ZUG_KONFIG`): `proxy-goose zug` startet den Broker über denselben Weg wie
+das Programm, Goose macht einen ganzen Zug gegen einen Skript-Server (kein
+Modell), baut über `proxy_verify` im AppContainer und schließt den Task nach
+dem Stop-Gate ab (ZUG-00 bis ZUG-03, `ZUG-ENDE ok`).

@@ -363,6 +363,10 @@
   `shell` auch über `!` im Auftrag von der Richtlinie abgelehnt, Werkzeugbestand, Eingaben, Links,
   Profilbefehle, Umgebung) und Windows-E2E `e2e_zug` mit echtem Broker und GCC im Job
   `gcc einzelschritte` (ZUG-00 bis ZUG-03).
+- AP 4.G, G-V6: ADR-022 (Resource Manager und Zug mit Modell, Abweichung bei den Ereignisnamen,
+  Befunde `load_skill`, `!`-Auftrag, Weiterleitungen), `docs/TASK_STATES.md` (`goose.routing`,
+  `goose.modell_aufruf`), `goose-bridge/README.md` (Befehle `zug`, `profil`, `plan`; Ablauf eines
+  Zuges; Windows-E2E), `docs/STATUS.md` (Zeile 4.G; Korrektur der Uhrzeit des Eintrags 4.F).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
