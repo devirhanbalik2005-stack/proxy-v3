@@ -367,6 +367,9 @@
   Befunde `load_skill`, `!`-Auftrag, Weiterleitungen), `docs/TASK_STATES.md` (`goose.routing`,
   `goose.modell_aufruf`), `goose-bridge/README.md` (Befehle `zug`, `profil`, `plan`; Ablauf eines
   Zuges; Windows-E2E), `docs/STATUS.md` (Zeile 4.G; Korrektur der Uhrzeit des Eintrags 4.F).
+- AP 4.G-a, Abnahmeprüfung: ADR-022 und `docs/STATUS.md` mit der Entscheidung zu `load_skill`
+  (keine feste Sperre, vier Bedingungen) und den Befunden S-1 bis S-3 (Skill-System von Goose
+  außerhalb des PolicyInspectors); Abnahme bis zur Entscheidung darüber ausgesetzt.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

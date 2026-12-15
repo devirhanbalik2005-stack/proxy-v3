@@ -600,8 +600,13 @@ nicht anders angegeben.
 ## ADR-022: Resource Manager und Zug mit Modell (AP 4.G-a)
 
 - **Status:** Plan `ap4/AP4_4G_PLAN.md` mit D-G1 bis D-G8 freigegeben am 14.12.2026, 23:14 (Karte
-  „Wie empfohlen freigeben“); umgesetzt in G-V1 bis G-V6 (4.G-a). Abnahme offen. Nicht Teil von
-  4.G-a: Start und Stopp von Modellservern durch den Proxy (4.G-b, E-5) und jede Messung.
+  „Wie empfohlen freigeben“); umgesetzt in G-V1 bis G-V6 (4.G-a). Nicht Teil von 4.G-a: Start
+  und Stopp von Modellservern durch den Proxy (4.G-b, E-5) und jede Messung. **Abnahmeprüfung
+  15.12.2026:** Kriterien des Plans (Abschnitt 7) erfüllt (CI-Lauf 49442033364 zu `a7a74c6`
+  12/12 PASS). Entscheidung 15.12.2026, 11:23: `load_skill` **ohne feste Sperre**, unter vier
+  Bedingungen (siehe Befunde). Die Prüfung dieser Bedingungen fand zwei Wege des Skill-Systems
+  von Goose außerhalb des PolicyInspectors (S-1, S-2); **Abnahme ausgesetzt** bis zur
+  Entscheidung darüber.
 - **Kontext:** Bis 4.F gab es keinen Zug mit Modell (H-G1). Gemessen ist nur die K1-Konfiguration
   (H-G2). Einen `llama-server` zu starten ist ein Systemeingriff (H-G3, E-5). `BLOCKED` taugt
   nicht als Warteschlange, weil jeder Weg zurück nach `READY` eine neue Freigabe braucht (H-G6).
@@ -653,13 +658,35 @@ nicht anders angegeben.
   (llama.cpp `e21cdc1` liefert dort alle vier Werte); `/v1/models` wird nicht gebraucht.
 - **Befunde:**
   - Goose `9cb35ed` bietet dem Modell neben den Werkzeugen der Erweiterungen `load_skill` an
-    (Skill-Operation von Goose, liest Skills außerhalb des Projekts). Der Aufruf geht wie jeder
-    andere durch die Inspectors (die Freigabe-Operation läuft vor der Skill-Operation) und wird
-    abgelehnt, solange keine Regel ihn erlaubt. Ein Auftrag mit `!` am Anfang wäre in Goose ein
-    direkter `shell`-Aufruf ohne Modell; er geht ebenso durch die Richtlinie und wird über die
-    Invariante für `shell` abgelehnt. Beides ist im ganzen Zug getestet. `load_skill` steht nicht
-    unter den Invarianten; eine Regel, die es erlaubt, würde Lesen außerhalb der Pfadregeln
-    öffnen (Hinweis für Regelautoren).
+    (Skill-Operation von Goose). Der Aufruf geht wie jeder andere durch die Inspectors (die
+    Freigabe-Operation läuft vor der Skill-Operation) und wird abgelehnt, solange keine Regel ihn
+    erlaubt. Ein Auftrag mit `!` am Anfang wäre in Goose ein direkter `shell`-Aufruf ohne Modell;
+    er geht ebenso durch die Richtlinie und wird über die Invariante für `shell` abgelehnt. Beides
+    ist im ganzen Zug getestet.
+  - **Entscheidung 15.12.2026, 11:23:** `load_skill` bleibt grundsätzlich verfügbar (keine feste
+    Sperre), damit das Skill-System erweitert werden kann, und unterliegt vollständig dem
+    PolicyInspector. Bedingungen: Das Laden eines Skills erteilt keine zusätzlichen Berechtigungen;
+    Skills umgehen keine Sicherheitsregeln, Werkzeugsperren oder Freigabegrenzen; nicht
+    vertrauenswürdige Skills werden nicht automatisch als vertrauenswürdige Anweisungen behandelt;
+    Schutzmechanismen und Architekturgrenzen bleiben unverändert.
+  - **S-1 (Abnahmeprüfung, im ganzen Zug nachgestellt):** Die Skill-Operation von Goose schreibt
+    Name und Beschreibung jedes gefundenen Skills ohne Werkzeugaufruf in den Systemprompt
+    („# Skills … at your disposal“). Gesucht wird in `<Arbeitsordner>/.agents/skills`,
+    `.goose/skills`, `.claude/skills` (Inhalt des Repositorys), in Plugin-Ordnern des Projekts,
+    im Home-Ordner (`~/.agents/skills`, `~/.claude/skills`, `~/.config/agents/skills`), im
+    Goose-Konfigurationsordner und unter zwei eingebauten Skills. Gelesen wird ohne
+    PolicyInspector und ohne Pfadregeln; ein Skill aus dem Repository erscheint mit seiner
+    Beschreibung als Anweisung. Widerspricht den Bedingungen 2 und 3.
+  - **S-2:** Ein Auftrag `/<skill>` (Slash-Befehl von Goose) lädt den Inhalt des Skills als
+    Nachricht des Benutzers in das Gespräch, ohne Entscheidung der Richtlinie (im Test 0
+    `policy.decision`). Erreichbar nur für den, der den Auftrag schreibt; der Inhalt kann aber aus
+    dem Repository stammen. Widerspricht den Bedingungen 2 und 3.
+  - **S-3 (Hinweis für die Erweiterung):** Erlaubte eine Regel `load_skill`, käme der Inhalt als
+    Werkzeugantwort ohne Kennzeichnung als Daten zurück, und Zusatzdateien eines Skills würden
+    außerhalb der Pfadregeln gelesen. Eine Erweiterung des Skill-Systems braucht dafür eine
+    eigene Quelle mit Prüfung je Datei.
+  - Verwandt, nicht Teil der Bedingungen: Goose lädt auch `.goosehints` und `AGENTS.md` aus dem
+    Arbeitsordner in den Systemprompt (Projekthinweise); bewerten wir mit S-1.
   - Weiterleitungen: Der HTTP-Client von Goose (`with_loopback_http_only`) folgt Weiterleitungen
     zu Loopback-`http` und zu beliebigem `https`. Den Schlüssel entfernt `reqwest` bei einem
     Wechsel des Hosts; den Inhalt eines Aufrufs bekäme ein Prozess auf dem Port des Profils aber
