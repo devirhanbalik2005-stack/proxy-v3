@@ -479,6 +479,15 @@
 - AP 4.H abgenommen am 15.12.2026, 22:16 (CI-Lauf 49630027033 zu `9d79378` 12/12 PASS);
   `docs/STATUS.md` und ADR-023 nachgetragen. Kriterium „Tokens je Aufgabe“ bleibt bis zur Messung
   offen.
+- AP 4.I, I-V2 (D-I4, D-I6, Plan `ap4/AP4_4I_PLAN.md`): neues Kern-Crate `proxy-plan`
+  (Workspace-Eintrag; Abhängigkeiten nur `proxy-store`, `serde_json`, `sha2`, `thiserror`).
+  Arbeitsplan Format 1: `pruefen` (alle Fehler mit Ort, Grenzen, unbekannte Felder abgelehnt,
+  Abhängigkeiten nur auf frühere Schritte, Texte ohne Steuer- und Bidi-Zeichen, Pfade lexikalisch,
+  Rolle aus dem Profil), `lesen`, `Plan::sha256` (kanonische Form), `fortschreiben` (erledigte
+  Schritte unverändert, verbrauchte Ids gesperrt), `naechster`, `fortschritt`, `unterschied`,
+  `schicht`. Tests `crates/proxy-plan/tests/plan.rs` (KI-2.1 bis KI-2.14 und weitere),
+  Architekturtest `planformat_ohne_datei_netz_und_store` (Hilfsfunktion `abhaengigkeiten` auch für
+  den Test der Context Engine). ADR-024, `docs/ARCHITECTURE.md`.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

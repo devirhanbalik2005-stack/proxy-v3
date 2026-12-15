@@ -15,6 +15,9 @@
 //! * AP 4.H (H-V3, D-H2): Die Context Engine `proxy-context` ist reine Logik: im Produktionscode
 //!   weder Datei- noch Netz-, Prozess- oder Umgebungszugriff, kein Event Store; ihre
 //!   Abhaengigkeiten sind nur `proxy-index` (Darstellung als Daten), `sha2` und `thiserror`.
+//! * AP 4.I (I-V2, D-I4): Das Planformat `proxy-plan` ist reine Logik: kein Datei-, Netz-,
+//!   Prozess- oder Umgebungszugriff; aus `proxy-store` nur `canonical_json` (kein Event Store);
+//!   Abhaengigkeiten nur `proxy-store`, `serde_json`, `sha2` und `thiserror`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -349,8 +352,16 @@ fn context_engine_ohne_datei_netz_und_store() {
             assert!(!c.contains(v), "{name} enthaelt {v:?}");
         }
     }
+    assert_eq!(
+        abhaengigkeiten("proxy-context"),
+        ["proxy-index", "sha2", "thiserror"]
+    );
+}
+
+/// Abhaengigkeiten unter `[dependencies]` eines Kern-Crate.
+fn abhaengigkeiten(crate_name: &str) -> Vec<String> {
     let manifest =
-        fs::read_to_string(crates().join("proxy-context/Cargo.toml")).expect("Cargo.toml");
+        fs::read_to_string(crates().join(crate_name).join("Cargo.toml")).expect("Cargo.toml");
     let mut abschnitt = String::new();
     let mut abhaengig = Vec::new();
     for zeile in manifest.lines().map(str::trim) {
@@ -360,5 +371,52 @@ fn context_engine_ohne_datei_netz_und_store() {
             abhaengig.push(zeile.split(['.', ' ', '=']).next().unwrap_or("").to_owned());
         }
     }
-    assert_eq!(abhaengig, ["proxy-index", "sha2", "thiserror"]);
+    abhaengig
+}
+
+/// AP 4.I, I-V2: `proxy-plan` prueft und hasht Plaene, ohne Dateien, Netz, Prozesse, Umgebung
+/// oder Event Store; aus `proxy-store` nur die kanonische Form.
+#[test]
+fn planformat_ohne_datei_netz_und_store() {
+    let quellen: Vec<(String, String)> = quellen()
+        .into_iter()
+        .filter(|(n, _)| n.starts_with("proxy-plan/src/"))
+        .collect();
+    assert!(
+        quellen.len() >= 4,
+        "proxy-plan/src fehlt: {}",
+        quellen.len()
+    );
+    let verboten = [
+        "std::fs",
+        "fs::",
+        "File::",
+        "OpenOptions",
+        "std::net",
+        "TcpStream",
+        "UdpSocket",
+        "std::process",
+        "std::env",
+        "env::var",
+        "rusqlite",
+        "Store::",
+        "proxy_tasks",
+        "proxy_policy",
+    ];
+    for (name, text) in quellen {
+        let c = code(&text);
+        for v in verboten {
+            assert!(!c.contains(v), "{name} enthaelt {v:?}");
+        }
+        for (i, _) in c.match_indices("proxy_store") {
+            assert!(
+                c[i..].starts_with("proxy_store::canonical_json"),
+                "{name}: proxy_store nur fuer canonical_json"
+            );
+        }
+    }
+    assert_eq!(
+        abhaengigkeiten("proxy-plan"),
+        ["proxy-store", "serde_json", "sha2", "thiserror"]
+    );
 }

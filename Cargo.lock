@@ -289,6 +289,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "proxy-plan"
+version = "0.1.0"
+dependencies = [
+ "proxy-store",
+ "serde_json",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "proxy-policy"
 version = "0.1.0"
 dependencies = [

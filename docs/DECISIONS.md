@@ -949,3 +949,56 @@ nicht anders angegeben.
   Runner (abgebrochen nach 15 Minuten, NOT_EXECUTED, kein Testfehler); `9d79378` lief auf allen
   drei Plattformen grün.
 
+
+## ADR-024: Planning Engine und Arbeitsplan (AP 4.I)
+
+- **Status:** Plan `ap4/AP4_4I_PLAN.md` mit D-I1 bis D-I13 freigegeben am 15.12.2026, 23:20 (Karte
+  „Wie empfohlen freigeben“). Zuschnitt (D-I1): 4.I-a (I-V1 bis I-V9: Planformat, Freigabe,
+  PLAN-Zug, Befehle, Schritt-Tasks nacheinander, Planänderung, keine doppelte Ausführung) jetzt;
+  4.I-b (Koordinator mit parallelen Strängen, Workspace Manager) mit eigener Spezifikation nach der
+  Abnahme von 4.I-a. Umgesetzt: I-V2. Die Arbeitsplan-Freigabe in `proxy-tasks` (I-V3, D-I2
+  Variante B) beginnt erst nach der Freigabe der Spezifikation I-V1 (Änderung am Freigabemodell).
+  IK-7 bleibt bis zur Messung außerhalb von 4.I (D-I10); Abnahme ohne Messung (D-I11).
+- **Kontext:** E-3 (4.B) verlangt eine Freigabe je Workflow mit festem, im Event Store gebundenem
+  Plan; IK-6 (4.C-1) eine lesende PLAN-Phase, einen Plan als JSON nach Schema und je Schritt einen
+  Kind-Task. Die Plan-Schicht der Context Engine (ADR-023) war bis 4.I leer. Ein Schema
+  `task_plan.schema.json` oder ein Crate `proxy-orchestrator` gibt es im Repository nicht (nur als
+  Konzept aus Proxy 3.0, W-I3).
+- **Entscheidung (I-V2, D-I4, D-I6):** Kern-Crate `proxy-plan`, reine Logik (Architekturtest
+  `planformat_ohne_datei_netz_und_store`; Abhängigkeiten nur `proxy-store` für `canonical_json`,
+  `serde_json`, `sha2`, `thiserror`):
+  - Format 1 mit `format`, `task`, `ziel`, `schritte` (je Schritt `id`, `titel`, `beschreibung`,
+    `abhaengig_von`, `dateien`, `kriterien`, `rolle`); `version`, `vorgaenger` und `erledigt`
+    setzt nur der Proxy. Unbekannte Felder werden abgelehnt: Ein Plan trägt keine Befehle,
+    Werkzeuge, Rechte, Modelle oder Server und **gewährt keine Rechte**.
+  - Grenzen: 1 bis 16 Schritte, Id `[a-z0-9][a-z0-9-]{0,15}` eindeutig, Task-Id
+    `<workflow>.schritt-<id>` höchstens 128 Zeichen, Ziel 500, Titel 120, Beschreibung 2.000
+    Zeichen, je Schritt höchstens 8 Kriterien zu 300 Zeichen und 32 Dateien, Plan höchstens 64 KiB
+    kanonisch. Texte ohne Steuerzeichen (mehrzeilige nur mit `\n`, `\t`; nie `\r`), ohne Bidi-,
+    Null-Breite- und Zeilentrennzeichen. Pfade lexikalisch wie ADR-005 (relativ, `/`, kein `..`, `.`,
+    `\`, `:`, keine leeren Teile, keine Teile mit Punkt oder Leerzeichen am Ende); sie sind nur
+    Erwartungen und werden nie geöffnet. Rolle aus der Profildatei.
+  - Abhängigkeiten zeigen nur auf frühere Schritte; damit ist die Planreihenfolge eine
+    topologische Ordnung und ein Zyklus unmöglich.
+  - Hash: SHA-256 des kanonischen JSON der vollständigen Form (`Plan::to_value`, alle Felder);
+    Schlüsselreihenfolge, Leerraum und weggelassene leere Listen ändern ihn nicht.
+  - `pruefen` sammelt alle Fehler mit Ort (höchstens 32, englisch für das Modell); `lesen` prüft
+    einen gespeicherten Plan wieder vollständig (Version, Vorgänger, Vermerke `erledigt` mit Hash
+    des Inhalts).
+  - `fortschreiben`: neue Version `n + 1` mit Vorgänger-Hash; erledigte Schritte müssen unverändert
+    bleiben und werden vermerkt; Ids von Schritt-Tasks, die nicht erfolgreich abgeschlossen sind,
+    werden nicht wieder verwendet.
+  - `naechster` (nur aus Plan und Stand aus dem Event Store): laufenden Schritt fortsetzen, bei
+    einem gescheiterten anhalten, sonst den ersten offenen mit erledigten Abhängigkeiten beginnen;
+    ein erledigter Schritt wird nie gewählt. `fortschritt` (k von n), `unterschied` (für die Anzeige
+    vor der Freigabe), `schicht` (Text der Plan-Schicht: Titel, Beschreibung, Kriterien, erwartete
+    Dateien, Abhängigkeiten, erledigte Schritte).
+- **Präzisierung gegenüber dem Plan (zur Bestätigung mit der Spezifikation I-V1):** Eine
+  Wiederholung erledigter Arbeit ist ein **neuer Schritt mit neuer Id** (im Unterschied für den
+  Menschen sichtbar, eigene Freigabe) statt einer Markierung „wiederholen“ am erledigten Schritt;
+  so gehört jeder Schritt genau einem Schritt-Task, und kein Task läuft zweimal.
+- **Tests:** `crates/proxy-plan/tests/plan.rs` (KI-2.1 bis KI-2.14, Fortschreiben, Lesen,
+  Auswahl, Unterschied, Plan-Schicht, Fehlergrenze), `pruefung::tests` (Ids, Pfade, verbotene
+  Zeichen), Architekturtest; Gegenproben M-79 bis M-96 erkannt.
+- **Folgen:** Keine neue externe Abhängigkeit. `proxy-tasks`, `proxy-policy`, `proxy-store`,
+  Broker, Bridge und Goose-Patches durch I-V2 unverändert.
