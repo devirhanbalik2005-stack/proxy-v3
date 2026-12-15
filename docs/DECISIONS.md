@@ -742,7 +742,8 @@ nicht anders angegeben.
 ## ADR-023: Context Engine (AP 4.H)
 
 - **Status:** Plan `ap4/AP4_4H_PLAN.md` mit D-H1 bis D-H11 freigegeben am 15.12.2026, 14:58 (Karte
-  „Wie empfohlen freigeben“); Umsetzung H-V1 bis H-V10 in Arbeit. Abnahme ohne Messung (D-H1): Das
+  „Wie empfohlen freigeben“); Umsetzung H-V1 bis H-V10 abgeschlossen am 15.12.2026 (`50cd997` bis
+  `fdd1f74`, Doku H-V10), Abnahme ausstehend (Vorlage `ap4/AP4_4H_ABNAHME.md`). Abnahme ohne Messung (D-H1): Das
   Roadmap-Kriterium „Tokens je Aufgabe sinken bei gleicher Erfolgsquote“ bleibt bis zur Messung
   K1 + IK-1 (Teilmenge A, C, E, eigene Freigabe) offen.
 - **Kontext:** K1 (4.D-6): 130 Verdichtungen in 41 Läufen, 36 der 40 abgebrochenen Läufe betroffen,
@@ -751,7 +752,7 @@ nicht anders angegeben.
   mit Budget, Artefaktablage, Zusammenfassungs-Cache, stabiler Prompt-Anfang) fehlten. Goose
   `9cb35ed` verdichtet ab 80 % des Kontexts mit Vorlagen, die ausdrücklich lange Zusammenfassungen
   verlangen; die Werte kamen aus Goose-Standard, Umgebung oder `config.yaml`.
-- **Entscheidung (Stand H-V9):**
+- **Entscheidung (umgesetzt in H-V1 bis H-V9):**
   - Kein neuer Goose-Patch (D-H10); nur öffentliche Felder von `TurnSettings`, der dokumentierte
     Vorlagenweg von Goose und P-B.
   - H-V1 (IK-1b, D-H4, D-H5), Modul `proxy-goose-bridge::verdichtung`: Die Bridge setzt je Zug
@@ -938,4 +939,11 @@ nicht anders angegeben.
   Werkzeuge, Schicht mitten im Verlauf), KF-9.3 (`AGENTS.md` in `src/`); Gegenproben M-77
   (wechselnde Werkzeugbeschreibung) und M-78 (frühere Schicht nach der Verdichtung nicht
   ausgeblendet) erkannt.
+- **Offen nach der Umsetzung:** Roadmap-Kriterium Tokens je Aufgabe, Qualität der
+  Zusammenfassungen und Trefferquote eines Prefix-Cache (alle erst mit einer Messung, eigene
+  Freigabe); Hinweisdateien (`AGENTS.md`, `.goosehints`, auch in Unterordnern) bleiben eine eigene
+  Entscheidung (D-H11); Budgetanteile, Wortgrenze und Grenzen der Ablage sind Annahmen; die Suche im
+  Cache geht linear über die Ereignisse; die Operation wartet auf S1 (Fristen wie beim
+  Entscheider). CI auf macOS: seit `42daae2` bekamen die macOS-Jobs mehrfach keinen Runner
+  (abgebrochen nach 15 Minuten, NOT_EXECUTED), Stand in der Abnahmevorlage.
 

@@ -125,6 +125,16 @@ Plan `ap4/AP4_4H_PLAN.md` (Projektdatei), freigegeben am 15.12.2026, 14:58
 (D-H1 bis D-H11). Abnahme ohne Messung (D-H1): Ob die Tokens je Aufgabe
 sinken, zeigt erst eine Messung mit eigener Freigabe.
 
+Überblick: Vor jedem Zug setzt die Bridge die Werte der Verdichtung und die
+eigenen Vorlagen (H-V1). Die Operation `proxy_kontext` hält jede Verdichtung
+fest (H-V2), spielt danach Auftrag, geänderte Dateien, Ausschnitte, Verträge
+und die letzte fehlgeschlagene Prüfung als Schicht ein (H-V4, H-V7), zu Beginn
+jedes Zuges ohne den Auftrag (H-V7), und beendet einen Task nach drei
+Verdichtungen ohne neuen Nachweis (H-V5). Gekürzte Werkzeugantworten verweisen
+auf ein Artefakt (H-V6); große Dateien stehen als Zusammenfassung von S1 in der
+Schicht (H-V8). Schichten kommen nur ans Ende, der Anfang der Anfrage bleibt
+gleich (H-V9). Die Schichten baut das Kern-Crate `proxy-context` (H-V3).
+
 ### Verdichtung für den kleinen Kontext (H-V1, IK-1b)
 
 Modul `src/verdichtung.rs`, aufgerufen von `zug`:

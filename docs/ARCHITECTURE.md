@@ -78,3 +78,17 @@ beginnt mit `| ` und zeigt Steuer- und Formatzeichen sichtbar
 Das Crate liest weder Dateien noch den Event Store und greift nicht aufs
 Netz zu (Architekturtest `context_engine_ohne_datei_netz_und_store`); die
 Bridge (`proxy-goose-bridge::kontext`) trägt die Daten zusammen.
+Zusammenfassungen großer Dateien (`Zusammenfassung`, H-V8) stehen in der
+Schicht `ausschnitte` nach den Ausschnitten, als ungeprüfter Text des
+genannten Modells gekennzeichnet und eingerückt als Daten.
+
+Einbindung (Goose-Bridge, eigener Workspace, ADR-018 und ADR-023): Die
+Operation `proxy_kontext` (Patch P-B, keine Änderung an Goose) liest die
+geänderten Dateien eines Task nur nach einer Entscheidung der Policy Engine
+(`read`, festgehalten im Event Store), ruft `zusammenstellen` und hängt das
+Ergebnis zu Beginn eines Zuges und nach jeder Verdichtung als Nachricht nur
+für das Modell ans Ende des Gesprächs. Ereignisse schreibt sie nur über
+`TaskManager::record_goose`; `proxy-store`, `proxy-tasks` und `proxy-policy`
+bleiben unverändert. Artefakte und Zusammenfassungen liegen im Ordner des
+Event Store (`artefakte/`), nicht im Arbeitsordner. Einzelheiten:
+`goose-bridge/README.md`, Abschnitt „Context Engine“.

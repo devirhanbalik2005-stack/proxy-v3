@@ -472,6 +472,10 @@
   Gegenproben (KF-9.2); Kontrollfall `AGENTS.md` im Unterordner als bekannt erkannt, Goose
   unverändert (KF-9.3). Befund: Goose `9cb35ed` rendert kein Datum in den Systemprompt. ADR-023,
   README.
+- AP 4.H, H-V10: Dokumentation abgeschlossen: ADR-023 (Status, offene Punkte), `docs/ARCHITECTURE.md`
+  (Einbindung der Context Engine in die Bridge, Zusammenfassungen), `docs/POLICY.md` (Lesen der
+  Context Engine über die Richtlinie), Überblick in `goose-bridge/README.md`, `docs/STATUS.md`;
+  Abnahmevorlage mit CI-Belegen als Projektdatei `ap4/AP4_4H_ABNAHME.md`.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

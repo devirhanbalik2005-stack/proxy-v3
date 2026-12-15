@@ -100,6 +100,20 @@ Name, nur eigene Artefakte, keine Links, SHA-256 beim Lesen), steht in
 `docs/DECISIONS.md` (ADR-023) und in `docs/POLICY_ATTACK_CASES.md` (A01 bis
 A12).
 
+## Lesen der Context Engine (AP 4.H)
+
+Die Context Engine der Goose-Bridge liest geänderte Dateien des Task für ihre
+Schichten (Dateien mit SHA-256, Ausschnitte, Zusammenfassungen) nur nach einer
+Entscheidung der Policy Engine: Aktion `read` auf den Pfad, Werkzeug
+`proxy_kontext`, Entscheidung im Event Store (`policy.decision`). Es gelten
+die vorhandenen Regeln für `read`; eine eigene Regel braucht es nicht, und
+nichts wird automatisch freigegeben. Eine abgelehnte Datei steht nur als
+`verweigert` in der Schicht, ohne Inhalt, Ausschnitt, Vertrag oder
+Zusammenfassung; an S1 (Zusammenfassungs-Cache, H-V8) gehen nur erlaubte
+Inhalte. Links werden schon von der Richtlinie abgelehnt; gelesen wird über
+den Index (keine Links, nur normale Dateien, Größengrenze). Fälle: A13 bis A18
+in `docs/POLICY_ATTACK_CASES.md`.
+
 ## Netzwerk
 
 Ziele haben die Form `host:port`. Hostnamen werden klein geschrieben, ein Punkt
