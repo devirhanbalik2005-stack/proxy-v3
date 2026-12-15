@@ -613,8 +613,8 @@ nicht anders angegeben.
   von Goose außerhalb des PolicyInspectors (S-1, S-2). **Entscheidung 15.12.2026, 11:47 (ersetzt
   11:23): vollständige Sperrung des Skill-Systems** auf allen drei Wegen; Analyse und Plan
   `ap4/AP4_4G_SKILLSPERRE.md` (Variante V5) am 15.12.2026, 12:11 freigegeben (Karte „Wie geplant
-  freigeben“); umgesetzt (siehe Entscheidung, Skill-Sperre). **Abnahme 4.G-a ausgesetzt** bis zur
-  Prüfung der Sperre.
+  freigeben“); umgesetzt in `65f975d` (siehe Entscheidung, Skill-Sperre), CI-Lauf 49535990581
+  12/12 PASS. Abnahme 4.G-a wird erneut vorgelegt.
 - **Kontext:** Bis 4.F gab es keinen Zug mit Modell (H-G1). Gemessen ist nur die K1-Konfiguration
   (H-G2). Einen `llama-server` zu starten ist ein Systemeingriff (H-G3, E-5). `BLOCKED` taugt
   nicht als Warteschlange, weil jeder Weg zurück nach `READY` eine neue Freigabe braucht (H-G6).
