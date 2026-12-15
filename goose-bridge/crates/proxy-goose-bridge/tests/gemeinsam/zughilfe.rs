@@ -105,6 +105,26 @@ pub fn text(t: &str) -> Chat {
     }
 }
 
+/// Eingabe-Tokens über der Verdichtungsschwelle (0,8 × 32.768 = 26.214), unter 0,99 × 32.768.
+pub const UEBER: i64 = 30_000;
+
+/// Zusammenfassung, wie sie das Modell bei einer Verdichtung schreibt (Skript, kein Modell).
+pub const ZUSAMMENFASSUNG: &str = "```json\n{\"user_intent\": [\"ZF-AUFTRAG build the library\"], \
+     \"files\": [{\"path\": \"src/a.c\", \"summary\": \"ZF-DATEI unchanged\"}], \
+     \"current_work\": \"ZF-STAND build passed\"}\n```";
+
+/// Antwort mit einem Aufruf von `write` (Goose `developer`) auf `pfad` mit `inhalt`.
+pub fn schreibaufruf(pfad: &Path, inhalt: &str, eingabe: i64) -> Chat {
+    Chat {
+        werkzeug: Some((
+            "write".to_owned(),
+            json!({ "path": pfad.to_string_lossy(), "content": inhalt }),
+        )),
+        eingabe_tokens: eingabe,
+        ..Chat::default()
+    }
+}
+
 /// Regeln wie in den Prüftests, dazu Schreiben im Projekt (nur `RUNNING`).
 pub fn regeln_text(proj: &Path) -> String {
     format!(

@@ -87,6 +87,8 @@ pub(crate) struct Innen<F: FsCheck> {
     pub(crate) engine: Engine<F>,
     pub(crate) ablage: Mutex<Ablage>,
     sitzungen: RwLock<HashMap<String, Sitzung>>,
+    /// AP 4.H, H-V4: laufende Züge je Sitzung (`Bridge::kontext_zug`).
+    pub(crate) zuege: kontext::Zuege,
 }
 
 impl<F: FsCheck> Innen<F> {
@@ -192,6 +194,7 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
                 engine: Engine::new(policy, fs),
                 ablage: Mutex::new(ablage),
                 sitzungen: RwLock::new(aktiv),
+                zuege: Mutex::new(HashMap::new()),
             }),
         })
     }

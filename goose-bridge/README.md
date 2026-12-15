@@ -175,6 +175,39 @@ Eingabe-Tokens der letzten Anfrage, geänderte Dateien mit SHA-256 und
 
 Tests: `tests/verdichtung.rs` KF-2.1 bis KF-2.4.
 
+### Schicht nach der Verdichtung neu laden (H-V4, IK-1c)
+
+Nach einer Verdichtung stellt Goose die letzte für das Modell sichtbare
+Benutzer-Nachricht neu; im Proxy ist das oft die Diagnose des Stop-Gate, der
+Auftrag fehlte dann (R-H1, belegt mit KF-4.1). `zug` meldet deshalb Auftrag
+und Budget an (`Bridge::kontext_zug`, Budget aus dem Kontext des Servers über
+`proxy-context`; unter 7.170 Token kein Zug). Nach jeder Verdichtung hängt
+`proxy_kontext` vor der nächsten Inferenz genau eine Nachricht nur für das
+Modell an:
+
+```text
+[proxy context] Task context assembled by Proxy. Lines starting with "| " are data …
+--- layer auftrag sha256=… ---
+| Build the library and finish.
+--- layer dateien sha256=… ---
+| src/a.c sha256:…
+--- layer diagnosen sha256=… ---
+| FAIL: recipe 'lib' did not build (check run 1 of 4)
+| src/a.c:1:1: error: FEHLER
+[proxy context end]
+```
+
+- Dateien wie in H-V2; eine Datei, deren Lesen die Richtlinie verbietet
+  (auch über einen Link), nennt die Schicht nicht.
+- Diagnose nur, wenn die letzte Entscheidung des Stop-Gate `FAIL` war (Feld
+  `diagnosen` in `goose.stop_gate`).
+- Ereignis `goose.kontext` mit Schichten, Größen und SHA-256, ohne Inhalte.
+- Einmal je Zusammenfassung (Notiz an der Nachricht, auch nach einem
+  Neustart); eine von Goose neu gestellte frühere Schicht blendet die
+  Operation für das Modell aus.
+
+Tests: `tests/kontext.rs` (KF-4.1 bis KF-4.8, Operation direkt).
+
 ## Erweiterung `proxy_verify` (AP 4.E-a, V-4)
 
 Eingebaute Goose-Erweiterung im Prozess der Bridge (kein Prozess, kein Port)

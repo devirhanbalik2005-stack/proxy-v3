@@ -751,7 +751,7 @@ nicht anders angegeben.
   mit Budget, Artefaktablage, Zusammenfassungs-Cache, stabiler Prompt-Anfang) fehlten. Goose
   `9cb35ed` verdichtet ab 80 % des Kontexts mit Vorlagen, die ausdrücklich lange Zusammenfassungen
   verlangen; die Werte kamen aus Goose-Standard, Umgebung oder `config.yaml`.
-- **Entscheidung (Stand H-V3):**
+- **Entscheidung (Stand H-V4):**
   - Kein neuer Goose-Patch (D-H10); nur öffentliche Felder von `TurnSettings`, der dokumentierte
     Vorlagenweg von Goose und P-B.
   - H-V1 (IK-1b, D-H4, D-H5), Modul `proxy-goose-bridge::verdichtung`: Die Bridge setzt je Zug
@@ -783,6 +783,21 @@ nicht anders angegeben.
     (mit SHA-256 des gezeigten Inhalts) erzeugt nur das Crate. Keine Datei-, Netz-, Prozess- oder
     Umgebungszugriffe, kein Event Store (Architekturtest); Abhängigkeiten nur `proxy-index`, `sha2`,
     `thiserror` (keine neue externe).
+  - H-V4 (IK-1c, D-H3, D-H9): R-H1 bestätigt (KF-4.1 vor der Umsetzung gescheitert: nach der
+    Verdichtung gingen an das Modell nur Zusammenfassung, Fortsetzungstext und die neu gestellte
+    Diagnose des Stop-Gate, kein Auftrag). `zug` meldet je Zug Auftrag und Budget an
+    (`Bridge::kontext_zug`; Kontext unter 7.170 Token: kein Zug). Nach jeder Verdichtung hängt
+    `proxy_kontext` vor der nächsten Inferenz genau eine Nachricht nur für das Modell an
+    (`proxy_context`): Auftrag, geänderte Dateien mit SHA-256 (verbotene nicht genannt; ein Link
+    wird schon von der Richtlinie abgelehnt), letzte Diagnose des Stop-Gate, nur wenn seine letzte
+    Entscheidung `FAIL` war. Ereignis `goose.kontext` ohne Inhalte; additives Feld `diagnosen` in
+    `goose.stop_gate` bei `FAIL`. Einmal je Zusammenfassung: Notiz an der Nachricht (übersteht
+    einen Neustart) und Schutz in der Operation gegen eine Schleife. Stellt Goose eine frühere
+    Schicht als letzte Aufgabe neu, blendet die Operation die Kopie für das Modell aus. Die
+    Vorlage `compaction_request.md` sagt dem Modell, dass Proxy diese Angaben neu einspielt.
+    Grenze: Fehlschläge aus eigenen `build`-Aufrufen des Modells stehen nicht in der Schicht (nur
+    im Gespräch und in der Zusammenfassung); die Diagnose kann älter sein als die Dateien (ihr Kopf
+    nennt den Prüflauf).
 - **Befunde [Code]:** Ohne `GOOSE_PATH_ROOT` (Bibliothek ohne das Programm `proxy-goose`) läse Goose
   Konfiguration und Vorlagen aus dem Home-Ordner des Benutzers; das verhindert jetzt die Prüfung des
   Goose-Ordners. `Config::global()` liest zusätzlich die systemweite Datei `/etc/goose/config.yaml`
@@ -795,5 +810,9 @@ nicht anders angegeben.
   Leseentscheidungen), KF-2.2 (zwei Verdichtungen, Nummern 1 und 2), KF-2.3/2.4 (Operation direkt:
   Wiederholung, unbekannte Sitzung, Neustart); Gegenproben M-8 bis M-14 erkannt. H-V3:
   `crates/proxy-context/tests/schichten.rs` KF-3.1 bis KF-3.6 und Einheitentests; Architekturtest
-  `context_engine_ohne_datei_netz_und_store`; Gegenproben M-15 bis M-24 erkannt.
+  `context_engine_ohne_datei_netz_und_store`; Gegenproben M-15 bis M-24 erkannt. H-V4:
+  `tests/kontext.rs` KF-4.1 bis KF-4.8, Operation direkt (einmal je Zusammenfassung, Kopie
+  ausgeblendet, nach dem Zug keine Schicht), `letzte_diagnose_nur_nach_fail`,
+  `zu_kleiner_kontext_kein_zug`; Gegenproben M-25 bis M-32 erkannt (M-25 und M-31 zuerst als
+  Endlosschleife: daraufhin der Schutz in der Operation; M-29 war gleichwertig und wurde ersetzt).
 

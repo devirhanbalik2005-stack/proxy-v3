@@ -12,7 +12,9 @@
 //! ist freigegeben und läuft (`RUNNING`), der Arbeitsordner ist der der Sitzung (auch in Goose und
 //! im Prüfplan). Dann der Goose-Ordner und sein Vorlagenordner (AP 4.H, D-H5,
 //! [`crate::verdichtung`]). Danach Routing ([`stufe_waehlen`], D-G7) und die Identität des Servers
-//! (RM-2), dann die Vorlagen und Werte der Verdichtung aus dem Kontext des Servers (IK-1b, D-H4).
+//! (RM-2), dann die Vorlagen und Werte der Verdichtung aus dem Kontext des Servers (IK-1b, D-H4)
+//! und Auftrag und Budget der Schicht, die nach einer Verdichtung neu geladen wird (IK-1c, H-V4,
+//! [`crate::kontext`]; ein zu kleiner Kontext ist ein Fehler).
 //! Schlägt eine Prüfung fehl, startet kein Zug und der Task-Zustand bleibt.
 //!
 //! Den Broker bekommt [`zug`] als [`BrokerZugang`]: gestartet wird er nur im Programm
@@ -342,6 +344,9 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
     // IK-1b: kürzere Vorlagen für die Verdichtung, Zielgröße aus dem Kontext des Servers
     let kontext = server.kontext as usize;
     crate::verdichtung::vorlagen_ablegen(&angaben.goose_wurzel, kontext)?;
+    // IK-1c (H-V4): Auftrag und Budget der Schichten für das Neuladen nach einer Verdichtung;
+    // ein zu kleiner Kontext ist ein Fehler, bevor der Zug beginnt
+    let _kontext = bridge.kontext_zug(&angaben.session_id, &angaben.auftrag, kontext)?;
 
     // Dienste der Bridge für diese Sitzung (leben bis zum Ende des Zuges)
     let _pruefung = bridge.pruefung(broker, Fristen::default());

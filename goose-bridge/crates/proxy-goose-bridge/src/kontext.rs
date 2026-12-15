@@ -15,15 +15,29 @@
 //! Bridge jede Datei wie ein lesendes Werkzeug mit der Richtlinie (`read`, Entscheidung im Event
 //! Store), folgt keinem Link und öffnet nur normale Dateien ([`proxy_policy::fs::open_regular_file`]).
 //! Festgehalten werden nur Pfad und SHA-256, nie Inhalte.
+//!
+//! **H-V4, Schicht nach der Verdichtung neu laden (IK-1c, D-H3):** Nach einer Verdichtung stellt
+//! Goose die letzte für das Modell sichtbare Benutzer-Nachricht neu, im Proxy oft die Diagnose des
+//! Stop-Gate; der Auftrag stand dann nur noch in der Zusammenfassung des Modells (R-H1, belegt
+//! mit KF-4.1). Läuft ein Zug ([`Bridge::kontext_zug`]), hängt die Operation deshalb nach jeder
+//! Verdichtung vor der nächsten Inferenz genau eine Nachricht nur für das Modell an, gebaut mit
+//! [`proxy_context`]: Auftrag des Zuges, Plan (leer bis AP 4.I), geänderte Dateien mit SHA-256
+//! (verbotene werden nicht genannt) und die letzte fehlgeschlagene Prüfung des Stop-Gate (nur wenn
+//! seine letzte Entscheidung `FAIL` war). Ereignis [`EREIGNIS_KONTEXT`] mit Schichten, Größen und
+//! Hashes, ohne Inhalt. Die Nachricht trägt die Kennung der Zusammenfassung als Notiz; so wird
+//! sie je Verdichtung nur einmal angehängt, auch nach einem Neustart. Stellt Goose bei der nächsten
+//! Verdichtung eine frühere Schicht als letzte Aufgabe neu, blendet die Operation diese Kopie für
+//! das Modell aus, damit genau eine Schicht gilt. Keine Freigabe, kein Zustandswechsel.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 
 use anyhow::Result;
 use async_trait::async_trait;
 use goose::agents::state_machine::{
-    not_applicable, Emitter, GooseEffect, Operation, OperationResult,
+    applied, not_applicable, ConversationEffect, Emitter, GooseEffect, Operation, OperationResult,
 };
 use goose::conversation::message::Message;
 use goose::conversation::Conversation;
@@ -44,6 +58,74 @@ pub const NAME: &str = "proxy_kontext";
 pub const EREIGNIS_VERDICHTUNG: &str = "goose.verdichtung";
 /// Höchstens so viele geänderte Dateien je Ereignis (weitere werden nur gezählt).
 pub const MAX_DATEIEN: usize = 50;
+/// Ereignis je eingespielter Schicht (H-V4).
+pub const EREIGNIS_KONTEXT: &str = "goose.kontext";
+/// Schlüssel der Notiz an der Schicht-Nachricht: Kennung der Zusammenfassung.
+pub const NOTIZ_SCHICHT: &str = "schicht";
+
+/// Angaben eines laufenden Zuges für die Schicht (H-V4).
+#[derive(Debug, Clone)]
+pub(crate) struct Zugdaten {
+    nr: u64,
+    auftrag: String,
+    budget: proxy_context::Budget,
+}
+
+/// Laufende Züge je Sitzung (Teil des gemeinsamen Zustands der Bridge).
+pub(crate) type Zuege = Mutex<HashMap<String, Zugdaten>>;
+
+static ZUG_NR: AtomicU64 = AtomicU64::new(1);
+
+/// Gilt, solange ein Zug läuft ([`Bridge::kontext_zug`]); danach spielt die Operation keine
+/// Schicht mehr ein (sie hält Verdichtungen weiter fest).
+pub struct KontextZug<F: FsCheck> {
+    bridge: Bridge<F>,
+    session_id: String,
+    nr: u64,
+}
+
+impl<F: FsCheck> Drop for KontextZug<F> {
+    fn drop(&mut self) {
+        if let Ok(mut z) = self.bridge.innen.zuege.lock() {
+            if z.get(&self.session_id).is_some_and(|d| d.nr == self.nr) {
+                z.remove(&self.session_id);
+            }
+        }
+    }
+}
+
+impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
+    /// H-V4: meldet einen Zug der Sitzung an: `auftrag` und das Budget der Schichten aus dem
+    /// Kontext des Servers (`kontext_tokens`). Ein zu kleiner Kontext ist ein Fehler (kein Zug,
+    /// statt eines Überlaufs, `proxy_context::Fehler`).
+    pub fn kontext_zug(
+        &self,
+        session_id: &str,
+        auftrag: &str,
+        kontext_tokens: usize,
+    ) -> Result<KontextZug<F>, String> {
+        let budget =
+            proxy_context::Budget::fuer_kontext(kontext_tokens).map_err(|e| e.to_string())?;
+        let nr = ZUG_NR.fetch_add(1, Ordering::Relaxed);
+        self.innen
+            .zuege
+            .lock()
+            .map_err(|_| "proxy context not available".to_owned())?
+            .insert(
+                session_id.to_owned(),
+                Zugdaten {
+                    nr,
+                    auftrag: auftrag.to_owned(),
+                    budget,
+                },
+            );
+        Ok(KontextZug {
+            bridge: self.clone(),
+            session_id: session_id.to_owned(),
+            nr,
+        })
+    }
+}
 
 /// Zustand einer geänderten Datei.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -63,6 +145,21 @@ pub enum Dateizustand {
 }
 
 impl Dateizustand {
+    /// Angabe für das Modell (H-V4); `None` für [`Dateizustand::Verweigert`]: eine Datei, deren
+    /// Lesen die Richtlinie verbietet, wird dem Modell nicht genannt.
+    pub fn fuer_modell(&self) -> Option<String> {
+        Some(match self {
+            Dateizustand::Hash(h) => format!("sha256:{h}"),
+            Dateizustand::Fehlt => "missing (deleted or moved)".to_owned(),
+            Dateizustand::Verweigert => return None,
+            Dateizustand::KeineDatei => {
+                "not a regular file (link or special file, not read)".to_owned()
+            }
+            Dateizustand::ZuGross => "too large to hash".to_owned(),
+            Dateizustand::NichtLesbar => "not readable".to_owned(),
+        })
+    }
+
     pub fn als_str(&self) -> &str {
         match self {
             Dateizustand::Hash(h) => h,
@@ -291,32 +388,63 @@ pub fn geaenderte_dateien<F: FsCheck + Send + Sync + 'static>(
     Ok(dateien)
 }
 
-/// H-V2: hält die Zusammenfassung `z` der Sitzung fest, wenn sie noch nicht im Event Store steht.
-/// Gibt das neue Ereignis zurück (oder `None`, wenn es sie schon gab).
-pub fn verdichtung_festhalten<F: FsCheck + Send + Sync + 'static>(
+/// Das Ereignis [`EREIGNIS_VERDICHTUNG`] zur Zusammenfassung `k` der Sitzung, wenn es schon im
+/// Event Store steht, und die Zahl aller Verdichtungen des Task.
+fn verdichtung_von<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    sitzung: &Sitzung,
+    k: &str,
+) -> Result<(Option<Value>, usize), String> {
+    let schon = ereignisse(bridge, &sitzung.task_id, EREIGNIS_VERDICHTUNG)?;
+    let n = schon.len();
+    Ok((
+        schon
+            .into_iter()
+            .map(|(_, p)| p)
+            .find(|p| p["nachricht"] == k && p["session_id"] == session_id),
+        n,
+    ))
+}
+
+fn aufzeichnen<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    task_id: &str,
+    art: &str,
+    payload: &Value,
+) -> Result<(), String> {
+    bridge
+        .mit_ablage(|a| {
+            a.tm()
+                .record_goose(
+                    task_id,
+                    art,
+                    payload.clone(),
+                    &proxy_tasks::Principal::System,
+                )
+                .map(|_| ())
+                .map_err(store_fehler)
+        })
+        .ok_or("event store not available")?
+}
+
+fn verdichtung_aufzeichnen<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     session_id: &str,
     sitzung: &Sitzung,
     z: &Message,
     eingabe_tokens: Option<i64>,
-) -> Result<Option<Value>, String> {
-    let schon = ereignisse(bridge, &sitzung.task_id, EREIGNIS_VERDICHTUNG)?;
-    let k = kennung(z);
-    if schon
-        .iter()
-        .any(|(_, p)| p["nachricht"] == k.as_str() && p["session_id"] == session_id)
-    {
-        return Ok(None);
-    }
-    let dateien = geaenderte_dateien(bridge, session_id, sitzung)?;
+    nr: usize,
+    dateien: &Dateien,
+) -> Result<Value, String> {
     let tor = ereignisse(bridge, &sitzung.task_id, EREIGNIS_TOR)?
         .pop()
         .map(|(folge, p)| json!({ "folge": folge, "ergebnis": p["ergebnis"] }));
     let text = z.as_concat_text();
     let payload = json!({
         "session_id": session_id,
-        "nachricht": k,
-        "nr": schon.len() + 1,
+        "nachricht": kennung(z),
+        "nr": nr,
         "zusammenfassung": {
             "sha256": Sha256Hex::von_bytes(text.as_bytes()).as_str(),
             "zeichen": text.chars().count(),
@@ -327,20 +455,161 @@ pub fn verdichtung_festhalten<F: FsCheck + Send + Sync + 'static>(
         "dateistand": dateien.dateistand(),
         "stop_gate": tor,
     });
-    bridge
-        .mit_ablage(|a| {
-            a.tm()
-                .record_goose(
-                    &sitzung.task_id,
-                    EREIGNIS_VERDICHTUNG,
-                    payload.clone(),
-                    &proxy_tasks::Principal::System,
-                )
-                .map(|_| ())
-                .map_err(store_fehler)
+    aufzeichnen(bridge, &sitzung.task_id, EREIGNIS_VERDICHTUNG, &payload)?;
+    Ok(payload)
+}
+
+/// H-V2: hält die Zusammenfassung `z` der Sitzung fest, wenn sie noch nicht im Event Store steht.
+/// Gibt das neue Ereignis zurück (oder `None`, wenn es sie schon gab).
+pub fn verdichtung_festhalten<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    sitzung: &Sitzung,
+    z: &Message,
+    eingabe_tokens: Option<i64>,
+) -> Result<Option<Value>, String> {
+    let (schon, n) = verdichtung_von(bridge, session_id, sitzung, &kennung(z))?;
+    if schon.is_some() {
+        return Ok(None);
+    }
+    let dateien = geaenderte_dateien(bridge, session_id, sitzung)?;
+    verdichtung_aufzeichnen(
+        bridge,
+        session_id,
+        sitzung,
+        z,
+        eingabe_tokens,
+        n + 1,
+        &dateien,
+    )
+    .map(Some)
+}
+
+/// Die letzte fehlgeschlagene Prüfung des Stop-Gate als Zeilen (Feld `diagnosen`), nur wenn seine
+/// letzte Entscheidung `FAIL` war; sonst leer.
+pub fn letzte_diagnose<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    task_id: &str,
+) -> Result<Vec<String>, String> {
+    Ok(ereignisse(bridge, task_id, EREIGNIS_TOR)?
+        .pop()
+        .filter(|(_, p)| p["ergebnis"] == "FAIL")
+        .and_then(|(_, p)| p["diagnosen"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect())
+}
+
+/// H-V4: die Eingabe der Schicht.
+fn eingabe(auftrag: &str, dateien: &Dateien, diagnose: Vec<String>) -> proxy_context::Eingabe {
+    let mut liste: Vec<proxy_context::Datei> = dateien
+        .liste
+        .iter()
+        .filter_map(|d| {
+            d.zustand.fuer_modell().map(|zustand| proxy_context::Datei {
+                pfad: d.pfad.clone(),
+                zustand,
+            })
         })
-        .ok_or("event store not available")??;
-    Ok(Some(payload))
+        .collect();
+    if dateien.weitere > 0 {
+        liste.push(proxy_context::Datei {
+            pfad: format!("({} more changed files)", dateien.weitere),
+            zustand: "not listed".to_owned(),
+        });
+    }
+    proxy_context::Eingabe {
+        auftrag: auftrag.to_owned(),
+        plan: None,
+        dateien: liste,
+        diagnosen: if diagnose.is_empty() {
+            Vec::new()
+        } else {
+            vec![diagnose.join("\n")]
+        },
+        ..proxy_context::Eingabe::default()
+    }
+}
+
+/// Nach einer Verdichtung (blockierend): H-V2 festhalten, wenn noch nicht geschehen; mit Zug
+/// (H-V4) die Schicht bauen und [`EREIGNIS_KONTEXT`] festhalten. Gibt den Text der Schicht zurück.
+fn nach_verdichtung<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    sitzung: &Sitzung,
+    z: &Message,
+    eingabe_tokens: Option<i64>,
+    zug: Option<&Zugdaten>,
+) -> Result<Option<String>, String> {
+    let k = kennung(z);
+    let (schon, n) = verdichtung_von(bridge, session_id, sitzung, &k)?;
+    let Some(zug) = zug else {
+        if schon.is_none() {
+            let dateien = geaenderte_dateien(bridge, session_id, sitzung)?;
+            verdichtung_aufzeichnen(
+                bridge,
+                session_id,
+                sitzung,
+                z,
+                eingabe_tokens,
+                n + 1,
+                &dateien,
+            )?;
+        }
+        return Ok(None);
+    };
+    // Einmal lesen: dieselben Dateien für Ereignis und Schicht (jede Leseprüfung im Event Store)
+    let dateien = geaenderte_dateien(bridge, session_id, sitzung)?;
+    let v = match schon {
+        Some(v) => v,
+        None => verdichtung_aufzeichnen(
+            bridge,
+            session_id,
+            sitzung,
+            z,
+            eingabe_tokens,
+            n + 1,
+            &dateien,
+        )?,
+    };
+    let e = eingabe(
+        &zug.auftrag,
+        &dateien,
+        letzte_diagnose(bridge, &sitzung.task_id)?,
+    );
+    let Some(kontext) = proxy_context::zusammenstellen(&e, &zug.budget) else {
+        return Ok(None);
+    };
+    let schichten: Vec<Value> = kontext
+        .schichten
+        .iter()
+        .map(|s| {
+            json!({ "art": s.art.name(), "zeichen": s.zeichen, "budget": s.budget,
+                    "sha256": s.sha256, "zeilen": s.zeilen, "zeilen_ganz": s.zeilen_ganz,
+                    "gekuerzt": s.gekuerzt })
+        })
+        .collect();
+    let payload = json!({
+        "session_id": session_id,
+        "anlass": "verdichtung",
+        "nachricht": k,
+        "verdichtung_nr": v["nr"],
+        "zeichen": kontext.zeichen(),
+        "budget": zug.budget.gesamt(),
+        "sha256": kontext.sha256(),
+        "schichten": schichten,
+    });
+    aufzeichnen(bridge, &sitzung.task_id, EREIGNIS_KONTEXT, &payload)?;
+    Ok(Some(kontext.text))
+}
+
+/// Ist `m` eine frühere Schicht der Operation (etwa von Goose nach einer Verdichtung neu gestellt)?
+fn fruehere_schicht(m: &Message) -> bool {
+    m.is_agent_visible()
+        && m.role == rmcp::model::Role::User
+        && m.as_concat_text().starts_with(proxy_context::BEGINN)
 }
 
 #[async_trait]
@@ -359,7 +628,27 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for Kon
             return not_applicable();
         };
         let k = kennung(z);
-        if self.gesehen.lock().map(|g| g.contains(&k)).unwrap_or(false) {
+        let zug = self
+            .bridge
+            .innen
+            .zuege
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&session.id).cloned());
+        let nachrichten = conversation.messages();
+        let ab = nachrichten
+            .iter()
+            .rposition(|m| std::ptr::eq(m, z))
+            .map_or(nachrichten.len(), |i| i + 1);
+        let danach = &nachrichten[ab..];
+        let schicht_da = danach
+            .iter()
+            .any(|m| self.message_meta(m, NOTIZ_SCHICHT) == Some(&json!(k)));
+        // Schon behandelt: die Schicht steht im Gespräch (auch nach einem Neustart), oder diese
+        // Operation hat die Zusammenfassung schon bearbeitet (Schutz gegen eine Schleife, falls
+        // die Notiz fehlt).
+        let gesehen = self.gesehen.lock().map(|g| g.contains(&k)).unwrap_or(false);
+        if schicht_da || gesehen {
             return not_applicable();
         }
         // Ohne verknüpften Task nichts festzuhalten
@@ -368,18 +657,40 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for Kon
         };
         let bridge = self.bridge.clone();
         let id = session.id.clone();
-        let z = z.clone();
+        let zc = z.clone();
         let tokens = session.usage.input_tokens;
         // Event Store und Dateien blockieren: eigener Thread
-        tokio::task::spawn_blocking(move || {
-            verdichtung_festhalten(&bridge, &id, &sitzung, &z, tokens)
+        let text = tokio::task::spawn_blocking(move || {
+            nach_verdichtung(&bridge, &id, &sitzung, &zc, tokens, zug.as_ref())
         })
         .await
         .map_err(|e| anyhow::anyhow!("proxy context stopped: {e}"))?
         .map_err(|e| anyhow::anyhow!("compaction not recorded (fail closed): {e}"))?;
         if let Ok(mut g) = self.gesehen.lock() {
-            g.insert(k);
+            g.insert(k.clone());
         }
-        not_applicable()
+        let Some(text) = text else {
+            return not_applicable();
+        };
+        // Frühere Schichten nach der Zusammenfassung (Kopie als neu gestellte Aufgabe) für das
+        // Modell ausblenden: es gilt genau eine.
+        let mut effekte: Vec<GooseEffect> = danach
+            .iter()
+            .filter(|m| fruehere_schicht(m))
+            .filter_map(|m| {
+                m.id.clone().map(|message_id| {
+                    ConversationEffect::SetMessageVisibility {
+                        message_id,
+                        user_visible: m.metadata.user_visible,
+                        agent_visible: false,
+                    }
+                    .into()
+                })
+            })
+            .collect();
+        let mut schicht = Message::user().with_text(text).agent_only();
+        self.set_message_meta(&mut schicht, NOTIZ_SCHICHT, json!(k));
+        effekte.push(ConversationEffect::AppendMessage(schicht).into());
+        applied(effekte)
     }
 }

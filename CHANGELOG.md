@@ -415,6 +415,14 @@
   `| ` als Daten gekennzeichnet, Steuerzeichen sichtbar, SHA-256 je Schicht. Tests
   `crates/proxy-context/tests/schichten.rs` (KF-3.1 bis KF-3.6); Architekturtest
   `context_engine_ohne_datei_netz_und_store`. ADR-023, `docs/ARCHITECTURE.md`.
+- AP 4.H, H-V4 (IK-1c, D-H3, D-H9): `Bridge::kontext_zug` (Auftrag und Budget je Zug, `zug`
+  meldet an; zu kleiner Kontext: kein Zug). `proxy_kontext` hängt nach jeder Verdichtung genau
+  eine Schicht für das Modell an (Auftrag, geänderte Dateien mit SHA-256 ohne verbotene, letzte
+  Stop-Gate-Diagnose bei `FAIL`), Ereignis `goose.kontext`, blendet neu gestellte frühere Schichten
+  aus; additives Feld `diagnosen` in `goose.stop_gate` bei `FAIL` (`pruefung::diagnose_zeilen`,
+  Text an das Modell unverändert); Vorlage `compaction_request.md` nennt das Neueinspielen.
+  Tests `tests/kontext.rs`; gemeinsame Testhilfen `schreibaufruf`, `ZUSAMMENFASSUNG`, `UEBER`,
+  `Zugaufbau::schreiben_erlauben`. ADR-023, `docs/TASK_STATES.md`, README.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

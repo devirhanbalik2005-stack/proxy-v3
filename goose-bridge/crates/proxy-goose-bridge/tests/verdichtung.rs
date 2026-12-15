@@ -16,7 +16,7 @@
 
 mod gemeinsam;
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use goose::agents::state_machine::{Emitter, Operation, OperationResult};
 use goose::conversation::message::{Message, MessageMetadata};
@@ -30,21 +30,16 @@ use serde_json::json;
 use gemeinsam::skriptserver::{Chat, Skriptserver};
 use gemeinsam::zugaufbau::{nacheinander, Zugaufbau};
 use gemeinsam::zughilfe::{
-    bauaufruf, chat_anfragen, json_von, laufzeit, pfad, skript, text, ALIAS, KONTEXT,
+    bauaufruf, chat_anfragen, json_von, laufzeit, pfad, schreibaufruf, skript, text, ALIAS,
+    KONTEXT, UEBER, ZUSAMMENFASSUNG,
 };
 use gemeinsam::{aufbau, bridge_oeffnen};
 use proxy_goose_bridge::verdichtung::{vorlagen, woerter, SCHWELLE};
 use proxy_tasks::TaskState;
 use serde_json::Value;
 
-/// Eingabe-Tokens über der Schwelle (0,8 × 32.768 = 26.214), unter 0,99 × 32.768.
-const UEBER: i64 = 30_000;
 /// Eingabe-Tokens unter der Schwelle.
 const UNTER: i64 = 25_000;
-
-const ZUSAMMENFASSUNG: &str = "```json\n{\"user_intent\": [\"ZF-AUFTRAG build the library\"], \
-     \"files\": [{\"path\": \"src/a.c\", \"summary\": \"ZF-DATEI unchanged\"}], \
-     \"current_work\": \"ZF-STAND build passed\"}\n```";
 
 fn bau_mit(eingabe: i64) -> Chat {
     Chat {
@@ -259,27 +254,6 @@ fn kf_1_7_links_im_vorlagenordner_kein_zug() {
 
 /// Regel, die das Werkzeug `write` erlaubt (Kategorie `mcp`; der Pfad braucht weiter
 /// `proj-write`), an die Regeldatei des Aufbaus angehängt.
-fn schreiben_erlauben(a: &Zugaufbau) {
-    let mut r = std::fs::read_to_string(&a.regeln).expect("regeln");
-    r.push_str(
-        "\n[[rule]]\nid = \"werkzeug-write\"\neffect = \"allow\"\ncategories = [\"mcp\"]\n\
-         tools = [\"write\"]\n",
-    );
-    std::fs::write(&a.regeln, r).expect("regeln");
-}
-
-/// Antwort mit einem Aufruf von `write` (Goose `developer`) auf `pfad` mit `inhalt`.
-fn schreibaufruf(pfad: &Path, inhalt: &str, eingabe: i64) -> Chat {
-    Chat {
-        werkzeug: Some((
-            "write".to_owned(),
-            json!({ "path": pfad.to_string_lossy(), "content": inhalt }),
-        )),
-        eingabe_tokens: eingabe,
-        ..Chat::default()
-    }
-}
-
 const NEU_C: &str = "int c(void){return 3;}\n";
 
 /// KF-2.1, KF-2.3, KF-2.5 im ganzen Zug: das Modell schreibt `src/c.c` und eine Datei unter
@@ -292,7 +266,7 @@ fn kf_2_1_verdichtung_steht_einmal_im_event_store() {
     let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
     let a = Zugaufbau::neu(server.port, true);
     a.plan_freigeben("t1", &a.proj);
-    schreiben_erlauben(&a);
+    a.schreiben_erlauben();
     std::fs::create_dir_all(a.proj.join("geheim")).expect("geheim");
     {
         let mut sk = server.skript.lock().expect("skript");

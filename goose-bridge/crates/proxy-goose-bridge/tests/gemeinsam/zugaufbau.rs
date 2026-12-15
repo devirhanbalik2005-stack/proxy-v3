@@ -116,6 +116,17 @@ impl Zugaufbau {
         a
     }
 
+    /// Erlaubt dem Modell das Werkzeug `write` (Kategorie `mcp`); geschrieben wird nur, was
+    /// auch die Regel für den Pfad (`write`) erlaubt.
+    pub fn schreiben_erlauben(&self) {
+        let mut r = std::fs::read_to_string(&self.regeln).expect("regeln");
+        r.push_str(
+            "\n[[rule]]\nid = \"werkzeug-write\"\neffect = \"allow\"\ncategories = [\"mcp\"]\n\
+             tools = [\"write\"]\n",
+        );
+        std::fs::write(&self.regeln, r).expect("regeln");
+    }
+
     /// Goose-Ordner dieses Event Store (`<Ordner>/goose`).
     pub fn goose_wurzel(&self) -> PathBuf {
         umgebung::goose_wurzel(Path::new(&self.db)).expect("goose-wurzel")

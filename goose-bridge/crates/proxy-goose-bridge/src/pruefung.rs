@@ -183,11 +183,8 @@ pub fn antwort(l: &Prueflauf) -> Antwort {
             l.dateien,
             l.quellen
         ),
-        PruefErgebnis::Gescheitert {
-            ausgabe,
-            test: Some(t),
-            ..
-        } => {
+        PruefErgebnis::Gescheitert { test: Some(_), .. } => {
+            let (kopf, bericht) = gescheitert(l).unwrap_or_default();
             let weiter = if rest == 0 {
                 "No check runs are left: a human has to approve a new check plan.".to_owned()
             } else {
@@ -197,37 +194,71 @@ pub fn antwort(l: &Prueflauf) -> Antwort {
                 )
             };
             format!(
-                "FAIL: tests of recipe '{}' failed ({}), check run {} of {}. The recipe was \
-                 built; the test program did not pass (only exit code 0 with a normal end \
-                 passes).\n{}\n{weiter}",
-                l.rezept,
-                diagnose::test_ende(t.exit_code, &t.ende),
-                z.k,
-                z.max_laeufe,
-                diagnose::test_bericht(ausgabe, MAX_DIAGNOSE_ZEILEN)
+                "FAIL: {kopf}. The recipe was built; the test program did not pass (only exit \
+                 code 0 with a normal end passes).\n{bericht}\n{weiter}"
             )
         }
-        PruefErgebnis::Gescheitert { grund, ausgabe, .. } => {
-            let diagnosen = if ausgabe.trim().is_empty() {
-                format!("No compiler output; reason: {grund}")
-            } else {
-                diagnose::bericht(ausgabe, MAX_DIAGNOSE_ZEILEN)
-            };
+        PruefErgebnis::Gescheitert { .. } => {
+            let (kopf, bericht) = gescheitert(l).unwrap_or_default();
             let weiter = if rest == 0 {
                 "No check runs are left: a human has to approve a new check plan.".to_owned()
             } else {
                 format!("Fix the errors and call build again ({rest} check runs left).")
             };
-            format!(
-                "FAIL: recipe '{}' did not build (check run {} of {}).\n{diagnosen}\n{weiter}",
-                l.rezept, z.k, z.max_laeufe
-            )
+            format!("FAIL: {kopf}.\n{bericht}\n{weiter}")
         }
     };
     Antwort {
         text,
         fehler: false,
     }
+}
+
+/// Kopf und Bericht eines gescheiterten Laufs, wie sie das Modell erhält (Bericht höchstens
+/// [`MAX_DIAGNOSE_ZEILEN`] Zeilen Diagnosen oder Testausgabe); `None` bei bestandenem Lauf.
+fn gescheitert(l: &Prueflauf) -> Option<(String, String)> {
+    let z = &l.ziehung;
+    match &l.ergebnis {
+        PruefErgebnis::Bestanden { .. } => None,
+        PruefErgebnis::Gescheitert {
+            ausgabe,
+            test: Some(t),
+            ..
+        } => Some((
+            format!(
+                "tests of recipe '{}' failed ({}), check run {} of {}",
+                l.rezept,
+                diagnose::test_ende(t.exit_code, &t.ende),
+                z.k,
+                z.max_laeufe
+            ),
+            diagnose::test_bericht(ausgabe, MAX_DIAGNOSE_ZEILEN),
+        )),
+        PruefErgebnis::Gescheitert { grund, ausgabe, .. } => Some((
+            format!(
+                "recipe '{}' did not build (check run {} of {})",
+                l.rezept, z.k, z.max_laeufe
+            ),
+            if ausgabe.trim().is_empty() {
+                format!("No compiler output; reason: {grund}")
+            } else {
+                diagnose::bericht(ausgabe, MAX_DIAGNOSE_ZEILEN)
+            },
+        )),
+    }
+}
+
+/// AP 4.H (H-V4, D-H9): Diagnose eines gescheiterten Laufs als Zeilen für das Ereignis
+/// `goose.stop_gate` (`diagnosen`) und die Kontextschicht: `FAIL: <Kopf>`, dann der Bericht wie an
+/// das Modell; höchstens [`MAX_DIAGNOSE_ZEILEN`] Zeilen. Leer bei bestandenem Lauf.
+pub fn diagnose_zeilen(l: &Prueflauf) -> Vec<String> {
+    let Some((kopf, bericht)) = gescheitert(l) else {
+        return Vec::new();
+    };
+    std::iter::once(format!("FAIL: {kopf}"))
+        .chain(bericht.lines().map(str::to_owned))
+        .take(MAX_DIAGNOSE_ZEILEN)
+        .collect()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1035,7 +1066,7 @@ fn nach_fail(
         haupt,
         goose,
         json!({ "ergebnis": "FAIL", "ziehung": true, "kind": z.kind,
-                "lagemeldung": lage.is_some() }),
+                "lagemeldung": lage.is_some(), "diagnosen": diagnose_zeilen(l) }),
     )?;
     let kopf = match &lage {
         Some(t) => t.clone(),

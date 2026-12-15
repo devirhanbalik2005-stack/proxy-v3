@@ -3015,6 +3015,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "proxy-context"
+version = "0.1.0"
+dependencies = [
+ "proxy-index",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "proxy-goose-bridge"
 version = "0.1.0"
 dependencies = [
@@ -3023,6 +3032,7 @@ dependencies = [
  "futures",
  "goose",
  "oi-kit-providers",
+ "proxy-context",
  "proxy-index",
  "proxy-knowledge",
  "proxy-models",
