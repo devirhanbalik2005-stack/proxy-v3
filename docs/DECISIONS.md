@@ -743,7 +743,8 @@ nicht anders angegeben.
 
 - **Status:** Plan `ap4/AP4_4H_PLAN.md` mit D-H1 bis D-H11 freigegeben am 15.12.2026, 14:58 (Karte
   „Wie empfohlen freigeben“); Umsetzung H-V1 bis H-V10 abgeschlossen am 15.12.2026 (`50cd997` bis
-  `fdd1f74`, Doku H-V10), Abnahme ausstehend (Vorlage `ap4/AP4_4H_ABNAHME.md`). Abnahme ohne Messung (D-H1): Das
+  `fdd1f74`, Doku H-V10 `9d79378`). **4.H abgenommen am 15.12.2026, 22:16** (Karte „4.H abnehmen“; CI-Lauf
+  49630027033 zu `9d79378` 12/12 PASS; Vorlage `ap4/AP4_4H_ABNAHME.md`). Abnahme ohne Messung (D-H1): Das
   Roadmap-Kriterium „Tokens je Aufgabe sinken bei gleicher Erfolgsquote“ bleibt bis zur Messung
   K1 + IK-1 (Teilmenge A, C, E, eigene Freigabe) offen.
 - **Kontext:** K1 (4.D-6): 130 Verdichtungen in 41 Läufen, 36 der 40 abgebrochenen Läufe betroffen,
@@ -944,6 +945,7 @@ nicht anders angegeben.
   Freigabe); Hinweisdateien (`AGENTS.md`, `.goosehints`, auch in Unterordnern) bleiben eine eigene
   Entscheidung (D-H11); Budgetanteile, Wortgrenze und Grenzen der Ablage sind Annahmen; die Suche im
   Cache geht linear über die Ereignisse; die Operation wartet auf S1 (Fristen wie beim
-  Entscheider). CI auf macOS: seit `42daae2` bekamen die macOS-Jobs mehrfach keinen Runner
-  (abgebrochen nach 15 Minuten, NOT_EXECUTED), Stand in der Abnahmevorlage.
+  Entscheider). CI auf macOS: zwischen `ff4a763` und `fdd1f74` bekamen acht macOS-Jobs keinen
+  Runner (abgebrochen nach 15 Minuten, NOT_EXECUTED, kein Testfehler); `9d79378` lief auf allen
+  drei Plattformen grün.
 

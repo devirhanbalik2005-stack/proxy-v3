@@ -476,6 +476,9 @@
   (Einbindung der Context Engine in die Bridge, Zusammenfassungen), `docs/POLICY.md` (Lesen der
   Context Engine über die Richtlinie), Überblick in `goose-bridge/README.md`, `docs/STATUS.md`;
   Abnahmevorlage mit CI-Belegen als Projektdatei `ap4/AP4_4H_ABNAHME.md`.
+- AP 4.H abgenommen am 15.12.2026, 22:16 (CI-Lauf 49630027033 zu `9d79378` 12/12 PASS);
+  `docs/STATUS.md` und ADR-023 nachgetragen. Kriterium „Tokens je Aufgabe“ bleibt bis zur Messung
+  offen.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
