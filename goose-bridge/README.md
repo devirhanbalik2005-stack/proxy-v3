@@ -311,6 +311,24 @@ Schicht):
 Tests: `tests/zusammenfassung.rs` (KF-8.1 bis KF-8.6, verbotene Datei, zu
 groß für S1), Skript-Server statt Modell.
 
+### Stabiler Prompt-Anfang (H-V9)
+
+Wechselnde Inhalte der Context Engine kommen nur ans Ende. `tests/praefix.rs`
+sichert das ab: Innerhalb eines Zuges sind Systemprompt, Werkzeugliste und
+alle übrigen Felder einer Anfrage außer den Nachrichten gleich, der Verlauf
+wächst nur am Ende (auch über zwei Züge; außer bei einer Verdichtung), jede
+neue Schicht steht am Ende ihrer Anfrage. Die Anfrage zur Verdichtung hat ihre
+eigene Vorlage und zählt nicht mit.
+
+- **Kontrollfall Unterordner-Hinweise:** Liegt `AGENTS.md` oder `.goosehints`
+  in einem Unterordner, hängt Goose sie nach dem ersten Werkzeugaufruf mit
+  einem Pfad dort an den Systemprompt an (`### Subdirectory Hints`). Der Test
+  erkennt das und markiert es als bekannt; Goose bleibt unverändert, die
+  Hinweisdateien sind nicht Teil von 4.H (D-H11).
+- **Kontrollfall Stundenwechsel:** Goose `9cb35ed` rendert kein Datum in den
+  Systemprompt; die Zeit steht im Zugkontext (`<turn-context>`) im Gespräch.
+- Die Trefferquote eines Prefix-Cache misst der Test nicht (Messung separat).
+
 ## Erweiterung `proxy_verify` (AP 4.E-a, V-4)
 
 Eingebaute Goose-Erweiterung im Prozess der Bridge (kein Prozess, kein Port)

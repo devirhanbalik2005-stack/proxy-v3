@@ -466,6 +466,12 @@
   `schichten` erkennt Rahmen nur als ganze Zeilen, neue Hilfen `schichthilfe`,
   `profiltext_ohne_s1`, `profiltext_s1_eigen`. ADR-023, `docs/POLICY_ATTACK_CASES.md` (A16 bis
   A18), `docs/TASK_STATES.md`, README.
+- AP 4.H, H-V9: Test des stabilen Prompt-Anfangs `tests/praefix.rs` (ohne Codeänderung):
+  Systemprompt, Werkzeugliste und übrige Felder je Anfrage eines Zuges gleich, Verlauf wächst nur am
+  Ende (auch über zwei Züge, außer bei einer Verdichtung), neue Schichten am Ende (KF-9.1);
+  Gegenproben (KF-9.2); Kontrollfall `AGENTS.md` im Unterordner als bekannt erkannt, Goose
+  unverändert (KF-9.3). Befund: Goose `9cb35ed` rendert kein Datum in den Systemprompt. ADR-023,
+  README.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

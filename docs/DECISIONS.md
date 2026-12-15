@@ -751,7 +751,7 @@ nicht anders angegeben.
   mit Budget, Artefaktablage, Zusammenfassungs-Cache, stabiler Prompt-Anfang) fehlten. Goose
   `9cb35ed` verdichtet ab 80 % des Kontexts mit Vorlagen, die ausdrücklich lange Zusammenfassungen
   verlangen; die Werte kamen aus Goose-Standard, Umgebung oder `config.yaml`.
-- **Entscheidung (Stand H-V8):**
+- **Entscheidung (Stand H-V9):**
   - Kein neuer Goose-Patch (D-H10); nur öffentliche Felder von `TurnSettings`, der dokumentierte
     Vorlagenweg von Goose und P-B.
   - H-V1 (IK-1b, D-H4, D-H5), Modul `proxy-goose-bridge::verdichtung`: Die Bridge setzt je Zug
@@ -885,6 +885,22 @@ nicht anders angegeben.
     abgenommen (Messung separat); die Operation wartet auf S1 (Aufruffrist 600 s und Slotfrist
     wie beim Entscheider, höchstens drei Aufrufe je Schicht); die Wortgrenze rechnet mit etwa
     sieben Zeichen je Wort (Annahme).
+  - H-V9 (W-1, R-H7): Ein Test sichert den stabilen Prompt-Anfang ab, ohne Code zu ändern.
+    Innerhalb eines Zuges sind Systemprompt, Werkzeugliste und alle übrigen Felder der Anfrage
+    außer den Nachrichten in jeder Anfrage an das Modell gleich (verglichen als JSON-Text mit
+    sortierten Schlüsseln, Listen wie gesendet); der Verlauf wächst nur am Ende, auch über die
+    Grenze zweier Züge, außer bei einer Verdichtung; jede neue Schicht steht am Ende ihrer Anfrage
+    (danach nur der Zugkontext von Goose). Die Anfrage, mit der Goose verdichtet, hat ihre eigene
+    Vorlage und zählt nicht mit. Kontrollfälle: Hinweisdateien eines Unterordners
+    (`AGENTS.md`, `.goosehints`) hängt Goose nach dem ersten Werkzeugaufruf mit einem Pfad dort an
+    den Systemprompt an (`### Subdirectory Hints`); der Anfang ändert sich dann einmal. Die
+    Abweichung wird erkannt und als bekannt markiert; an Goose ändert sich nichts, die
+    Hinweisdateien bleiben außerhalb von 4.H (D-H11). Befund [Code] zu W-1: Goose `9cb35ed`
+    rechnet das Datum auf die Stunde gerundet aus, die Vorlage `system.md` rendert es aber nicht;
+    die Zeit steht im Zugkontext (`<turn-context>`) im Gespräch. Ein Stundenwechsel ändert den
+    Anfang deshalb nicht; der Test hält fest, dass das Datum nicht im Systemprompt steht. Ob ein
+    Server den gleichen Anfang tatsächlich aus dem Cache nimmt (Trefferquote), misst der Test
+    nicht (Messung separat).
 - **Befunde [Code]:** Ohne `GOOSE_PATH_ROOT` (Bibliothek ohne das Programm `proxy-goose`) läse Goose
   Konfiguration und Vorlagen aus dem Home-Ordner des Benutzers; das verhindert jetzt die Prüfung des
   Goose-Ordners. `Config::global()` liest zusätzlich die systemweite Datei `/etc/goose/config.yaml`
@@ -917,4 +933,9 @@ nicht anders angegeben.
   `h_v8_verbotene_datei_geht_nicht_an_s1`, `h_v8_zu_gross_fuer_s1`; `zusammenfassung::tests`
   (Schlüssel, Anfrage, Wortgrenze); `proxy-context`: `h_v8_zusammenfassung_ungeprueft_gekennzeichnet`
   und KF-3.5 mit Zusammenfassung; Angriffsfälle A16 bis A18; Gegenproben M-65 bis M-76 erkannt.
+  H-V9: `tests/praefix.rs` KF-9.1 (zwei Züge, im zweiten Schicht zu Zugbeginn, Verdichtung und
+  Schicht danach), KF-9.2 (Gegenproben: ein Zeichen mehr im Systemprompt, andere Reihenfolge der
+  Werkzeuge, Schicht mitten im Verlauf), KF-9.3 (`AGENTS.md` in `src/`); Gegenproben M-77
+  (wechselnde Werkzeugbeschreibung) und M-78 (frühere Schicht nach der Verdichtung nicht
+  ausgeblendet) erkannt.
 
