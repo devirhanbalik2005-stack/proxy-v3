@@ -5,7 +5,8 @@
 use std::path::{Path, PathBuf};
 
 use proxy_index::{
-    dateien, lesen, suchen, suchen_mit, Arbeitsordner, Grenzen, IndexFehler, Suchauftrag,
+    dateien, lesen, lesen_mit_text, suchen, suchen_mit, Arbeitsordner, Grenzen, IndexFehler,
+    Suchauftrag,
 };
 
 /// Lange Schreibweise des Temp-Ordners (`/var` → `/private/var`, `RUNNER~1`), ohne `\\?\`.
@@ -577,4 +578,89 @@ fn search_nach_endung() {
             "{falsch:?}"
         );
     }
+}
+
+/// AP 4.H, H-V6: `read` zählt gekürzte Zeilen und gibt den ganzen Text mit, wie er gelesen wurde.
+#[test]
+fn read_gekuerzte_zeilen_und_volltext() {
+    let a = Aufbau::neu();
+    let inhalt = format!("kurz\n{}\n{}\nende\n", "x".repeat(401), "y".repeat(400));
+    a.proj("lang.c", &inhalt);
+    let p = a.ao.aufloesen("lang.c").expect("pfad");
+    let (s, d) = lesen_mit_text(&a.ao, &p, 1, 200, 12_288, &Grenzen::default()).expect("read");
+    assert_eq!(s.gekuerzt, 1, "nur die Zeile über 400 Zeichen");
+    assert_eq!(d.text, inhalt);
+    assert_eq!(
+        s,
+        lesen(&a.ao, &p, 1, 200, 12_288, &Grenzen::default()).expect("read")
+    );
+    // nur gezeigte Zeilen zählen
+    let (s, _) = lesen_mit_text(&a.ao, &p, 3, 200, 12_288, &Grenzen::default()).expect("read");
+    assert_eq!(s.gekuerzt, 0);
+    a.proj("leer.c", "");
+    let p = a.ao.aufloesen("leer.c").expect("pfad");
+    let (s, d) = lesen_mit_text(&a.ao, &p, 1, 200, 12_288, &Grenzen::default()).expect("read");
+    assert_eq!((s.gekuerzt, d.text.as_str()), (0, ""));
+}
+
+/// AP 4.H, H-V6: Die volle Trefferliste ändert die Antwort an das Modell nicht; sie enthält
+/// alle Treffer im selben Format und fehlt, wenn die Antwort nichts ausgelassen hat.
+#[test]
+fn search_volltext_neben_der_trefferliste() {
+    let a = Aufbau::neu();
+    a.proj("viele.c", &"treffer\n".repeat(60));
+    a.proj("b.c", "kein\n");
+    let p = a.ao.aufloesen("").expect("pfad");
+    let g = Grenzen::default();
+    let ohne = suchen_mit(
+        &a.ao,
+        &p,
+        &Suchauftrag::neu("treffer", false, 12_288),
+        &g,
+        &mut |_| true,
+    )
+    .expect("search");
+    let mit = suchen_mit(
+        &a.ao,
+        &p,
+        &Suchauftrag::neu("treffer", false, 12_288).mit_volltext(1_000_000),
+        &g,
+        &mut |_| true,
+    )
+    .expect("search");
+    assert_eq!(mit.text(), ohne.text(), "Antwort an das Modell unverändert");
+    assert_eq!(ohne.volltext(), None, "ohne mit_volltext keine volle Liste");
+    let voll = mit.volltext().expect("volltext");
+    assert!(
+        voll.starts_with("60 matches for \"treffer\" in 1 of 2 files"),
+        "{voll}"
+    );
+    for i in 1..=60 {
+        assert!(voll.contains(&format!("viele.c:{i}: treffer")), "{i}");
+    }
+    assert!(!voll.contains("more matches are not shown"), "{voll}");
+    // auch die volle Liste hat eine Grenze (je Treffer 7 + 7 + 12 Zeichen: 7 passen in 200)
+    let klein = suchen_mit(
+        &a.ao,
+        &p,
+        &Suchauftrag::neu("treffer", false, 12_288).mit_volltext(200),
+        &g,
+        &mut |_| true,
+    )
+    .expect("search");
+    let voll = klein.volltext().expect("volltext");
+    assert!(
+        voll.ends_with("53 more matches are not shown; narrow the search with a path."),
+        "{voll}"
+    );
+    // nichts ausgelassen: kein Volltext
+    let wenig = suchen_mit(
+        &a.ao,
+        &a.ao.aufloesen("b.c").expect("pfad"),
+        &Suchauftrag::neu("kein", false, 12_288).mit_volltext(1_000_000),
+        &g,
+        &mut |_| true,
+    )
+    .expect("search");
+    assert_eq!(wenig.volltext(), None);
 }

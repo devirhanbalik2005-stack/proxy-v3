@@ -222,12 +222,16 @@ fn zeilen_text(s: &Symbol) -> String {
     }
 }
 
-/// Fügt Zeilen an, solange `max_zeichen` reicht; liefert die Zahl der weggelassenen.
+/// Fügt Zeilen an, solange `max_zeichen` reicht; liefert die Zahl der weggelassenen. Zählt
+/// fortlaufend (AP 4.H, H-V6: die volle Liste für ein Artefakt kann lang sein).
 fn anfuegen(t: &mut String, zeilen: &[String], max_zeichen: usize) -> usize {
+    let mut zeichen = t.chars().count();
     for (i, z) in zeilen.iter().enumerate() {
-        if t.chars().count() + z.chars().count() + 1 > max_zeichen {
+        let n = z.chars().count() + 1;
+        if zeichen + n > max_zeichen {
             return zeilen.len() - i;
         }
+        zeichen += n;
         t.push('\n');
         t.push_str(z);
     }
@@ -489,8 +493,15 @@ pub fn includes(stand: &Stand, rel: &str, datei: &Datei, max_zeichen: usize) -> 
     stand.mit_rahmen(t)
 }
 
-/// `callers`: Aufrufstellen einer Funktion mit umgebender Funktion und Zeile.
+/// `callers`: Aufrufstellen einer Funktion mit umgebender Funktion und Zeile (höchstens
+/// [`MAX_TREFFER`] Stellen).
 pub fn aufrufer(stand: &Stand, name: &str, max_zeichen: usize) -> String {
+    aufrufer_mit(stand, name, max_zeichen, MAX_TREFFER)
+}
+
+/// Wie [`aufrufer`], mit höchstens `max_treffer` Stellen (AP 4.H, H-V6: Volltext für ein
+/// Artefakt).
+pub fn aufrufer_mit(stand: &Stand, name: &str, max_zeichen: usize, max_treffer: usize) -> String {
     let mut treffer = Vec::new();
     let mut dateien = 0usize;
     for (rel, datei) in &stand.dateien {
@@ -537,7 +548,7 @@ pub fn aufrufer(stand: &Stand, name: &str, max_zeichen: usize) -> String {
         return stand.mit_rahmen(t);
     }
     t.push_str(&format!(" ({DATEN}):"));
-    treffer.truncate(MAX_TREFFER);
+    treffer.truncate(max_treffer);
     let gezeigt = treffer.len();
     let rest = anfuegen(&mut t, &treffer, max_zeichen.saturating_sub(400)) + (gesamt - gezeigt);
     if rest > 0 {

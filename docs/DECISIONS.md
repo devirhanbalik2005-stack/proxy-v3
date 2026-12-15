@@ -751,7 +751,7 @@ nicht anders angegeben.
   mit Budget, Artefaktablage, Zusammenfassungs-Cache, stabiler Prompt-Anfang) fehlten. Goose
   `9cb35ed` verdichtet ab 80 % des Kontexts mit Vorlagen, die ausdrücklich lange Zusammenfassungen
   verlangen; die Werte kamen aus Goose-Standard, Umgebung oder `config.yaml`.
-- **Entscheidung (Stand H-V5):**
+- **Entscheidung (Stand H-V6):**
   - Kein neuer Goose-Patch (D-H10); nur öffentliche Felder von `TurnSettings`, der dokumentierte
     Vorlagenweg von Goose und P-B.
   - H-V1 (IK-1b, D-H4, D-H5), Modul `proxy-goose-bridge::verdichtung`: Die Bridge setzt je Zug
@@ -806,6 +806,34 @@ nicht anders angegeben.
     sie auch): Ereignis `goose.stop_gate` und Übergänge über `VALIDATING` in einer Transaktion,
     keine Freigabe. Nur bei `RUNNING` (ein von außen beendeter Task bleibt, wie er ist). Ein
     eigener Bauaufruf des Modells zählt nach dem Plan nicht als neuer Nachweis.
+  - H-V6 (D-H7, R-H4, R-H11), Modul `proxy-goose-bridge::artefakte`: Was die Proxy-Werkzeuge
+    kürzen, legt die Bridge als Artefakt ab und hängt an die unveränderte Antwort einen Verweis
+    `artifact:<sha256>` (englisch wie alle Texte an das Modell; der Plan schrieb `artefakt:`).
+    Abgelegt wird bei `proxy_index__read`, wenn eine gezeigte Zeile länger als 400 Zeichen ist
+    (der ganze Text der Datei, wie er für die Seite gelesen wurde), bei `proxy_index__search` und
+    `proxy_index__callers`, wenn die Antwort Treffer auslässt (die volle Liste im selben Format),
+    und bei `proxy_verify__build` nach `FAIL`, wenn die Ausgabe mehr nicht leere Zeilen hat, als der
+    Bericht zeigt (40; die ganze Ausgabe). Nur wenn die Richtlinie das neue Werkzeug
+    `proxy_index__artifact` in der Sitzung erlauben würde (Auswertung wie im Inspector über
+    `abbildung::planen`, ohne Ereignis, weil nichts gelesen wird); sonst bleibt jede Antwort wie
+    bisher. Ablage `<Ordner des Event Store>/artefakte/<sha256>`: R-2-Rechte des Ordners, außerhalb
+    jedes Arbeitsordners, unter Unix `0700`/`0600`; einmal schreiben (neue Datei im selben Ordner,
+    umbenennen, zurücklesen und prüfen), nie überschreiben, in 4.H nichts löschen. Ereignis
+    `goose.artefakt` (SHA-256, Bytes, Zeilen, Quelle, Aufruf, `neu`), nie der Inhalt; es ist der
+    Besitznachweis je Task (derselbe Inhalt: eine Datei, je Task ein Ereignis). Das Werkzeug
+    `proxy_index__artifact` (`sha256`, `start_line`, `max_lines`): Der Inspector prüft nur `mcp`
+    (kein Pfad); das Werkzeug prüft `mcp` noch einmal und hält die Entscheidung fest, nimmt nur 64
+    Zeichen `0-9a-f`, nur Artefakte mit eigenem Ereignis (fremde und unbekannte gleich
+    beantwortet), öffnet den Ordner ohne Link und die Datei über `open_regular_file` (kein Link,
+    ein Hardlink), prüft Größe und SHA-256 und zeigt die Zeilen nummeriert als Daten (lange Zeilen
+    bis zur Seitengröße, Steuer- und Formatzeichen sichtbar). Grenzen: 4 MiB je Artefakt, 64 MiB je
+    Task (Annahme); darüber der Auszug mit Hinweis. `proxy-index` additiv: `lesen_mit_text` und
+    `Seite::gekuerzt`, `Suchauftrag::mit_volltext` und `Suchergebnis::volltext`,
+    `index::aufrufer_mit`; die Antworten an das Modell bleiben gleich. Die interne Hilfe
+    `anfuegen` zählt jetzt fortlaufend (gleiche Ausgabe, linear statt quadratisch für lange
+    Listen). Goose-eigene Temp-Ablage großer Ausgaben unverändert (D-H10). Grenzen: Fehler der
+    Ablage erfährt nur das Modell (Hinweis ohne Pfad), nicht der Event Store; `symbols` und
+    `includes` legen nichts ab (nicht im Plan).
 - **Befunde [Code]:** Ohne `GOOSE_PATH_ROOT` (Bibliothek ohne das Programm `proxy-goose`) läse Goose
   Konfiguration und Vorlagen aus dem Home-Ordner des Benutzers; das verhindert jetzt die Prüfung des
   Goose-Ordners. `Config::global()` liest zusätzlich die systemweite Datei `/etc/goose/config.yaml`
@@ -825,5 +853,9 @@ nicht anders angegeben.
   Endlosschleife: daraufhin der Schutz in der Operation; M-29 war gleichwertig und wurde ersetzt).
   H-V5: `tests/schutz.rs` KF-5.1 bis KF-5.6 und `folge_ohne_neuen_nachweis`; Gegenproben M-33
   bis M-36 erkannt (N = 4 und N = 2, ohne Dateistand, ohne Zustandsprüfung, ohne Schutz; die
-  Zustandsprüfung erst mit dem von außen beendeten Task in KF-5.6).
+  Zustandsprüfung erst mit dem von außen beendeten Task in KF-5.6). H-V6: `tests/artefakte.rs`
+  KF-6.1 (Suche, `read` mit langer Zeile, `callers`, `build` mit langer und mit kurzer Ausgabe),
+  KF-6.2 bis KF-6.9; `artefakte::tests` (Namen, Seiten), `abbildung::tests::artefakt_nur_mcp`;
+  `proxy-index`: `read_gekuerzte_zeilen_und_volltext`, `search_volltext_neben_der_trefferliste`,
+  `aufrufer_mit_mehr_stellen`; Angriffsfälle A01 bis A12 in `docs/POLICY_ATTACK_CASES.md`.
 

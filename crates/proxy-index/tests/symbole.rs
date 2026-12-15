@@ -5,7 +5,9 @@
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use proxy_index::index::{aufrufer, includes, symbole_der_datei, symbole_im_ordner, wo_definiert};
+use proxy_index::index::{
+    aufrufer, aufrufer_mit, includes, symbole_der_datei, symbole_im_ordner, wo_definiert,
+};
 use proxy_index::{Arbeitsordner, Grenzen, Index, IndexFehler};
 
 fn echt(p: &Path) -> PathBuf {
@@ -300,5 +302,28 @@ fn schreibweise_und_links() {
             IndexFehler::Schreibweise { .. } | IndexFehler::Fehlt { .. }
         ),
         "{e}"
+    );
+}
+
+/// AP 4.H, H-V6: `aufrufer_mit` ohne die Grenze von 50 Stellen; `aufrufer` bleibt bei 50.
+#[test]
+fn aufrufer_mit_mehr_stellen() {
+    let mut a = Aufbau::neu();
+    let rumpf: String = (0..60).map(|_| "    kern_pruefen(\"x\");\n").collect();
+    a.datei("src/viel.c", &format!("void viel(void)\n{{\n{rumpf}}}\n"));
+    let s = a.stand("src");
+    let t = aufrufer(&s, "kern_pruefen", 1_000_000);
+    assert!(t.starts_with("60 calls of kern_pruefen"), "{t}");
+    assert!(
+        t.ends_with("10 more calls are not shown; narrow the search with a path."),
+        "{t}"
+    );
+    let voll = aufrufer_mit(&s, "kern_pruefen", 1_000_000, usize::MAX);
+    assert!(voll.starts_with("60 calls of kern_pruefen"), "{voll}");
+    assert!(!voll.contains("more calls are not shown"), "{voll}");
+    assert_eq!(voll.lines().count(), 61);
+    assert_eq!(
+        aufrufer_mit(&s, "kern_pruefen", 12_288, 50),
+        aufrufer(&s, "kern_pruefen", 12_288)
     );
 }

@@ -248,6 +248,13 @@ fn gescheitert(l: &Prueflauf) -> Option<(String, String)> {
     }
 }
 
+/// AP 4.H (H-V6): Der Bericht an das Modell zeigt höchstens [`MAX_DIAGNOSE_ZEILEN`] Zeilen; hat
+/// die Ausgabe mehr nicht leere Zeilen, fehlt dem Modell etwas (dann wird sie als Artefakt
+/// abgelegt, [`crate::artefakte`]).
+pub fn ausgabe_gekuerzt(ausgabe: &str) -> bool {
+    ausgabe.lines().filter(|z| !z.trim().is_empty()).count() > MAX_DIAGNOSE_ZEILEN
+}
+
 /// AP 4.H (H-V4, D-H9): Diagnose eines gescheiterten Laufs als Zeilen für das Ereignis
 /// `goose.stop_gate` (`diagnosen`) und die Kontextschicht: `FAIL: <Kopf>`, dann der Bericht wie an
 /// das Modell; höchstens [`MAX_DIAGNOSE_ZEILEN`] Zeilen. Leer bei bestandenem Lauf.
@@ -431,6 +438,7 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
         let Ok(mut ablage) = self.bridge.innen.ablage.lock() else {
             return Antwort::nicht("event store not available", None);
         };
+        let store_ordner = ablage.ordner().to_path_buf();
         let tm = ablage.tm();
         let haupt = sitzung.task_id.as_str();
         let frei = match prueflauf::freigegebener_plan(tm, haupt) {
@@ -502,6 +510,26 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
                         }
                         Ok(_) => {}
                         Err(g) => a.text = format!("{}\n({g})", a.text),
+                    }
+                }
+                // AP 4.H, H-V6: die ganze Ausgabe als Artefakt, wenn der Bericht sie kürzt
+                if let PruefErgebnis::Gescheitert { ausgabe, .. } = &l.ergebnis {
+                    if ausgabe_gekuerzt(ausgabe)
+                        && self.bridge.werkzeug_erlaubt(
+                            &sitzung,
+                            &zustand,
+                            crate::lesewerkzeuge::ARTEFAKT_VOLL,
+                        )
+                    {
+                        let r = crate::artefakte::ablegen(
+                            &store_ordner,
+                            tm,
+                            haupt,
+                            ausgabe,
+                            &goose,
+                            crate::artefakte::MAX_JE_TASK_BYTES,
+                        );
+                        a.text.push_str(&crate::artefakte::hinweis(&r));
                     }
                 }
                 a

@@ -81,6 +81,7 @@ fn zug_baut_und_schliesst_den_task_ab() {
         werkzeugnamen(&anfragen[0]),
         [
             "edit",
+            "proxy_index__artifact",
             "proxy_index__callers",
             "proxy_index__includes",
             "proxy_index__read",

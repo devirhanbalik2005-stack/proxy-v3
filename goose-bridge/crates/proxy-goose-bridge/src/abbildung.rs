@@ -24,6 +24,11 @@
 //! übrigen Werkzeuge von `proxy_knowledge` lesen keine Dateien des Projekts und
 //! bekommen nur die Aktion `mcp`.
 //!
+//! `proxy_index__artifact` (AP 4.H, H-V6, [`crate::artefakte`]) bekommt nur die
+//! Aktion `mcp`: Es liest keine Datei des Projekts, sondern ein Artefakt des eigenen
+//! Task aus der Ablage im Ordner des Event Store, benannt nur mit SHA-256 (kein
+//! Pfad). Ohne erlaubende Regel für das Werkzeug wird es abgelehnt.
+//!
 //! Unabhängig von jeder Regel gesperrt ([`werkzeugregel`]):
 //! - Invarianten der Bridge:
 //!   - `shell` (auch mit Erweiterungspräfix): Prozessstarts für Projektcode
@@ -376,6 +381,29 @@ mod tests {
                 None,
             );
             assert!(matches!(plan, Plan::Gesperrt(_)), "{name}: {plan:?}");
+        }
+    }
+
+    /// AP 4.H, H-V6: `artifact` nur mit `mcp`, auch wenn das Argument wie ein Pfad aussieht.
+    #[test]
+    fn artefakt_nur_mcp() {
+        let s = sitzung();
+        for args_ in [
+            json!({"sha256": "a".repeat(64)}),
+            json!({"sha256": "../../events.db", "path": "/etc/passwd"}),
+        ] {
+            let Plan::Aktionen(a) = planen(
+                crate::lesewerkzeuge::ARTEFAKT_VOLL,
+                Some(&args(args_)),
+                &s,
+                Some("RUNNING"),
+            ) else {
+                panic!("Aktionen erwartet");
+            };
+            assert_eq!(a.len(), 1, "{a:?}");
+            assert_eq!(a[0].category, Category::Mcp);
+            assert_eq!(a[0].tool.as_deref(), Some("proxy_index__artifact"));
+            assert_eq!(a[0].path, None);
         }
     }
 

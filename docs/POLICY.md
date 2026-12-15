@@ -76,6 +76,30 @@ Windows wird ohne Groß-/Kleinschreibung verglichen und eine Endung `.exe`,
 `powershell` nicht umgeht. Welche Datei ein Werkzeugname tatsächlich startet,
 legt die ausführende Schicht fest.
 
+## Artefakte der Goose-Bridge (AP 4.H, H-V6)
+
+Das Werkzeug `proxy_index__artifact` liest ein abgelegtes volles Ergebnis
+(Artefakt) des eigenen Task aus `<Ordner des Event Store>/artefakte/`. Die
+Bridge bildet es nur auf die Aktion `mcp` ab (kein Pfad; das Artefakt liegt
+nicht im Arbeitsordner). Ohne erlaubende Regel lehnt der Inspector es ab, und
+die Werkzeuge legen nichts ab (ihre Antworten bleiben wie bisher). Freigabe
+nur ausdrücklich, zum Beispiel:
+
+```toml
+[[rule]]
+id = "artefakte"
+effect = "allow"
+categories = ["mcp"]
+tools = ["proxy_index__artifact"]
+task_states = ["RUNNING"]
+```
+
+Eine Regel mit `categories = ["mcp"]` ohne `tools` erlaubt jedes MCP-Werkzeug,
+also auch dieses. Was das Werkzeug zusätzlich selbst prüft (nur SHA-256 als
+Name, nur eigene Artefakte, keine Links, SHA-256 beim Lesen), steht in
+`docs/DECISIONS.md` (ADR-023) und in `docs/POLICY_ATTACK_CASES.md` (A01 bis
+A12).
+
 ## Netzwerk
 
 Ziele haben die Form `host:port`. Hostnamen werden klein geschrieben, ein Punkt

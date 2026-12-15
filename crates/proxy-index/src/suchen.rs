@@ -27,6 +27,10 @@ pub struct Suchauftrag {
     pub endungen: Vec<String>,
     /// Größe der Trefferliste in Zeichen (Ausgabegrenze der Bridge).
     pub max_zeichen: usize,
+    /// AP 4.H, H-V6: zusätzlich alle Treffer sammeln, bis zu dieser Größe in Zeichen
+    /// ([`Suchergebnis::volltext`]); `None`: nicht. Die Trefferliste für das Modell bleibt
+    /// davon unberührt.
+    pub voll_max_zeichen: Option<usize>,
 }
 
 impl Suchauftrag {
@@ -36,7 +40,15 @@ impl Suchauftrag {
             ohne_gross_klein,
             endungen: Vec::new(),
             max_zeichen,
+            voll_max_zeichen: None,
         }
+    }
+
+    /// AP 4.H, H-V6: sammelt neben der Trefferliste alle Treffer bis `max_zeichen` Zeichen
+    /// (ohne die Grenze von [`MAX_TREFFER`]) für [`Suchergebnis::volltext`].
+    pub fn mit_volltext(mut self, max_zeichen: usize) -> Self {
+        self.voll_max_zeichen = Some(max_zeichen);
+        self
     }
 
     /// Filter nach Endung, so wie das Modell ihn angibt: `c`, `.h`, `*.cpp`, mehrere durch
@@ -113,6 +125,11 @@ pub struct Suchergebnis {
     /// Von der Richtlinie nicht erlaubt (Filter von [`suchen_mit`]): Ordner und Dateien, relativ.
     pub verweigert: Vec<String>,
     pub hinweis: Option<String>,
+    /// AP 4.H, H-V6: alle Treffer bis [`Suchauftrag::voll_max_zeichen`], nur mit
+    /// [`Suchauftrag::mit_volltext`].
+    pub voll: Option<Vec<Treffer>>,
+    /// Treffer über der Grenze der vollen Liste.
+    pub voll_weitere: usize,
 }
 
 /// Auszug einer Zeile: sichtbar gemacht, um die Fundstelle herum gekürzt.
@@ -208,8 +225,11 @@ pub fn suchen_mit(
         nicht_lesbar: Vec::new(),
         verweigert: bestand.verweigert,
         hinweis: bereich.hinweis.clone(),
+        voll: auftrag.voll_max_zeichen.map(|_| Vec::new()),
+        voll_weitere: 0,
     };
     let mut zeichen = 0usize;
+    let mut voll_zeichen = 0usize;
     for d in &bestand.dateien {
         let t = match datei_text(ao, &d.pfad, g) {
             Ok(t) => t,
@@ -244,6 +264,14 @@ pub fn suchen_mit(
                 auszug: auszug(z, pos),
             };
             let n = tr.datei.len() + tr.auszug.chars().count() + 12;
+            if let (Some(v), Some(max)) = (e.voll.as_mut(), auftrag.voll_max_zeichen) {
+                if voll_zeichen + n > max {
+                    e.voll_weitere += 1;
+                } else {
+                    voll_zeichen += n;
+                    v.push(tr.clone());
+                }
+            }
             if e.treffer.len() >= MAX_TREFFER || zeichen + n > max_zeichen {
                 e.weitere += 1;
             } else {
@@ -261,6 +289,24 @@ pub fn suchen_mit(
 }
 
 impl Suchergebnis {
+    /// AP 4.H, H-V6: die Antwort mit allen gesammelten Treffern ([`Suchauftrag::mit_volltext`]),
+    /// im selben Format wie [`Suchergebnis::text`]; `None`, wenn die Trefferliste nichts
+    /// ausgelassen hat oder keine volle Liste gesammelt wurde.
+    pub fn volltext(&self) -> Option<String> {
+        if self.weitere == 0 {
+            return None;
+        }
+        let voll = self.voll.as_ref()?;
+        let e = Suchergebnis {
+            treffer: voll.clone(),
+            weitere: self.voll_weitere,
+            voll: None,
+            voll_weitere: 0,
+            ..self.clone()
+        };
+        Some(e.text())
+    }
+
     /// Antwort an das Modell.
     pub fn text(&self) -> String {
         let mut t = String::new();

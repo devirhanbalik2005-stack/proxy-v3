@@ -429,6 +429,17 @@
   `pruefung::nicht_verifiziert` (das Ende des Stop-Gate nutzt sie auch, Verhalten unverändert);
   `stopgate::notiz` für den Hinweis. Tests `tests/schutz.rs` (KF-5.1 bis KF-5.6). ADR-023,
   `docs/TASK_STATES.md`, README.
+- AP 4.H, H-V6 (D-H7): Artefaktablage `<Ordner des Event Store>/artefakte/<sha256>` (Modul
+  `proxy-goose-bridge::artefakte`, einmal schreiben, SHA-256 beim Lesen geprüft, 4 MiB je Artefakt,
+  64 MiB je Task). `proxy_index__read` (Zeile über 400 Zeichen), `__search`, `__callers`
+  (ausgelassene Treffer) und `proxy_verify__build` (`FAIL` mit mehr als 40 nicht leeren
+  Ausgabezeilen) legen das volle Ergebnis ab und nennen `artifact:<sha256>`, nur wenn eine Regel
+  das neue Werkzeug `proxy_index__artifact` erlaubt (seitenweise lesen, nur eigene Artefakte,
+  Ereignis `goose.artefakt` als Besitznachweis, ohne Inhalt). `proxy-index` additiv:
+  `lesen_mit_text`, `Seite::gekuerzt`, `Suchauftrag::mit_volltext`, `Suchergebnis::volltext`,
+  `index::aufrufer_mit`; `anfuegen` linear. Tests `tests/artefakte.rs` (KF-6.1 bis KF-6.9) und
+  drei `proxy-index`-Tests; `Bridge::werkzeug_erlaubt`; Testhilfe `aufbau_mit_regeln`. ADR-023,
+  `docs/POLICY.md`, `docs/POLICY_ATTACK_CASES.md` (A01 bis A12), `docs/TASK_STATES.md`, README.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

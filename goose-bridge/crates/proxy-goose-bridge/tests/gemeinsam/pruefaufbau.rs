@@ -176,6 +176,15 @@ pub fn aufbau<F: FsCheck + Send + Sync + 'static>(
     name: &str,
     fs: impl FnOnce(&Path) -> F,
 ) -> Aufbau<F> {
+    aufbau_mit_regeln(name, fs, "")
+}
+
+/// Wie [`aufbau`], mit zusätzlichen Regeln (TOML) hinter [`regeln`].
+pub fn aufbau_mit_regeln<F: FsCheck + Send + Sync + 'static>(
+    name: &str,
+    fs: impl FnOnce(&Path) -> F,
+    zusatz: &str,
+) -> Aufbau<F> {
     let ordner = tempfile::tempdir().expect("tempdir");
     let proj = real(ordner.path()).join("proj");
     let fs = fs(&proj);
@@ -188,7 +197,8 @@ pub fn aufbau<F: FsCheck + Send + Sync + 'static>(
     schreiben(&proj, "include/a.h", "int a(void);\n");
     schreiben(&proj, "README.md", "nicht im Rezept\n");
     let ablage = proxy_sandbox::ablage::oeffnen(&ordner.path().join("events.db")).expect("ablage");
-    let policy = Policy::from_toml(&regeln(&proj), PathFlavor::native()).expect("regeln");
+    let policy = Policy::from_toml(&format!("{}{zusatz}", regeln(&proj)), PathFlavor::native())
+        .expect("regeln");
     let bridge = Bridge::new(policy, fs, ablage).expect("bridge");
     bridge
         .mit_ablage(|a| bis_running(a.tm(), "t1"))

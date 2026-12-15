@@ -93,6 +93,9 @@ pub struct Seite {
     pub utf8_fehler: bool,
     /// Hinweis zur Pfadangabe (IK-5).
     pub hinweis: Option<String>,
+    /// Gezeigte Zeilen, die länger als [`text::MAX_ZEILE`] Zeichen sind und gekürzt erscheinen
+    /// (AP 4.H, H-V6: dann legt die Bridge den Volltext als Artefakt ab).
+    pub gekuerzt: usize,
 }
 
 impl Seite {
@@ -143,6 +146,19 @@ pub fn lesen(
     max_zeichen: usize,
     g: &Grenzen,
 ) -> Result<Seite, IndexFehler> {
+    lesen_mit_text(ao, pfad, ab_zeile, max_zeilen, max_zeichen, g).map(|(s, _)| s)
+}
+
+/// Wie [`lesen()`], zusätzlich mit dem ganzen Text der Datei, so wie er für die Seite gelesen
+/// wurde (AP 4.H, H-V6: Volltext für ein Artefakt, ohne die Datei ein zweites Mal zu öffnen).
+pub fn lesen_mit_text(
+    ao: &Arbeitsordner,
+    pfad: &ModellPfad,
+    ab_zeile: usize,
+    max_zeilen: usize,
+    max_zeichen: usize,
+    g: &Grenzen,
+) -> Result<(Seite, Dateitext), IndexFehler> {
     if ab_zeile == 0 {
         return Err(IndexFehler::Argument("start_line starts at 1".into()));
     }
@@ -155,7 +171,7 @@ pub fn lesen(
     let gesamt = alle.len();
     let datei = anzeige(&pfad.relativ);
     if gesamt == 0 {
-        return Ok(Seite {
+        let seite = Seite {
             datei,
             erste: 0,
             letzte: 0,
@@ -163,7 +179,9 @@ pub fn lesen(
             zeilen: Vec::new(),
             utf8_fehler: d.utf8_fehler,
             hinweis: pfad.hinweis.clone(),
-        });
+            gekuerzt: 0,
+        };
+        return Ok((seite, d));
     }
     if ab_zeile > gesamt {
         return Err(IndexFehler::Argument(format!(
@@ -172,6 +190,7 @@ pub fn lesen(
     }
     let mut zeilen = Vec::new();
     let mut zeichen = 0usize;
+    let mut gekuerzt = 0usize;
     for z in alle.iter().skip(ab_zeile - 1).take(max_zeilen) {
         let s = text::sichtbar(z, text::MAX_ZEILE);
         // Nummer und Trenner grob mitgezählt
@@ -180,9 +199,12 @@ pub fn lesen(
             break;
         }
         zeichen += n;
+        if z.chars().count() > text::MAX_ZEILE {
+            gekuerzt += 1;
+        }
         zeilen.push(s);
     }
-    Ok(Seite {
+    let seite = Seite {
         datei,
         erste: ab_zeile,
         letzte: ab_zeile + zeilen.len() - 1,
@@ -190,5 +212,7 @@ pub fn lesen(
         zeilen,
         utf8_fehler: d.utf8_fehler,
         hinweis: pfad.hinweis.clone(),
-    })
+        gekuerzt,
+    };
+    Ok((seite, d))
 }

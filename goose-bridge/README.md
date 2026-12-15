@@ -221,6 +221,23 @@ nichts.
 
 Tests: `tests/schutz.rs` (KF-5.1 bis KF-5.6).
 
+### Artefaktablage mit Verweisen (H-V6)
+
+Kürzt ein Proxy-Werkzeug seine Antwort (`proxy_index__read`: Zeile über 400
+Zeichen; `__search` und `__callers`: ausgelassene Treffer;
+`proxy_verify__build`: `FAIL` mit mehr als 40 nicht leeren Ausgabezeilen),
+legt die Bridge das volle Ergebnis in `<Ordner des Event Store>/artefakte/<sha256>`
+ab und hängt an die Antwort `[proxy artifact] … artifact:<sha256>`. Das
+Werkzeug `proxy_index__artifact` (`sha256`, `start_line`, `max_lines`) liest
+es seitenweise. Beides nur mit einer Regel, die `proxy_index__artifact`
+erlaubt (`docs/POLICY.md`); ohne sie bleibt alles wie bisher. Nur Artefakte
+des eigenen Task (Ereignis `goose.artefakt`), nur 64 Zeichen `0-9a-f` als
+Name, keine Links, SHA-256 beim Lesen geprüft; einmal schreiben, nichts
+löschen; 4 MiB je Artefakt, 64 MiB je Task. Große Ausgaben anderer Werkzeuge
+legt Goose weiter selbst in seinen Temp-Ordner (unverändert).
+
+Tests: `tests/artefakte.rs` (KF-6.1 bis KF-6.9).
+
 ## Erweiterung `proxy_verify` (AP 4.E-a, V-4)
 
 Eingebaute Goose-Erweiterung im Prozess der Bridge (kein Prozess, kein Port)

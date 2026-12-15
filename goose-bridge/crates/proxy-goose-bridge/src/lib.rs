@@ -48,10 +48,14 @@
 //! H-V2: P-B-Operation [`kontext::KontextOperation`] hält jede Verdichtung als
 //! `goose.verdichtung` fest (geänderte Dateien mit SHA-256, Dateistand, letzte Entscheidung des
 //! Stop-Gate).
+//! H-V6: Artefaktablage ([`artefakte`]): was die Proxy-Werkzeuge über ihrer Grenze kürzen, liegt
+//! inhaltsadressiert im Ordner des Event Store; das Werkzeug `proxy_index__artifact` liest es
+//! seitenweise, nur mit erlaubender Regel und nur im eigenen Task.
 //!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
+pub mod artefakte;
 pub mod cli;
 pub mod hinweis;
 pub mod inspector;
@@ -73,7 +77,7 @@ use goose::hooks::HookManager;
 use goose::session::Session;
 use goose::tool_inspection::ToolInspector;
 use proxy_policy::fs::FsCheck;
-use proxy_policy::{decision_payload, Action, Category, Decision, Engine, Policy};
+use proxy_policy::{decision_payload, Action, Category, Decision, Effect, Engine, Policy};
 use proxy_sandbox::ablage::Ablage;
 use proxy_tasks::Principal;
 
@@ -315,6 +319,40 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         };
         let d = self.innen.engine.evaluate(&aktion);
         (aktion, d)
+    }
+
+    /// Aktionen eines Aufrufs von `werkzeug` ohne Argumente, wie der Inspector sie bildet
+    /// ([`abbildung::planen`]), mit ihren Entscheidungen (nicht festgehalten); `None`: ohne
+    /// Regelprüfung gesperrt (Invariante).
+    pub(crate) fn werkzeug_entscheiden(
+        &self,
+        sitzung: &Sitzung,
+        zustand: &str,
+        werkzeug: &str,
+    ) -> Option<Vec<(Action, Decision)>> {
+        match abbildung::planen(werkzeug, None, sitzung, Some(zustand)) {
+            abbildung::Plan::Gesperrt(_) => None,
+            abbildung::Plan::Aktionen(a) => Some(
+                a.into_iter()
+                    .map(|x| {
+                        let d = self.innen.engine.evaluate(&x);
+                        (x, d)
+                    })
+                    .collect(),
+            ),
+        }
+    }
+
+    /// Ob die Richtlinie einen Aufruf von `werkzeug` (ohne Argumente) in dieser Sitzung erlauben
+    /// würde; ohne Ereignis (AP 4.H, H-V6: Artefakte nur anbieten, wenn das Werkzeug erlaubt ist).
+    pub(crate) fn werkzeug_erlaubt(
+        &self,
+        sitzung: &Sitzung,
+        zustand: &str,
+        werkzeug: &str,
+    ) -> bool {
+        self.werkzeug_entscheiden(sitzung, zustand, werkzeug)
+            .is_some_and(|v| !v.is_empty() && v.iter().all(|(_, d)| d.effect == Effect::Allow))
     }
 
     /// Schreibt `goose.*`-Ereignisse zum Task `task_id` in den Event Store (Akteur `System`), für

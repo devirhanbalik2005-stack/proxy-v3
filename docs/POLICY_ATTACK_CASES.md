@@ -129,3 +129,26 @@ Buchstaben ist deshalb nicht belegt.
 | X10 | Posix: andere Unicode-Form eines Namens (macOS) | Posix | Deny |
 | W33 | Datei in anderer Schreibweise als auf der Platte | Windows | Deny |
 <!-- cases:end -->
+
+## Artefaktablage der Bridge (AP 4.H, H-V6)
+
+Diese Fälle prüft nicht die Policy Engine allein, sondern das Werkzeug
+`proxy_index__artifact` und die Ablage der Bridge (`goose-bridge`, Modul
+`artefakte`); sie stehen außerhalb der erzeugten Tabelle. Tests in
+`goose-bridge/crates/proxy-goose-bridge/tests/artefakte.rs` (KF-6.x) und
+`src/artefakte.rs` (Einheitentests).
+
+| ID | Fall | Erwartet | Test |
+|---|---|---|---|
+| A01 | Name `../events.db` oder `../` vor Hex-Zeichen | abgelehnt, nichts gelesen | KF-6.6 |
+| A02 | Großbuchstaben, 63 oder 65 Zeichen, Vorsatz `artifact:`, leer | abgelehnt | KF-6.6, `namen_nur_64_kleine_hexzeichen` |
+| A03 | absoluter Pfad zum Event Store als Name | abgelehnt | KF-6.6 |
+| A04 | Verweis eines anderen Task | abgelehnt, gleiche Antwort wie für einen unbekannten Namen | KF-6.4 |
+| A05 | Artefakt auf der Platte verändert, mit Anweisung im Text | nicht gezeigt, nicht überschrieben | KF-6.5 |
+| A06 | Artefakt als symbolischer Link (Unix) | abgelehnt, auch beim Ablegen nicht ersetzt | KF-6.8 |
+| A07 | Artefakt mit zweitem Hardlink | abgelehnt | KF-6.8 |
+| A08 | Ordner `artefakte` als Link (Unix) oder Junction (Windows) | abgelehnt, nichts durch den Link geschrieben | KF-6.8 |
+| A09 | keine Regel für `proxy_index__artifact` | Inspector `deny` (`policy.decision`), Aufruf am Inspector vorbei ebenfalls `deny`, nichts abgelegt | KF-6.7 |
+| A10 | Grenze je Task oder je Artefakt überschritten | kein Artefakt, Auszug mit Hinweis | KF-6.9 |
+| A11 | Steuer- und Formatzeichen im Inhalt | als Daten gezeigt (`<U+…>`, Zeilen mit Nummer und `\| `) | `seiten_mit_langen_zeilen` |
+| A12 | Inhalt im Event Store | nie, nur SHA-256 und Metadaten | KF-6.1 |

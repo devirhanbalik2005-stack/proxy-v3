@@ -13,7 +13,7 @@ use std::path::Path;
 use gemeinsam::pruefaufbau::{aufbau, client_von, gelesen, real, rufen, s, schreiben, Aufbau};
 use gemeinsam::{anfrage, erlaubt, pruefen};
 use proxy_goose_bridge::lesewerkzeuge::{
-    AUFRUFER, AUFRUFER_VOLL, BESCHREIBEN, FINDEN, INCLUDES, INCLUDES_VOLL, INDEX, LESEN,
+    ARTEFAKT, AUFRUFER, AUFRUFER_VOLL, BESCHREIBEN, FINDEN, INCLUDES, INCLUDES_VOLL, INDEX, LESEN,
     LESEN_VOLL, MAX_VERWEIGERT, NUTZUNG, NUTZUNG_VOLL, SUCHEN, SUCHEN_VOLL, SYMBOLE, SYMBOLE_VOLL,
     VERTRAG, WISSEN,
 };
@@ -73,7 +73,11 @@ async fn read_und_search_ueber_mcp() {
 
     let werkzeuge = c.list_all_tools().await.expect("tools");
     let namen: Vec<&str> = werkzeuge.iter().map(|t| t.name.as_ref()).collect();
-    assert_eq!(namen, vec![LESEN, SUCHEN, SYMBOLE, INCLUDES, AUFRUFER]);
+    // AP 4.H, H-V6: dazu `artifact` (nur mit eigener Regel erlaubt, `tests/artefakte.rs`)
+    assert_eq!(
+        namen,
+        vec![LESEN, SUCHEN, SYMBOLE, INCLUDES, AUFRUFER, ARTEFAKT]
+    );
     let info = c.peer_info().expect("info");
     assert!(info
         .instructions
