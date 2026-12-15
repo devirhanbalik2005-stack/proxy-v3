@@ -89,6 +89,12 @@ Freigegeben am 11.12.2026 (F-E1 bis F-E4). Code: `crates/proxy-tasks/src/check_p
    abgelaufen, kein Broker, dieselben Fehler nach der Lagemeldung, zu oft ohne Ziehung
    angehalten), führt das System den Task über `VALIDATING` nach `NOT_VERIFIED`, mit Nachweis
    `pruefplan` (`FAILED` mit `<prüf-task>:<dateistand>` oder `NOT_EXECUTED` mit dem Plan-Hash).
+7. Context Engine (AP 4.H, H-V5, `proxy-goose-bridge::kontext`): Folgen drei Verdichtungen
+   eines Task in `RUNNING` aufeinander, ohne dass sich dazwischen der Dateistand oder die letzte
+   Entscheidung des Stop-Gate geändert hat, führt das System den Task mit derselben Funktion wie
+   das Stop-Gate über `VALIDATING` nach `NOT_VERIFIED` (Ereignis `goose.stop_gate` mit Grund
+   `kontext_erschoepft`, Nachweis `kontext` `NOT_EXECUTED` mit den Folgenummern der Ereignisse
+   `goose.verdichtung`); der Zug endet. Ist der Task nicht mehr `RUNNING`, geschieht nichts.
 
 | Nr. | Wächter der Ziehung (alle in einer Transaktion) |
 |---|---|
@@ -161,7 +167,7 @@ Ereignissen neu auf und vergleicht.
 | `sandbox.pruefling_abgelegt` | Plan-Hash, `k`, Rezept, Programmname, SHA-256, Größe; am Prüf-Task (AP 4.E-b) |
 | `sandbox.test_ausgabe` | Test-Task, Auftrag, Ende, Exit-Code, Auszug der Ausgabe (Ende, höchstens 4 KiB), SHA-256 der Ausgabe, gekürzt; am Prüf-Task (AP 4.E-b) |
 | `policy.decision` | Aktion und Entscheidung der Policy Engine (`crates/proxy-policy`) |
-| `goose.stop_gate` | Entscheidung des Stop-Gate: `ergebnis` (`PASS` mit Nachweisen, `FAIL`, `ANGEHALTEN` mit `ziehung`, `NOT_VERIFIED` mit Grund und Nachweis), Sitzung (AP 4.E-a, V-5); bei `FAIL` zusätzlich `diagnosen`: Kopf `FAIL: …` und Bericht wie an das Modell, höchstens 40 Zeilen (AP 4.H, H-V4) |
+| `goose.stop_gate` | Entscheidung des Stop-Gate: `ergebnis` (`PASS` mit Nachweisen, `FAIL`, `ANGEHALTEN` mit `ziehung`, `NOT_VERIFIED` mit Grund und Nachweis, auch Grund `kontext_erschoepft` aus AP 4.H H-V5), Sitzung (AP 4.E-a, V-5); bei `FAIL` zusätzlich `diagnosen`: Kopf `FAIL: …` und Bericht wie an das Modell, höchstens 40 Zeilen (AP 4.H, H-V4) |
 | `goose.lagemeldung` | Lagemeldung an das Modell (IK-2): `anlass` (`stillstand`, `rundengrenze`), Fingerabdruck, Prüf-Task, Läufe in Folge (AP 4.E-a, V-5) |
 | `goose.routing` | Wahl der Stufe für einen Zug: Rolle, Stufe, Profil, Server, `herkunft` (`rule`, `decider`, `default` mit Grund) (AP 4.G, D-G7) |
 | `goose.modell_aufruf` | ein Modellaufruf: Profil, Server, Stufe, Slot-Anfrage, Wartezeit und Dauer in ms, Eingabe- und Ausgabe-Tokens, `ergebnis` (`ok`, `fehler`, `abgebrochen`, `kein_slot`), gekürzter Fehlertext; nie ein Schlüssel (AP 4.G, D-G8) |

@@ -58,7 +58,8 @@ impl<F: FsCheck> StopGate<F> {
     }
 }
 
-fn notiz(text: String) -> Message {
+/// Hinweis an den Benutzer (nicht an das Modell) am Ende eines Zuges.
+pub(crate) fn notiz(text: String) -> Message {
     Message::assistant().with_system_notification(SystemNotificationType::InlineMessage, text)
 }
 

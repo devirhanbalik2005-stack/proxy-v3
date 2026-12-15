@@ -449,8 +449,13 @@ fn kf_4_4_operation_direkt_einmal_je_zusammenfassung() {
         assert_eq!(neu.len(), 1);
         assert_eq!(aus, ["k1"]);
         drop(zug);
+        // Nach dem Zug keine Schicht. (Die dritte Verdichtung ohne neuen Nachweis beendet hier
+        // zugleich den Task, H-V5: der Hinweis dazu ist keine Schicht, siehe `tests/schutz.rs`.)
         let (neu, _) = wirkung(laufen(&op, vec![zusammenfassung("z3")]).await);
-        assert!(neu.is_empty(), "nach dem Zug keine Schicht");
+        assert!(
+            neu.iter().all(|m| !m.as_concat_text().contains(BEGINN)),
+            "nach dem Zug keine Schicht"
+        );
     });
     let n = auf
         .bridge

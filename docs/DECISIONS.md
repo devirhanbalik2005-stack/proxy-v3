@@ -751,7 +751,7 @@ nicht anders angegeben.
   mit Budget, Artefaktablage, Zusammenfassungs-Cache, stabiler Prompt-Anfang) fehlten. Goose
   `9cb35ed` verdichtet ab 80 % des Kontexts mit Vorlagen, die ausdrücklich lange Zusammenfassungen
   verlangen; die Werte kamen aus Goose-Standard, Umgebung oder `config.yaml`.
-- **Entscheidung (Stand H-V4):**
+- **Entscheidung (Stand H-V5):**
   - Kein neuer Goose-Patch (D-H10); nur öffentliche Felder von `TurnSettings`, der dokumentierte
     Vorlagenweg von Goose und P-B.
   - H-V1 (IK-1b, D-H4, D-H5), Modul `proxy-goose-bridge::verdichtung`: Die Bridge setzt je Zug
@@ -798,6 +798,14 @@ nicht anders angegeben.
     Grenze: Fehlschläge aus eigenen `build`-Aufrufen des Modells stehen nicht in der Schicht (nur
     im Gespräch und in der Zusammenfassung); die Diagnose kann älter sein als die Dateien (ihr Kopf
     nennt den Prüflauf).
+  - H-V5 (IK-1d, D-H6): Drei Verdichtungen eines Task in Folge ohne neuen Nachweis (gleicher
+    `dateistand` und gleiche letzte Stop-Gate-Entscheidung in den Ereignissen `goose.verdichtung`)
+    beenden ihn mit `NOT_VERIFIED`, Grund `kontext_erschoepft`, Nachweis `kontext`
+    `NOT_EXECUTED` mit den Folgenummern; der Zug endet (`yielded_with`). Zähler nur aus dem Event
+    Store. Gemeinsame Funktion `pruefung::nicht_verifiziert` (das Stop-Gate-Ende `beenden` nutzt
+    sie auch): Ereignis `goose.stop_gate` und Übergänge über `VALIDATING` in einer Transaktion,
+    keine Freigabe. Nur bei `RUNNING` (ein von außen beendeter Task bleibt, wie er ist). Ein
+    eigener Bauaufruf des Modells zählt nach dem Plan nicht als neuer Nachweis.
 - **Befunde [Code]:** Ohne `GOOSE_PATH_ROOT` (Bibliothek ohne das Programm `proxy-goose`) läse Goose
   Konfiguration und Vorlagen aus dem Home-Ordner des Benutzers; das verhindert jetzt die Prüfung des
   Goose-Ordners. `Config::global()` liest zusätzlich die systemweite Datei `/etc/goose/config.yaml`
@@ -815,4 +823,7 @@ nicht anders angegeben.
   ausgeblendet, nach dem Zug keine Schicht), `letzte_diagnose_nur_nach_fail`,
   `zu_kleiner_kontext_kein_zug`; Gegenproben M-25 bis M-32 erkannt (M-25 und M-31 zuerst als
   Endlosschleife: daraufhin der Schutz in der Operation; M-29 war gleichwertig und wurde ersetzt).
+  H-V5: `tests/schutz.rs` KF-5.1 bis KF-5.6 und `folge_ohne_neuen_nachweis`; Gegenproben M-33
+  bis M-36 erkannt (N = 4 und N = 2, ohne Dateistand, ohne Zustandsprüfung, ohne Schutz; die
+  Zustandsprüfung erst mit dem von außen beendeten Task in KF-5.6).
 

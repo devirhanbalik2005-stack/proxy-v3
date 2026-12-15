@@ -664,8 +664,30 @@ fn beenden(
     grund: &str,
     beleg: Evidence,
 ) -> Result<Tor, String> {
+    nicht_verifiziert(
+        tm,
+        haupt,
+        goose,
+        grund,
+        &format!("Stop-Gate: {grund}"),
+        beleg,
+    )
+}
+
+/// Gemeinsames Ende ohne Nachweis (Stop-Gate und, AP 4.H H-V5, Context Engine): Ereignis
+/// `goose.stop_gate` mit `NOT_VERIFIED`, `grund` und `nachweis`, dann `RUNNING` → `VALIDATING` →
+/// `NOT_VERIFIED` mit dem Grund `warum`, alles in einer Transaktion. Keine Freigabe wird
+/// verbraucht oder erteilt.
+pub(crate) fn nicht_verifiziert(
+    tm: &mut TaskManager,
+    haupt: &str,
+    goose: &Value,
+    grund: &str,
+    warum: &str,
+    beleg: Evidence,
+) -> Result<Tor, String> {
     let sys = Principal::System;
-    let warum = format!("Stop-Gate: {grund}");
+    let warum = warum.to_owned();
     tm.atomic(|t| {
         t.record_goose(
             haupt,

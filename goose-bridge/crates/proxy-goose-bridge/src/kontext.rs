@@ -28,6 +28,15 @@
 //! sie je Verdichtung nur einmal angehängt, auch nach einem Neustart. Stellt Goose bei der nächsten
 //! Verdichtung eine frühere Schicht als letzte Aufgabe neu, blendet die Operation diese Kopie für
 //! das Modell aus, damit genau eine Schicht gilt. Keine Freigabe, kein Zustandswechsel.
+//!
+//! **H-V5, Schutz gegen wiederholte Verdichtung (IK-1d, D-H6):** Folgen
+//! [`MAX_VERDICHTUNGEN_OHNE_NACHWEIS`] Verdichtungen des Task aufeinander, ohne dass sich dazwischen
+//! der Dateistand oder die letzte Entscheidung des Stop-Gate geändert hat, endet der Task mit
+//! `NOT_VERIFIED`, Grund [`GRUND_ERSCHOEPFT`], Nachweis mit den Folgenummern dieser Ereignisse
+//! [`EREIGNIS_VERDICHTUNG`]; der Zug endet. Der Zähler steht nur im Event Store (übersteht einen
+//! Neustart). Das Ende nutzt dieselbe Funktion wie das Stop-Gate (Ereignis `goose.stop_gate`,
+//! Übergänge über `VALIDATING` in einer Transaktion); ist der Task nicht mehr `RUNNING`, geschieht
+//! nichts.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
@@ -37,7 +46,8 @@ use std::sync::Mutex;
 use anyhow::Result;
 use async_trait::async_trait;
 use goose::agents::state_machine::{
-    applied, not_applicable, ConversationEffect, Emitter, GooseEffect, Operation, OperationResult,
+    applied, not_applicable, yielded_with, ConversationEffect, Emitter, GooseEffect, Operation,
+    OperationResult,
 };
 use goose::conversation::message::Message;
 use goose::conversation::Conversation;
@@ -62,6 +72,12 @@ pub const MAX_DATEIEN: usize = 50;
 pub const EREIGNIS_KONTEXT: &str = "goose.kontext";
 /// Schlüssel der Notiz an der Schicht-Nachricht: Kennung der Zusammenfassung.
 pub const NOTIZ_SCHICHT: &str = "schicht";
+/// IK-1d (H-V5, D-H6): so viele Verdichtungen eines Task in Folge ohne neuen Nachweis beenden ihn.
+pub const MAX_VERDICHTUNGEN_OHNE_NACHWEIS: usize = 3;
+/// Grund des Endes nach [`MAX_VERDICHTUNGEN_OHNE_NACHWEIS`] Verdichtungen.
+pub const GRUND_ERSCHOEPFT: &str = "kontext_erschoepft";
+/// Name der Prüfung im Nachweis des Endes.
+pub const NACHWEIS_KONTEXT: &str = "kontext";
 
 /// Angaben eines laufenden Zuges für die Schicht (H-V4).
 #[derive(Debug, Clone)]
@@ -533,8 +549,87 @@ fn eingabe(auftrag: &str, dateien: &Dateien, diagnose: Vec<String>) -> proxy_con
     }
 }
 
-/// Nach einer Verdichtung (blockierend): H-V2 festhalten, wenn noch nicht geschehen; mit Zug
-/// (H-V4) die Schicht bauen und [`EREIGNIS_KONTEXT`] festhalten. Gibt den Text der Schicht zurück.
+/// Folgenummern der letzten Verdichtungen des Task, zwischen denen sich weder der Dateistand noch
+/// die letzte Entscheidung des Stop-Gate geändert hat (älteste zuerst; die letzte Verdichtung zählt
+/// immer mit).
+pub fn ohne_neuen_nachweis(verdichtungen: &[(i64, Value)]) -> Vec<i64> {
+    let stand = |p: &Value| (p["dateistand"].clone(), p["stop_gate"]["folge"].clone());
+    let mut folge: Vec<i64> = Vec::new();
+    let mut vorige: Option<(Value, Value)> = None;
+    for (seq, p) in verdichtungen.iter().rev() {
+        let s = stand(p);
+        if vorige.as_ref().is_some_and(|v| *v != s) {
+            break;
+        }
+        folge.push(*seq);
+        vorige = Some(s);
+    }
+    folge.reverse();
+    folge
+}
+
+/// H-V5: beendet den Task nach [`MAX_VERDICHTUNGEN_OHNE_NACHWEIS`] Verdichtungen in Folge ohne neuen
+/// Nachweis. Gibt den Hinweis für das Ende des Zuges zurück, sonst `None` (auch, wenn der Task
+/// nicht mehr `RUNNING` ist).
+fn schutz<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    sitzung: &Sitzung,
+) -> Result<Option<String>, String> {
+    let folge = ohne_neuen_nachweis(&ereignisse(bridge, &sitzung.task_id, EREIGNIS_VERDICHTUNG)?);
+    if folge.len() < MAX_VERDICHTUNGEN_OHNE_NACHWEIS
+        || task_zustand(bridge, &sitzung.task_id)? != "RUNNING"
+    {
+        return Ok(None);
+    }
+    let n = folge.len();
+    let beleg = proxy_tasks::Evidence {
+        check: NACHWEIS_KONTEXT.to_owned(),
+        status: proxy_tasks::CheckStatus::NotExecuted,
+        reference: format!(
+            "{EREIGNIS_VERDICHTUNG}:{}",
+            folge
+                .iter()
+                .map(i64::to_string)
+                .collect::<Vec<_>>()
+                .join(",")
+        ),
+    };
+    let goose = json!({ "session_id": session_id, "werkzeug": NAME });
+    let warum = format!(
+        "Context Engine: {GRUND_ERSCHOEPFT} ({n} compactions in a row without a new file state or \
+         check result)"
+    );
+    bridge
+        .mit_ablage(|a| {
+            crate::pruefung::nicht_verifiziert(
+                a.tm(),
+                &sitzung.task_id,
+                &goose,
+                GRUND_ERSCHOEPFT,
+                &warum,
+                beleg,
+            )
+        })
+        .ok_or("event store not available")??;
+    Ok(Some(format!(
+        "Proxy context: the task ends as NOT VERIFIED: the context was compacted {n} times in a \
+         row without a new file state or check result ({GRUND_ERSCHOEPFT})."
+    )))
+}
+
+/// Ergebnis nach einer Verdichtung.
+enum Nach {
+    /// Nichts für das Gespräch.
+    Nichts,
+    /// H-V4: Text der Schicht.
+    Schicht(String),
+    /// H-V5: der Task endete; Hinweis an den Benutzer.
+    Erschoepft(String),
+}
+
+/// Nach einer Verdichtung (blockierend): H-V2 festhalten, wenn noch nicht geschehen; H-V5 prüfen;
+/// mit Zug (H-V4) die Schicht bauen und [`EREIGNIS_KONTEXT`] festhalten.
 fn nach_verdichtung<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     session_id: &str,
@@ -542,37 +637,28 @@ fn nach_verdichtung<F: FsCheck + Send + Sync + 'static>(
     z: &Message,
     eingabe_tokens: Option<i64>,
     zug: Option<&Zugdaten>,
-) -> Result<Option<String>, String> {
+) -> Result<Nach, String> {
     let k = kennung(z);
     let (schon, n) = verdichtung_von(bridge, session_id, sitzung, &k)?;
-    let Some(zug) = zug else {
-        if schon.is_none() {
-            let dateien = geaenderte_dateien(bridge, session_id, sitzung)?;
-            verdichtung_aufzeichnen(
-                bridge,
-                session_id,
-                sitzung,
-                z,
-                eingabe_tokens,
-                n + 1,
-                &dateien,
-            )?;
-        }
-        return Ok(None);
+    // Einmal lesen: dieselben Dateien für Ereignis und Schicht (jede Leseprüfung im Event Store);
+    // ohne Zug nur, wenn die Verdichtung noch festzuhalten ist
+    let dateien = if schon.is_none() || zug.is_some() {
+        Some(geaenderte_dateien(bridge, session_id, sitzung)?)
+    } else {
+        None
     };
-    // Einmal lesen: dieselben Dateien für Ereignis und Schicht (jede Leseprüfung im Event Store)
-    let dateien = geaenderte_dateien(bridge, session_id, sitzung)?;
-    let v = match schon {
-        Some(v) => v,
-        None => verdichtung_aufzeichnen(
-            bridge,
-            session_id,
-            sitzung,
-            z,
-            eingabe_tokens,
-            n + 1,
-            &dateien,
-        )?,
+    let v = match (schon, &dateien) {
+        (Some(v), _) => v,
+        (None, Some(d)) => {
+            verdichtung_aufzeichnen(bridge, session_id, sitzung, z, eingabe_tokens, n + 1, d)?
+        }
+        (None, None) => return Err("changed files not read".into()),
+    };
+    if let Some(hinweis) = schutz(bridge, session_id, sitzung)? {
+        return Ok(Nach::Erschoepft(hinweis));
+    }
+    let (Some(zug), Some(dateien)) = (zug, dateien) else {
+        return Ok(Nach::Nichts);
     };
     let e = eingabe(
         &zug.auftrag,
@@ -580,7 +666,7 @@ fn nach_verdichtung<F: FsCheck + Send + Sync + 'static>(
         letzte_diagnose(bridge, &sitzung.task_id)?,
     );
     let Some(kontext) = proxy_context::zusammenstellen(&e, &zug.budget) else {
-        return Ok(None);
+        return Ok(Nach::Nichts);
     };
     let schichten: Vec<Value> = kontext
         .schichten
@@ -602,7 +688,7 @@ fn nach_verdichtung<F: FsCheck + Send + Sync + 'static>(
         "schichten": schichten,
     });
     aufzeichnen(bridge, &sitzung.task_id, EREIGNIS_KONTEXT, &payload)?;
-    Ok(Some(kontext.text))
+    Ok(Nach::Schicht(kontext.text))
 }
 
 /// Ist `m` eine frühere Schicht der Operation (etwa von Goose nach einer Verdichtung neu gestellt)?
@@ -622,7 +708,7 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for Kon
         &self,
         session: &Session,
         conversation: &Conversation,
-        _emit: &Emitter,
+        emit: &Emitter,
     ) -> Result<OperationResult<GooseEffect>> {
         let Some(z) = letzte_zusammenfassung(conversation) else {
             return not_applicable();
@@ -660,7 +746,7 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for Kon
         let zc = z.clone();
         let tokens = session.usage.input_tokens;
         // Event Store und Dateien blockieren: eigener Thread
-        let text = tokio::task::spawn_blocking(move || {
+        let nach = tokio::task::spawn_blocking(move || {
             nach_verdichtung(&bridge, &id, &sitzung, &zc, tokens, zug.as_ref())
         })
         .await
@@ -669,8 +755,12 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for Kon
         if let Ok(mut g) = self.gesehen.lock() {
             g.insert(k.clone());
         }
-        let Some(text) = text else {
-            return not_applicable();
+        let text = match nach {
+            Nach::Nichts => return not_applicable(),
+            Nach::Erschoepft(hinweis) => {
+                return yielded_with([emit.message(crate::stopgate::notiz(hinweis)).into()])
+            }
+            Nach::Schicht(text) => text,
         };
         // Frühere Schichten nach der Zusammenfassung (Kopie als neu gestellte Aufgabe) für das
         // Modell ausblenden: es gilt genau eine.

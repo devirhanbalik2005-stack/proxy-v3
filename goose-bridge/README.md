@@ -208,6 +208,19 @@ Modell an:
 
 Tests: `tests/kontext.rs` (KF-4.1 bis KF-4.8, Operation direkt).
 
+### Schutz gegen wiederholte Verdichtung (H-V5, IK-1d)
+
+Folgen drei Verdichtungen eines Task aufeinander, ohne dass sich dazwischen
+der Dateistand oder die letzte Entscheidung des Stop-Gate geändert hat,
+endet der Task mit `NOT_VERIFIED` (Grund `kontext_erschoepft`, Nachweis
+`kontext` mit den Folgenummern der Ereignisse `goose.verdichtung`), und der
+Zug endet mit einem Hinweis. Der Zähler steht nur im Event Store (übersteht
+einen Neustart); das Ende nutzt dieselbe Funktion wie das Stop-Gate
+(`pruefung::nicht_verifiziert`). Ist der Task nicht mehr `RUNNING`, geschieht
+nichts.
+
+Tests: `tests/schutz.rs` (KF-5.1 bis KF-5.6).
+
 ## Erweiterung `proxy_verify` (AP 4.E-a, V-4)
 
 Eingebaute Goose-Erweiterung im Prozess der Bridge (kein Prozess, kein Port)

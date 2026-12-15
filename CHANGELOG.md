@@ -423,6 +423,12 @@
   Text an das Modell unverändert); Vorlage `compaction_request.md` nennt das Neueinspielen.
   Tests `tests/kontext.rs`; gemeinsame Testhilfen `schreibaufruf`, `ZUSAMMENFASSUNG`, `UEBER`,
   `Zugaufbau::schreiben_erlauben`. ADR-023, `docs/TASK_STATES.md`, README.
+- AP 4.H, H-V5 (IK-1d, D-H6): drei Verdichtungen eines Task in Folge ohne neuen Nachweis
+  (Dateistand, Stop-Gate-Entscheidung) beenden ihn mit `NOT_VERIFIED`, Grund `kontext_erschoepft`,
+  Nachweis `kontext` mit den Folgenummern; der Zug endet. Gemeinsame Funktion
+  `pruefung::nicht_verifiziert` (das Ende des Stop-Gate nutzt sie auch, Verhalten unverändert);
+  `stopgate::notiz` für den Hinweis. Tests `tests/schutz.rs` (KF-5.1 bis KF-5.6). ADR-023,
+  `docs/TASK_STATES.md`, README.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
