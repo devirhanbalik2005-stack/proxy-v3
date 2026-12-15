@@ -35,6 +35,7 @@ use broker_start::LauncherQuelle;
 use gemeinsam::bis_running;
 use gemeinsam::pruefaufbau::{mensch, real, schreiben};
 use gemeinsam::skriptserver::Skriptserver;
+use gemeinsam::zugaufbau::goose_ordner_setzen;
 use gemeinsam::zughilfe::{
     bauaufruf, chat_anfragen, json_von, laufzeit, pfad, plan_freigeben, profiltext, regeln_text,
     rufen_mit, sitzung_starten, skript, text, ALIAS,
@@ -181,7 +182,10 @@ fn zug_e2e_mit_echtem_broker() {
     let quelle = LauncherQuelle {
         erhoeht_erlaubt_ci: u.erhoeht,
     };
+    // Goose liest Konfiguration und Vorlagen aus dem Goose-Ordner des jeweiligen Event Store,
+    // wie im Programm `proxy-goose` (AP 4.H, D-H5); der Test läuft allein (`--test-threads=1`).
     let zug = |db: &str, session: &str, exe: &str| {
+        goose_ordner_setzen(Path::new(db));
         rufen_mit(
             &[
                 "zug",

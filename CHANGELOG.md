@@ -403,6 +403,10 @@
   schon festgehaltene Zusammenfassungen erkennt die Bridge am Event Store; fail closed. Tests
   `tests/verdichtung.rs` KF-2.1 bis KF-2.4; erweitert: `bridge_traegt_die_operationen_einmal_ein`
   erwartet drei Operationen. `docs/TASK_STATES.md`, ADR-023, README.
+- AP 4.H, Korrektur zu H-V1: Der Windows-Test `tests/e2e_zug.rs` (CI-Job `gcc-einzelschritte`)
+  setzte `GOOSE_PATH_ROOT` nicht und scheiterte an der neuen Prüfung des Goose-Ordners (CI-Lauf
+  49559459105 zu `50cd997`); er setzt ihn jetzt vor jedem Zug wie das Programm
+  (`gemeinsam::zugaufbau::goose_ordner_setzen`).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

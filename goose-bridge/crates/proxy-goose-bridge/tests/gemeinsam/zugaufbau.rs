@@ -123,12 +123,7 @@ impl Zugaufbau {
 
     /// `GOOSE_PATH_ROOT` auf den Goose-Ordner dieses Aufbaus (Ordner angelegt).
     pub fn goose_ordner_setzen(&self) {
-        let u = Umgebung {
-            goose_wurzel: self.goose_wurzel(),
-            kontext_tokens: KONTEXT as u32,
-        };
-        u.ordner_anlegen().expect("goose-ordner");
-        std::env::set_var("GOOSE_PATH_ROOT", self.goose_wurzel());
+        goose_ordner_setzen(Path::new(&self.db));
     }
 
     pub fn starten(&self, task: &str, ordner: &Path) -> String {
@@ -209,4 +204,17 @@ impl Zugaufbau {
     pub fn anzahl_ereignisse(&self) -> usize {
         self.tm(|tm| tm.store().events().expect("events").len())
     }
+}
+
+/// `GOOSE_PATH_ROOT` auf den Goose-Ordner des Event Store `db` (Ordner angelegt), wie im
+/// Programm `proxy-goose` (`umgebung::Umgebung::anwenden`); sonst startet kein Zug (AP 4.H,
+/// D-H5). Prozessweit: Aufrufer lassen ihre Züge nacheinander laufen.
+pub fn goose_ordner_setzen(db: &Path) {
+    let wurzel = umgebung::goose_wurzel(db).expect("goose-wurzel");
+    let u = Umgebung {
+        goose_wurzel: wurzel.clone(),
+        kontext_tokens: KONTEXT as u32,
+    };
+    u.ordner_anlegen().expect("goose-ordner");
+    std::env::set_var("GOOSE_PATH_ROOT", wurzel);
 }
