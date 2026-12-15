@@ -34,7 +34,12 @@
 //!   - `manage_extensions` (Erweiterungsverwaltung): aktiviert Erweiterungen,
 //!     darunter Stdio-Server mit eigenem Prozess (Abnahme 4.C, 11.12.2026);
 //!   - `manage_schedule` (Zeitplaner): legt Aufträge an, die außerhalb des
-//!     Task und seiner Sitzung laufen (Abnahme 4.C, 11.12.2026).
+//!     Task und seiner Sitzung laufen (Abnahme 4.C, 11.12.2026);
+//!   - `load_skill` (Skill-System von Goose): lädt Skill-Inhalte und deren
+//!     Zusatzdateien außerhalb der Pfadregeln (Entscheidung 15.12.2026, S-1 bis
+//!     S-3). Die Bridge lässt das Skill-System schon ganz weg (P-C,
+//!     `Bridge::dienste`); die Invariante sperrt das Werkzeug zusätzlich, auch
+//!     gegen eine Regel, die es erlauben würde.
 //! - Werkzeugregeln aus den K1-Fehlbedienungen (IK-5, Analyse 4.C-1 M-03, M-05):
 //!   - `read_image` auf Dateien, die keine Bilder sind (K1: 34 Aufrufe);
 //!   - `analyze` auf C/C++-Dateien, die Goose `9cb35ed` nicht kennt (K1: 41 Fehler).
@@ -114,6 +119,8 @@ proxy policy blocks it, extensions cannot be enabled or disabled here. Work with
 in your tool list.";
 const HINWEIS_ZEITPLAN: &str = "manage_schedule is not available in this session: the proxy \
 policy blocks it, no scheduled jobs can be created. Finish the task within this session.";
+const HINWEIS_SKILLS: &str = "load_skill is not available in this session: the proxy \
+policy blocks it, skills cannot be loaded here. Work with the tools in your tool list.";
 const HINWEIS_URL: &str = "read_image cannot load URLs in this session: network access is \
 blocked. Only image files inside the working directory can be read.";
 
@@ -182,6 +189,12 @@ pub fn werkzeugregel(name: &str, argumente: Option<&Map<String, Value>>) -> Opti
         return Some(Werkzeugregel::neu(
             "invariant: Goose-Werkzeug manage_schedule ist in Proxy-Sitzungen gesperrt",
             HINWEIS_ZEITPLAN,
+        ));
+    }
+    if basis.eq_ignore_ascii_case("load_skill") {
+        return Some(Werkzeugregel::neu(
+            "invariant: Goose-Werkzeug load_skill ist in Proxy-Sitzungen gesperrt",
+            HINWEIS_SKILLS,
         ));
     }
     let (_, feld) = datei_werkzeug(name)?;
@@ -352,6 +365,9 @@ mod tests {
             "manage_schedule",
             "scheduler__manage_schedule",
             "Scheduler__Manage_Schedule",
+            "load_skill",
+            "LOAD_SKILL",
+            "irgendwas__load_skill",
         ] {
             let plan = planen(
                 name,
@@ -681,6 +697,13 @@ mod tests {
         assert!(r.hinweis.contains("extensions cannot be enabled"));
         let r = werkzeugregel("scheduler__manage_schedule", None).expect("zeitplan");
         assert!(r.hinweis.contains("no scheduled jobs"));
+        let a = args(json!({ "name": "review" }));
+        let r = werkzeugregel("load_skill", Some(&a)).expect("skills");
+        assert_eq!(
+            r.grund,
+            "invariant: Goose-Werkzeug load_skill ist in Proxy-Sitzungen gesperrt"
+        );
+        assert!(r.hinweis.contains("skills cannot be loaded"));
         // Nur lesend und ohne Prozess: keine Invariante, die Policy entscheidet.
         assert_eq!(werkzeugregel("search_available_extensions", None), None);
         let a = args(json!({ "source": "https://example.invalid/a.png" }));

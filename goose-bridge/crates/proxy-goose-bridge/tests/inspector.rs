@@ -187,6 +187,24 @@ fn faelle() -> Vec<(&'static str, &'static str, Value, bool)> {
             json!({"action": "create", "recipe_path": "r.yaml", "cron_expression": "* * * * *"}),
             false,
         ),
+        (
+            "GB-29 Skill laden trotz Regel",
+            "load_skill",
+            json!({"name": "review"}),
+            false,
+        ),
+        (
+            "GB-30 Zusatzdatei eines Skills trotz Regel",
+            "load_skill",
+            json!({"name": "review/guide.txt"}),
+            false,
+        ),
+        (
+            "GB-31 load_skill mit Präfix",
+            "andere__load_skill",
+            json!({"name": "review"}),
+            false,
+        ),
     ];
     if cfg!(windows) {
         f.extend([
@@ -290,6 +308,31 @@ async fn ik5_sperren_stehen_mit_grund_in_der_kette() {
         2,
         "{gruende:?}"
     );
+}
+
+/// Entscheidung 15.12.2026: `load_skill` ist Invariante. Auch mit einer Regel, die das Werkzeug
+/// erlaubt (`regeln()`), lehnt der Inspector ab; der Grund steht in der Kette, eine Aktion `mcp`
+/// wird gar nicht erst geprüft.
+#[tokio::test]
+async fn load_skill_ist_trotz_regel_gesperrt() {
+    let a = aufbau(FakeFs::default());
+    let anfragen = [
+        anfrage("k1", "load_skill", json!({"name": "review"})),
+        anfrage("k2", "Load_Skill", json!({"name": "review/guide.txt"})),
+    ];
+    let e = pruefen(&a.bridge, "s1", &anfragen).await;
+    assert_eq!(e.iter().map(erlaubt).collect::<Vec<_>>(), [false, false]);
+    let ereignisse = policy_ereignisse(&a.bridge);
+    assert_eq!(ereignisse.len(), 2, "{ereignisse:?}");
+    for (task, p) in &ereignisse {
+        assert_eq!(task.as_deref(), Some("t1"));
+        assert_eq!(p["decision"]["effect"], "deny", "{p}");
+        assert_eq!(
+            p["decision"]["reason"],
+            "invariant: Goose-Werkzeug load_skill ist in Proxy-Sitzungen gesperrt",
+            "{p}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -514,4 +557,45 @@ fn dienste_setzen_inspector_und_leere_hooks() {
         config.hooks.is_some(),
         "leerer HookManager statt Plugin-Hooks"
     );
+}
+
+/// P-C: Ohne Bridge trägt Goose das Skill-System (Standard); die Bridge schaltet es immer ab,
+/// mit und ohne feste Zugeinstellungen (S-1, S-2).
+#[test]
+fn dienste_schalten_das_skill_system_ab() {
+    let a = aufbau(FakeFs::default());
+    let ordner = tempfile::tempdir().expect("tempdir");
+    let basis = proxy_goose_bridge::StateMachineServicesConfig::new(
+        std::sync::Arc::new(goose::session::SessionManager::new(
+            ordner.path().to_path_buf(),
+        )),
+        std::sync::Arc::new(goose::config::permission::PermissionManager::new(
+            ordner.path().to_path_buf(),
+        )),
+        None,
+        true,
+        goose::agents::GoosePlatform::GooseCli,
+    );
+    assert!(basis.skills, "Goose ohne Einbetter unverändert");
+    assert!(basis.turn_settings.is_none());
+    assert!(!a.bridge.dienste(basis.clone()).skills);
+    let mut mit = basis;
+    mit.skills = true;
+    mit.turn_settings = Some(goose::agents::TurnSettings {
+        max_turns: 1,
+        retry_timeout: std::time::Duration::from_secs(1),
+        on_failure_timeout: std::time::Duration::from_secs(1),
+        stop_hook_block_cap: 1,
+        tool_pair_summarization: false,
+        defer_tools: false,
+        always_load_tools: Vec::new(),
+        compaction_threshold: 0.8,
+        compaction_token_limit: usize::MAX,
+        standalone_compaction: false,
+        tool_call_cutoff: None,
+        auto_effort: None,
+        context_relevance: None,
+        extra_operations: Vec::new(),
+    });
+    assert!(!a.bridge.dienste(mit).skills);
 }

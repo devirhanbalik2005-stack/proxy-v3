@@ -13,7 +13,7 @@ der Lizenztext liegt nach `goose-holen` in `upstream/goose/LICENSE`. Das
 Repository enthält keine Goose-Quellen, nur die Patches in `patches/`.
 
 **Geänderte Dateien** (Apache-2.0, Abschnitt 4 b): `goose-holen` ändert beim
-Holen durch `P-A.patch` und `P-B.patch` die Dateien
+Holen durch `P-A.patch`, `P-B.patch` und `P-C.patch` die Dateien
 `crates/goose/src/agents/mod.rs`, `crates/goose/src/agents/services.rs`,
 `crates/goose/src/agents/state_machine_builder.rs`,
 `crates/goose/src/agents/state_machine/tests/mod.rs` und

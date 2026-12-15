@@ -37,8 +37,8 @@ struct Quelle<'a> {
 const GOOSE: Quelle<'static> = Quelle {
     url: "https://github.com/aaif-goose/goose",
     commit: "9cb35ed08b11047936e5ffb9b35197d307a0fad5",
-    patches: &["P-A.patch", "P-B.patch"],
-    baum: "a605fedeeb35f5b3c9dd57568cc422eac5bf8f34",
+    patches: &["P-A.patch", "P-B.patch", "P-C.patch"],
+    baum: "2e9a6b7fdf54e33db7bdc06bdb2754ef4acbb24d",
     pfade: &[
         "/crates/",
         "/Cargo.toml",

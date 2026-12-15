@@ -6,8 +6,8 @@ und Event Store des Proxy an.
 
 Goose liegt nicht im Repository. `goose-holen` holt den festen Upstream-Stand
 (`9cb35ed`, nur `crates/` und die Workspace-Dateien) nach `upstream/goose`,
-wendet `patches/P-A.patch` und `patches/P-B.patch` an und prüft den
-entstandenen Baum. `upstream/` ist von Git ignoriert.
+wendet `patches/P-A.patch`, `patches/P-B.patch` und `patches/P-C.patch` an
+und prüft den entstandenen Baum. `upstream/` ist von Git ignoriert.
 
 ## Bauen (aus dem Repository-Wurzelordner)
 
@@ -29,6 +29,7 @@ nichts: dann `goose-bridge/upstream/goose` selbst entfernen und erneut holen.
 |---|---|---|
 | P-A | `StateMachineServicesConfig::extra_inspectors`: zusätzliche `ToolInspector` vor den Goose-eigenen | `extra_inspectors_run_first`, `embedder_inspectors::*` |
 | P-B | `TurnSettings::extra_operations`: zusätzliche Operationen vor den zugbeendenden (Stop-Hook, Abbruch, Zuggrenze) | `embedder_operations::*` |
+| P-C | `StateMachineServicesConfig::skills`: `false` lässt das Skill-System von Goose aus jedem Zug weg (Skill-Liste im Systemprompt, `/skills` und `/<skill>`, Werkzeug `load_skill`); Standard `true` = Goose unverändert. Die Bridge setzt immer `false` (Entscheidung 15.12.2026) | `embedder_skills::*`; Gegenprobe mit Standard: `prompt_and_skill_lifecycle`, `builtin_commands_win_over_skills_and_recipes` |
 
 Ein neuer Upstream-Stand oder eine Änderung an einem Patch ändert `commit`
 bzw. `baum` in `holen/src/main.rs` im selben Commit.
@@ -36,7 +37,7 @@ bzw. `baum` in `holen/src/main.rs` im selben Commit.
 Goose-Tests der Patches (wie in der CI, Linux):
 
 ```
-cargo test --locked --manifest-path goose-bridge/upstream/goose/Cargo.toml -p goose --lib -- extra_inspectors_run_first embedder_
+cargo test --locked --manifest-path goose-bridge/upstream/goose/Cargo.toml -p goose --lib -- extra_inspectors_run_first embedder_ prompt_and_skill_lifecycle builtin_commands_win_over_skills_and_recipes
 ```
 
 ## Befehlszeile `proxy-goose` (G-5)
@@ -106,11 +107,17 @@ Prüfpläne legt `plan vorlegen` vor; `plan freigeben` und `plan ablehnen` träg
 ein Mensch ein, nur mit dem SHA-256 des zuletzt vorgelegten Plans (RM-6). Das
 Modell erreicht die Befehlszeile nicht (`shell` ist gesperrt).
 
-Goose bietet dem Modell neben den Werkzeugen der Erweiterungen `load_skill`
-an; der Aufruf geht wie jeder andere durch die Richtlinie und wird abgelehnt,
-solange keine Regel ihn erlaubt. Ein Auftrag, der mit `!` beginnt, wäre in
-Goose ein direkter `shell`-Aufruf; auch er wird abgelehnt (Test
-`goose_eigene_wege_gehen_durch_die_richtlinie`).
+Das Skill-System von Goose ist gesperrt (Entscheidung 15.12.2026, ADR-022):
+`Bridge::dienste` setzt `skills = false` (P-C), damit stehen keine Skills im
+Systemprompt, `/skills` und `/<skill>` sind keine Befehle (der Text geht als
+Auftrag an das Modell) und `load_skill` wird nicht angeboten; ein Aufruf
+trotzdem lädt nichts. `load_skill` ist zusätzlich Invariante, auch gegen eine
+erlaubende Regel. Tests: `s1_skills_im_projekt_erreichen_das_modell_nicht`,
+`s2_skill_befehle_laden_keinen_skill`,
+`load_skill_bleibt_mit_erlaubender_regel_gesperrt` (`tests/zug.rs`),
+`load_skill_ist_trotz_regel_gesperrt` (`tests/inspector.rs`). Ein Auftrag, der
+mit `!` beginnt, wäre in Goose ein direkter `shell`-Aufruf; er wird abgelehnt
+(Test `goose_eigene_wege_gehen_durch_die_richtlinie`).
 
 ## Erweiterung `proxy_verify` (AP 4.E-a, V-4)
 

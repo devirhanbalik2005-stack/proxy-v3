@@ -76,7 +76,7 @@ jobs:
         run: cargo deny --locked check
 
   # AP 4.C G-1 (ADR-018): eigener Workspace goose-bridge/. goose-holen holt Goose
-  # fest auf 9cb35ed (nur github.com, flach, nur crates/) und wendet P-A/P-B an;
+  # fest auf 9cb35ed (nur github.com, flach, nur crates/) und wendet P-A/P-B/P-C an;
   # der entstandene Baum wird gegen den erwarteten geprueft.
   goose-bridge:
     name: goose-bridge (${{ matrix.os }})
@@ -100,7 +100,7 @@ jobs:
           cargo fmt --check
           cargo clippy --all-targets --locked -- -D warnings
           cargo test --locked
-      - name: Goose holen (9cb35ed mit P-A, P-B)
+      - name: Goose holen (9cb35ed mit P-A, P-B, P-C)
         run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
       - name: Bridge Format
         working-directory: goose-bridge
@@ -121,13 +121,14 @@ jobs:
           cargo test --locked -p proxy-goose-bridge --test lesewerkzeuge_windows -- --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/index_e2e.txt"
           grep "^INDEX-E2E" "$RUNNER_TEMP/index_e2e.txt"
           grep -q "^INDEX-E2E-ENDE ok" "$RUNNER_TEMP/index_e2e.txt"
-      - name: Goose-Tests der Patches (P-A, P-B)
+      - name: Goose-Tests der Patches (P-A, P-B, P-C; Skill-Tests von Goose als Gegenprobe)
         if: runner.os == 'Linux'
         env:
           CARGO_TARGET_DIR: goose-bridge/target
         run: >-
           cargo test --locked --manifest-path goose-bridge/upstream/goose/Cargo.toml
           -p goose --lib -- extra_inspectors_run_first embedder_
+          prompt_and_skill_lifecycle builtin_commands_win_over_skills_and_recipes
       - name: Stand nach dem Bauen unveraendert
         run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml -- --pruefen
       - uses: taiki-e/install-action@v2
@@ -471,7 +472,7 @@ jobs:
           Get-Content $env:PSB_ABN_ERGEBNIS -ErrorAction SilentlyContinue
           if ($code -ne 0) { exit $code }
           if (-not ($aus | Select-String 'ABNAHME-ENDE ok')) { throw "Abnahmelauf nicht vollstaendig" }
-      - name: Goose holen (9cb35ed mit P-A, P-B) fuer das E2E von proxy_verify
+      - name: Goose holen (9cb35ed mit P-A, P-B, P-C) fuer das E2E von proxy_verify
         run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
       - name: proxy_verify E2E (V-6 und B-V4, build ueber MCP, Stop-Gate, Testlauf, echter Broker und GCC)
         working-directory: goose-bridge

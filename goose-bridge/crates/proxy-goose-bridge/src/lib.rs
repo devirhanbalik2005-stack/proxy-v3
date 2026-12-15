@@ -1,6 +1,6 @@
 //! `proxy-goose-bridge`: Anbindung von Goose an den Proxy (ADR-018, AP 4.C).
 //!
-//! Goose ist der Upstream-Stand `9cb35ed` mit zwei additiven Patches
+//! Goose ist der Upstream-Stand `9cb35ed` mit drei additiven Patches
 //! (`goose-bridge/patches/`):
 //!
 //! - **P-A** `StateMachineServicesConfig::extra_inspectors`: zusätzliche
@@ -9,6 +9,10 @@
 //!   vor den zugbeendenden Goose-Operationen (Stop-Hook, Abbruch bei Fehler,
 //!   Zuggrenze) laufen: vor jeder Inferenz, nach Werkzeugergebnissen, nach
 //!   einer Verdichtung und am Ende eines Zuges.
+//! - **P-C** `StateMachineServicesConfig::skills`: `false` lässt das
+//!   Skill-System von Goose aus jedem Zug weg (Skill-Liste im Systemprompt,
+//!   Slash-Befehle `/skills` und `/<skill>`, Werkzeug `load_skill`). Ohne
+//!   Einbetter bleibt es `true` (Goose unverändert).
 //!
 //! G-2: [`Bridge`] setzt `proxy-policy` als ersten Inspector
 //! ([`inspector::PolicyInspector`], deny-by-default, `shell` immer gesperrt)
@@ -239,7 +243,8 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
     }
 
     /// Richtet eine Goose-Konfiguration für Proxy-Sitzungen ein: `proxy-policy`
-    /// als erster Inspector, keine Plugin-Hooks (leerer `HookManager`) und,
+    /// als erster Inspector, keine Plugin-Hooks (leerer `HookManager`), immer
+    /// ohne das Skill-System von Goose (P-C, Entscheidung vom 15.12.2026) und,
     /// wenn `turn_settings` gesetzt ist, die Operationen der Bridge
     /// ([`Bridge::zugeinstellungen`]). Ohne `turn_settings` liest Goose die
     /// Zugeinstellungen bei jedem Zug aus der Konfiguration, dann fehlen die
@@ -247,6 +252,9 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
     pub fn dienste(&self, mut config: StateMachineServicesConfig) -> StateMachineServicesConfig {
         config.extra_inspectors = Some(self.extra_inspectors());
         config.hooks = Some(HookManager::default());
+        // Keine Skills: weder Skill-Liste im Systemprompt noch `/<skill>` noch `load_skill`
+        // (S-1, S-2). `load_skill` ist zusätzlich Invariante ([`abbildung::werkzeugregel`]).
+        config.skills = false;
         config.turn_settings = config.turn_settings.map(|s| self.zugeinstellungen(s));
         config
     }

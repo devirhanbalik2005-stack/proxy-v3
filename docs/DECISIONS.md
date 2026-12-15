@@ -347,7 +347,8 @@ nicht anders angegeben.
 ## ADR-018: Goose-Anbindung in eigenem Workspace (AP 4.C)
 
 - **Entscheidung (AP 4.C, 11.12.2026, 00:14; D-G1 Option A, D-G2, D-G3; Grundlage E-4 aus 4.B):**
-  Goose ist der Upstream-Stand `9cb35ed` (Crate `goose` ohne Features) mit zwei additiven Patches.
+  Goose ist der Upstream-Stand `9cb35ed` (Crate `goose` ohne Features) mit zwei additiven Patches
+  (seit 15.12.2026 drei: P-C, ADR-022).
   Er liegt nicht im Repository: `goose-bridge/holen` (`goose-holen`, nur `git`) holt ihn flach
   nach `goose-bridge/upstream/goose`, wendet die Patches an und prüft Commit und Baum-Hash;
   `--pruefen` ruft nie ab, nichts wird gelöscht. Die Anbindung lebt im eigenen Workspace
@@ -356,7 +357,10 @@ nicht anders angegeben.
 - **Patches (IK-10):** P-A `StateMachineServicesConfig::extra_inspectors` (Inspectors des
   Einbetters vor den Goose-eigenen); P-B `TurnSettings::extra_operations` (Operationen des
   Einbetters vor Stop-Hook, Abbruch bei Fehler und Zuggrenze, weil der Stop-Hook jedes Zugende
-  beansprucht). Beide mit Goose-Tests, in der CI unter Linux.
+  beansprucht). Beide mit Goose-Tests, in der CI unter Linux. Nachtrag 15.12.2026 (ADR-022,
+  Skill-Sperre): P-C `StateMachineServicesConfig::skills` (Standard `true` = Goose unverändert;
+  `false` lässt die Skill-Operation aus Operationen und Slash-Befehlen weg), mit Goose-Tests
+  `embedder_skills::*` und den Skill-Tests von Goose als Gegenprobe.
 - **Lizenzen (D-G2):** nur im Bridge-Workspace zusätzlich BSD-2-Clause, BSD-3-Clause, ISC,
   BSL-1.0, MIT-0, MPL-2.0. `cargo deny` kennt keine Wildcard-Ausnahme je Crate: `wildcards =
   "warn"`, die CI lässt die Meldung nur für das Crate `goose` zu (Pfadabhängigkeiten von Goose).
@@ -367,7 +371,8 @@ nicht anders angegeben.
   Event Store festgehaltene Entscheidung (`policy.decision`). Unabhängig von Regeln gesperrt:
   `shell`, `execute_javascript`, `read_image` mit URL, `manage_extensions` und `manage_schedule`
   (Invarianten; die beiden letzten seit der Abnahme von 4.C am 11.12.2026, 01:50: Erweiterungen
-  mit eigenem Prozess bzw. Aufträge außerhalb des Task) sowie IK-5 `read_image` auf Nicht-Bilder
+  mit eigenem Prozess bzw. Aufträge außerhalb des Task; seit 15.12.2026 auch `load_skill`,
+  ADR-022) sowie IK-5 `read_image` auf Nicht-Bilder
   und `analyze` auf C/C++. Plugin-Hooks sind aus (leerer `HookManager`).
 - **Hinweis an das Modell (IK-5):** Goose antwortet auf jede Ablehnung mit demselben festen Text;
   zu den Sperren oben spielt `HinweisOperation` (P-B) danach einen Hinweis nur für das Modell ein.
@@ -603,10 +608,13 @@ nicht anders angegeben.
   „Wie empfohlen freigeben“); umgesetzt in G-V1 bis G-V6 (4.G-a). Nicht Teil von 4.G-a: Start
   und Stopp von Modellservern durch den Proxy (4.G-b, E-5) und jede Messung. **Abnahmeprüfung
   15.12.2026:** Kriterien des Plans (Abschnitt 7) erfüllt (CI-Lauf 49442033364 zu `a7a74c6`
-  12/12 PASS). Entscheidung 15.12.2026, 11:23: `load_skill` **ohne feste Sperre**, unter vier
+  12/12 PASS). Entscheidung 15.12.2026, 11:23: `load_skill` ohne feste Sperre, unter vier
   Bedingungen (siehe Befunde). Die Prüfung dieser Bedingungen fand zwei Wege des Skill-Systems
-  von Goose außerhalb des PolicyInspectors (S-1, S-2); **Abnahme ausgesetzt** bis zur
-  Entscheidung darüber.
+  von Goose außerhalb des PolicyInspectors (S-1, S-2). **Entscheidung 15.12.2026, 11:47 (ersetzt
+  11:23): vollständige Sperrung des Skill-Systems** auf allen drei Wegen; Analyse und Plan
+  `ap4/AP4_4G_SKILLSPERRE.md` (Variante V5) am 15.12.2026, 12:11 freigegeben (Karte „Wie geplant
+  freigeben“); umgesetzt (siehe Entscheidung, Skill-Sperre). **Abnahme 4.G-a ausgesetzt** bis zur
+  Prüfung der Sperre.
 - **Kontext:** Bis 4.F gab es keinen Zug mit Modell (H-G1). Gemessen ist nur die K1-Konfiguration
   (H-G2). Einen `llama-server` zu starten ist ein Systemeingriff (H-G3, E-5). `BLOCKED` taugt
   nicht als Warteschlange, weil jeder Weg zurück nach `READY` eine neue Freigabe braucht (H-G6).
@@ -652,19 +660,35 @@ nicht anders angegeben.
   - Nachweis (D-G8): jeder Modellaufruf als Ereignis (Profil, Server, Stufe, Slot-Anfrage,
     Wartezeit, Dauer, Tokens, Ergebnis); Tests gegen einen Skript-Server (kein Modell, keine
     Leistungsaussage).
+  - **Skill-Sperre (Entscheidung 15.12.2026, 11:47; Plan `ap4/AP4_4G_SKILLSPERRE.md`, V5):** Alle
+    drei Wege hängen in Goose `9cb35ed` an der Skill-Operation, die `build_state_machine` ohne
+    Bedingung einbaut; zwei eingebaute Skills stehen immer im Systemprompt, einen Schalter gibt es
+    nicht. Patch P-C (ADR-018) gibt dem Einbetter `StateMachineServicesConfig::skills`;
+    `Bridge::dienste` setzt immer `false`, auch ohne feste Zugeinstellungen, und Unteragenten laufen
+    über dieselben Dienste. Damit: keine Skill-Liste im Systemprompt (S-1), `/skills` und
+    `/<skill>` sind keine Befehle und der Text geht als Auftrag an das Modell (S-2), `load_skill`
+    wird nicht angeboten. Zusätzlich ist `load_skill` Invariante der Bridge (auch mit Präfix, vor
+    jeder Regel) mit Hinweis an das Modell. Unverändert: PolicyInspector, `proxy-policy`,
+    `proxy-tasks`, `proxy-store`, P-A, P-B, alle anderen Operationen und Slash-Befehle von Goose,
+    Projekthinweise.
 - **Abweichungen vom Plan:** Die Ereignisse heißen `goose.modell_aufruf` und `goose.routing` statt
   `modell.aufruf`: die Bridge schreibt über `TaskManager::record_goose`, der nur `goose.*`
   annimmt (ADR-018); `proxy-tasks` bleibt unverändert. Die Identität kommt nur aus `/props`
   (llama.cpp `e21cdc1` liefert dort alle vier Werte); `/v1/models` wird nicht gebraucht.
+  Skill-Sperre: Einen Aufruf eines nicht angebotenen Werkzeugs beantwortet Goose schon im
+  Inferenzschritt („Tool 'load_skill' was not available in this request“), vor den Inspectors.
+  Im ganzen Zug gibt es deshalb für `load_skill` keine `policy.decision` (Plan: Ablehnung mit
+  Invariantengrund); die Invariante selbst ist über den Inspector geprüft, auch gegen eine
+  erlaubende Regel.
 - **Befunde:**
-  - Goose `9cb35ed` bietet dem Modell neben den Werkzeugen der Erweiterungen `load_skill` an
-    (Skill-Operation von Goose). Der Aufruf geht wie jeder andere durch die Inspectors (die
+  - Vor der Skill-Sperre: Goose `9cb35ed` bot dem Modell neben den Werkzeugen der Erweiterungen
+    `load_skill` an (Skill-Operation von Goose). Der Aufruf geht wie jeder andere durch die Inspectors (die
     Freigabe-Operation läuft vor der Skill-Operation) und wird abgelehnt, solange keine Regel ihn
     erlaubt. Ein Auftrag mit `!` am Anfang wäre in Goose ein direkter `shell`-Aufruf ohne Modell;
     er geht ebenso durch die Richtlinie und wird über die Invariante für `shell` abgelehnt. Beides
     ist im ganzen Zug getestet.
-  - **Entscheidung 15.12.2026, 11:23:** `load_skill` bleibt grundsätzlich verfügbar (keine feste
-    Sperre), damit das Skill-System erweitert werden kann, und unterliegt vollständig dem
+  - Entscheidung 15.12.2026, 11:23 (**ersetzt** durch die vollständige Sperrung um 11:47):
+    `load_skill` bleibt grundsätzlich verfügbar (keine feste Sperre), damit das Skill-System erweitert werden kann, und unterliegt vollständig dem
     PolicyInspector. Bedingungen: Das Laden eines Skills erteilt keine zusätzlichen Berechtigungen;
     Skills umgehen keine Sicherheitsregeln, Werkzeugsperren oder Freigabegrenzen; nicht
     vertrauenswürdige Skills werden nicht automatisch als vertrauenswürdige Anweisungen behandelt;
@@ -676,17 +700,23 @@ nicht anders angegeben.
     im Home-Ordner (`~/.agents/skills`, `~/.claude/skills`, `~/.config/agents/skills`), im
     Goose-Konfigurationsordner und unter zwei eingebauten Skills. Gelesen wird ohne
     PolicyInspector und ohne Pfadregeln; ein Skill aus dem Repository erscheint mit seiner
-    Beschreibung als Anweisung. Widerspricht den Bedingungen 2 und 3.
+    Beschreibung als Anweisung. Widerspricht den Bedingungen 2 und 3. **Geschlossen** durch P-C
+    (Tests `embedder_skills::no_skills_in_the_system_prompt`,
+    `s1_skills_im_projekt_erreichen_das_modell_nicht`).
   - **S-2:** Ein Auftrag `/<skill>` (Slash-Befehl von Goose) lädt den Inhalt des Skills als
     Nachricht des Benutzers in das Gespräch, ohne Entscheidung der Richtlinie (im Test 0
     `policy.decision`). Erreichbar nur für den, der den Auftrag schreibt; der Inhalt kann aber aus
-    dem Repository stammen. Widerspricht den Bedingungen 2 und 3.
+    dem Repository stammen. Widerspricht den Bedingungen 2 und 3. **Geschlossen** durch P-C
+    (Tests `embedder_skills::skill_commands_do_not_load_a_skill`,
+    `s2_skill_befehle_laden_keinen_skill`).
   - **S-3 (Hinweis für die Erweiterung):** Erlaubte eine Regel `load_skill`, käme der Inhalt als
     Werkzeugantwort ohne Kennzeichnung als Daten zurück, und Zusatzdateien eines Skills würden
     außerhalb der Pfadregeln gelesen. Eine Erweiterung des Skill-Systems braucht dafür eine
-    eigene Quelle mit Prüfung je Datei.
-  - Verwandt, nicht Teil der Bedingungen: Goose lädt auch `.goosehints` und `AGENTS.md` aus dem
-    Arbeitsordner in den Systemprompt (Projekthinweise); bewerten wir mit S-1.
+    eigene Quelle mit Prüfung je Datei. Entfällt mit der Sperre (`load_skill` wird nicht angeboten
+    und ist Invariante).
+  - Verwandt, nicht Teil der Skill-Sperre: Goose lädt auch `.goosehints` und `AGENTS.md` aus dem
+    Arbeitsordner in den Systemprompt (Projekthinweise). Bleibt unverändert; braucht bei Bedarf
+    eine eigene Entscheidung.
   - Weiterleitungen: Der HTTP-Client von Goose (`with_loopback_http_only`) folgt Weiterleitungen
     zu Loopback-`http` und zu beliebigem `https`. Den Schlüssel entfernt `reqwest` bei einem
     Wechsel des Hosts; den Inhalt eines Aufrufs bekäme ein Prozess auf dem Port des Profils aber

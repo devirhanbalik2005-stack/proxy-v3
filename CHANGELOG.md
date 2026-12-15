@@ -370,6 +370,18 @@
 - AP 4.G-a, Abnahmeprüfung: ADR-022 und `docs/STATUS.md` mit der Entscheidung zu `load_skill`
   (keine feste Sperre, vier Bedingungen) und den Befunden S-1 bis S-3 (Skill-System von Goose
   außerhalb des PolicyInspectors); Abnahme bis zur Entscheidung darüber ausgesetzt.
+- AP 4.G-a, Skill-Sperre (Entscheidung 15.12.2026, 11:47; Plan `ap4/AP4_4G_SKILLSPERRE.md`, V5):
+  Goose-Patch P-C `StateMachineServicesConfig::skills` (Standard `true`, Goose unverändert; `false`
+  lässt die Skill-Operation aus Operationen und Slash-Befehlen weg), Goose-Tests
+  `embedder_skills::*`, `goose-holen` mit P-C und neuem Baum. `Bridge::dienste` setzt immer
+  `skills = false`: keine Skill-Liste im Systemprompt (S-1), `/skills` und `/<skill>` sind keine
+  Befehle (S-2), `load_skill` wird nicht angeboten. Neue Invariante `load_skill` (auch mit Präfix,
+  vor jeder Regel) mit Hinweis an das Modell. Neue Tests: `s1_skills_im_projekt_erreichen_das_modell_nicht`,
+  `s2_skill_befehle_laden_keinen_skill`, `load_skill_bleibt_mit_erlaubender_regel_gesperrt`,
+  `load_skill_ist_trotz_regel_gesperrt`, `dienste_schalten_das_skill_system_ab`, GB-29 bis GB-31;
+  verschärft: feste Werkzeugliste ohne `load_skill`, `goose_eigene_wege_gehen_durch_die_richtlinie`.
+  CI: Goose-Tests der Patches mit den Skill-Tests von Goose als Gegenprobe. ADR-018, ADR-022,
+  README, `THIRD_PARTY_NOTICES.md`.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
