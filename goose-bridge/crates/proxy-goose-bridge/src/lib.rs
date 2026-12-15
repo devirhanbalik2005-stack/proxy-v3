@@ -34,6 +34,10 @@
 //! Zugende ohne bestandenen Prüflauf zu den aktuellen Dateien; Diagnosen zurück an
 //! das Modell, Lagemeldung und Ende mit `NOT_VERIFIED` (IK-2).
 //!
+//! AP 4.G, G-V3: Modellserver aus der Profildatei ([`modell`]): Identitätsprüfung über `/props`,
+//! Provider mit Slot je Aufruf und Ereignis `goose.modell_aufruf`, lokaler Entscheider für das
+//! Routing nach Stufe ([`Bridge::protokoll`] schreibt die Ereignisse).
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
@@ -41,6 +45,7 @@ pub mod cli;
 pub mod hinweis;
 pub mod inspector;
 pub mod lesewerkzeuge;
+pub mod modell;
 pub mod pruefung;
 pub mod stopgate;
 pub mod umgebung;
@@ -287,6 +292,24 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         };
         let d = self.innen.engine.evaluate(&aktion);
         (aktion, d)
+    }
+
+    /// Schreibt `goose.*`-Ereignisse zum Task `task_id` in den Event Store (Akteur `System`), für
+    /// [`modell::ProfilProvider`] und das Routing. Andere Arten lehnt `proxy-tasks` ab.
+    pub fn protokoll(&self, task_id: &str) -> modell::Protokoll {
+        let innen = Arc::clone(&self.innen);
+        let task_id = task_id.to_owned();
+        Arc::new(move |art: &str, payload: serde_json::Value| {
+            let mut ablage = innen
+                .ablage
+                .lock()
+                .map_err(|_| "event store not available".to_owned())?;
+            ablage
+                .tm()
+                .record_goose(&task_id, art, payload, &Principal::System)
+                .map(|_| ())
+                .map_err(|e| format!("event {art} not recorded: {e}"))
+        })
     }
 
     /// Zugriff auf den Event Store (gemeinsam mit dem Inspector).

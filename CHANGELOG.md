@@ -321,6 +321,21 @@
   zugeteilt, RM-9), höchstens 64 wartende Anfragen; reine Zustandsverwaltung mit eingespeister
   Uhr, Warten ändert den Task-Zustand nicht. `Profile` entsteht nur über `aus_toml` (Felder
   privat, Zugriff über `gpus`, `profile`, `routing`, `vram_anteil_prozent`).
+- AP 4.G, G-V3 (D-G4, D-G7, D-G8): Modul `proxy-goose-bridge::modell`. `server_pruefen` liest
+  `/props` des selbst gestarteten Servers (nur Loopback-`http`, ohne Proxy des Systems, höchstens
+  1 MiB, Frist je Lesepause) und vergleicht Alias, Modellpfad, Kontext je Slot und Slots mit dem
+  Profil (RM-2, RM-10). `ProfilProvider` (Goose-`Provider` mit dem Namen `proxy`, nicht in der
+  Registry): innen der `OpenAiProvider` von Goose auf `/v1/chat/completions` (nie die
+  Responses-API, auch nicht bei einem Alias wie `o3`), jeder Aufruf belegt einen Slot
+  (`Zuteilung` über `Warteschlange::wartet`, neue Methode) und steht danach als
+  `goose.modell_aufruf` im Event Store (Profil, Server, Stufe, Tokens, Dauer, Wartezeit, Ergebnis
+  `ok`/`fehler`/`abgebrochen`/`kein_slot`). `LokalerEntscheider` (Goose-`DecisionProvider`, nur
+  `Choice`, höchstens 16 Ausgabe-Tokens) auf dem S1-Server, `stufe_erfragen`, `routing_festhalten`
+  (`goose.routing`). API-Schlüssel aus der Umgebungsvariablen des Profils (`Umgebung`), nie im
+  Event Store, in Meldungen oder `Debug` (RM-8). `Bridge::protokoll` schreibt `goose.*`-Ereignisse
+  zum Task. Abhängigkeiten nur aus dem vorhandenen Lock (`oi-kit-providers`, `futures`;
+  tokio-Features `time`, für Tests `net`). Tests mit Skript-Server (kein Modell): 10 Modelltests,
+  1 Einheitentest.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

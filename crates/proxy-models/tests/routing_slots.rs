@@ -236,10 +236,13 @@ fn rm9_frist() {
     let a = q.anfragen("klein", Stufe::S1, "a", 1_000).expect("a");
     let b = q.anfragen("klein", Stufe::S1, "b", 100).expect("b");
     let c = q.anfragen("klein", Stufe::S1, "c", 5_000).expect("c");
+    assert!(q.wartet(a) && q.wartet(b) && q.wartet(c));
     assert_eq!(zugeteilt(&q.schritt(0)), vec![a]);
+    assert!(!q.wartet(a) && q.hat_slot(a));
     assert!(q.schritt(99).is_empty());
     let e = q.schritt(100);
     assert_eq!((abgelaufen(&e), zugeteilt(&e)), (vec![b], vec![]));
+    assert!(!q.wartet(b) && !q.hat_slot(b) && q.wartet(c));
     assert_eq!(q.wartend(), 1);
     // Frist abgelaufen und Slot im selben Schritt frei: abgelaufen geht vor
     q.freigeben(a).expect("a frei");
@@ -259,6 +262,7 @@ fn grenzen_und_zuruecknehmen() {
     let erste = q.anfragen("klein", Stufe::S1, "x", 9).expect("erste");
     assert!(q.zuruecknehmen(erste));
     assert!(!q.zuruecknehmen(erste));
+    assert!(!q.wartet(erste));
     for i in 0..proxy_models::slots::MAX_WARTEND {
         q.anfragen("klein", Stufe::S1, &format!("t{i}"), 9)
             .expect("frei");

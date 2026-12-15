@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod pruefaufbau;
+pub mod skriptserver;
 pub mod torlauf;
 
 use std::path::{Path, PathBuf};

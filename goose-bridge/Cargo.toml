@@ -16,9 +16,13 @@ publish = false
 
 [workspace.dependencies]
 goose = { path = "upstream/goose/crates/goose", default-features = false }
+# AP 4.G: Provider-Schnittstellen (`DecisionProvider`, `OpenAiProvider`, `ApiClient`) aus
+# Goose, nicht über `goose` neu exportiert; gleicher Stand wie dort (keine neuen Crates)
+oi-kit-providers = { path = "upstream/goose/crates/oi-kit-providers", default-features = false }
 # Kern-Crates des Proxy (Pfad in den Kern-Workspace, unveraendert eingebunden)
 proxy-index = { path = "../crates/proxy-index" }
 proxy-knowledge = { path = "../crates/proxy-knowledge" }
+proxy-models = { path = "../crates/proxy-models" }
 proxy-policy = { path = "../crates/proxy-policy" }
 proxy-sandbox = { path = "../crates/proxy-sandbox" }
 proxy-store = { path = "../crates/proxy-store" }
@@ -31,7 +35,10 @@ serde_json = "1"
 thiserror = "2"
 # Laufzeit für Goose-Aufrufe in `proxy-goose` (async), Duplex-Ströme der Erweiterung
 # proxy_verify; macros für Tests und select!
-tokio = { version = "1", features = ["io-util", "macros", "rt", "sync"] }
+# time (AP 4.G): Frist beim Warten auf einen Slot
+tokio = { version = "1", features = ["io-util", "macros", "rt", "sync", "time"] }
+# AP 4.G: Ströme des Modellaufrufs beobachten (Version wie in Goose)
+futures = { version = "0.3", default-features = false, features = ["std"] }
 # MCP-Server der Erweiterung proxy_verify (AP 4.E V-4) und Werkzeugaufrufe in Tests
 # (Version wie in Goose, Features wie dort schon eingeschaltet)
 rmcp = { version = "3.9.0", default-features = false }

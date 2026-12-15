@@ -147,4 +147,9 @@ impl Warteschlange {
     pub fn hat_slot(&self, nr: u64) -> bool {
         self.belegt.contains_key(&nr)
     }
+
+    /// Ob die Anfrage `nr` noch wartet (weder zugeteilt noch abgelaufen oder zurückgenommen).
+    pub fn wartet(&self, nr: u64) -> bool {
+        self.wartend.iter().any(|a| a.nr == nr)
+    }
 }

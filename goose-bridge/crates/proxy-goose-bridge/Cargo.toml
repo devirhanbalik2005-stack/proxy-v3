@@ -12,8 +12,11 @@ path = "src/main.rs"
 
 [dependencies]
 goose.workspace = true
+oi-kit-providers.workspace = true
+futures.workspace = true
 proxy-index.workspace = true
 proxy-knowledge.workspace = true
+proxy-models.workspace = true
 proxy-policy.workspace = true
 proxy-sandbox.workspace = true
 proxy-store.workspace = true
@@ -32,6 +35,8 @@ proxy-sandbox = { workspace = true, features = ["testbroker"] }
 rmcp = { workspace = true, features = ["client"] }
 tempfile.workspace = true
 tokio-util.workspace = true
+# Skript-Server der Modelltests (AP 4.G): nur Loopback, kein Modell
+tokio = { workspace = true, features = ["net"] }
 
 [lints]
 workspace = true
