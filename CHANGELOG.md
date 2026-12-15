@@ -382,6 +382,8 @@
   verschärft: feste Werkzeugliste ohne `load_skill`, `goose_eigene_wege_gehen_durch_die_richtlinie`.
   CI: Goose-Tests der Patches mit den Skill-Tests von Goose als Gegenprobe. ADR-018, ADR-022,
   README, `THIRD_PARTY_NOTICES.md`.
+- AP 4.G-a abgenommen am 15.12.2026, 14:30 (CI-Lauf 49535990581 zu `65f975d` 12/12 PASS);
+  `docs/STATUS.md` und ADR-022 nachgetragen.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
