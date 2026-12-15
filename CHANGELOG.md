@@ -336,6 +336,13 @@
   zum Task. Abhängigkeiten nur aus dem vorhandenen Lock (`oi-kit-providers`, `futures`;
   tokio-Features `time`, für Tests `net`). Tests mit Skript-Server (kein Modell): 10 Modelltests,
   1 Einheitentest.
+- AP 4.G, G-V4 (D-G6): `proxy-goose plan vorlegen --db --task --plan` legt einen Prüfplan
+  (AP 4.E-1) vor und zeigt ihn kanonisch mit SHA-256, Läufen, Gültigkeit und Zusammenfassung.
+  `plan freigeben`/`plan ablehnen --sha256 <hash> [--von <name>]` tragen die Entscheidung eines
+  Menschen ein (`Principal::User`; ohne `--von` aus `USERNAME`/`USER`): nur für den zuletzt
+  vorgelegten Plan mit genau seinem Hash, nur einmal, freigeben nur vor Ablauf (RM-6).
+  `proxy_sandbox::prueflauf::vorgelegter_plan` (aus `freigegebener_plan` herausgelöst, gleiche
+  Suche nach der Freigabe). 6 Tests.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

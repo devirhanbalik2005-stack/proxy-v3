@@ -170,27 +170,7 @@ fn uebergang(reason: impl Into<String>) -> TransitionInput {
 /// wenn es keinen Plan gibt, die Freigabe nicht erteilt (oder verbraucht, abgelehnt, zurückgezogen)
 /// oder der Plan abgelaufen ist.
 pub fn freigegebener_plan(tm: &TaskManager, haupt: &str) -> Result<Freigegeben, String> {
-    let vorgelegt = tm
-        .check_plan(haupt)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("fuer {haupt} ist kein Pruefplan vorgelegt"))?;
-    let plan: Pruefplan = serde_json::from_value(vorgelegt.plan)
-        .map_err(|e| format!("vorgelegter Pruefplan ungueltig: {e}"))?;
-    if plan.sha256().as_str() != vorgelegt.sha256 {
-        return Err("vorgelegter Pruefplan passt nicht zu seinem Hash".into());
-    }
-    let gegenstand = plan.gegenstand();
-    let approval_id = tm
-        .store()
-        .task_events(haupt)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|e| e.kind == "approval.requested")
-        .filter_map(|e| serde_json::from_str::<Value>(&e.payload).ok())
-        .filter(|p| p["subject"].as_str() == Some(gegenstand.as_str()))
-        .filter_map(|p| p["approval_id"].as_i64())
-        .next_back()
-        .ok_or_else(|| format!("keine Freigabe fuer {gegenstand} angefordert"))?;
+    let (plan, approval_id) = vorgelegter_plan(tm, haupt)?;
     let a = tm.approval(approval_id).map_err(|e| e.to_string())?;
     match a.status {
         ApprovalStatus::Granted => {}
@@ -216,6 +196,34 @@ pub fn freigegebener_plan(tm: &TaskManager, haupt: &str) -> Result<Freigegeben, 
         return Err(format!("Pruefplan {} ist abgelaufen", plan.sha256()));
     }
     Ok(Freigegeben { plan, approval_id })
+}
+
+/// Der zuletzt vorgelegte Prüfplan von `haupt` (Hash nachgerechnet) und die Nummer der zuletzt
+/// angeforderten Freigabe seines Gegenstands, in jedem Zustand. Für die Entscheidung eines
+/// Menschen (`proxy-goose plan freigeben`, AP 4.G) und für [`freigegebener_plan`].
+pub fn vorgelegter_plan(tm: &TaskManager, haupt: &str) -> Result<(Pruefplan, i64), String> {
+    let vorgelegt = tm
+        .check_plan(haupt)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| format!("fuer {haupt} ist kein Pruefplan vorgelegt"))?;
+    let plan: Pruefplan = serde_json::from_value(vorgelegt.plan)
+        .map_err(|e| format!("vorgelegter Pruefplan ungueltig: {e}"))?;
+    if plan.sha256().as_str() != vorgelegt.sha256 {
+        return Err("vorgelegter Pruefplan passt nicht zu seinem Hash".into());
+    }
+    let gegenstand = plan.gegenstand();
+    let approval_id = tm
+        .store()
+        .task_events(haupt)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|e| e.kind == "approval.requested")
+        .filter_map(|e| serde_json::from_str::<Value>(&e.payload).ok())
+        .filter(|p| p["subject"].as_str() == Some(gegenstand.as_str()))
+        .filter_map(|p| p["approval_id"].as_i64())
+        .next_back()
+        .ok_or_else(|| format!("keine Freigabe fuer {gegenstand} angefordert"))?;
+    Ok((plan, approval_id))
 }
 
 /// Rezept nach Namen; ohne Namen das einzige Rezept des Plans.
