@@ -738,3 +738,35 @@ nicht anders angegeben.
   `tests/zug.rs` (ganzer Zug mit Testbroker, RM-7, RM-2, Entscheider, Goose-eigene Wege,
   Profilbefehle, IK-1a), Windows-E2E `tests/e2e_zug.rs` mit echtem Broker und GCC (ZUG-00 bis
   ZUG-03), Architekturtest `bridge_startet_den_broker_nur_im_programm`.
+
+## ADR-023: Context Engine (AP 4.H)
+
+- **Status:** Plan `ap4/AP4_4H_PLAN.md` mit D-H1 bis D-H11 freigegeben am 15.12.2026, 14:58 (Karte
+  „Wie empfohlen freigeben“); Umsetzung H-V1 bis H-V10 in Arbeit. Abnahme ohne Messung (D-H1): Das
+  Roadmap-Kriterium „Tokens je Aufgabe sinken bei gleicher Erfolgsquote“ bleibt bis zur Messung
+  K1 + IK-1 (Teilmenge A, C, E, eigene Freigabe) offen.
+- **Kontext:** K1 (4.D-6): 130 Verdichtungen in 41 Läufen, 36 der 40 abgebrochenen Läufe betroffen,
+  ein Kontextüberlauf durch eine einzelne Werkzeugausgabe. IK-1a (Ausgabegrenze) ist seit 4.C/4.G
+  umgesetzt; IK-1b bis d (Verdichtung, Neuladen, Schutz) und die Bausteine der Roadmap (Schichten
+  mit Budget, Artefaktablage, Zusammenfassungs-Cache, stabiler Prompt-Anfang) fehlten. Goose
+  `9cb35ed` verdichtet ab 80 % des Kontexts mit Vorlagen, die ausdrücklich lange Zusammenfassungen
+  verlangen; die Werte kamen aus Goose-Standard, Umgebung oder `config.yaml`.
+- **Entscheidung (Stand H-V1):**
+  - Kein neuer Goose-Patch (D-H10); nur öffentliche Felder von `TurnSettings`, der dokumentierte
+    Vorlagenweg von Goose und P-B.
+  - H-V1 (IK-1b, D-H4, D-H5), Modul `proxy-goose-bridge::verdichtung`: Die Bridge setzt je Zug
+    Schwelle 0,8, Grenze = Kontext des Servers, Verdichtung im Gespräch, keine
+    Tool-Paar-Zusammenfassung. Sie legt vor jedem Zug drei kürzere Vorlagen in
+    `<Goose-Ordner>/config/prompts/` ab (Zielgröße 5 % des Kontexts in Wörtern), ersetzt
+    abweichende und prüft den SHA-256. Ein Zug startet nur, wenn Goose aus dem Goose-Ordner dieses
+    Event Store liest (`GOOSE_PATH_ROOT`), `config/` und `config/prompts/` keine Links sind und im
+    Vorlagenordner nichts anderes liegt (Goose läse dort auch `system.md`).
+- **Befunde [Code]:** Ohne `GOOSE_PATH_ROOT` (Bibliothek ohne das Programm `proxy-goose`) läse Goose
+  Konfiguration und Vorlagen aus dem Home-Ordner des Benutzers; das verhindert jetzt die Prüfung des
+  Goose-Ordners. `Config::global()` liest zusätzlich die systemweite Datei `/etc/goose/config.yaml`
+  (Windows `%PROGRAMDATA%\goose\config.yaml`); sie ist nur mit Administratorrechten schreibbar. Für
+  die Verdichtung wirkt sie nach H-V1 nicht mehr; andere Schlüssel daraus sind unverändert
+  (Bestand, nicht Teil von 4.H).
+- **Tests:** `verdichtung::tests` (Zielgröße, Vorlagen, Werte), `tests/verdichtung.rs` KF-1.1 bis
+  KF-1.7 im ganzen Zug mit Skript-Server (kein Modell); Gegenproben M-1 bis M-7 erkannt.
+

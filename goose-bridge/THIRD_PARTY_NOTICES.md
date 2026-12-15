@@ -20,6 +20,14 @@ Holen durch `P-A.patch`, `P-B.patch` und `P-C.patch` die Dateien
 `crates/goose/src/agents/state_machine/tests/pipeline.rs`. Die Patches selbst
 nennen jede Änderung.
 
+**Abgeleitete Vorlagen** (Apache-2.0, Abschnitt 4 b, AP 4.H): Die Dateien
+`crates/proxy-goose-bridge/vorlagen/compaction.md`,
+`compaction_summary.md` und `compaction_request.md` sind gekürzte und
+geänderte Fassungen der gleichnamigen Vorlagen aus
+`crates/oi-kit-context-management/src/prompts/` von Goose `9cb35ed`
+(weniger Felder, Zielgröße aus dem Kontext, kein Code in der
+Zusammenfassung). Die Bridge legt sie zur Laufzeit im Goose-Ordner ab.
+
 ## SQLite
 
 `libsqlite3-sys` (Feature `bundled`, über `rusqlite` aus `proxy-store`)

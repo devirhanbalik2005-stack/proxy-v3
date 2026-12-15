@@ -4,6 +4,7 @@
 pub mod pruefaufbau;
 pub mod skriptserver;
 pub mod torlauf;
+pub mod zugaufbau;
 pub mod zughilfe;
 
 use std::path::{Path, PathBuf};

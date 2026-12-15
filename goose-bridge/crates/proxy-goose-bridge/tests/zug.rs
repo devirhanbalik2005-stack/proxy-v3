@@ -8,196 +8,27 @@
 
 mod gemeinsam;
 
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::path::Path;
+use std::sync::atomic::Ordering;
 
 use gemeinsam::bis_running;
-use gemeinsam::pruefaufbau::{info, mensch, real, s, schreiben, TestZugang};
+use gemeinsam::pruefaufbau::{real, s, schreiben};
 use gemeinsam::skriptserver::{props_json, Chat, Props, Skriptserver};
+use gemeinsam::zugaufbau::{nacheinander, Zugaufbau};
 use gemeinsam::zughilfe::{
-    bauaufruf, chat_anfragen, json_von, laufzeit, pfad, plan_freigeben, profiltext, regeln_text,
-    rufen, rufen_mit, sitzung_starten, skript, text, werkzeugnamen, ALIAS, KONTEXT, MODELL,
+    bauaufruf, chat_anfragen, json_von, laufzeit, pfad, profiltext, rufen, rufen_mit, skript, text,
+    werkzeugnamen, ALIAS, KONTEXT, MODELL,
 };
 use goose::config::GooseMode;
 use goose::session::session_manager::SessionType;
 use goose::session::SessionManager;
-use proxy_goose_bridge::cli::{umgebung_fuer, BrokerAngaben, BrokerQuelle};
+use proxy_goose_bridge::cli::umgebung_fuer;
 use proxy_goose_bridge::modell::{EREIGNIS_AUFRUF, EREIGNIS_ROUTING};
-use proxy_goose_bridge::pruefung::{BrokerZugang, EREIGNIS_TOR, WERKZEUG_VOLL};
+use proxy_goose_bridge::pruefung::{EREIGNIS_TOR, WERKZEUG_VOLL};
 use proxy_goose_bridge::umgebung::ausgabegrenze;
 use proxy_goose_bridge::{verknuepfung, Sitzung};
-use proxy_sandbox::harness::SandboxDienst;
-use proxy_sandbox::testbroker::{self, TestBroker};
-use proxy_tasks::{TaskManager, TaskState};
+use proxy_tasks::TaskState;
 use serde_json::{json, Value};
-
-/// Die Werkzeuge der Bridge sind prozessweit je Goose-Sitzung angemeldet; Goose vergibt die
-/// Kennungen je Goose-Ordner fortlaufend. Züge in diesem Test laufen deshalb nacheinander.
-static NACHEINANDER: Mutex<()> = Mutex::new(());
-
-fn nacheinander() -> MutexGuard<'static, ()> {
-    NACHEINANDER.lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// Broker für `zug`: der vorab abgeglichene Testbroker (einmal), zählt die Starts.
-struct TestQuelle {
-    broker: Mutex<Option<TestBroker>>,
-    starts: AtomicUsize,
-}
-
-impl BrokerQuelle for TestQuelle {
-    fn starten(
-        &self,
-        _angaben: &BrokerAngaben,
-        _tm: &mut TaskManager,
-    ) -> Result<Box<dyn BrokerZugang>, String> {
-        self.starts.fetch_add(1, Ordering::SeqCst);
-        let broker = self
-            .broker
-            .lock()
-            .expect("broker")
-            .take()
-            .ok_or("Testbroker schon vergeben")?;
-        Ok(Box::new(TestZugang {
-            broker,
-            verbindungen: 0,
-            ablage: None,
-        }))
-    }
-}
-
-/// Event Store mit Task `t1` (RUNNING) und abgeglichenem Testbroker, Projekt, Regeln, Profile,
-/// Goose-Sitzung aus `starten`.
-struct Zugaufbau {
-    _ordner: tempfile::TempDir,
-    wurzel: PathBuf,
-    db: String,
-    proj: PathBuf,
-    regeln: String,
-    profile: String,
-    session: String,
-    quelle: TestQuelle,
-    tabelle: u32,
-}
-
-impl Zugaufbau {
-    fn neu(port: u16, mit_regel: bool) -> Zugaufbau {
-        let ordner = tempfile::tempdir().expect("tempdir");
-        let wurzel = real(ordner.path());
-        let proj = wurzel.join("proj");
-        schreiben(
-            &proj,
-            "src/a.c",
-            "#include \"a.h\"\nint a(void){return 1;}\n",
-        );
-        schreiben(&proj, "src/b.c", "int b(void){return 2;}\n");
-        schreiben(&proj, "include/a.h", "int a(void);\n");
-        let db = wurzel.join("events.db");
-        let (broker, tabelle) = {
-            let mut ablage = proxy_sandbox::ablage::oeffnen(&db).expect("ablage");
-            bis_running(ablage.tm(), "t1");
-            let mut b = testbroker::bereit(ablage.tm(), &mensch());
-            b.mit_gcc();
-            let t = b.garantien().tabelle_version;
-            (b, t)
-        };
-        let regeln = wurzel.join("regeln.toml");
-        std::fs::write(&regeln, regeln_text(&proj)).expect("regeln");
-        let profile = wurzel.join("profile.toml");
-        std::fs::write(&profile, profiltext(port, 1, mit_regel)).expect("profile");
-        let mut a = Zugaufbau {
-            _ordner: ordner,
-            db: pfad(&db),
-            proj: proj.clone(),
-            regeln: pfad(&regeln),
-            profile: pfad(&profile),
-            session: String::new(),
-            quelle: TestQuelle {
-                broker: Mutex::new(Some(broker)),
-                starts: AtomicUsize::new(0),
-            },
-            tabelle,
-            wurzel,
-        };
-        a.session = a.starten("t1", &proj);
-        a
-    }
-
-    fn starten(&self, task: &str, ordner: &Path) -> String {
-        sitzung_starten(&self.db, task, ordner)
-    }
-
-    fn plan_freigeben(&self, task: &str, ordner: &Path) {
-        let jetzt = self.tm(|tm| tm.store().now_ms());
-        plan_freigeben(
-            &self.db,
-            &self.wurzel,
-            task,
-            ordner,
-            &info(),
-            self.tabelle,
-            jetzt,
-        );
-    }
-
-    fn zug_args<'a>(&'a self, task: &'a str, session: &'a str, ordner: &'a str) -> Vec<&'a str> {
-        vec![
-            "zug",
-            "--db",
-            &self.db,
-            "--task",
-            task,
-            "--session",
-            session,
-            "--arbeitsordner",
-            ordner,
-            "--regeln",
-            &self.regeln,
-            "--profile",
-            &self.profile,
-            "--auftrag",
-            "Build the library and finish.",
-            "--max-schritte",
-            "10",
-        ]
-    }
-
-    /// `zug` mit dem Testbroker (`--broker` und `--broker-konfig` nennt nur die Quelle).
-    fn zug_mit_broker(&self, task: &str, session: &str, ordner: &str) -> (i32, String, String) {
-        let exe = pfad(&self.wurzel.join("broker.exe"));
-        let konfig = pfad(&self.wurzel.join("broker.conf"));
-        let mut args = self.zug_args(task, session, ordner);
-        args.extend(["--broker", exe.as_str(), "--broker-konfig", konfig.as_str()]);
-        rufen_mit(&args, &self.quelle)
-    }
-
-    fn tm<T>(&self, f: impl FnOnce(&mut TaskManager) -> T) -> T {
-        let mut ablage =
-            proxy_sandbox::ablage::oeffnen(Path::new(&self.db)).expect("ablage oeffnen");
-        f(ablage.tm())
-    }
-
-    fn zustand(&self, task: &str) -> TaskState {
-        self.tm(|tm| tm.get(task).expect("task").state)
-    }
-
-    fn ereignisse(&self, art: &str) -> Vec<Value> {
-        self.tm(|tm| {
-            tm.store()
-                .events()
-                .expect("events")
-                .into_iter()
-                .filter(|e| e.kind == art)
-                .map(|e| e.payload_value().expect("payload"))
-                .collect()
-        })
-    }
-
-    fn anzahl_ereignisse(&self) -> usize {
-        self.tm(|tm| tm.store().events().expect("events").len())
-    }
-}
 
 // ---------------------------------------------------------------------------------------------
 

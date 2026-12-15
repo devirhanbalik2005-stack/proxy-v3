@@ -42,6 +42,10 @@
 //! Provider mit Slot je Aufruf und Ereignis `goose.modell_aufruf`, lokaler Entscheider für das
 //! Routing nach Stufe ([`Bridge::protokoll`] schreibt die Ereignisse).
 //!
+//! AP 4.H, H-V1: Verdichtung für den kleinen Kontext ([`verdichtung`]): Werte je Zug aus dem
+//! Profil, kürzere Vorlagen im Goose-Ordner, Vorlagenordner ohne fremde Dateien (IK-1b, D-H4,
+//! D-H5).
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
@@ -53,6 +57,7 @@ pub mod modell;
 pub mod pruefung;
 pub mod stopgate;
 pub mod umgebung;
+pub mod verdichtung;
 pub mod verknuepfung;
 pub mod zug;
 

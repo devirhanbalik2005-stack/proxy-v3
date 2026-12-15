@@ -384,6 +384,17 @@
   README, `THIRD_PARTY_NOTICES.md`.
 - AP 4.G-a abgenommen am 15.12.2026, 14:30 (CI-Lauf 49535990581 zu `65f975d` 12/12 PASS);
   `docs/STATUS.md` und ADR-022 nachgetragen.
+- AP 4.H, H-V1 (Plan `ap4/AP4_4H_PLAN.md`, freigegeben 15.12.2026, 14:58; IK-1b, D-H4, D-H5):
+  Modul `proxy-goose-bridge::verdichtung`. `einstellungen` setzt je Zug Schwelle 0,8, Grenze =
+  Kontext des Servers, Verdichtung im Gespräch, keine Tool-Paar-Zusammenfassung.
+  `vorlagen_ablegen` legt `vorlagen/compaction.md`, `compaction_summary.md`,
+  `compaction_request.md` (gekürzte Goose-Vorlagen, Zielgröße 5 % des Kontexts) in
+  `<Goose-Ordner>/config/prompts/` ab und prüft den SHA-256; `vorlagenordner_pruefen` lässt
+  `zug` vor jedem Modellaufruf nur zu, wenn Goose aus dem Goose-Ordner des Event Store liest
+  (`GOOSE_PATH_ROOT`), keine Links und keine fremde Vorlage (etwa `system.md`) da sind. Tests
+  `tests/verdichtung.rs` (KF-1.1 bis KF-1.7, Skript-Server); Zugaufbau der Tests nach
+  `tests/gemeinsam/zugaufbau.rs` verschoben (setzt `GOOSE_PATH_ROOT` wie das Programm). ADR-023,
+  README, `goose-bridge/THIRD_PARTY_NOTICES.md`.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

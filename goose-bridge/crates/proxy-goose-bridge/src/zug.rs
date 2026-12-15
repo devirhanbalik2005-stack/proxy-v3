@@ -10,7 +10,9 @@
 //!
 //! Vor dem Zug ([`zug_pruefen`], RM-7): die Sitzung ist mit genau diesem Task verknüpft, der Task
 //! ist freigegeben und läuft (`RUNNING`), der Arbeitsordner ist der der Sitzung (auch in Goose und
-//! im Prüfplan). Danach Routing ([`stufe_waehlen`], D-G7) und die Identität des Servers (RM-2).
+//! im Prüfplan). Dann der Goose-Ordner und sein Vorlagenordner (AP 4.H, D-H5,
+//! [`crate::verdichtung`]). Danach Routing ([`stufe_waehlen`], D-G7) und die Identität des Servers
+//! (RM-2), dann die Vorlagen und Werte der Verdichtung aus dem Kontext des Servers (IK-1b, D-H4).
 //! Schlägt eine Prüfung fehl, startet kein Zug und der Task-Zustand bleibt.
 //!
 //! Den Broker bekommt [`zug`] als [`BrokerZugang`]: gestartet wird er nur im Programm
@@ -317,6 +319,9 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
     angaben: &Zugangaben,
 ) -> Result<Zugergebnis, String> {
     let sitzung = sitzung_pruefen(bridge, angaben).await?;
+    // D-H5: Goose liest Konfiguration und Vorlagen aus dem Goose-Ordner dieses Event Store, und
+    // dort liegt keine fremde Vorlage (vor jedem Modellaufruf, auch dem des Entscheiders)
+    crate::verdichtung::vorlagenordner_pruefen(&angaben.goose_wurzel)?;
     // Alles ab hier gehört zum Zug (auch die Frage an den Entscheider)
     let beginn = letzte_folge(bridge)?;
     let sm = Arc::new(SessionManager::new(angaben.goose_wurzel.join("data")));
@@ -334,6 +339,9 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
     server_pruefen(&server, zugang.umgebung(), PROPS_FRIST).await?;
     let provider = zugang.provider(&wahl, &angaben.task_id, Arc::clone(&protokoll))?;
     let mc = zugang.model_config(&wahl)?;
+    // IK-1b: kürzere Vorlagen für die Verdichtung, Zielgröße aus dem Kontext des Servers
+    let kontext = server.kontext as usize;
+    crate::verdichtung::vorlagen_ablegen(&angaben.goose_wurzel, kontext)?;
 
     // Dienste der Bridge für diese Sitzung (leben bis zum Ende des Zuges)
     let _pruefung = bridge.pruefung(broker, Fristen::default());
@@ -342,12 +350,16 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
     let pm = Arc::new(PermissionManager::new(angaben.goose_wurzel.join("config")));
     let mut config =
         StateMachineServicesConfig::new(Arc::clone(&sm), pm, None, true, GoosePlatform::GooseCli);
-    config.turn_settings = Some(TurnSettings {
-        // Goose fragt keine eigenen Entscheider und wählt keinen Aufwand selbst (D-G7)
-        context_relevance: None,
-        auto_effort: None,
-        ..TurnSettings::from_config(provider.as_ref(), &mc)
-    });
+    config.turn_settings = Some(crate::verdichtung::einstellungen(
+        TurnSettings {
+            // Goose fragt keine eigenen Entscheider und wählt keinen Aufwand selbst (D-G7)
+            context_relevance: None,
+            auto_effort: None,
+            ..TurnSettings::from_config(provider.as_ref(), &mc)
+        },
+        // D-H4: Verdichtungswerte ausdrücklich, nicht aus Goose-Standard oder `config.yaml`
+        kontext,
+    ));
     let services = StateMachineServices::with_config(bridge.dienste(config));
     sm.update_enabled_extensions(&angaben.session_id, |gewaehlt| {
         *gewaehlt = erweiterungen();

@@ -119,6 +119,42 @@ erlaubende Regel. Tests: `s1_skills_im_projekt_erreichen_das_modell_nicht`,
 mit `!` beginnt, wäre in Goose ein direkter `shell`-Aufruf; er wird abgelehnt
 (Test `goose_eigene_wege_gehen_durch_die_richtlinie`).
 
+## Context Engine (AP 4.H, ADR-023)
+
+Plan `ap4/AP4_4H_PLAN.md` (Projektdatei), freigegeben am 15.12.2026, 14:58
+(D-H1 bis D-H11). Abnahme ohne Messung (D-H1): Ob die Tokens je Aufgabe
+sinken, zeigt erst eine Messung mit eigener Freigabe.
+
+### Verdichtung für den kleinen Kontext (H-V1, IK-1b)
+
+Modul `src/verdichtung.rs`, aufgerufen von `zug`:
+
+- **Goose-Ordner (D-H5):** Vor jedem Modellaufruf (auch dem des Entscheiders)
+  prüft `zug`, dass Goose Konfiguration und Vorlagen aus
+  `<Ordner des Event Store>/goose/config` liest (`GOOSE_PATH_ROOT`, wie es
+  `proxy-goose` setzt), dass `config/` und `config/prompts/` keine Links sind
+  und dass in `config/prompts/` nichts außer den drei Vorlagen liegt. Goose
+  läse dort jede Vorlage, auch `system.md`; eine fremde Datei verhindert den
+  Zug (fail closed), die Bridge löscht nichts.
+- **Vorlagen:** `vorlagen/compaction.md`, `compaction_summary.md` und
+  `compaction_request.md` sind kürzere Fassungen der Goose-Vorlagen
+  (Zusammenfassung nur mit Auftrag, Dateien, Fehlern, offenen Punkten, Stand
+  und nächstem Schritt; kein Code). Die Zielgröße setzt die Bridge aus dem
+  Kontext des Servers ein (`woerter`: 5 % des Kontexts, 32.768 Token ergeben
+  1.228 Wörter). Weicht eine abgelegte Vorlage ab, ersetzt die Bridge sie
+  (neu schreiben, umbenennen) und prüft den SHA-256.
+- **Werte (D-H4):** `einstellungen` setzt je Zug Schwelle 0,8, Grenze =
+  Kontext des Servers, Verdichtung im Gespräch, keine Tool-Paar-
+  Zusammenfassung; Umgebung, `config.yaml` und Goose-Standard ändern daran
+  nichts.
+
+Tests: `tests/verdichtung.rs` mit Skript-Server (kein Modell): Verdichtung mit
+den Proxy-Vorlagen (KF-1.1), keine unter der Schwelle (KF-1.3), Schwelle von
+außen wirkt nicht (KF-1.4), veränderte Vorlage ersetzt (KF-1.5), fremde Vorlage,
+anderer Goose-Ordner und Links: kein Zug, kein Modellaufruf (KF-1.6, KF-1.7).
+Die Zugtests setzen `GOOSE_PATH_ROOT` wie das Programm
+(`tests/gemeinsam/zugaufbau.rs`).
+
 ## Erweiterung `proxy_verify` (AP 4.E-a, V-4)
 
 Eingebaute Goose-Erweiterung im Prozess der Bridge (kein Prozess, kein Port)
