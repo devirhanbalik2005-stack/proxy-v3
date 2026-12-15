@@ -344,13 +344,17 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
     // IK-1b: kürzere Vorlagen für die Verdichtung, Zielgröße aus dem Kontext des Servers
     let kontext = server.kontext as usize;
     crate::verdichtung::vorlagen_ablegen(&angaben.goose_wurzel, kontext)?;
-    // IK-1c (H-V4): Auftrag und Budget der Schichten für das Neuladen nach einer Verdichtung;
-    // ein zu kleiner Kontext ist ein Fehler, bevor der Zug beginnt
-    let _kontext = bridge.kontext_zug(&angaben.session_id, &angaben.auftrag, kontext)?;
-
     // Dienste der Bridge für diese Sitzung (leben bis zum Ende des Zuges)
+    let lesen = bridge.lesewerkzeuge(angaben.registry.as_deref(), server.kontext)?;
+    // IK-1c (H-V4, H-V7): Auftrag, Budget und Registry der Schichten zu Zugbeginn und nach einer
+    // Verdichtung; ein zu kleiner Kontext ist ein Fehler, bevor der Zug beginnt
+    let _kontext = bridge.kontext_zug_mit(
+        &angaben.session_id,
+        &angaben.auftrag,
+        kontext,
+        lesen.registry(),
+    )?;
     let _pruefung = bridge.pruefung(broker, Fristen::default());
-    let _lesen = bridge.lesewerkzeuge(angaben.registry.as_deref(), server.kontext)?;
 
     let pm = Arc::new(PermissionManager::new(angaben.goose_wurzel.join("config")));
     let mut config =

@@ -27,7 +27,7 @@ Rules for the JSON:
 - `<turn-context>` blocks are ephemeral per-request state: leave them out of every field
 - This summarization instruction is not part of the conversation: leave it out of every field
 - The system prompt and tool definitions are re-sent on every request: do not repeat them
-- After this summary, Proxy re-sends the task, the changed files with their SHA-256 and the last failed check: name them briefly, do not repeat them in full
+- After this summary, Proxy re-sends the task, the changed files with their SHA-256, code excerpts, library contracts and the last failed check: name them briefly, do not repeat them in full
 - Do not call any tools and do not take any other action: reply only with the JSON block. This overrides any earlier instruction that requires tool calls or a different output format
 - If the conversation above already contains an earlier "# Conversation Summary", merge its still-true facts into this single summary
 - Omit a field rather than inventing content for it

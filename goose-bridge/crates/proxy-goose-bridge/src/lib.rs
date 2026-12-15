@@ -321,6 +321,31 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         (aktion, d)
     }
 
+    /// Prüft `read` von `werkzeug` auf `p` mit der Richtlinie und hält die Entscheidung im Event
+    /// Store fest (`goose`: Angaben des Aufrufs, dazu die Datei relativ zum Arbeitsordner, `.` für
+    /// ihn selbst); `Ok((erlaubt, grund))`. Gemeinsam für die Lesewerkzeuge (`proxy_index`) und
+    /// die Schichten der Context Engine (AP 4.H, H-V7): geprüftes Lesen gibt es nur einmal.
+    pub(crate) fn lesen_pruefen(
+        &self,
+        sitzung: &Sitzung,
+        zustand: &str,
+        werkzeug: &str,
+        goose: &serde_json::Value,
+        p: &proxy_index::ModellPfad,
+    ) -> Result<(bool, String), String> {
+        let (aktion, d) = self.lesen_entscheiden(sitzung, zustand, werkzeug, &p.absolut);
+        let rel = if p.relativ.is_empty() {
+            "."
+        } else {
+            &p.relativ
+        };
+        self.mit_ablage(|a| {
+            entscheidung_festhalten(a.tm(), &sitzung.task_id, &aktion, &d, goose, rel)
+        })
+        .ok_or("event store not available")??;
+        Ok((d.effect == Effect::Allow, d.reason))
+    }
+
     /// Aktionen eines Aufrufs von `werkzeug` ohne Argumente, wie der Inspector sie bildet
     /// ([`abbildung::planen`]), mit ihren Entscheidungen (nicht festgehalten); `None`: ohne
     /// Regelprüfung gesperrt (Invariante).

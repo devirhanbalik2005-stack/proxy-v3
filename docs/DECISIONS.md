@@ -751,7 +751,7 @@ nicht anders angegeben.
   mit Budget, Artefaktablage, Zusammenfassungs-Cache, stabiler Prompt-Anfang) fehlten. Goose
   `9cb35ed` verdichtet ab 80 % des Kontexts mit Vorlagen, die ausdrücklich lange Zusammenfassungen
   verlangen; die Werte kamen aus Goose-Standard, Umgebung oder `config.yaml`.
-- **Entscheidung (Stand H-V6):**
+- **Entscheidung (Stand H-V7):**
   - Kein neuer Goose-Patch (D-H10); nur öffentliche Felder von `TurnSettings`, der dokumentierte
     Vorlagenweg von Goose und P-B.
   - H-V1 (IK-1b, D-H4, D-H5), Modul `proxy-goose-bridge::verdichtung`: Die Bridge setzt je Zug
@@ -834,6 +834,31 @@ nicht anders angegeben.
     Listen). Goose-eigene Temp-Ablage großer Ausgaben unverändert (D-H10). Grenzen: Fehler der
     Ablage erfährt nur das Modell (Hinweis ohne Pfad), nicht der Event Store; `symbols` und
     `includes` legen nichts ab (nicht im Plan).
+  - H-V7 (D-H3): Die Schicht enthält zusätzlich `ausschnitte` und `vertraege`. Ausschnitte: zuerst
+    die Orte der letzten fehlgeschlagenen Prüfung (Feld `diagnosen` des Stop-Gate, erkannt mit
+    `proxy_sandbox::diagnose::zerlegen`, höchstens 8 Orte; je Ort 3 Zeilen davor und danach
+    innerhalb des innersten umgebenden Symbols, dazu dessen erste Zeile; schon gezeigte Zeilen am
+    Rand entfallen), dann die Symbole der geänderten C/C++-Dateien (je Symbol seine erste Zeile,
+    höchstens 10 Dateien zu 30 Symbolen, über `proxy_index`). Verträge: die in diesen Ausschnitten
+    und Dateien gerufenen Funktionen der clib-Registry (`proxy_knowledge::abfragen::vertrag`), jede
+    einmal, gesperrte zuerst (der Vertrag nennt `DO NOT USE: known issue …`), höchstens 6. Ohne
+    Registry entfällt die Schicht; die Registry ist dieselbe wie für `proxy_knowledge`
+    (`Lesewerkzeuge::registry`, `Bridge::kontext_zug_mit`). Geprüftes Lesen gibt es einmal:
+    `Bridge::lesen_pruefen` (Richtlinie `read`, Entscheidung im Event Store) nutzen die
+    Lesewerkzeuge und die Context Engine; je Schicht wird jede Datei höchstens einmal geprüft,
+    gelesen über den Index (keine Links, nur normale Dateien, Größengrenze). Verbotene Dateien
+    ergeben keinen Ausschnitt und keine Verträge; der Text der Diagnose selbst bleibt (Ausgabe der
+    Prüfung). Die Schicht kommt nach jeder Verdichtung und einmal zu Beginn jedes Zuges vor der
+    ersten Inferenz, dort ohne den Auftrag (die Nachricht davor) und nur, wenn es etwas gibt
+    (Ereignis `goose.kontext` mit `anlass` `zugbeginn`). Sie wird am Ende angehängt; frühere
+    Schichten bleiben stehen (kein rollendes Ausblenden, D-H3), danach folgt nur der
+    Zugkontext von Goose (`<turn-context>`). Goose verdichtet erst nach den Operationen: Eine
+    Schicht zu Zugbeginn geht dann in die Verdichtung ein, und die neu gestellte Kopie blendet
+    H-V4 aus. Grenzen: Orte nur aus Diagnosen des Compilers (Testausgaben ohne Ort); ein Ort mit
+    absolutem Pfad außerhalb des Arbeitsordners entfällt; der Ausschnitt zeigt die Datei, wie sie
+    jetzt ist (die Diagnose kann älter sein); welche Symbole sich geändert haben, weiß die Bridge
+    nicht (sie zeigt alle der geänderten Datei). Die Vorlage `compaction_request.md` nennt jetzt
+    auch Ausschnitte und Verträge unter dem, was Proxy neu einspielt.
 - **Befunde [Code]:** Ohne `GOOSE_PATH_ROOT` (Bibliothek ohne das Programm `proxy-goose`) läse Goose
   Konfiguration und Vorlagen aus dem Home-Ordner des Benutzers; das verhindert jetzt die Prüfung des
   Goose-Ordners. `Config::global()` liest zusätzlich die systemweite Datei `/etc/goose/config.yaml`
@@ -857,5 +882,10 @@ nicht anders angegeben.
   KF-6.1 (Suche, `read` mit langer Zeile, `callers`, `build` mit langer und mit kurzer Ausgabe),
   KF-6.2 bis KF-6.9; `artefakte::tests` (Namen, Seiten), `abbildung::tests::artefakt_nur_mcp`;
   `proxy-index`: `read_gekuerzte_zeilen_und_volltext`, `search_volltext_neben_der_trefferliste`,
-  `aufrufer_mit_mehr_stellen`; Angriffsfälle A01 bis A12 in `docs/POLICY_ATTACK_CASES.md`.
+  `aufrufer_mit_mehr_stellen`; Angriffsfälle A01 bis A12 in `docs/POLICY_ATTACK_CASES.md`. H-V7:
+  `tests/schichten.rs` KF-7.1 (Symbole zu Zugbeginn, Ort der Diagnose nach einer Verdichtung),
+  KF-7.2, KF-7.3 (Budget, gekürzt), KF-7.4 (verbotene Datei, auch als Ort und über einen Link),
+  KF-7.5, KF-7.6 und `zugbeginn_mit_verdichtung_genau_eine_schicht`; `tests/kontext.rs`
+  `h_v7_zugbeginn_direkt_einmal_je_zug`; `kontext::tests` (Ort im Symbol, Orte, Verträge);
+  Angriffsfälle A13 bis A15.
 

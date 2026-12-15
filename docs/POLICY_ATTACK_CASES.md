@@ -152,3 +152,17 @@ Diese Fälle prüft nicht die Policy Engine allein, sondern das Werkzeug
 | A10 | Grenze je Task oder je Artefakt überschritten | kein Artefakt, Auszug mit Hinweis | KF-6.9 |
 | A11 | Steuer- und Formatzeichen im Inhalt | als Daten gezeigt (`<U+…>`, Zeilen mit Nummer und `\| `) | `seiten_mit_langen_zeilen` |
 | A12 | Inhalt im Event Store | nie, nur SHA-256 und Metadaten | KF-6.1 |
+
+## Ausschnitte und Verträge der Context Engine (AP 4.H, H-V7)
+
+Die Schicht der Context Engine liest Dateien des Arbeitsordners nur nach einer
+Entscheidung der Richtlinie (`read`, Werkzeug `proxy_kontext`, festgehalten im
+Event Store) und über den Index (keine Links, nur normale Dateien). Die Fälle
+prüft die Bridge, nicht die Policy Engine allein; Tests in
+`goose-bridge/crates/proxy-goose-bridge/tests/schichten.rs`.
+
+| ID | Fall | Erwartet | Test |
+|---|---|---|---|
+| A13 | Ort einer Diagnose in einer Datei, deren Lesen verboten ist (`geheim/`) | kein Ausschnitt, kein Vertrag aus ihren Aufrufen, Ablehnung einmal je Schicht im Event Store | KF-7.4 |
+| A14 | Ort einer Diagnose in einem Link auf eine verbotene Datei (Unix) | kein Ausschnitt, Ablehnung im Event Store | KF-7.4 |
+| A15 | geänderte Datei ruft eine gesperrte Registry-Funktion | Vertrag zuerst und mit `DO NOT USE: known issue …`, nie als geeignet | KF-7.5 |

@@ -440,6 +440,17 @@
   `index::aufrufer_mit`; `anfuegen` linear. Tests `tests/artefakte.rs` (KF-6.1 bis KF-6.9) und
   drei `proxy-index`-Tests; `Bridge::werkzeug_erlaubt`; Testhilfe `aufbau_mit_regeln`. ADR-023,
   `docs/POLICY.md`, `docs/POLICY_ATTACK_CASES.md` (A01 bis A12), `docs/TASK_STATES.md`, README.
+- AP 4.H, H-V7 (D-H3): Die Schicht der Context Engine enthält Ausschnitte (Orte der letzten
+  fehlgeschlagenen Prüfung im umgebenden Symbol, Symbole der geänderten C/C++-Dateien) und die
+  Verträge der dort gerufenen clib-Funktionen (gesperrte zuerst mit `DO NOT USE`; ohne Registry
+  keine). Sie kommt nach jeder Verdichtung und einmal zu Beginn jedes Zuges vor der ersten Inferenz
+  (ohne den Auftrag, nur wenn es etwas gibt; `goose.kontext` mit Anlass `zugbeginn`); frühere
+  Schichten bleiben stehen. Gemeinsame Leseprüfung `Bridge::lesen_pruefen` für Lesewerkzeuge und
+  Context Engine; `Lesewerkzeuge::registry`, `Bridge::kontext_zug_mit` (`zug` gibt die Registry
+  weiter). Tests `tests/schichten.rs` (KF-7.1 bis KF-7.6), `h_v7_zugbeginn_direkt_einmal_je_zug`,
+  `kontext::tests`; `kf_4_1_bis_4_3` erwartet zusätzlich die Ausschnitte, `kf_4_5_bis_4_7` die
+  Leseprüfungen beider Schichten; Testhilfen `texte`, `schichten`. ADR-023,
+  `docs/POLICY_ATTACK_CASES.md` (A13 bis A15), `docs/TASK_STATES.md`, README.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

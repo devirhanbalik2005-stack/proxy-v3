@@ -26,12 +26,13 @@ use gemeinsam::aufbau;
 use gemeinsam::skriptserver::{Chat, Skriptserver};
 use gemeinsam::zugaufbau::{nacheinander, Zugaufbau};
 use gemeinsam::zughilfe::{
-    bauaufruf, chat_anfragen, json_von, laufzeit, pfad, rufen, schreibaufruf, skript, text, ALIAS,
-    UEBER, ZUSAMMENFASSUNG,
+    bauaufruf, chat_anfragen, json_von, laufzeit, pfad, rufen, schreibaufruf, skript, text, texte,
+    ALIAS, UEBER, ZUSAMMENFASSUNG,
 };
 use proxy_context::{kopfzeile, Art, BEGINN, ENDE};
 use proxy_goose_bridge::kontext::{
     letzte_diagnose, KontextOperation, EREIGNIS_KONTEXT, EREIGNIS_VERDICHTUNG, NAME, NOTIZ_SCHICHT,
+    NOTIZ_ZUGBEGINN,
 };
 use proxy_goose_bridge::pruefung::{EREIGNIS_TOR, TOR_PRAEFIX};
 use proxy_sandbox::protokoll::Sha256Hex;
@@ -89,25 +90,6 @@ fn zug_mit_diagnose_und_verdichtung() -> (Zugaufbau, Vec<Value>, Value) {
     assert_eq!(code, 0, "{err}\n{out}");
     let anfragen = chat_anfragen(&server);
     (a, anfragen, json_von(&out))
-}
-
-/// Die Texte der für das Modell bestimmten Nachrichten einer Anfrage (ohne Systemprompt).
-fn texte(anfrage: &Value) -> Vec<String> {
-    anfrage["messages"]
-        .as_array()
-        .expect("messages")
-        .iter()
-        .filter(|m| m["role"] != "system")
-        .map(|m| match &m["content"] {
-            Value::String(t) => t.clone(),
-            Value::Array(teile) => teile
-                .iter()
-                .filter_map(|t| t["text"].as_str())
-                .collect::<Vec<_>>()
-                .join("\n"),
-            _ => String::new(),
-        })
-        .collect()
 }
 
 /// Die Schicht der Bridge in einer Anfrage (genau eine; Goose fasst aufeinanderfolgende
@@ -187,11 +169,13 @@ fn kf_4_1_bis_4_3_auftrag_dateien_diagnose_nach_verdichtung() {
         .iter()
         .filter_map(|x| x["art"].as_str())
         .collect();
-    assert_eq!(arten, ["auftrag", "dateien", "diagnosen"]);
+    // H-V7: dazu die Ausschnitte (Ort der Diagnose, Symbole von `src/a.c`)
+    assert_eq!(arten, ["auftrag", "dateien", "ausschnitte", "diagnosen"]);
     for x in k["schichten"].as_array().expect("schichten") {
         let art = match x["art"].as_str() {
             Some("auftrag") => Art::Auftrag,
             Some("dateien") => Art::Dateien,
+            Some("ausschnitte") => Art::Ausschnitte,
             _ => Art::Diagnosen,
         };
         let kopf = kopfzeile(art, x["sha256"].as_str().expect("sha256"));
@@ -304,11 +288,13 @@ fn kf_4_5_bis_4_7_dateien_in_der_schicht() {
         .filter(|p| p["action"]["tool"] == "proxy_kontext" && p["decision"]["effect"] == "deny")
         .map(|p| p["goose"]["datei"].clone())
         .collect();
-    let erwartet = if cfg!(unix) {
+    let einmal = if cfg!(unix) {
         vec![json!("geheim/x.txt"), json!("src/c.c")]
     } else {
         vec![json!("geheim/x.txt")]
     };
+    // H-V7: geprüft und festgehalten für jede Schicht, zu Zugbeginn und nach der Verdichtung
+    let erwartet = [einmal.clone(), einmal].concat();
     assert_eq!(abgelehnt, erwartet);
     // KF-4.7
     assert!(
@@ -470,6 +456,95 @@ fn kf_4_4_operation_direkt_einmal_je_zusammenfassung() {
         })
         .expect("ablage");
     assert_eq!(n, 2);
+}
+
+/// H-V7, Operation direkt: zu Beginn eines Zuges genau eine Schicht ohne Auftrag (hier mit der
+/// letzten fehlgeschlagenen Prüfung), Notiz `zugbeginn`; ohne Zug keine; im nächsten Zug wieder
+/// eine. Hat der Zug eine Verdichtung schon mit einer Schicht beantwortet, folgt keine weitere zu
+/// Zugbeginn.
+#[test]
+fn h_v7_zugbeginn_direkt_einmal_je_zug() {
+    let rt = laufzeit();
+    let auf = aufbau(FakeFs::default());
+    auf.bridge
+        .mit_ablage(|a| {
+            a.tm()
+                .record_goose(
+                    "t1",
+                    EREIGNIS_TOR,
+                    json!({ "ergebnis": "FAIL", "diagnosen": ["FAIL: x", "a.c:1:1: error: y"] }),
+                    &Principal::System,
+                )
+                .expect("record");
+        })
+        .expect("ablage");
+    let auftrag = Message::user().with_id("u1").with_text("Direkt bauen.");
+    rt.block_on(async {
+        let op = KontextOperation::new(auf.bridge.clone());
+        assert!(matches!(
+            laufen(&op, vec![auftrag.clone()]).await,
+            OperationResult::NotApplicable
+        ));
+        let zug = auf
+            .bridge
+            .kontext_zug("s1", "Direkt bauen.", 32_768)
+            .expect("zug");
+        let (neu, aus) = wirkung(laufen(&op, vec![auftrag.clone()]).await);
+        assert_eq!(neu.len(), 1);
+        assert!(aus.is_empty());
+        let t = neu[0].as_concat_text();
+        assert!(
+            t.starts_with(BEGINN) && t.contains("\n| a.c:1:1: error: y\n"),
+            "{t}"
+        );
+        assert!(!t.contains("Direkt bauen."), "kein Auftrag: {t}");
+        assert!(!neu[0].is_user_visible() && neu[0].is_agent_visible());
+        assert_eq!(
+            neu[0].metadata.operation_note(NAME, NOTIZ_SCHICHT),
+            Some(&json!(NOTIZ_ZUGBEGINN))
+        );
+        let mit = vec![auftrag.clone(), neu[0].clone().with_id("l1")];
+        assert!(matches!(
+            laufen(&op, mit.clone()).await,
+            OperationResult::NotApplicable
+        ));
+        drop(zug);
+        let zug = auf
+            .bridge
+            .kontext_zug("s1", "Direkt bauen.", 32_768)
+            .expect("zug");
+        let (neu, _) = wirkung(laufen(&op, mit).await);
+        assert_eq!(neu.len(), 1, "neuer Zug: neue Schicht");
+        drop(zug);
+        // Verdichtung vor dem ersten Lauf im Zug: ihre Schicht ersetzt die zu Zugbeginn
+        let _zug = auf
+            .bridge
+            .kontext_zug("s1", "Direkt bauen.", 32_768)
+            .expect("zug");
+        let z1 = zusammenfassung("z1");
+        let (neu, _) = wirkung(laufen(&op, vec![z1.clone()]).await);
+        assert_eq!(neu.len(), 1);
+        assert!(neu[0].as_concat_text().contains("\n| Direkt bauen.\n"));
+        assert!(matches!(
+            laufen(&op, vec![z1, neu[0].clone().with_id("l2")]).await,
+            OperationResult::NotApplicable
+        ));
+    });
+    let anlaesse: Vec<String> = auf
+        .bridge
+        .mit_ablage(|a| {
+            a.tm()
+                .store()
+                .events()
+                .expect("events")
+                .into_iter()
+                .filter(|e| e.kind == EREIGNIS_KONTEXT)
+                .filter_map(|e| e.payload_value().ok())
+                .filter_map(|p| p["anlass"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .expect("ablage");
+    assert_eq!(anlaesse, ["zugbeginn", "zugbeginn", "verdichtung"]);
 }
 
 /// Die Diagnose der Schicht stammt nur aus einer letzten Entscheidung `FAIL` des Stop-Gate.

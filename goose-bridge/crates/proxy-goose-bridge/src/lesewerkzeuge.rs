@@ -286,7 +286,8 @@ struct Dienst<F: FsCheck> {
     /// Ausgabegrenze in Zeichen (IK-1a).
     grenze: usize,
     grenzen: Grenzen,
-    registry: Option<Registry>,
+    /// Gemeinsam mit den Schichten der Context Engine (AP 4.H, H-V7).
+    registry: Option<Arc<Registry>>,
     hinweise: Option<String>,
     /// Index im Speicher (D-F4), nachgeführt bei jeder Abfrage.
     index: Mutex<Index>,
@@ -341,20 +342,8 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
 
     /// Prüft `read` auf `p` und hält die Entscheidung fest; `Ok(true)`: erlaubt.
     fn pruefen(&self, l: &Lage, werkzeug: &str, p: &ModellPfad) -> Result<(bool, String), String> {
-        let (aktion, d) = self
-            .bridge
-            .lesen_entscheiden(&l.sitzung, &l.zustand, werkzeug, &p.absolut);
-        let rel = if p.relativ.is_empty() {
-            "."
-        } else {
-            &p.relativ
-        };
         self.bridge
-            .mit_ablage(|a| {
-                entscheidung_festhalten(a.tm(), &l.sitzung.task_id, &aktion, &d, &l.goose, rel)
-            })
-            .ok_or("event store not available")??;
-        Ok((d.effect == Effect::Allow, d.reason))
+            .lesen_pruefen(&l.sitzung, &l.zustand, werkzeug, &l.goose, p)
     }
 
     fn lesen(&self, l: &Lage, args: &Map<String, Value>) -> Result<String, String> {
@@ -814,6 +803,15 @@ static DIENSTE: Dienste<dyn Lesedienst> = Dienste::neu();
 /// `proxy_knowledge` die Sitzungen der Bridge.
 pub struct Lesewerkzeuge {
     _dienst: Arc<dyn Lesedienst>,
+    registry: Option<Arc<Registry>>,
+}
+
+impl Lesewerkzeuge {
+    /// Die geladene clib-Registry (dieselbe wie für `proxy_knowledge`), für die Verträge in den
+    /// Schichten der Context Engine (AP 4.H, H-V7).
+    pub fn registry(&self) -> Option<Arc<Registry>> {
+        self.registry.clone()
+    }
 }
 
 impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
@@ -830,20 +828,24 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         let registry = registry
             .map(Registry::laden)
             .transpose()
-            .map_err(|e| format!("clib registry: {e}"))?;
-        let hinweise = registry.as_ref().map(hinweise::hinweise);
+            .map_err(|e| format!("clib registry: {e}"))?
+            .map(Arc::new);
+        let hinweise = registry.as_deref().map(hinweise::hinweise);
         goose::builtin_extension::register_builtin_extension(INDEX, index_starten);
         goose::builtin_extension::register_builtin_extension(WISSEN, wissen_starten);
         let dienst: Arc<dyn Lesedienst> = Arc::new(Dienst {
             bridge: self.clone(),
             grenze: ausgabegrenze(kontext_tokens),
             grenzen: Grenzen::default(),
-            registry,
+            registry: registry.clone(),
             hinweise,
             index: Mutex::new(Index::neu()),
         });
         DIENSTE.anmelden(&dienst);
-        Ok(Lesewerkzeuge { _dienst: dienst })
+        Ok(Lesewerkzeuge {
+            _dienst: dienst,
+            registry,
+        })
     }
 }
 

@@ -37,11 +37,29 @@
 //! Neustart). Das Ende nutzt dieselbe Funktion wie das Stop-Gate (Ereignis `goose.stop_gate`,
 //! Übergänge über `VALIDATING` in einer Transaktion); ist der Task nicht mehr `RUNNING`, geschieht
 //! nichts.
+//!
+//! **H-V7, Ausschnitte und Verträge; Schicht zu Zugbeginn (D-H3):** Die Schicht enthält zusätzlich
+//! Ausschnitte: zuerst die Orte der letzten fehlgeschlagenen Prüfung (höchstens [`MAX_ORTE`],
+//! Zeilen um den Ort innerhalb des umgebenden Symbols, dazu seine erste Zeile), dann die Symbole
+//! der geänderten C/C++-Dateien (je Symbol seine erste Zeile, höchstens [`MAX_SYMBOL_DATEIEN`]
+//! Dateien mit je [`MAX_SYMBOLE_JE_DATEI`] Symbolen). Verträge: die Funktionen der clib-Registry,
+//! die in diesen Ausschnitten und Dateien gerufen werden, gesperrte zuerst (ihr Vertrag nennt die
+//! Sperre: `DO NOT USE`), höchstens [`MAX_VERTRAEGE`]; ohne Registry entfällt die Schicht. Jede
+//! Datei wird höchstens einmal je Schicht mit der Richtlinie geprüft (gemeinsame Funktion
+//! `Bridge::lesen_pruefen`, wie die Lesewerkzeuge; Entscheidung im Event Store, Werkzeug
+//! [`NAME`]) und über den Index gelesen (keine Links, nur normale Dateien, Größengrenze);
+//! verbotene Dateien ergeben keinen Ausschnitt. Das Budget hält `proxy_context` ein.
+//! Die Schicht wird nach jeder Verdichtung und einmal zu Beginn jedes Zuges vor der ersten
+//! Inferenz am Ende des Gesprächs angehängt (ohne den Auftrag, der unmittelbar davor steht; nur
+//! wenn es etwas gibt, Ereignis [`EREIGNIS_KONTEXT`] mit Anlass `zugbeginn`). Frühere Schichten
+//! bleiben stehen (D-H3: kein rollendes Ausblenden, der Anfang des Prompts bleibt stabil). Goose
+//! verdichtet erst nach den Operationen; eine Schicht zu Zugbeginn geht dann in die Verdichtung
+//! ein, und die neu gestellte Kopie blendet H-V4 aus (das Modell sieht genau eine Schicht).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -52,15 +70,15 @@ use goose::agents::state_machine::{
 use goose::conversation::message::Message;
 use goose::conversation::Conversation;
 use goose::session::Session;
-use proxy_index::{Arbeitsordner, Grenzen, IndexFehler};
+use proxy_index::{Arbeitsordner, Grenzen, IndexFehler, ModellPfad, Sprache};
+use proxy_knowledge::{abfragen, Registry};
 use proxy_policy::fs::FsCheck;
-use proxy_policy::Effect;
 use proxy_sandbox::protokoll::Sha256Hex;
 use serde_json::{json, Value};
 
 use crate::abbildung::Sitzung;
 use crate::pruefung::EREIGNIS_TOR;
-use crate::{entscheidung_festhalten, Bridge};
+use crate::Bridge;
 
 /// Name der Operation (auch Werkzeugname in den Leseentscheidungen der Bridge).
 pub const NAME: &str = "proxy_kontext";
@@ -78,13 +96,30 @@ pub const MAX_VERDICHTUNGEN_OHNE_NACHWEIS: usize = 3;
 pub const GRUND_ERSCHOEPFT: &str = "kontext_erschoepft";
 /// Name der Prüfung im Nachweis des Endes.
 pub const NACHWEIS_KONTEXT: &str = "kontext";
+/// H-V7: höchstens so viele Orte der letzten Diagnose mit Ausschnitt.
+pub const MAX_ORTE: usize = 8;
+/// H-V7: so viele Zeilen vor und nach dem Ort einer Diagnose (innerhalb des umgebenden Symbols).
+pub const UMFELD: usize = 3;
+/// H-V7: höchstens so viele geänderte C/C++-Dateien mit ihren Symbolen.
+pub const MAX_SYMBOL_DATEIEN: usize = 10;
+/// H-V7: höchstens so viele Symbole je geänderter Datei.
+pub const MAX_SYMBOLE_JE_DATEI: usize = 30;
+/// H-V7: höchstens so viele Verträge.
+pub const MAX_VERTRAEGE: usize = 6;
+/// H-V7: Notiz [`NOTIZ_SCHICHT`] der Schicht zu Zugbeginn (statt der Kennung einer
+/// Zusammenfassung).
+pub const NOTIZ_ZUGBEGINN: &str = "zugbeginn";
 
-/// Angaben eines laufenden Zuges für die Schicht (H-V4).
+/// Angaben eines laufenden Zuges für die Schicht (H-V4, H-V7).
 #[derive(Debug, Clone)]
 pub(crate) struct Zugdaten {
     nr: u64,
     auftrag: String,
     budget: proxy_context::Budget,
+    /// Registry für die Verträge (H-V7), dieselbe wie für `proxy_knowledge`.
+    registry: Option<Arc<Registry>>,
+    /// Die Schicht zu Zugbeginn ist erledigt (eingespielt, leer oder nach einer Verdichtung).
+    beginn: bool,
 }
 
 /// Laufende Züge je Sitzung (Teil des gemeinsamen Zustands der Bridge).
@@ -120,6 +155,18 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         auftrag: &str,
         kontext_tokens: usize,
     ) -> Result<KontextZug<F>, String> {
+        self.kontext_zug_mit(session_id, auftrag, kontext_tokens, None)
+    }
+
+    /// H-V7: wie [`Bridge::kontext_zug`], mit der clib-Registry für die Verträge der Schicht
+    /// (`Lesewerkzeuge::registry`); ohne Registry entfällt die Schicht der Verträge.
+    pub fn kontext_zug_mit(
+        &self,
+        session_id: &str,
+        auftrag: &str,
+        kontext_tokens: usize,
+        registry: Option<Arc<Registry>>,
+    ) -> Result<KontextZug<F>, String> {
         let budget =
             proxy_context::Budget::fuer_kontext(kontext_tokens).map_err(|e| e.to_string())?;
         let nr = ZUG_NR.fetch_add(1, Ordering::Relaxed);
@@ -133,6 +180,8 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
                     nr,
                     auftrag: auftrag.to_owned(),
                     budget,
+                    registry,
+                    beginn: false,
                 },
             );
         Ok(KontextZug {
@@ -140,6 +189,21 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
             session_id: session_id.to_owned(),
             nr,
         })
+    }
+
+    /// H-V7: markiert die Schicht zu Zugbeginn des Zuges `nr` der Sitzung als erledigt; `true`,
+    /// wenn sie es noch nicht war (genau einmal je Zug, auch wenn die Operation erneut läuft).
+    fn beginn_markieren(&self, session_id: &str, nr: u64) -> bool {
+        let Ok(mut z) = self.innen.zuege.lock() else {
+            return false;
+        };
+        match z.get_mut(session_id) {
+            Some(d) if d.nr == nr && !d.beginn => {
+                d.beginn = true;
+                true
+            }
+            _ => false,
+        }
     }
 }
 
@@ -326,6 +390,14 @@ fn task_zustand<F: FsCheck + Send + Sync + 'static>(
         .ok_or("event store not available")?
 }
 
+fn arbeitsordner(sitzung: &Sitzung) -> Result<Arbeitsordner, String> {
+    let ordner = sitzung
+        .arbeitsordner
+        .to_str()
+        .ok_or("the working directory is not valid Unicode")?;
+    Arbeitsordner::neu(ordner).map_err(|e| e.to_string())
+}
+
 /// Liest eine Datei, die die Richtlinie erlaubt hat, und gibt ihren Zustand zurück.
 fn hash_von(ao: &Arbeitsordner, p: &proxy_index::ModellPfad) -> Dateizustand {
     let md = match ao.ohne_links(p) {
@@ -365,11 +437,7 @@ pub fn geaenderte_dateien<F: FsCheck + Send + Sync + 'static>(
     sitzung: &Sitzung,
 ) -> Result<Dateien, String> {
     let pfade = geschriebene_pfade(bridge, &sitzung.task_id)?;
-    let ordner = sitzung
-        .arbeitsordner
-        .to_str()
-        .ok_or("the working directory is not valid Unicode")?;
-    let ao = Arbeitsordner::neu(ordner).map_err(|e| e.to_string())?;
+    let ao = arbeitsordner(sitzung)?;
     let zustand = task_zustand(bridge, &sitzung.task_id)?;
     let goose = json!({ "session_id": session_id, "werkzeug": NAME });
     let mut dateien = Dateien::default();
@@ -385,13 +453,8 @@ pub fn geaenderte_dateien<F: FsCheck + Send + Sync + 'static>(
             });
             continue;
         };
-        let (aktion, d) = bridge.lesen_entscheiden(sitzung, &zustand, NAME, &p.absolut);
-        bridge
-            .mit_ablage(|a| {
-                entscheidung_festhalten(a.tm(), &sitzung.task_id, &aktion, &d, &goose, &p.relativ)
-            })
-            .ok_or("event store not available")??;
-        let z = if d.effect == Effect::Allow {
+        let (erlaubt, _) = bridge.lesen_pruefen(sitzung, &zustand, NAME, &goose, &p)?;
+        let z = if erlaubt {
             hash_von(&ao, &p)
         } else {
             Dateizustand::Verweigert
@@ -518,8 +581,244 @@ pub fn letzte_diagnose<F: FsCheck + Send + Sync + 'static>(
         .collect())
 }
 
-/// H-V4: die Eingabe der Schicht.
-fn eingabe(auftrag: &str, dateien: &Dateien, diagnose: Vec<String>) -> proxy_context::Eingabe {
+/// H-V7: Ausschnitte und Verträge einer Schicht.
+#[derive(Debug, Default)]
+struct Teile {
+    ausschnitte: Vec<proxy_context::Ausschnitt>,
+    vertraege: Vec<proxy_context::Vertrag>,
+}
+
+/// H-V7: liest C/C++-Dateien für Ausschnitte und Verträge. Jede Datei wird höchstens einmal mit
+/// der Richtlinie geprüft ([`Bridge::lesen_pruefen`], Werkzeug [`NAME`]; die geänderten Dateien
+/// sind schon geprüft) und über den Index gelesen (keine Links, nur normale Dateien, Schreibweise
+/// wie auf der Platte, Größengrenze).
+struct Leser<'a, F: FsCheck> {
+    bridge: &'a Bridge<F>,
+    sitzung: &'a Sitzung,
+    zustand: String,
+    goose: Value,
+    ao: Arbeitsordner,
+    index: proxy_index::Index,
+    erlaubt: HashMap<String, bool>,
+}
+
+impl<F: FsCheck + Send + Sync + 'static> Leser<'_, F> {
+    /// Die C/C++-Datei `p`, wenn die Richtlinie das Lesen erlaubt und sie sich lesen lässt.
+    fn datei(&mut self, p: &ModellPfad) -> Result<Option<Arc<proxy_index::Datei>>, String> {
+        if Sprache::aus_pfad(&p.relativ).is_none() {
+            return Ok(None);
+        }
+        let erlaubt = match self.erlaubt.get(&p.relativ) {
+            Some(e) => *e,
+            None => {
+                let (e, _) =
+                    self.bridge
+                        .lesen_pruefen(self.sitzung, &self.zustand, NAME, &self.goose, p)?;
+                self.erlaubt.insert(p.relativ.clone(), e);
+                e
+            }
+        };
+        if !erlaubt {
+            return Ok(None);
+        }
+        Ok(self.index.datei(&self.ao, p, &Grenzen::default()).ok())
+    }
+}
+
+/// Orte (Datei, Zeile) der Diagnose in ihrer Reihenfolge, ohne Wiederholung, höchstens
+/// [`MAX_ORTE`] (erkannt wie im Bericht des Stop-Gate, `proxy_sandbox::diagnose`).
+pub fn diagnose_orte(diagnose: &[String]) -> Vec<(String, usize)> {
+    let mut orte: Vec<(String, usize)> = Vec::new();
+    for d in proxy_sandbox::diagnose::zerlegen(&diagnose.join("\n")) {
+        let (Some(datei), Some(zeile)) = (d.datei, d.zeile) else {
+            continue;
+        };
+        let o = (datei, zeile as usize);
+        if !orte.contains(&o) {
+            orte.push(o);
+        }
+        if orte.len() >= MAX_ORTE {
+            break;
+        }
+    }
+    orte
+}
+
+fn zeilennummer(z: usize) -> u32 {
+    u32::try_from(z).unwrap_or(u32::MAX)
+}
+
+/// Ausschnitt am Ort `zeile` der Datei `rel`: bis zu [`UMFELD`] Zeilen davor und danach innerhalb
+/// des innersten umgebenden Symbols, dazu dessen erste Zeile; schon gezeigte Zeilen am Rand
+/// entfallen. Die Aufrufe im Ausschnitt kommen nach `aufrufe`.
+fn ort_ausschnitt(
+    rel: &str,
+    datei: &proxy_index::Datei,
+    zeile: usize,
+    teile: &mut Teile,
+    gezeigt: &mut HashSet<(String, usize)>,
+    aufrufe: &mut Vec<String>,
+) {
+    let zeilen = proxy_index::text::zeilen(&datei.text);
+    if zeile == 0 || zeile > zeilen.len() {
+        return;
+    }
+    let mut a = zeile.saturating_sub(UMFELD).max(1);
+    let mut b = (zeile + UMFELD).min(zeilen.len());
+    let umgebend = datei
+        .quelle
+        .symbole
+        .iter()
+        .filter(|s| s.von >= 1 && s.von <= zeile && zeile <= s.bis)
+        .min_by_key(|s| s.bis - s.von);
+    if let Some(s) = umgebend {
+        a = a.max(s.von);
+        b = b.min(s.bis);
+        if s.von < a && gezeigt.insert((rel.to_owned(), s.von)) {
+            teile.ausschnitte.push(proxy_context::Ausschnitt {
+                pfad: rel.to_owned(),
+                erste_zeile: zeilennummer(s.von),
+                text: zeilen[s.von - 1].to_owned(),
+            });
+        }
+    }
+    while a <= b && gezeigt.contains(&(rel.to_owned(), a)) {
+        a += 1;
+    }
+    while b >= a && gezeigt.contains(&(rel.to_owned(), b)) {
+        b -= 1;
+    }
+    if a > b {
+        return;
+    }
+    for z in a..=b {
+        gezeigt.insert((rel.to_owned(), z));
+    }
+    teile.ausschnitte.push(proxy_context::Ausschnitt {
+        pfad: rel.to_owned(),
+        erste_zeile: zeilennummer(a),
+        text: zeilen[a - 1..b].join("\n"),
+    });
+    aufrufe.extend(
+        datei
+            .quelle
+            .aufrufe
+            .iter()
+            .filter(|x| a <= x.zeile && x.zeile <= b)
+            .map(|x| x.name.clone()),
+    );
+}
+
+/// Verträge der gerufenen Funktionen, die in der Registry stehen: jede Funktion einmal, gesperrte
+/// zuerst (ihr Vertrag nennt die Sperre), sonst in der Reihenfolge der Aufrufe; höchstens
+/// [`MAX_VERTRAEGE`].
+fn vertraege(reg: &Registry, aufrufe: &[String]) -> Vec<proxy_context::Vertrag> {
+    let mut gesehen = HashSet::new();
+    let mut liste: Vec<(&String, &proxy_knowledge::Funktion)> = Vec::new();
+    for name in aufrufe {
+        let Some(f) = reg.funktion(name) else {
+            continue;
+        };
+        if gesehen.insert((f.library.as_str(), f.name.as_str())) {
+            liste.push((name, f));
+        }
+    }
+    liste.sort_by_key(|(_, f)| f.gesperrt().is_empty());
+    liste
+        .into_iter()
+        .take(MAX_VERTRAEGE)
+        .map(|(name, _)| proxy_context::Vertrag {
+            name: name.clone(),
+            text: abfragen::vertrag(reg, name),
+        })
+        .collect()
+}
+
+/// H-V7: Ausschnitte (Orte der Diagnose, Symbole der geänderten Dateien) und Verträge.
+fn teile<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    sitzung: &Sitzung,
+    dateien: &Dateien,
+    diagnose: &[String],
+    registry: Option<&Registry>,
+) -> Result<Teile, String> {
+    let mut leser = Leser {
+        bridge,
+        sitzung,
+        zustand: task_zustand(bridge, &sitzung.task_id)?,
+        goose: json!({ "session_id": session_id, "werkzeug": NAME }),
+        ao: arbeitsordner(sitzung)?,
+        index: proxy_index::Index::neu(),
+        erlaubt: dateien
+            .liste
+            .iter()
+            .filter_map(|d| match d.zustand {
+                Dateizustand::Hash(_) => Some((d.pfad.clone(), true)),
+                Dateizustand::Verweigert => Some((d.pfad.clone(), false)),
+                _ => None,
+            })
+            .collect(),
+    };
+    let mut teile = Teile::default();
+    let mut gezeigt: HashSet<(String, usize)> = HashSet::new();
+    let mut aufrufe: Vec<String> = Vec::new();
+    for (pfad, zeile) in diagnose_orte(diagnose) {
+        let Ok(p) = leser.ao.aufloesen(&pfad) else {
+            continue;
+        };
+        if let Some(datei) = leser.datei(&p)? {
+            ort_ausschnitt(
+                &p.relativ,
+                &datei,
+                zeile,
+                &mut teile,
+                &mut gezeigt,
+                &mut aufrufe,
+            );
+        }
+    }
+    let geaendert = dateien
+        .liste
+        .iter()
+        .filter(|d| matches!(d.zustand, Dateizustand::Hash(_)))
+        .filter(|d| Sprache::aus_pfad(&d.pfad).is_some())
+        .take(MAX_SYMBOL_DATEIEN);
+    for d in geaendert {
+        let Ok(p) = leser.ao.aufloesen(&d.pfad) else {
+            continue;
+        };
+        let Some(datei) = leser.datei(&p)? else {
+            continue;
+        };
+        let zeilen = proxy_index::text::zeilen(&datei.text);
+        for sym in datei.quelle.symbole.iter().take(MAX_SYMBOLE_JE_DATEI) {
+            let Some(text) = sym.von.checked_sub(1).and_then(|i| zeilen.get(i)) else {
+                continue;
+            };
+            if gezeigt.insert((p.relativ.clone(), sym.von)) {
+                teile.ausschnitte.push(proxy_context::Ausschnitt {
+                    pfad: p.relativ.clone(),
+                    erste_zeile: zeilennummer(sym.von),
+                    text: (*text).to_owned(),
+                });
+            }
+        }
+        aufrufe.extend(datei.quelle.aufrufe.iter().map(|x| x.name.clone()));
+    }
+    if let Some(reg) = registry {
+        teile.vertraege = vertraege(reg, &aufrufe);
+    }
+    Ok(teile)
+}
+
+/// H-V4, H-V7: die Eingabe der Schicht (`auftrag` leer: keine Schicht des Auftrags).
+fn eingabe(
+    auftrag: &str,
+    dateien: &Dateien,
+    teile: Teile,
+    diagnose: Vec<String>,
+) -> proxy_context::Eingabe {
     let mut liste: Vec<proxy_context::Datei> = dateien
         .liste
         .iter()
@@ -540,13 +839,71 @@ fn eingabe(auftrag: &str, dateien: &Dateien, diagnose: Vec<String>) -> proxy_con
         auftrag: auftrag.to_owned(),
         plan: None,
         dateien: liste,
+        ausschnitte: teile.ausschnitte,
+        vertraege: teile.vertraege,
         diagnosen: if diagnose.is_empty() {
             Vec::new()
         } else {
             vec![diagnose.join("\n")]
         },
-        ..proxy_context::Eingabe::default()
     }
+}
+
+/// Stellt die Schicht aus `e` zusammen und hält [`EREIGNIS_KONTEXT`] fest (`payload`: Sitzung,
+/// Anlass und Bezug; dazu Größen und Hashes, nie Inhalte). `None`: nichts einzuspielen.
+fn schicht_festhalten<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    sitzung: &Sitzung,
+    budget: &proxy_context::Budget,
+    e: &proxy_context::Eingabe,
+    mut payload: Value,
+) -> Result<Option<String>, String> {
+    let Some(kontext) = proxy_context::zusammenstellen(e, budget) else {
+        return Ok(None);
+    };
+    let schichten: Vec<Value> = kontext
+        .schichten
+        .iter()
+        .map(|s| {
+            json!({ "art": s.art.name(), "zeichen": s.zeichen, "budget": s.budget,
+                    "sha256": s.sha256, "zeilen": s.zeilen, "zeilen_ganz": s.zeilen_ganz,
+                    "gekuerzt": s.gekuerzt })
+        })
+        .collect();
+    payload["zeichen"] = json!(kontext.zeichen());
+    payload["budget"] = json!(budget.gesamt());
+    payload["sha256"] = json!(kontext.sha256());
+    payload["schichten"] = json!(schichten);
+    aufzeichnen(bridge, &sitzung.task_id, EREIGNIS_KONTEXT, &payload)?;
+    Ok(Some(kontext.text))
+}
+
+/// H-V7 (blockierend): die Schicht zu Zugbeginn ohne den Auftrag (er steht unmittelbar davor);
+/// `None`, wenn es nichts gibt (etwa im ersten Zug eines Task).
+fn zu_zugbeginn<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    sitzung: &Sitzung,
+    zug: &Zugdaten,
+) -> Result<Option<String>, String> {
+    let dateien = geaenderte_dateien(bridge, session_id, sitzung)?;
+    let diagnose = letzte_diagnose(bridge, &sitzung.task_id)?;
+    let t = teile(
+        bridge,
+        session_id,
+        sitzung,
+        &dateien,
+        &diagnose,
+        zug.registry.as_deref(),
+    )?;
+    let e = eingabe("", &dateien, t, diagnose);
+    schicht_festhalten(
+        bridge,
+        sitzung,
+        &zug.budget,
+        &e,
+        json!({ "session_id": session_id, "anlass": NOTIZ_ZUGBEGINN }),
+    )
 }
 
 /// Folgenummern der letzten Verdichtungen des Task, zwischen denen sich weder der Dateistand noch
@@ -660,35 +1017,28 @@ fn nach_verdichtung<F: FsCheck + Send + Sync + 'static>(
     let (Some(zug), Some(dateien)) = (zug, dateien) else {
         return Ok(Nach::Nichts);
     };
-    let e = eingabe(
-        &zug.auftrag,
+    let diagnose = letzte_diagnose(bridge, &sitzung.task_id)?;
+    let t = teile(
+        bridge,
+        session_id,
+        sitzung,
         &dateien,
-        letzte_diagnose(bridge, &sitzung.task_id)?,
-    );
-    let Some(kontext) = proxy_context::zusammenstellen(&e, &zug.budget) else {
-        return Ok(Nach::Nichts);
-    };
-    let schichten: Vec<Value> = kontext
-        .schichten
-        .iter()
-        .map(|s| {
-            json!({ "art": s.art.name(), "zeichen": s.zeichen, "budget": s.budget,
-                    "sha256": s.sha256, "zeilen": s.zeilen, "zeilen_ganz": s.zeilen_ganz,
-                    "gekuerzt": s.gekuerzt })
-        })
-        .collect();
+        &diagnose,
+        zug.registry.as_deref(),
+    )?;
+    let e = eingabe(&zug.auftrag, &dateien, t, diagnose);
     let payload = json!({
         "session_id": session_id,
         "anlass": "verdichtung",
         "nachricht": k,
         "verdichtung_nr": v["nr"],
-        "zeichen": kontext.zeichen(),
-        "budget": zug.budget.gesamt(),
-        "sha256": kontext.sha256(),
-        "schichten": schichten,
     });
-    aufzeichnen(bridge, &sitzung.task_id, EREIGNIS_KONTEXT, &payload)?;
-    Ok(Nach::Schicht(kontext.text))
+    Ok(
+        match schicht_festhalten(bridge, sitzung, &zug.budget, &e, payload)? {
+            Some(text) => Nach::Schicht(text),
+            None => Nach::Nichts,
+        },
+    )
 }
 
 /// Ist `m` eine frühere Schicht der Operation (etwa von Goose nach einer Verdichtung neu gestellt)?
@@ -698,29 +1048,18 @@ fn fruehere_schicht(m: &Message) -> bool {
         && m.as_concat_text().starts_with(proxy_context::BEGINN)
 }
 
-#[async_trait]
-impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for KontextOperation<F> {
-    fn name(&self) -> &'static str {
-        NAME
-    }
-
-    async fn run(
+impl<F: FsCheck + Send + Sync + 'static> KontextOperation<F> {
+    /// H-V2, H-V4, H-V5: die Verdichtung `z`, wenn sie noch nicht behandelt ist; `None`: schon
+    /// behandelt oder ohne verknüpften Task (weiter mit dem Zugbeginn).
+    async fn verdichtung(
         &self,
         session: &Session,
         conversation: &Conversation,
+        z: &Message,
+        zug: Option<Zugdaten>,
         emit: &Emitter,
-    ) -> Result<OperationResult<GooseEffect>> {
-        let Some(z) = letzte_zusammenfassung(conversation) else {
-            return not_applicable();
-        };
+    ) -> Result<Option<OperationResult<GooseEffect>>> {
         let k = kennung(z);
-        let zug = self
-            .bridge
-            .innen
-            .zuege
-            .lock()
-            .ok()
-            .and_then(|m| m.get(&session.id).cloned());
         let nachrichten = conversation.messages();
         let ab = nachrichten
             .iter()
@@ -735,16 +1074,17 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for Kon
         // die Notiz fehlt).
         let gesehen = self.gesehen.lock().map(|g| g.contains(&k)).unwrap_or(false);
         if schicht_da || gesehen {
-            return not_applicable();
+            return Ok(None);
         }
         // Ohne verknüpften Task nichts festzuhalten
         let Some(sitzung) = self.bridge.innen.sitzung(&session.id) else {
-            return not_applicable();
+            return Ok(None);
         };
         let bridge = self.bridge.clone();
         let id = session.id.clone();
         let zc = z.clone();
         let tokens = session.usage.input_tokens;
+        let nr = zug.as_ref().map(|d| d.nr);
         // Event Store und Dateien blockieren: eigener Thread
         let nach = tokio::task::spawn_blocking(move || {
             nach_verdichtung(&bridge, &id, &sitzung, &zc, tokens, zug.as_ref())
@@ -755,10 +1095,15 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for Kon
         if let Ok(mut g) = self.gesehen.lock() {
             g.insert(k.clone());
         }
+        // Nach einer Verdichtung im Zug keine eigene Schicht zu Zugbeginn mehr (H-V7)
+        if let Some(nr) = nr {
+            self.bridge.beginn_markieren(&session.id, nr);
+        }
         let text = match nach {
-            Nach::Nichts => return not_applicable(),
+            Nach::Nichts => return not_applicable().map(Some),
             Nach::Erschoepft(hinweis) => {
                 return yielded_with([emit.message(crate::stopgate::notiz(hinweis)).into()])
+                    .map(Some)
             }
             Nach::Schicht(text) => text,
         };
@@ -781,6 +1126,206 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for Kon
         let mut schicht = Message::user().with_text(text).agent_only();
         self.set_message_meta(&mut schicht, NOTIZ_SCHICHT, json!(k));
         effekte.push(ConversationEffect::AppendMessage(schicht).into());
-        applied(effekte)
+        applied(effekte).map(Some)
+    }
+
+    /// H-V7: einmal je Zug vor der ersten Inferenz die Schicht ohne den Auftrag anhängen, wenn es
+    /// etwas gibt.
+    async fn zugbeginn(
+        &self,
+        session: &Session,
+        zug: Option<Zugdaten>,
+    ) -> Result<OperationResult<GooseEffect>> {
+        let Some(zug) = zug else {
+            return not_applicable();
+        };
+        if zug.beginn || !self.bridge.beginn_markieren(&session.id, zug.nr) {
+            return not_applicable();
+        }
+        let Some(sitzung) = self.bridge.innen.sitzung(&session.id) else {
+            return not_applicable();
+        };
+        let bridge = self.bridge.clone();
+        let id = session.id.clone();
+        let text = tokio::task::spawn_blocking(move || zu_zugbeginn(&bridge, &id, &sitzung, &zug))
+            .await
+            .map_err(|e| anyhow::anyhow!("proxy context stopped: {e}"))?
+            .map_err(|e| anyhow::anyhow!("context layer not built (fail closed): {e}"))?;
+        let Some(text) = text else {
+            return not_applicable();
+        };
+        let mut schicht = Message::user().with_text(text).agent_only();
+        self.set_message_meta(&mut schicht, NOTIZ_SCHICHT, json!(NOTIZ_ZUGBEGINN));
+        applied(vec![ConversationEffect::AppendMessage(schicht).into()])
+    }
+}
+
+#[async_trait]
+impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for KontextOperation<F> {
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    async fn run(
+        &self,
+        session: &Session,
+        conversation: &Conversation,
+        emit: &Emitter,
+    ) -> Result<OperationResult<GooseEffect>> {
+        let zug = self
+            .bridge
+            .innen
+            .zuege
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&session.id).cloned());
+        if let Some(z) = letzte_zusammenfassung(conversation) {
+            if let Some(r) = self
+                .verdichtung(session, conversation, z, zug.clone(), emit)
+                .await?
+            {
+                return Ok(r);
+            }
+        }
+        self.zugbeginn(session, zug).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn datei(text: &str) -> proxy_index::Datei {
+        proxy_index::Datei {
+            text: text.to_owned(),
+            quelle: proxy_index::quelle::analysieren(text, Sprache::C),
+        }
+    }
+
+    const F: &str = "int x;\n\
+int f(int a) {\n\
+    int b = a;\n\
+    b += 1;\n\
+    b += 2;\n\
+    b += g(b);\n\
+    b += 3;\n\
+    b += 4;\n\
+    return b;\n\
+}\n\
+int h(void) { return 0; }\n";
+
+    /// Ort in einer Funktion: erste Zeile des Symbols, dann [`UMFELD`] Zeilen davor und danach
+    /// (nicht über das Symbol hinaus); schon gezeigte Zeilen am Rand entfallen; Aufrufe nur im
+    /// Ausschnitt.
+    #[test]
+    fn ort_im_umgebenden_symbol() {
+        let d = datei(F);
+        let mut t = Teile::default();
+        let mut gezeigt = HashSet::new();
+        let mut aufrufe = Vec::new();
+        ort_ausschnitt("a.c", &d, 7, &mut t, &mut gezeigt, &mut aufrufe);
+        let a: Vec<(u32, &str)> = t
+            .ausschnitte
+            .iter()
+            .map(|x| (x.erste_zeile, x.text.as_str()))
+            .collect();
+        assert_eq!(
+            a,
+            [
+                (2, "int f(int a) {"),
+                (
+                    4,
+                    "b += 1;\nb += 2;\nb += g(b);\nb += 3;\nb += 4;\nreturn b;\n}"
+                ),
+            ]
+        );
+        assert_eq!(aufrufe, ["g"]);
+        // Ort am Ende der Funktion: das Symbol endet in Zeile 10, Zeilen 7 bis 10 sind schon da
+        ort_ausschnitt("a.c", &d, 9, &mut t, &mut gezeigt, &mut aufrufe);
+        assert_eq!(t.ausschnitte.len(), 2);
+        // Ort außerhalb jedes Symbols (Zeile 1): Zeilen 1 bis 4, Zeile 4 ist schon gezeigt
+        ort_ausschnitt("a.c", &d, 1, &mut t, &mut gezeigt, &mut aufrufe);
+        assert_eq!(t.ausschnitte.len(), 3);
+        assert_eq!(t.ausschnitte[2].erste_zeile, 1);
+        assert_eq!(t.ausschnitte[2].text, "int x;\nint f(int a) {\nint b = a;");
+        let mut leer = Teile::default();
+        let mut g2 = HashSet::new();
+        ort_ausschnitt("a.c", &d, 1, &mut leer, &mut g2, &mut aufrufe);
+        assert_eq!(leer.ausschnitte[0].erste_zeile, 1);
+        assert_eq!(leer.ausschnitte[0].text.lines().count(), 4);
+        // Außerhalb der Datei: nichts
+        for z in [0, 12, 99] {
+            ort_ausschnitt("a.c", &d, z, &mut leer, &mut g2, &mut aufrufe);
+        }
+        assert_eq!(leer.ausschnitte.len(), 1);
+    }
+
+    #[test]
+    fn diagnose_orte_einmal_und_begrenzt() {
+        let mut zeilen = vec![
+            "FAIL: recipe 'lib' did not build".to_owned(),
+            "src/a.c:3:1: error: x".to_owned(),
+            "src/a.c:3:7: error: y".to_owned(),
+            "| test output without a location".to_owned(),
+        ];
+        for i in 0..20 {
+            zeilen.push(format!("src/b.c:{}:1: warning: w", i + 1));
+        }
+        let o = diagnose_orte(&zeilen);
+        assert_eq!(o.len(), MAX_ORTE);
+        assert_eq!(o[0], ("src/a.c".to_owned(), 3));
+        assert_eq!(o[1], ("src/b.c".to_owned(), 1));
+        assert!(diagnose_orte(&[]).is_empty());
+    }
+
+    fn registry() -> Registry {
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../crates/proxy-knowledge/tests/daten/sort_v3.json");
+        Registry::aus_json(&std::fs::read_to_string(p).expect("registry")).expect("registry")
+    }
+
+    /// Gesperrte zuerst (TD-05, TD-06 mit Schwere `high`), sonst Reihenfolge der Aufrufe; jede
+    /// Funktion einmal; unbekannte Namen entfallen; höchstens [`MAX_VERTRAEGE`].
+    #[test]
+    fn vertraege_gesperrte_zuerst() {
+        let r = registry();
+        let aufrufe: Vec<String> = [
+            "Sort_Merge",
+            "printf",
+            "QuickSort",
+            "Sort_Merge",
+            "Clib_StatusName",
+            "CountingSort",
+            "sort::Sort_Quick",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let v = vertraege(&r, &aufrufe);
+        let namen: Vec<&str> = v.iter().map(|x| x.name.as_str()).collect();
+        assert_eq!(
+            namen,
+            [
+                "QuickSort",
+                "CountingSort",
+                "Sort_Merge",
+                "Clib_StatusName",
+                "sort::Sort_Quick"
+            ]
+        );
+        assert!(v[0].text.contains("DO NOT USE: known issue TD-05"));
+        assert!(v[1].text.contains("DO NOT USE"));
+        assert!(!v[2].text.contains("DO NOT USE"));
+        assert!(vertraege(&r, &["printf".to_owned()]).is_empty());
+        // Grenze: eine Registry mit mehr Funktionen als [`MAX_VERTRAEGE`]
+        let p = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../crates/proxy-knowledge/tests/daten/clib_core_db1a0e0.json");
+        let gross =
+            Registry::aus_json(&std::fs::read_to_string(p).expect("registry")).expect("registry");
+        let alle: Vec<String> = gross.functions.iter().map(|f| f.name.clone()).collect();
+        assert!(alle.len() > MAX_VERTRAEGE);
+        let v = vertraege(&gross, &alle);
+        assert_eq!(v.len(), MAX_VERTRAEGE);
+        assert_eq!(v[0].name, alle[0], "ohne Sperre: Reihenfolge der Aufrufe");
     }
 }

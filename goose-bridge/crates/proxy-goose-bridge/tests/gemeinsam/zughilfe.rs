@@ -144,6 +144,42 @@ pub fn chat_anfragen(server: &Skriptserver) -> Vec<Value> {
         .collect()
 }
 
+/// Die Texte der für das Modell bestimmten Nachrichten einer Anfrage (ohne Systemprompt).
+pub fn texte(anfrage: &Value) -> Vec<String> {
+    anfrage["messages"]
+        .as_array()
+        .expect("messages")
+        .iter()
+        .filter(|m| m["role"] != "system")
+        .map(|m| match &m["content"] {
+            Value::String(t) => t.clone(),
+            Value::Array(teile) => teile
+                .iter()
+                .filter_map(|t| t["text"].as_str())
+                .collect::<Vec<_>>()
+                .join("\n"),
+            _ => String::new(),
+        })
+        .collect()
+}
+
+/// Alle Schichten der Bridge (`proxy_context`) in einer Anfrage, in ihrer Reihenfolge.
+pub fn schichten(anfrage: &Value) -> Vec<String> {
+    let alle = texte(anfrage).join("\n");
+    let mut aus = Vec::new();
+    let mut rest = alle.as_str();
+    while let Some(ab) = rest.find(proxy_context::BEGINN) {
+        let bis = rest[ab..]
+            .find(proxy_context::ENDE)
+            .expect("Ende der Schicht")
+            + ab
+            + proxy_context::ENDE.len();
+        aus.push(rest[ab..bis].to_owned());
+        rest = &rest[bis..];
+    }
+    aus
+}
+
 pub fn werkzeugnamen(anfrage: &Value) -> Vec<String> {
     anfrage["tools"]
         .as_array()
