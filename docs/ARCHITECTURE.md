@@ -60,3 +60,21 @@ Hash-Kette, Projektion) und listet Tasks; eine fehlende Datei wird nicht
 angelegt. `proxy policy check` wertet eine Aktion (JSON) gegen eine
 Regeldatei aus. Exit-Codes: 0 ok/allow, 1 Fehler, 2 Freigabe nötig, 3 deny,
 4 Store inkonsistent.
+
+## proxy-context (AP 4.H, ADR-023)
+
+Context Engine als reine Logik (D-H2): `zusammenstellen(eingabe, budget)`
+baut aus fertigen Daten eine Nachricht für das Modell mit den Schichten
+`auftrag`, `plan` (bis AP 4.I leer), `dateien`, `ausschnitte`, `vertraege`
+und `diagnosen`, in dieser festen Reihenfolge. `Budget::fuer_kontext` nimmt
+10 % des Kontexts des Profils (etwa drei Zeichen je Token, höchstens 48.000
+Zeichen) und teilt es nach festen Anteilen auf die Schichten auf (Annahmen,
+Abstimmung erst mit einer Messung); ein Kontext unter 7.170 Token ist ein
+Fehler.
+Leere Schichten entfallen, eine zu große wird deterministisch gekürzt
+(erste Zeilen, Vermerk) und verdrängt keine andere. Jede Inhaltszeile
+beginnt mit `| ` und zeigt Steuer- und Formatzeichen sichtbar
+(`proxy_index::text`); jede Kopfzeile trägt den SHA-256 ihres Inhalts.
+Das Crate liest weder Dateien noch den Event Store und greift nicht aufs
+Netz zu (Architekturtest `context_engine_ohne_datei_netz_und_store`); die
+Bridge (`proxy-goose-bridge::kontext`) trägt die Daten zusammen.

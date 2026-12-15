@@ -12,6 +12,9 @@
 //!   Programm `proxy-goose` startet den Broker, und nur ueber `proxy_sandbox::launcher`
 //!   (`src/main.rs` bindet `src/broker_start.rs` unter Windows ein, die Bibliothek nie). Der
 //!   Schalter `erhoeht_erlaubt_ci` (erhoehter Runner der CI) ist im Produktionscode nie gesetzt.
+//! * AP 4.H (H-V3, D-H2): Die Context Engine `proxy-context` ist reine Logik: im Produktionscode
+//!   weder Datei- noch Netz-, Prozess- oder Umgebungszugriff, kein Event Store; ihre
+//!   Abhaengigkeiten sind nur `proxy-index` (Darstellung als Daten), `sha2` und `thiserror`.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -307,4 +310,55 @@ fn testbroker_nur_als_dev_dependency() {
         definiert, 1,
         "Feature testbroker in proxy-sandbox definiert"
     );
+}
+
+/// AP 4.H, H-V3: `proxy-context` liest weder Dateien noch den Event Store und greift nicht aufs
+/// Netz zu; die Bridge reicht fertige Daten herein.
+#[test]
+fn context_engine_ohne_datei_netz_und_store() {
+    let quellen: Vec<(String, String)> = quellen()
+        .into_iter()
+        .filter(|(n, _)| n.starts_with("proxy-context/src/"))
+        .collect();
+    assert!(
+        quellen.len() >= 3,
+        "proxy-context/src fehlt: {}",
+        quellen.len()
+    );
+    let verboten = [
+        "std::fs",
+        "fs::",
+        "File::",
+        "OpenOptions",
+        "std::net",
+        "TcpStream",
+        "UdpSocket",
+        "std::process",
+        "std::env",
+        "env::var",
+        "proxy_store",
+        "proxy_policy::fs",
+        "open_regular_file",
+        "Arbeitsordner",
+        "lesen(",
+        "suchen(",
+    ];
+    for (name, text) in quellen {
+        let c = code(&text);
+        for v in verboten {
+            assert!(!c.contains(v), "{name} enthaelt {v:?}");
+        }
+    }
+    let manifest =
+        fs::read_to_string(crates().join("proxy-context/Cargo.toml")).expect("Cargo.toml");
+    let mut abschnitt = String::new();
+    let mut abhaengig = Vec::new();
+    for zeile in manifest.lines().map(str::trim) {
+        if zeile.starts_with('[') {
+            abschnitt = zeile.to_owned();
+        } else if abschnitt == "[dependencies]" && !zeile.is_empty() {
+            abhaengig.push(zeile.split(['.', ' ', '=']).next().unwrap_or("").to_owned());
+        }
+    }
+    assert_eq!(abhaengig, ["proxy-index", "sha2", "thiserror"]);
 }

@@ -1,0 +1,233 @@
+//! Die Schichten (H-V3): feste Reihenfolge, Inhalt als Zeilen, die als Daten gekennzeichnet sind,
+//! und deterministisches Kürzen auf das Budget der Schicht.
+
+use proxy_index::text::{sichtbar, zeilen, MAX_ZEILE};
+
+/// Art einer Schicht. Die Reihenfolge von [`Art::ALLE`] ist die Reihenfolge in der Nachricht.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Art {
+    /// Auftrag des Zuges.
+    Auftrag,
+    /// Aktueller Schritt des Arbeitsplans (leer bis AP 4.I).
+    Plan,
+    /// Geänderte Dateien mit SHA-256 oder Zustand.
+    Dateien,
+    /// Betroffene Symbole und Ausschnitte (H-V7).
+    Ausschnitte,
+    /// Verträge der benutzten Bibliotheksfunktionen (H-V7).
+    Vertraege,
+    /// Letzte Diagnosen (etwa die letzte fehlgeschlagene Prüfung).
+    Diagnosen,
+}
+
+impl Art {
+    /// Alle Schichten in der Reihenfolge der Nachricht.
+    pub const ALLE: [Art; 6] = [
+        Art::Auftrag,
+        Art::Plan,
+        Art::Dateien,
+        Art::Ausschnitte,
+        Art::Vertraege,
+        Art::Diagnosen,
+    ];
+
+    /// Name in der Kopfzeile und in Ereignissen.
+    pub fn name(self) -> &'static str {
+        match self {
+            Art::Auftrag => "auftrag",
+            Art::Plan => "plan",
+            Art::Dateien => "dateien",
+            Art::Ausschnitte => "ausschnitte",
+            Art::Vertraege => "vertraege",
+            Art::Diagnosen => "diagnosen",
+        }
+    }
+
+    /// Anteil am verfügbaren Budget in Promille (Annahme); die Summe ist 1000.
+    pub fn anteil(self) -> usize {
+        match self {
+            Art::Auftrag => 150,
+            Art::Plan => 100,
+            Art::Dateien => 100,
+            Art::Ausschnitte => 250,
+            Art::Vertraege => 150,
+            Art::Diagnosen => 250,
+        }
+    }
+
+    pub(crate) fn index(self) -> usize {
+        self as usize
+    }
+}
+
+/// Schritt des Arbeitsplans (Schnittstelle für AP 4.I; bis dahin bleibt die Schicht leer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanSchritt {
+    /// Nummer des Schritts, ab 1.
+    pub nummer: u32,
+    /// Anzahl der Schritte des Plans.
+    pub gesamt: u32,
+    /// Beschreibung des Schritts.
+    pub text: String,
+}
+
+/// Eine geänderte Datei.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Datei {
+    /// Pfad im Arbeitsordner.
+    pub pfad: String,
+    /// `sha256:<hex>` oder ein Zustand wie `fehlt`.
+    pub zustand: String,
+}
+
+/// Ausschnitt einer Datei.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ausschnitt {
+    /// Pfad im Arbeitsordner.
+    pub pfad: String,
+    /// Nummer der ersten Zeile, ab 1.
+    pub erste_zeile: u32,
+    /// Text des Ausschnitts.
+    pub text: String,
+}
+
+/// Vertrag einer Bibliotheksfunktion.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Vertrag {
+    /// Name der Funktion.
+    pub name: String,
+    /// Text des Vertrags.
+    pub text: String,
+}
+
+/// Eingabe der Context Engine: fertige Daten, die die Bridge zusammenträgt. Das Crate liest
+/// weder Dateien noch den Event Store.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Eingabe {
+    /// Auftrag des Zuges.
+    pub auftrag: String,
+    /// Aktueller Schritt des Arbeitsplans.
+    pub plan: Option<PlanSchritt>,
+    /// Geänderte Dateien.
+    pub dateien: Vec<Datei>,
+    /// Ausschnitte.
+    pub ausschnitte: Vec<Ausschnitt>,
+    /// Verträge.
+    pub vertraege: Vec<Vertrag>,
+    /// Diagnosen, je Eintrag ein Text.
+    pub diagnosen: Vec<String>,
+}
+
+fn mit_einzug(aus: &mut Vec<String>, text: &str) {
+    aus.extend(zeilen(text).into_iter().map(|z| format!("  {z}")));
+}
+
+/// Rohzeilen der Schicht `art` (noch nicht gekennzeichnet).
+pub(crate) fn rohzeilen(e: &Eingabe, art: Art) -> Vec<String> {
+    let mut aus = Vec::new();
+    match art {
+        Art::Auftrag => aus.extend(zeilen(&e.auftrag).into_iter().map(str::to_owned)),
+        Art::Plan => {
+            if let Some(p) = &e.plan {
+                aus.push(format!("step {} of {}", p.nummer, p.gesamt));
+                mit_einzug(&mut aus, &p.text);
+            }
+        }
+        Art::Dateien => {
+            for d in &e.dateien {
+                aus.push(format!("{} {}", d.pfad, d.zustand));
+            }
+        }
+        Art::Ausschnitte => {
+            for a in &e.ausschnitte {
+                aus.push(format!("{} from line {}:", a.pfad, a.erste_zeile));
+                for (i, z) in zeilen(&a.text).into_iter().enumerate() {
+                    let nr = u64::from(a.erste_zeile) + i as u64;
+                    aus.push(format!("  {nr}: {z}"));
+                }
+            }
+        }
+        Art::Vertraege => {
+            for v in &e.vertraege {
+                aus.push(format!("{}:", v.name));
+                mit_einzug(&mut aus, &v.text);
+            }
+        }
+        Art::Diagnosen => {
+            for d in &e.diagnosen {
+                aus.extend(zeilen(d).into_iter().map(str::to_owned));
+            }
+        }
+    }
+    aus
+}
+
+/// Kennzeichen jeder Inhaltszeile: eine Zeile mit diesem Anfang ist Datum, nie Anweisung, und
+/// sieht nie wie eine Kopfzeile oder der Rahmen aus.
+pub const DATEN: &str = "| ";
+
+/// Eine Rohzeile als Daten: Kennzeichen vorne, Steuer- und Formatzeichen sichtbar, gekürzt auf
+/// [`MAX_ZEILE`] Zeichen (wie die Werkzeuge von `proxy_index`).
+pub(crate) fn als_daten(z: &str) -> String {
+    format!("{DATEN}{}", sichtbar(z, MAX_ZEILE))
+}
+
+/// Kürzungsvermerk.
+pub(crate) fn vermerk(nicht_ganz: usize, gesamt: usize) -> String {
+    format!("{DATEN}[truncated by Proxy: {nicht_ganz} of {gesamt} lines not shown in full]")
+}
+
+/// Ergebnis von [`kuerzen`]: Zeilen (mit Vermerk), ganz gezeigte Zeilen, gekürzt ja/nein.
+pub(crate) struct Gekuerzt {
+    pub zeilen: Vec<String>,
+    pub ganz: usize,
+    pub gekuerzt: bool,
+}
+
+fn laenge(z: &str) -> usize {
+    z.chars().count()
+}
+
+/// Mindestplatz, ab dem eine angeschnittene Zeile noch gezeigt wird.
+const MIN_TEIL: usize = 16;
+
+/// Kürzt gekennzeichnete Zeilen auf `platz` Zeichen (jede Zeile zählt mit ihrem Zeilenumbruch).
+/// Passt alles, bleibt alles. Sonst: die ersten Zeilen, die ganz passen, dann ein Anfang der
+/// nächsten Zeile, wenn noch Platz ist, dann der Vermerk. Das Ergebnis ist nie länger als
+/// `platz`, wenn `platz` für den Vermerk reicht (dafür sorgt [`crate::budget::MIN_SCHICHT`]).
+pub(crate) fn kuerzen(alle: Vec<String>, platz: usize) -> Gekuerzt {
+    let gesamt = alle.len();
+    let bedarf: usize = alle.iter().map(|z| laenge(z) + 1).sum();
+    if bedarf <= platz {
+        return Gekuerzt {
+            zeilen: alle,
+            ganz: gesamt,
+            gekuerzt: false,
+        };
+    }
+    // Platz für den längsten möglichen Vermerk (Zahlen höchstens so lang wie `gesamt`).
+    let reserve = laenge(&vermerk(gesamt, gesamt)) + 1;
+    let mut rest = platz.saturating_sub(reserve);
+    let mut aus = Vec::new();
+    let mut ganz = 0;
+    for z in &alle {
+        let l = laenge(z) + 1;
+        if l <= rest {
+            aus.push(z.clone());
+            rest -= l;
+            ganz += 1;
+            continue;
+        }
+        if rest >= MIN_TEIL {
+            let teil: String = z.chars().take(rest - 3).collect();
+            aus.push(format!("{teil} …"));
+        }
+        break;
+    }
+    aus.push(vermerk(gesamt - ganz, gesamt));
+    Gekuerzt {
+        zeilen: aus,
+        ganz,
+        gekuerzt: true,
+    }
+}

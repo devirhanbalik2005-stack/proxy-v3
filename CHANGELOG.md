@@ -407,6 +407,14 @@
   setzte `GOOSE_PATH_ROOT` nicht und scheiterte an der neuen Prüfung des Goose-Ordners (CI-Lauf
   49559459105 zu `50cd997`); er setzt ihn jetzt vor jedem Zug wie das Programm
   (`gemeinsam::zugaufbau::goose_ordner_setzen`).
+- AP 4.H, H-V3 (D-H2): neues Kern-Crate `proxy-context` (Workspace-Eintrag; Abhängigkeiten nur
+  `proxy-index`, `sha2`, `thiserror`). `zusammenstellen` baut die Schichten `auftrag`, `plan`,
+  `dateien`, `ausschnitte`, `vertraege`, `diagnosen` in fester Reihenfolge mit hartem Budget je
+  Schicht (`Budget::fuer_kontext`: 10 % des Kontexts, höchstens 48.000 Zeichen; unter 7.170 Token
+  ein Fehler); leere Schichten entfallen, zu große werden mit Vermerk gekürzt; Inhaltszeilen mit
+  `| ` als Daten gekennzeichnet, Steuerzeichen sichtbar, SHA-256 je Schicht. Tests
+  `crates/proxy-context/tests/schichten.rs` (KF-3.1 bis KF-3.6); Architekturtest
+  `context_engine_ohne_datei_netz_und_store`. ADR-023, `docs/ARCHITECTURE.md`.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

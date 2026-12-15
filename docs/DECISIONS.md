@@ -751,7 +751,7 @@ nicht anders angegeben.
   mit Budget, Artefaktablage, Zusammenfassungs-Cache, stabiler Prompt-Anfang) fehlten. Goose
   `9cb35ed` verdichtet ab 80 % des Kontexts mit Vorlagen, die ausdrücklich lange Zusammenfassungen
   verlangen; die Werte kamen aus Goose-Standard, Umgebung oder `config.yaml`.
-- **Entscheidung (Stand H-V2):**
+- **Entscheidung (Stand H-V3):**
   - Kein neuer Goose-Patch (D-H10); nur öffentliche Felder von `TurnSettings`, der dokumentierte
     Vorlagenweg von Goose und P-B.
   - H-V1 (IK-1b, D-H4, D-H5), Modul `proxy-goose-bridge::verdichtung`: Die Bridge setzt je Zug
@@ -772,6 +772,17 @@ nicht anders angegeben.
     Entscheidung mit Werkzeug `proxy_kontext` im Event Store), ohne Links, nur normale Dateien. Eine
     verbotene Datei steht nur als `verweigert` darin. Kann die Bridge nicht festhalten, endet der
     Zug mit Fehler (fail closed). Das Gespräch verändert H-V2 nicht.
+  - H-V3 (D-H2, neues Kern-Crate `proxy-context`): Schichten `auftrag`, `plan` (bis 4.I leer),
+    `dateien`, `ausschnitte`, `vertraege`, `diagnosen` in fester Reihenfolge. Budget 10 % des
+    Kontexts des Profils bei etwa drei Zeichen je Token, höchstens 48.000 Zeichen; Anteile je Schicht
+    150/100/100/250/150/250 Promille, mindestens 200 Zeichen je Schicht (alles Annahmen, Konstanten,
+    Abstimmung erst mit Messung). Ein Kontext unter 7.170 Token ist ein Fehler statt eines Überlaufs.
+    Leere Schichten entfallen; eine zu große Schicht wird gekürzt (erste ganze Zeilen, Anfang der
+    nächsten, Vermerk) und verdrängt keine andere. Inhalte sind Daten: jede Inhaltszeile beginnt mit
+    `| `, Steuer- und Formatzeichen sichtbar (`proxy_index::text::sichtbar`); Rahmen und Kopfzeilen
+    (mit SHA-256 des gezeigten Inhalts) erzeugt nur das Crate. Keine Datei-, Netz-, Prozess- oder
+    Umgebungszugriffe, kein Event Store (Architekturtest); Abhängigkeiten nur `proxy-index`, `sha2`,
+    `thiserror` (keine neue externe).
 - **Befunde [Code]:** Ohne `GOOSE_PATH_ROOT` (Bibliothek ohne das Programm `proxy-goose`) läse Goose
   Konfiguration und Vorlagen aus dem Home-Ordner des Benutzers; das verhindert jetzt die Prüfung des
   Goose-Ordners. `Config::global()` liest zusätzlich die systemweite Datei `/etc/goose/config.yaml`
@@ -782,5 +793,7 @@ nicht anders angegeben.
   KF-1.7 im ganzen Zug mit Skript-Server (kein Modell); Gegenproben M-1 bis M-7 erkannt. H-V2:
   KF-2.1 (ein Ereignis, Dateien mit SHA-256, verbotene Datei nur `verweigert`, kein Inhalt, zwei
   Leseentscheidungen), KF-2.2 (zwei Verdichtungen, Nummern 1 und 2), KF-2.3/2.4 (Operation direkt:
-  Wiederholung, unbekannte Sitzung, Neustart); Gegenproben M-8 bis M-14 erkannt.
+  Wiederholung, unbekannte Sitzung, Neustart); Gegenproben M-8 bis M-14 erkannt. H-V3:
+  `crates/proxy-context/tests/schichten.rs` KF-3.1 bis KF-3.6 und Einheitentests; Architekturtest
+  `context_engine_ohne_datei_netz_und_store`; Gegenproben M-15 bis M-24 erkannt.
 

@@ -247,6 +247,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "proxy-context"
+version = "0.1.0"
+dependencies = [
+ "proxy-index",
+ "sha2",
+ "thiserror",
+]
+
+[[package]]
 name = "proxy-index"
 version = "0.1.0"
 dependencies = [
