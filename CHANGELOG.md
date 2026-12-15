@@ -395,6 +395,14 @@
   `tests/verdichtung.rs` (KF-1.1 bis KF-1.7, Skript-Server); Zugaufbau der Tests nach
   `tests/gemeinsam/zugaufbau.rs` verschoben (setzt `GOOSE_PATH_ROOT` wie das Programm). ADR-023,
   README, `goose-bridge/THIRD_PARTY_NOTICES.md`.
+- AP 4.H, H-V2 (D-H9): Modul `proxy-goose-bridge::kontext`, Operation `proxy_kontext` (P-B,
+  zwischen Hinweisen und Stop-Gate). Nach jeder Verdichtung genau ein Ereignis `goose.verdichtung`
+  (Nummer je Task, SHA-256 und Länge der Zusammenfassung, Eingabe-Tokens, geänderte Dateien mit
+  SHA-256, `dateistand`, letzte Stop-Gate-Entscheidung); geänderte Dateien nur aus ganz erlaubten
+  Schreibaufrufen, vor dem Lesen von der Richtlinie geprüft (`read`, Werkzeug `proxy_kontext`);
+  schon festgehaltene Zusammenfassungen erkennt die Bridge am Event Store; fail closed. Tests
+  `tests/verdichtung.rs` KF-2.1 bis KF-2.4; erweitert: `bridge_traegt_die_operationen_einmal_ein`
+  erwartet drei Operationen. `docs/TASK_STATES.md`, ADR-023, README.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

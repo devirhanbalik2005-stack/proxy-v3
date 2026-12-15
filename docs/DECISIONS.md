@@ -751,7 +751,7 @@ nicht anders angegeben.
   mit Budget, Artefaktablage, Zusammenfassungs-Cache, stabiler Prompt-Anfang) fehlten. Goose
   `9cb35ed` verdichtet ab 80 % des Kontexts mit Vorlagen, die ausdrücklich lange Zusammenfassungen
   verlangen; die Werte kamen aus Goose-Standard, Umgebung oder `config.yaml`.
-- **Entscheidung (Stand H-V1):**
+- **Entscheidung (Stand H-V2):**
   - Kein neuer Goose-Patch (D-H10); nur öffentliche Felder von `TurnSettings`, der dokumentierte
     Vorlagenweg von Goose und P-B.
   - H-V1 (IK-1b, D-H4, D-H5), Modul `proxy-goose-bridge::verdichtung`: Die Bridge setzt je Zug
@@ -761,6 +761,17 @@ nicht anders angegeben.
     abweichende und prüft den SHA-256. Ein Zug startet nur, wenn Goose aus dem Goose-Ordner dieses
     Event Store liest (`GOOSE_PATH_ROOT`), `config/` und `config/prompts/` keine Links sind und im
     Vorlagenordner nichts anderes liegt (Goose läse dort auch `system.md`).
+  - H-V2 (Modul `proxy-goose-bridge::kontext`, Operation `proxy_kontext` über P-B zwischen Hinweisen
+    und Stop-Gate): Steht im Gespräch eine Zusammenfassung von Goose, schreibt die Bridge genau ein
+    Ereignis `goose.verdichtung` (D-H9) mit laufender Nummer je Task, SHA-256 und Länge der
+    Zusammenfassung, Eingabe-Tokens der letzten Anfrage, geänderten Dateien mit SHA-256,
+    `dateistand` und letzter Stop-Gate-Entscheidung. Ob eine Zusammenfassung schon festgehalten
+    ist, liest die Bridge aus dem Event Store (über Züge und Neustarts). Geänderte Dateien sind die
+    Pfade der Schreibaufrufe dieses Task, die die Richtlinie ganz erlaubt hat (keine Ablehnung zum
+    selben Aufruf); jede wird vor dem Lesen wie von einem lesenden Werkzeug geprüft (`read`,
+    Entscheidung mit Werkzeug `proxy_kontext` im Event Store), ohne Links, nur normale Dateien. Eine
+    verbotene Datei steht nur als `verweigert` darin. Kann die Bridge nicht festhalten, endet der
+    Zug mit Fehler (fail closed). Das Gespräch verändert H-V2 nicht.
 - **Befunde [Code]:** Ohne `GOOSE_PATH_ROOT` (Bibliothek ohne das Programm `proxy-goose`) läse Goose
   Konfiguration und Vorlagen aus dem Home-Ordner des Benutzers; das verhindert jetzt die Prüfung des
   Goose-Ordners. `Config::global()` liest zusätzlich die systemweite Datei `/etc/goose/config.yaml`
@@ -768,5 +779,8 @@ nicht anders angegeben.
   die Verdichtung wirkt sie nach H-V1 nicht mehr; andere Schlüssel daraus sind unverändert
   (Bestand, nicht Teil von 4.H).
 - **Tests:** `verdichtung::tests` (Zielgröße, Vorlagen, Werte), `tests/verdichtung.rs` KF-1.1 bis
-  KF-1.7 im ganzen Zug mit Skript-Server (kein Modell); Gegenproben M-1 bis M-7 erkannt.
+  KF-1.7 im ganzen Zug mit Skript-Server (kein Modell); Gegenproben M-1 bis M-7 erkannt. H-V2:
+  KF-2.1 (ein Ereignis, Dateien mit SHA-256, verbotene Datei nur `verweigert`, kein Inhalt, zwei
+  Leseentscheidungen), KF-2.2 (zwei Verdichtungen, Nummern 1 und 2), KF-2.3/2.4 (Operation direkt:
+  Wiederholung, unbekannte Sitzung, Neustart); Gegenproben M-8 bis M-14 erkannt.
 

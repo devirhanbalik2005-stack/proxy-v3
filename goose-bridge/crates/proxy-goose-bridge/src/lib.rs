@@ -45,6 +45,9 @@
 //! AP 4.H, H-V1: Verdichtung für den kleinen Kontext ([`verdichtung`]): Werte je Zug aus dem
 //! Profil, kürzere Vorlagen im Goose-Ordner, Vorlagenordner ohne fremde Dateien (IK-1b, D-H4,
 //! D-H5).
+//! H-V2: P-B-Operation [`kontext::KontextOperation`] hält jede Verdichtung als
+//! `goose.verdichtung` fest (geänderte Dateien mit SHA-256, Dateistand, letzte Entscheidung des
+//! Stop-Gate).
 //!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
@@ -52,6 +55,7 @@ pub mod abbildung;
 pub mod cli;
 pub mod hinweis;
 pub mod inspector;
+pub mod kontext;
 pub mod lesewerkzeuge;
 pub mod modell;
 pub mod pruefung;
@@ -264,11 +268,13 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         config
     }
 
-    /// Operationen der Bridge für `TurnSettings::extra_operations` (P-B):
-    /// [`hinweis::HinweisOperation`] (IK-5) und [`stopgate::StopGate`] (V-5).
+    /// Operationen der Bridge für `TurnSettings::extra_operations` (P-B), in dieser Reihenfolge:
+    /// [`hinweis::HinweisOperation`] (IK-5), [`kontext::KontextOperation`] (AP 4.H) und
+    /// [`stopgate::StopGate`] (V-5).
     pub fn operationen(&self) -> Vec<Arc<dyn Operation<Session, GooseEffect>>> {
         vec![
             Arc::new(hinweis::HinweisOperation),
+            Arc::new(kontext::KontextOperation::new(self.clone())),
             Arc::new(stopgate::StopGate::new(self.clone())),
         ]
     }

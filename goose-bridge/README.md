@@ -155,6 +155,26 @@ anderer Goose-Ordner und Links: kein Zug, kein Modellaufruf (KF-1.6, KF-1.7).
 Die Zugtests setzen `GOOSE_PATH_ROOT` wie das Programm
 (`tests/gemeinsam/zugaufbau.rs`).
 
+### Verdichtung festhalten (H-V2)
+
+Modul `src/kontext.rs`, Operation `proxy_kontext` (P-B). `Bridge::operationen`
+trägt sie zwischen Hinweisen und Stop-Gate ein. Nach jeder Verdichtung schreibt
+sie genau ein Ereignis `goose.verdichtung` (Felder in `docs/TASK_STATES.md`):
+Nummer je Task, SHA-256 und Länge der Zusammenfassung (nie ihr Text),
+Eingabe-Tokens der letzten Anfrage, geänderte Dateien mit SHA-256 und
+`dateistand`, letzte Stop-Gate-Entscheidung.
+
+- **Geänderte Dateien:** Pfade der Schreibaufrufe dieses Task, die die
+  Richtlinie ganz erlaubt hat. Vor dem Lesen prüft die Bridge jede Datei mit
+  der Richtlinie (`read`, Werkzeug `proxy_kontext`, Entscheidung im Event
+  Store), folgt keinem Link und liest nur normale Dateien bis 2 MiB. Eine
+  verbotene Datei steht nur als `verweigert` im Ereignis.
+- **Einmal je Zusammenfassung:** Die Bridge erkennt eine schon festgehaltene
+  Zusammenfassung am Event Store, auch nach einem Neustart.
+- **Fail closed:** Kann sie nicht festhalten, endet der Zug mit Fehler.
+
+Tests: `tests/verdichtung.rs` KF-2.1 bis KF-2.4.
+
 ## Erweiterung `proxy_verify` (AP 4.E-a, V-4)
 
 Eingebaute Goose-Erweiterung im Prozess der Bridge (kein Prozess, kein Port)

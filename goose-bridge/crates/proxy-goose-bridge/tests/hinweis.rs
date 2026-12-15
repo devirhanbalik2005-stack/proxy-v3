@@ -202,8 +202,12 @@ fn zugeinstellungen() -> TurnSettings {
 
 #[test]
 fn bridge_traegt_die_operationen_einmal_ein() {
-    // Hinweise (IK-5) und Stop-Gate (V-5), in dieser Reihenfolge
-    let erwartet = [NAME, proxy_goose_bridge::stopgate::NAME];
+    // Hinweise (IK-5), Kontext (AP 4.H, H-V2) und Stop-Gate (V-5), in dieser Reihenfolge
+    let erwartet = [
+        NAME,
+        proxy_goose_bridge::kontext::NAME,
+        proxy_goose_bridge::stopgate::NAME,
+    ];
     let a = gemeinsam::aufbau(FakeFs::default());
     let s = a.bridge.zugeinstellungen(zugeinstellungen());
     let s = a.bridge.zugeinstellungen(s);
