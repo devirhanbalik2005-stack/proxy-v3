@@ -451,6 +451,21 @@
   `kontext::tests`; `kf_4_1_bis_4_3` erwartet zusätzlich die Ausschnitte, `kf_4_5_bis_4_7` die
   Leseprüfungen beider Schichten; Testhilfen `texte`, `schichten`. ADR-023,
   `docs/POLICY_ATTACK_CASES.md` (A13 bis A15), `docs/TASK_STATES.md`, README.
+- AP 4.H, H-V8 (D-H8): Zusammenfassungs-Cache. Bräuchte eine geänderte Datei mit ihren Symbolen
+  mehr Platz als die Schicht der Ausschnitte, steht dort ihre Zusammenfassung (höchstens drei je
+  Schicht): aus dem Cache (Schlüssel aus SHA-256 des Inhalts, Modell-Hash, Vorlagenversion,
+  Wortgrenze; Text als Artefakt, Treffer nur mit stimmendem SHA-256) oder einmal von S1 geschrieben
+  (`Modellzugang::zusammenfasser`, Slot und `goose.modell_aufruf` je Aufruf). Ohne S1 im Profil kein
+  Aufruf und kein Cache. Nur erlaubte Dateien gehen an S1, jede Zeile als Daten; zu große Inhalte
+  nicht. Die Antwort steht als `summary, unverified, written by model S1` eingerückt als Daten in
+  der Schicht (`proxy_context::Zusammenfassung`, additiv in `Eingabe`). Scheitert S1, bleiben die
+  Symbole und der Zug läuft. Neues Modul `zusammenfassung`, Ereignis `goose.zusammenfassung` ohne
+  Text; `Zugquellen` für `Bridge::kontext_zug_mit`. Tests `tests/zusammenfassung.rs` (KF-8.1 bis
+  KF-8.6 und zwei Sicherheitstests), `zusammenfassung::tests`, `proxy-context`
+  `h_v8_zusammenfassung_ungeprueft_gekennzeichnet`; `kf_7_3` mit Profil ohne S1; Testhilfe
+  `schichten` erkennt Rahmen nur als ganze Zeilen, neue Hilfen `schichthilfe`,
+  `profiltext_ohne_s1`, `profiltext_s1_eigen`. ADR-023, `docs/POLICY_ATTACK_CASES.md` (A16 bis
+  A18), `docs/TASK_STATES.md`, README.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

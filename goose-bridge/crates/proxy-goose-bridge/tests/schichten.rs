@@ -10,20 +10,20 @@
 
 mod gemeinsam;
 
-use std::path::Path;
-
-use gemeinsam::skriptserver::{Chat, Skriptserver};
+use gemeinsam::schichthilfe::{
+    am_ende, arten, aufbau, einzige_schicht, kontext_ereignisse, registry, teil, zug,
+};
+use gemeinsam::skriptserver::Chat;
 use gemeinsam::zugaufbau::{nacheinander, Zugaufbau};
 use gemeinsam::zughilfe::{
-    chat_anfragen, json_von, laufzeit, pfad, rufen_mit, schichten, schreibaufruf, skript, text,
-    texte, ALIAS, UEBER, ZUSAMMENFASSUNG,
+    profiltext_ohne_s1, schichten, schreibaufruf, text, UEBER, ZUSAMMENFASSUNG,
 };
 use proxy_context::{Art, BEGINN};
 use proxy_goose_bridge::kontext::{EREIGNIS_KONTEXT, NAME, NOTIZ_ZUGBEGINN};
 use proxy_goose_bridge::pruefung::EREIGNIS_TOR;
 use proxy_sandbox::protokoll::Sha256Hex;
 use proxy_tasks::Principal;
-use serde_json::{json, Value};
+use serde_json::json;
 
 const SORT_C: &str = "#include <stddef.h>\n\
 struct paar { int a; int b; };\n\
@@ -33,100 +33,6 @@ int vergleiche(int *feld, size_t n) {\n\
 void sortiere(int *feld, int n) {\n\
     QuickSort(feld, 0, n - 1);\n\
 }\n";
-
-/// Registry aus den Testdaten von `proxy-knowledge`, kopiert in den Ordner des Aufbaus.
-fn registry(a: &Zugaufbau) -> String {
-    let quelle = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../../crates/proxy-knowledge/tests/daten/sort_v3.json");
-    let ziel = a.wurzel.join("sort_v3.json");
-    std::fs::copy(quelle, &ziel).expect("registry kopieren");
-    pfad(&ziel)
-}
-
-/// Ein Zug mit `folge` (Skript), mit Registry und (bei `broker`) mit dem Testbroker. Gibt die
-/// Ausgabe und die Anfragen dieses Zuges an das Modell zurück.
-fn zug(
-    a: &Zugaufbau,
-    server: &Skriptserver,
-    folge: Vec<Chat>,
-    registry: Option<&str>,
-    broker: bool,
-) -> (Value, Vec<Value>) {
-    let vorher = chat_anfragen(server).len();
-    server.aendern(|sk| sk.folge = folge.into());
-    let ordner = pfad(&a.proj);
-    let exe = pfad(&a.wurzel.join("broker.exe"));
-    let konfig = pfad(&a.wurzel.join("broker.conf"));
-    let mut args = a.zug_args("t1", &a.session, &ordner);
-    if let Some(r) = registry {
-        args.extend(["--registry", r]);
-    }
-    if broker {
-        args.extend(["--broker", exe.as_str(), "--broker-konfig", konfig.as_str()]);
-    }
-    let (code, out, err) = rufen_mit(&args, &a.quelle);
-    assert_eq!(code, 0, "{err}\n{out}");
-    (json_von(&out), chat_anfragen(server).split_off(vorher))
-}
-
-fn aufbau() -> (tokio::runtime::Runtime, Skriptserver, Zugaufbau) {
-    let rt = laufzeit();
-    let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
-    let a = Zugaufbau::neu(server.port, true);
-    a.schreiben_erlauben();
-    (rt, server, a)
-}
-
-/// Steht `s` am Ende der Anfrage? Danach folgt höchstens der Zugkontext von Goose
-/// (`<turn-context>`, je Zug einmal vor der ersten Inferenz angehängt, nicht von der Bridge).
-fn am_ende(anfrage: &Value, s: &str) -> bool {
-    let t = texte(anfrage).last().cloned().unwrap_or_default();
-    let Some(ab) = t.rfind(s) else {
-        return false;
-    };
-    let rest = t[ab + s.len()..].trim();
-    rest.is_empty() || (rest.starts_with("<turn-context>") && rest.ends_with("</turn-context>"))
-}
-
-/// Die einzige Schicht einer Anfrage; sie steht am Ende.
-fn einzige_schicht(anfrage: &Value) -> String {
-    let s = schichten(anfrage);
-    assert_eq!(s.len(), 1, "genau eine Schicht: {s:?}");
-    let s = s.into_iter().next().expect("Schicht");
-    assert!(
-        am_ende(anfrage, &s),
-        "Schicht am Ende: {:#?}",
-        texte(anfrage)
-    );
-    s
-}
-
-/// Der Teil `art` einer Schicht (Kopfzeile bis vor die nächste), leer, wenn er fehlt.
-fn teil(s: &str, art: Art) -> String {
-    let kopf = format!("--- layer {} ", art.name());
-    let Some(ab) = s.find(&kopf) else {
-        return String::new();
-    };
-    let rest = &s[ab + kopf.len()..];
-    let bis = rest.find("\n--- layer ").map_or(rest.len(), |i| i + 1);
-    format!("{kopf}{}", &rest[..bis])
-}
-
-fn kontext_ereignisse(a: &Zugaufbau, anlass: &str) -> Vec<Value> {
-    a.ereignisse(EREIGNIS_KONTEXT)
-        .into_iter()
-        .filter(|k| k["anlass"] == anlass)
-        .collect()
-}
-
-fn arten(k: &Value) -> Vec<String> {
-    k["schichten"]
-        .as_array()
-        .expect("schichten")
-        .iter()
-        .filter_map(|x| x["art"].as_str().map(str::to_owned))
-        .collect()
-}
 
 /// Leseentscheidungen der Context Engine (Werkzeug `proxy_kontext`) als (Datei, Wirkung).
 fn leseentscheidungen(a: &Zugaufbau) -> Vec<(String, String)> {
@@ -312,11 +218,13 @@ fn kf_7_1_ort_der_diagnose_nach_verdichtung() {
 }
 
 /// KF-7.3: Viele lange Symbole in drei Dateien; die Schicht hält ihr Budget ein, die Ausschnitte
-/// sind deterministisch gekürzt und als gekürzt vermerkt.
+/// sind deterministisch gekürzt und als gekürzt vermerkt. Profil ohne S1 (D-H8: dann keine
+/// Zusammenfassungen, H-V8).
 #[test]
 fn kf_7_3_budget_eingehalten() {
     let _n = nacheinander();
     let (_rt, server, a) = aufbau();
+    std::fs::write(&a.profile, profiltext_ohne_s1(server.port)).expect("profil");
     let reg = registry(&a);
     let src = a.proj.join("src");
     let mut folge = Vec::new();

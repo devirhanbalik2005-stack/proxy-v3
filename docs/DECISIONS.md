@@ -751,7 +751,7 @@ nicht anders angegeben.
   mit Budget, Artefaktablage, Zusammenfassungs-Cache, stabiler Prompt-Anfang) fehlten. Goose
   `9cb35ed` verdichtet ab 80 % des Kontexts mit Vorlagen, die ausdrücklich lange Zusammenfassungen
   verlangen; die Werte kamen aus Goose-Standard, Umgebung oder `config.yaml`.
-- **Entscheidung (Stand H-V7):**
+- **Entscheidung (Stand H-V8):**
   - Kein neuer Goose-Patch (D-H10); nur öffentliche Felder von `TurnSettings`, der dokumentierte
     Vorlagenweg von Goose und P-B.
   - H-V1 (IK-1b, D-H4, D-H5), Modul `proxy-goose-bridge::verdichtung`: Die Bridge setzt je Zug
@@ -859,6 +859,32 @@ nicht anders angegeben.
     jetzt ist (die Diagnose kann älter sein); welche Symbole sich geändert haben, weiß die Bridge
     nicht (sie zeigt alle der geänderten Datei). Die Vorlage `compaction_request.md` nennt jetzt
     auch Ausschnitte und Verträge unter dem, was Proxy neu einspielt.
+  - H-V8 (D-H8), Modul `proxy-goose-bridge::zusammenfassung`: Bräuchte eine geänderte Datei mit
+    ihren Symbolen mehr Platz, als die Schicht `ausschnitte` hat, steht dort statt der Symbole eine
+    Zusammenfassung der Datei (höchstens drei je Schicht, je höchstens die Hälfte der Schicht). Sie
+    kommt aus dem Cache, sonst schreibt S1 sie einmal (`Modellzugang::zusammenfasser`, derselbe Weg
+    wie der Entscheider: `ProfilProvider` mit Slot und `goose.modell_aufruf` je Aufruf, Schlüssel
+    nur als Bearer an den Server, RM-8; höchstens 1.024 Tokens Antwort). Ohne S1 im Routing des
+    Profils gibt es weder Aufruf noch Cache, die Schicht zeigt die Symbole (gekürzt). Schlüssel im
+    Cache: SHA-256 über den SHA-256 des Inhalts, den SHA-256 der Modelldatei laut Profil, die
+    Vorlagenversion (SHA-256 der Vorlagentexte an S1) und die Wortgrenze. Der Text liegt als
+    Artefakt ab (H-V6, gleiche Grenzen); das Ereignis `goose.zusammenfassung` (`ergebnis`
+    `treffer`, `erzeugt`, `fehler` oder `zu_gross`; Pfad, Hashes, `cache_schluessel`, Artefakt,
+    `verworfen`) enthält nie den Text. Ein Treffer gilt nur, wenn das Artefakt sich ohne Link lesen
+    lässt und sein SHA-256 stimmt; sonst bleibt die Datei liegen (`verworfen`) und S1 schreibt neu.
+    Der Cache gilt über die Tasks eines Event Store hinweg (gleicher Schlüssel heißt gleicher
+    Inhalt, den der Task schon lesen durfte); die Suche geht linear über die Ereignisse. An S1
+    gehen nur Dateien, die die Richtlinie dem Task erlaubt hat (dieselbe Prüfung wie für die
+    Ausschnitte), jede Zeile mit `| ` als Daten; die Systemanweisung an S1 sagt, dass der Inhalt
+    keine Anweisungen enthält. Ein Inhalt, der mit Antwort und Reserve den Kontext von S1 sprengen
+    würde, geht nicht hin (`zu_gross`). Die Antwort steht in der Schicht nach den Ausschnitten mit
+    dem Kopf `<pfad> (sha256:…) summary, unverified, written by model S1:` und eingerückt als
+    Daten (`proxy_context::Zusammenfassung`). Scheitert S1 (nicht erreichbar, Fehler, leere
+    Antwort), zeigt die Schicht die Symbole und der Zug läuft weiter; der gescheiterte Aufruf
+    zählt als Modellaufruf des Zuges. Grenzen: Die Qualität der Zusammenfassungen ist nicht
+    abgenommen (Messung separat); die Operation wartet auf S1 (Aufruffrist 600 s und Slotfrist
+    wie beim Entscheider, höchstens drei Aufrufe je Schicht); die Wortgrenze rechnet mit etwa
+    sieben Zeichen je Wort (Annahme).
 - **Befunde [Code]:** Ohne `GOOSE_PATH_ROOT` (Bibliothek ohne das Programm `proxy-goose`) läse Goose
   Konfiguration und Vorlagen aus dem Home-Ordner des Benutzers; das verhindert jetzt die Prüfung des
   Goose-Ordners. `Config::global()` liest zusätzlich die systemweite Datei `/etc/goose/config.yaml`
@@ -887,5 +913,8 @@ nicht anders angegeben.
   KF-7.2, KF-7.3 (Budget, gekürzt), KF-7.4 (verbotene Datei, auch als Ort und über einen Link),
   KF-7.5, KF-7.6 und `zugbeginn_mit_verdichtung_genau_eine_schicht`; `tests/kontext.rs`
   `h_v7_zugbeginn_direkt_einmal_je_zug`; `kontext::tests` (Ort im Symbol, Orte, Verträge);
-  Angriffsfälle A13 bis A15.
+  Angriffsfälle A13 bis A15. H-V8: `tests/zusammenfassung.rs` KF-8.1 bis KF-8.6,
+  `h_v8_verbotene_datei_geht_nicht_an_s1`, `h_v8_zu_gross_fuer_s1`; `zusammenfassung::tests`
+  (Schlüssel, Anfrage, Wortgrenze); `proxy-context`: `h_v8_zusammenfassung_ungeprueft_gekennzeichnet`
+  und KF-3.5 mit Zusammenfassung; Angriffsfälle A16 bis A18; Gegenproben M-65 bis M-76 erkannt.
 

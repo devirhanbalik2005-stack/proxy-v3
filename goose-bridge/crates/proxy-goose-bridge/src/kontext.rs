@@ -55,6 +55,11 @@
 //! bleiben stehen (D-H3: kein rollendes Ausblenden, der Anfang des Prompts bleibt stabil). Goose
 //! verdichtet erst nach den Operationen; eine Schicht zu Zugbeginn geht dann in die Verdichtung
 //! ein, und die neu gestellte Kopie blendet H-V4 aus (das Modell sieht genau eine Schicht).
+//!
+//! **H-V8, Zusammenfassungen (D-H8):** Brauchen die Symbole einer geänderten Datei mehr Platz, als
+//! die Schicht der Ausschnitte hat, und gibt es einen S1-Server im Profil, steht statt der Symbole
+//! eine Zusammenfassung der Datei in der Schicht (aus dem Cache oder einmal von S1, als
+//! ungeprüft gekennzeichnet; [`crate::zusammenfassung`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
@@ -110,7 +115,16 @@ pub const MAX_VERTRAEGE: usize = 6;
 /// Zusammenfassung).
 pub const NOTIZ_ZUGBEGINN: &str = "zugbeginn";
 
-/// Angaben eines laufenden Zuges für die Schicht (H-V4, H-V7).
+/// Quellen der Schicht für einen Zug (H-V7, H-V8).
+#[derive(Debug, Clone, Default)]
+pub struct Zugquellen {
+    /// Registry für die Verträge (H-V7), dieselbe wie für `proxy_knowledge`.
+    pub registry: Option<Arc<Registry>>,
+    /// S1 für Zusammenfassungen großer Dateien (H-V8); ohne S1 im Profil keiner (D-H8).
+    pub zusammenfasser: Option<Arc<crate::modell::Zusammenfasser>>,
+}
+
+/// Angaben eines laufenden Zuges für die Schicht (H-V4, H-V7, H-V8).
 #[derive(Debug, Clone)]
 pub(crate) struct Zugdaten {
     nr: u64,
@@ -118,6 +132,8 @@ pub(crate) struct Zugdaten {
     budget: proxy_context::Budget,
     /// Registry für die Verträge (H-V7), dieselbe wie für `proxy_knowledge`.
     registry: Option<Arc<Registry>>,
+    /// S1 für Zusammenfassungen (H-V8).
+    zusammenfasser: Option<Arc<crate::modell::Zusammenfasser>>,
     /// Die Schicht zu Zugbeginn ist erledigt (eingespielt, leer oder nach einer Verdichtung).
     beginn: bool,
 }
@@ -155,17 +171,18 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         auftrag: &str,
         kontext_tokens: usize,
     ) -> Result<KontextZug<F>, String> {
-        self.kontext_zug_mit(session_id, auftrag, kontext_tokens, None)
+        self.kontext_zug_mit(session_id, auftrag, kontext_tokens, Zugquellen::default())
     }
 
-    /// H-V7: wie [`Bridge::kontext_zug`], mit der clib-Registry für die Verträge der Schicht
-    /// (`Lesewerkzeuge::registry`); ohne Registry entfällt die Schicht der Verträge.
+    /// H-V7, H-V8: wie [`Bridge::kontext_zug`], mit der clib-Registry für die Verträge der Schicht
+    /// (`Lesewerkzeuge::registry`; ohne Registry entfällt die Schicht der Verträge) und S1 für
+    /// Zusammenfassungen (`Modellzugang::zusammenfasser`; ohne S1 keine).
     pub fn kontext_zug_mit(
         &self,
         session_id: &str,
         auftrag: &str,
         kontext_tokens: usize,
-        registry: Option<Arc<Registry>>,
+        quellen: Zugquellen,
     ) -> Result<KontextZug<F>, String> {
         let budget =
             proxy_context::Budget::fuer_kontext(kontext_tokens).map_err(|e| e.to_string())?;
@@ -180,7 +197,8 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
                     nr,
                     auftrag: auftrag.to_owned(),
                     budget,
-                    registry,
+                    registry: quellen.registry,
+                    zusammenfasser: quellen.zusammenfasser,
                     beginn: false,
                 },
             );
@@ -581,10 +599,11 @@ pub fn letzte_diagnose<F: FsCheck + Send + Sync + 'static>(
         .collect())
 }
 
-/// H-V7: Ausschnitte und Verträge einer Schicht.
+/// H-V7, H-V8: Ausschnitte, Zusammenfassungen und Verträge einer Schicht.
 #[derive(Debug, Default)]
 struct Teile {
     ausschnitte: Vec<proxy_context::Ausschnitt>,
+    zusammenfassungen: Vec<proxy_context::Zusammenfassung>,
     vertraege: Vec<proxy_context::Vertrag>,
 }
 
@@ -734,15 +753,36 @@ fn vertraege(reg: &Registry, aufrufe: &[String]) -> Vec<proxy_context::Vertrag> 
         .collect()
 }
 
-/// H-V7: Ausschnitte (Orte der Diagnose, Symbole der geänderten Dateien) und Verträge.
+/// Zeichen, die die Symbole einer Datei als Ausschnitte bräuchten (alle, ohne Grenze je Datei).
+fn symbolbedarf(rel: &str, datei: &proxy_index::Datei, zeilen: &[&str]) -> usize {
+    datei
+        .quelle
+        .symbole
+        .iter()
+        .filter_map(|s| {
+            let z = zeilen.get(s.von.checked_sub(1)?)?;
+            Some(
+                format!("| {rel} from line {}:", s.von).chars().count()
+                    + format!("|   {}: {z}", s.von).chars().count()
+                    + 2,
+            )
+        })
+        .sum()
+}
+
+/// H-V7, H-V8: Ausschnitte (Orte der Diagnose, Symbole der geänderten Dateien oder ihre
+/// Zusammenfassung) und Verträge.
 fn teile<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     session_id: &str,
     sitzung: &Sitzung,
     dateien: &Dateien,
     diagnose: &[String],
-    registry: Option<&Registry>,
+    zug: &Zugdaten,
+    handle: &tokio::runtime::Handle,
 ) -> Result<Teile, String> {
+    let platz = zug.budget.schicht(proxy_context::Art::Ausschnitte);
+    let mut zusammengefasst = 0usize;
     let mut leser = Leser {
         bridge,
         sitzung,
@@ -792,6 +832,36 @@ fn teile<F: FsCheck + Send + Sync + 'static>(
             continue;
         };
         let zeilen = proxy_index::text::zeilen(&datei.text);
+        // H-V8: zu groß für die Schicht → Zusammenfassung (Cache oder S1), wenn es S1 gibt
+        if let Some(zf) = zug.zusammenfasser.as_deref() {
+            if zusammengefasst < crate::zusammenfassung::MAX_JE_SCHICHT
+                && symbolbedarf(&p.relativ, &datei, &zeilen) > platz
+            {
+                zusammengefasst += 1;
+                if let Some(z) = crate::zusammenfassung::holen(
+                    bridge,
+                    session_id,
+                    sitzung,
+                    zf,
+                    handle,
+                    NAME,
+                    &p.relativ,
+                    &datei.text,
+                    platz / 2,
+                )? {
+                    teile
+                        .zusammenfassungen
+                        .push(proxy_context::Zusammenfassung {
+                            pfad: p.relativ.clone(),
+                            sha256: z.datei_sha256,
+                            modell: crate::zusammenfassung::MODELL.to_owned(),
+                            text: z.text,
+                        });
+                    aufrufe.extend(datei.quelle.aufrufe.iter().map(|x| x.name.clone()));
+                    continue;
+                }
+            }
+        }
         for sym in datei.quelle.symbole.iter().take(MAX_SYMBOLE_JE_DATEI) {
             let Some(text) = sym.von.checked_sub(1).and_then(|i| zeilen.get(i)) else {
                 continue;
@@ -806,7 +876,7 @@ fn teile<F: FsCheck + Send + Sync + 'static>(
         }
         aufrufe.extend(datei.quelle.aufrufe.iter().map(|x| x.name.clone()));
     }
-    if let Some(reg) = registry {
+    if let Some(reg) = zug.registry.as_deref() {
         teile.vertraege = vertraege(reg, &aufrufe);
     }
     Ok(teile)
@@ -840,6 +910,7 @@ fn eingabe(
         plan: None,
         dateien: liste,
         ausschnitte: teile.ausschnitte,
+        zusammenfassungen: teile.zusammenfassungen,
         vertraege: teile.vertraege,
         diagnosen: if diagnose.is_empty() {
             Vec::new()
@@ -885,16 +956,12 @@ fn zu_zugbeginn<F: FsCheck + Send + Sync + 'static>(
     session_id: &str,
     sitzung: &Sitzung,
     zug: &Zugdaten,
+    handle: &tokio::runtime::Handle,
 ) -> Result<Option<String>, String> {
     let dateien = geaenderte_dateien(bridge, session_id, sitzung)?;
     let diagnose = letzte_diagnose(bridge, &sitzung.task_id)?;
     let t = teile(
-        bridge,
-        session_id,
-        sitzung,
-        &dateien,
-        &diagnose,
-        zug.registry.as_deref(),
+        bridge, session_id, sitzung, &dateien, &diagnose, zug, handle,
     )?;
     let e = eingabe("", &dateien, t, diagnose);
     schicht_festhalten(
@@ -994,6 +1061,7 @@ fn nach_verdichtung<F: FsCheck + Send + Sync + 'static>(
     z: &Message,
     eingabe_tokens: Option<i64>,
     zug: Option<&Zugdaten>,
+    handle: &tokio::runtime::Handle,
 ) -> Result<Nach, String> {
     let k = kennung(z);
     let (schon, n) = verdichtung_von(bridge, session_id, sitzung, &k)?;
@@ -1019,12 +1087,7 @@ fn nach_verdichtung<F: FsCheck + Send + Sync + 'static>(
     };
     let diagnose = letzte_diagnose(bridge, &sitzung.task_id)?;
     let t = teile(
-        bridge,
-        session_id,
-        sitzung,
-        &dateien,
-        &diagnose,
-        zug.registry.as_deref(),
+        bridge, session_id, sitzung, &dateien, &diagnose, zug, handle,
     )?;
     let e = eingabe(&zug.auftrag, &dateien, t, diagnose);
     let payload = json!({
@@ -1085,9 +1148,10 @@ impl<F: FsCheck + Send + Sync + 'static> KontextOperation<F> {
         let zc = z.clone();
         let tokens = session.usage.input_tokens;
         let nr = zug.as_ref().map(|d| d.nr);
-        // Event Store und Dateien blockieren: eigener Thread
+        let handle = tokio::runtime::Handle::current();
+        // Event Store, Dateien und S1 (H-V8) blockieren: eigener Thread
         let nach = tokio::task::spawn_blocking(move || {
-            nach_verdichtung(&bridge, &id, &sitzung, &zc, tokens, zug.as_ref())
+            nach_verdichtung(&bridge, &id, &sitzung, &zc, tokens, zug.as_ref(), &handle)
         })
         .await
         .map_err(|e| anyhow::anyhow!("proxy context stopped: {e}"))?
@@ -1147,10 +1211,13 @@ impl<F: FsCheck + Send + Sync + 'static> KontextOperation<F> {
         };
         let bridge = self.bridge.clone();
         let id = session.id.clone();
-        let text = tokio::task::spawn_blocking(move || zu_zugbeginn(&bridge, &id, &sitzung, &zug))
-            .await
-            .map_err(|e| anyhow::anyhow!("proxy context stopped: {e}"))?
-            .map_err(|e| anyhow::anyhow!("context layer not built (fail closed): {e}"))?;
+        let handle = tokio::runtime::Handle::current();
+        let text = tokio::task::spawn_blocking(move || {
+            zu_zugbeginn(&bridge, &id, &sitzung, &zug, &handle)
+        })
+        .await
+        .map_err(|e| anyhow::anyhow!("proxy context stopped: {e}"))?
+        .map_err(|e| anyhow::anyhow!("context layer not built (fail closed): {e}"))?;
         let Some(text) = text else {
             return not_applicable();
         };

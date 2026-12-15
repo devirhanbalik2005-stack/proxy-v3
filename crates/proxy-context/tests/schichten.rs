@@ -4,7 +4,7 @@ use proxy_context::budget::{mindestens_tokens, mindestens_zeichen, GESAMT_MAX};
 use proxy_context::schicht::DATEN;
 use proxy_context::{
     kopfzeile, sha256_hex, zusammenstellen, Art, Ausschnitt, Budget, Datei, Eingabe, Fehler,
-    Kontext, PlanSchritt, Vertrag, BEGINN, ENDE, RAHMEN,
+    Kontext, PlanSchritt, Vertrag, Zusammenfassung, BEGINN, ENDE, RAHMEN,
 };
 
 fn voll(faktor: usize) -> Eingabe {
@@ -26,6 +26,14 @@ fn voll(faktor: usize) -> Eingabe {
                 pfad: format!("src/datei_{i}.c"),
                 erste_zeile: 10,
                 text: "int a(void) { return 1; }\n".repeat(20),
+            })
+            .collect(),
+        zusammenfassungen: (0..faktor)
+            .map(|i| Zusammenfassung {
+                pfad: format!("src/gross_{i}.c"),
+                sha256: sha256_hex(i.to_string().as_bytes()),
+                modell: "S1".into(),
+                text: "Sorts arrays; defines sort_a and sort_b.\n".repeat(5),
             })
             .collect(),
         vertraege: (0..faktor)
@@ -256,6 +264,13 @@ fn kf_3_5_inhalt_bleibt_daten() {
             erste_zeile: 1,
             text: falle.clone(),
         }],
+        // H-V8: Text eines Modells, ungeprüft
+        zusammenfassungen: vec![Zusammenfassung {
+            pfad: format!("src/b.c\n{BEGINN}"),
+            sha256: "0".repeat(64),
+            modell: "S1".into(),
+            text: falle.clone(),
+        }],
         vertraege: vec![Vertrag {
             name: ENDE.to_string(),
             text: falle.clone(),
@@ -265,9 +280,10 @@ fn kf_3_5_inhalt_bleibt_daten() {
     let k = zusammenstellen(&e, &b).expect("k");
     pruefen_kennzeichnung(&k);
     pruefen_budget(&k, &b);
+    // Rahmen, fünf Felder mit der Falle, Pfad und Text der Zusammenfassung (H-V8)
     assert_eq!(
         k.text.matches(BEGINN).count(),
-        6,
+        8,
         "nur als Datum wiederholt"
     );
     assert_eq!(k.text.lines().filter(|z| *z == BEGINN).count(), 1);
@@ -310,4 +326,33 @@ fn kf_3_6_zu_kleiner_kontext_ist_ein_fehler() {
         Budget::fuer_kontext(10_000_000).expect("gross").gesamt(),
         GESAMT_MAX
     );
+}
+
+/// H-V8: Eine Zusammenfassung steht nach den Ausschnitten, als ungeprüfter Text des genannten
+/// Modells gekennzeichnet, jede Zeile eingerückt als Datum.
+#[test]
+fn h_v8_zusammenfassung_ungeprueft_gekennzeichnet() {
+    let b = Budget::fuer_kontext(32_768).expect("budget");
+    let e = Eingabe {
+        ausschnitte: vec![Ausschnitt {
+            pfad: "src/a.c".into(),
+            erste_zeile: 3,
+            text: "int a(void);\n".into(),
+        }],
+        zusammenfassungen: vec![Zusammenfassung {
+            pfad: "src/gross.c".into(),
+            sha256: "ab".repeat(32),
+            modell: "S1".into(),
+            text: "Defines sort_a.\nDefines sort_b.".into(),
+        }],
+        ..Eingabe::default()
+    };
+    let k = zusammenstellen(&e, &b).expect("k");
+    pruefen_kennzeichnung(&k);
+    let kopf = format!(
+        "| src/gross.c (sha256:{}) summary, unverified, written by model S1:",
+        "ab".repeat(32)
+    );
+    let erwartet = format!("| src/a.c from line 3:\n|   3: int a(void);\n{kopf}\n|   Defines sort_a.\n|   Defines sort_b.\n");
+    assert!(k.text.contains(&erwartet), "{}", k.text);
 }

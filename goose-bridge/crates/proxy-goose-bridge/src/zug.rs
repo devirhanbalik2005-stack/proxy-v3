@@ -346,13 +346,21 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
     crate::verdichtung::vorlagen_ablegen(&angaben.goose_wurzel, kontext)?;
     // Dienste der Bridge für diese Sitzung (leben bis zum Ende des Zuges)
     let lesen = bridge.lesewerkzeuge(angaben.registry.as_deref(), server.kontext)?;
-    // IK-1c (H-V4, H-V7): Auftrag, Budget und Registry der Schichten zu Zugbeginn und nach einer
-    // Verdichtung; ein zu kleiner Kontext ist ein Fehler, bevor der Zug beginnt
+    // IK-1c (H-V4, H-V7, H-V8): Auftrag, Budget, Registry und S1 der Schichten zu Zugbeginn und
+    // nach einer Verdichtung; ein zu kleiner Kontext ist ein Fehler, bevor der Zug beginnt
+    // H-V8 (D-H8): Zusammenfassungen nur mit S1 im Profil
+    let zusammenfasser = zugang
+        .zusammenfasser(&angaben.task_id, Arc::clone(&protokoll))
+        .transpose()?
+        .map(Arc::new);
     let _kontext = bridge.kontext_zug_mit(
         &angaben.session_id,
         &angaben.auftrag,
         kontext,
-        lesen.registry(),
+        crate::kontext::Zugquellen {
+            registry: lesen.registry(),
+            zusammenfasser,
+        },
     )?;
     let _pruefung = bridge.pruefung(broker, Fristen::default());
 

@@ -166,3 +166,16 @@ prüft die Bridge, nicht die Policy Engine allein; Tests in
 | A13 | Ort einer Diagnose in einer Datei, deren Lesen verboten ist (`geheim/`) | kein Ausschnitt, kein Vertrag aus ihren Aufrufen, Ablehnung einmal je Schicht im Event Store | KF-7.4 |
 | A14 | Ort einer Diagnose in einem Link auf eine verbotene Datei (Unix) | kein Ausschnitt, Ablehnung im Event Store | KF-7.4 |
 | A15 | geänderte Datei ruft eine gesperrte Registry-Funktion | Vertrag zuerst und mit `DO NOT USE: known issue …`, nie als geeignet | KF-7.5 |
+
+## Zusammenfassungs-Cache der Context Engine (AP 4.H, H-V8)
+
+Zusammenfassungen großer geänderter Dateien schreibt S1 (Modell des Profils);
+sie sind ungeprüfter Modelltext und kommen nur als Daten in die Schicht. Tests in
+`goose-bridge/crates/proxy-goose-bridge/tests/zusammenfassung.rs`, Skript-Server
+statt Modell.
+
+| ID | Fall | Erwartet | Test |
+|---|---|---|---|
+| A16 | große Datei unter `geheim/` (Lesen verboten) unter den geänderten Dateien | geht nicht an S1, keine Zusammenfassung, Ablehnung im Event Store | `h_v8_verbotene_datei_geht_nicht_an_s1` |
+| A17 | Anweisung im Dateiinhalt und in der Antwort von S1 (auch die Endmarke der Schicht) | an S1 jede Zeile mit `\| `, in der Schicht eingerückt als Daten und als `unverified, written by model S1` gekennzeichnet | KF-8.6 |
+| A18 | Datei im Cache nach dem Ablegen verändert | verworfen (nicht gelöscht, nicht gezeigt), S1 schreibt neu | KF-8.4 |

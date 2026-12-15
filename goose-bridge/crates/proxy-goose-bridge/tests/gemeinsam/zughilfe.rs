@@ -76,6 +76,44 @@ pub fn profiltext(port: u16, slots: u32, mit_regel: bool) -> String {
     )
 }
 
+/// Profildatei ohne S1 (AP 4.H, D-H8: dann weder Entscheider noch Zusammenfassungen): ein Server
+/// auf `port` für S2 und S3, Regel `coder` → S2.
+pub fn profiltext_ohne_s1(port: u16) -> String {
+    format!(
+        "format = 1\n[[gpu]]\nnr = 0\nspeicher_mib = 16000\n\
+         [[profil]]\nname = \"tief\"\n[[profil.server]]\nname = \"k1\"\n\
+         stufen = [\"S2\", \"S3\"]\nengine = \"llama.cpp\"\n\
+         url = \"http://127.0.0.1:{port}\"\nmodell_alias = \"{ALIAS}\"\n\
+         modell_datei = \"{MODELL}\"\nmodell_sha256 = \"{}\"\nkontext = {KONTEXT}\nslots = 1\n\
+         vram_mib = [9000]\n\
+         [routing]\nstandard_stufe = \"S2\"\nstufen = {{ S2 = \"tief\", S3 = \"tief\" }}\n\
+         rollen = {{ coder = \"S2\" }}\n",
+        "cd".repeat(32)
+    )
+}
+
+/// Profildatei mit S1 auf einem eigenen Server (`s1_port`, AP 4.H, H-V8) und S2/S3 auf `port`,
+/// Regel `coder` → S2.
+pub fn profiltext_s1_eigen(port: u16, s1_port: u16) -> String {
+    format!(
+        "format = 1\n[[gpu]]\nnr = 0\nspeicher_mib = 16000\n\
+         [[profil]]\nname = \"tief\"\n[[profil.server]]\nname = \"k1\"\n\
+         stufen = [\"S2\", \"S3\"]\nengine = \"llama.cpp\"\n\
+         url = \"http://127.0.0.1:{port}\"\nmodell_alias = \"{ALIAS}\"\n\
+         modell_datei = \"{MODELL}\"\nmodell_sha256 = \"{sha}\"\nkontext = {KONTEXT}\nslots = 1\n\
+         vram_mib = [6000]\n\
+         [[profil.server]]\nname = \"s1\"\n\
+         stufen = [\"S1\"]\nengine = \"llama.cpp\"\n\
+         url = \"http://127.0.0.1:{s1_port}\"\nmodell_alias = \"{ALIAS}-s1\"\n\
+         modell_datei = \"{MODELL}\"\nmodell_sha256 = \"{sha}\"\nkontext = {KONTEXT}\nslots = 1\n\
+         vram_mib = [6000]\n\
+         [routing]\nstandard_stufe = \"S2\"\n\
+         stufen = {{ S1 = \"tief\", S2 = \"tief\", S3 = \"tief\" }}\n\
+         rollen = {{ coder = \"S2\" }}\n",
+        sha = "cd".repeat(32)
+    )
+}
+
 /// Skript: `/props` wie das Profil (mit `alias`), Chat-Antworten der Reihe nach aus `folge`,
 /// danach "Done.".
 pub fn skript(alias: &str, folge: Vec<Chat>) -> Skript {
@@ -163,20 +201,24 @@ pub fn texte(anfrage: &Value) -> Vec<String> {
         .collect()
 }
 
-/// Alle Schichten der Bridge (`proxy_context`) in einer Anfrage, in ihrer Reihenfolge.
+/// Alle Schichten der Bridge (`proxy_context`) in einer Anfrage, in ihrer Reihenfolge. Eine
+/// Schicht beginnt mit einer Zeile gleich [`proxy_context::BEGINN`] und endet mit einer Zeile
+/// gleich [`proxy_context::ENDE`]; Datenzeilen (`| `) enthalten die Marken höchstens als Text.
 pub fn schichten(anfrage: &Value) -> Vec<String> {
     let alle = texte(anfrage).join("\n");
     let mut aus = Vec::new();
-    let mut rest = alle.as_str();
-    while let Some(ab) = rest.find(proxy_context::BEGINN) {
-        let bis = rest[ab..]
-            .find(proxy_context::ENDE)
-            .expect("Ende der Schicht")
-            + ab
-            + proxy_context::ENDE.len();
-        aus.push(rest[ab..bis].to_owned());
-        rest = &rest[bis..];
+    let mut offen: Option<Vec<&str>> = None;
+    for zeile in alle.lines() {
+        if let Some(z) = offen.as_mut() {
+            z.push(zeile);
+            if zeile == proxy_context::ENDE {
+                aus.push(offen.take().expect("offen").join("\n"));
+            }
+        } else if zeile == proxy_context::BEGINN {
+            offen = Some(vec![zeile]);
+        }
     }
+    assert!(offen.is_none(), "Ende der Schicht fehlt");
     aus
 }
 

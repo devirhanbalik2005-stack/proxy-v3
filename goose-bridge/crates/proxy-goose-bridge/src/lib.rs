@@ -51,6 +51,8 @@
 //! H-V6: Artefaktablage ([`artefakte`]): was die Proxy-Werkzeuge über ihrer Grenze kürzen, liegt
 //! inhaltsadressiert im Ordner des Event Store; das Werkzeug `proxy_index__artifact` liest es
 //! seitenweise, nur mit erlaubender Regel und nur im eigenen Task.
+//! H-V8: Zusammenfassungs-Cache ([`zusammenfassung`]): große geänderte Dateien stehen in der
+//! Schicht als Zusammenfassung von S1 (ungeprüft), aus dem Cache nach SHA-256 oder einmal erzeugt.
 //!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
@@ -68,6 +70,7 @@ pub mod umgebung;
 pub mod verdichtung;
 pub mod verknuepfung;
 pub mod zug;
+pub mod zusammenfassung;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock, Weak};

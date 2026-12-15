@@ -277,6 +277,40 @@ Die Schicht enthält zusätzlich Ausschnitte und Verträge:
 Tests: `tests/schichten.rs` (KF-7.1 bis KF-7.6), `tests/kontext.rs`
 (`h_v7_zugbeginn_direkt_einmal_je_zug`).
 
+### Zusammenfassungs-Cache (H-V8)
+
+Bräuchte eine geänderte Datei mit ihren Symbolen mehr Platz, als die Schicht
+der Ausschnitte hat, steht dort ihre Zusammenfassung (höchstens drei je
+Schicht):
+
+```text
+--- layer ausschnitte sha256=… ---
+| src/gross.c (sha256:8394…) summary, unverified, written by model S1:
+|   Defines sixty small functions funktion_0 to funktion_59.
+```
+
+- **Woher:** aus dem Cache, sonst schreibt S1 sie einmal
+  (`Modellzugang::zusammenfasser`: derselbe Server und Weg wie der
+  Entscheider, Slot und `goose.modell_aufruf` je Aufruf). Ohne S1 im Routing
+  des Profils gibt es weder Aufruf noch Cache (D-H8); dann die Symbole,
+  gekürzt.
+- **Cache:** Schlüssel aus SHA-256 des Inhalts, SHA-256 der Modelldatei,
+  Vorlagenversion und Wortgrenze; der Text liegt als Artefakt in
+  `<Ordner des Event Store>/artefakte/`. Ein Treffer gilt nur mit stimmendem
+  SHA-256; eine veränderte Datei wird verworfen (nicht gelöscht) und neu
+  erzeugt. Ereignis `goose.zusammenfassung` je Bedarf, nie mit dem Text.
+- **Daten:** An S1 gehen nur Dateien, die die Richtlinie erlaubt hat, jede
+  Zeile mit `| `. Die Antwort ist ungeprüfter Modelltext und steht nur
+  eingerückt als Daten in der Schicht. Ein Inhalt, der den Kontext von S1
+  sprengen würde, geht nicht hin (`zu_gross`).
+- **Fehler:** Ist S1 nicht erreichbar oder antwortet leer, bleiben die
+  Symbole und der Zug läuft weiter. Die Operation wartet auf S1 (Fristen wie
+  beim Entscheider). Die Qualität der Zusammenfassungen ist nicht abgenommen
+  (Messung separat).
+
+Tests: `tests/zusammenfassung.rs` (KF-8.1 bis KF-8.6, verbotene Datei, zu
+groß für S1), Skript-Server statt Modell.
+
 ## Erweiterung `proxy_verify` (AP 4.E-a, V-4)
 
 Eingebaute Goose-Erweiterung im Prozess der Bridge (kein Prozess, kein Port)

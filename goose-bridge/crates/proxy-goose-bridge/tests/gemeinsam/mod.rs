@@ -2,6 +2,7 @@
 #![allow(dead_code)]
 
 pub mod pruefaufbau;
+pub mod schichthilfe;
 pub mod skriptserver;
 pub mod torlauf;
 pub mod zugaufbau;

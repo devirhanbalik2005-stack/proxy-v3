@@ -91,6 +91,19 @@ pub struct Ausschnitt {
     pub text: String,
 }
 
+/// Zusammenfassung einer Datei, die ein Modell geschrieben hat (H-V8): ungeprüft, nur Daten.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Zusammenfassung {
+    /// Pfad im Arbeitsordner.
+    pub pfad: String,
+    /// SHA-256 des zusammengefassten Inhalts.
+    pub sha256: String,
+    /// Stufe des Modells, das sie geschrieben hat (etwa `S1`).
+    pub modell: String,
+    /// Text der Zusammenfassung.
+    pub text: String,
+}
+
 /// Vertrag einer Bibliotheksfunktion.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Vertrag {
@@ -112,6 +125,8 @@ pub struct Eingabe {
     pub dateien: Vec<Datei>,
     /// Ausschnitte.
     pub ausschnitte: Vec<Ausschnitt>,
+    /// Zusammenfassungen großer Dateien (in der Schicht der Ausschnitte, nach ihnen).
+    pub zusammenfassungen: Vec<Zusammenfassung>,
     /// Verträge.
     pub vertraege: Vec<Vertrag>,
     /// Diagnosen, je Eintrag ein Text.
@@ -145,6 +160,13 @@ pub(crate) fn rohzeilen(e: &Eingabe, art: Art) -> Vec<String> {
                     let nr = u64::from(a.erste_zeile) + i as u64;
                     aus.push(format!("  {nr}: {z}"));
                 }
+            }
+            for z in &e.zusammenfassungen {
+                aus.push(format!(
+                    "{} (sha256:{}) summary, unverified, written by model {}:",
+                    z.pfad, z.sha256, z.modell
+                ));
+                mit_einzug(&mut aus, &z.text);
             }
         }
         Art::Vertraege => {

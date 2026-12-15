@@ -11,6 +11,9 @@
 //! - [`LokalerEntscheider`]: Goose-`DecisionProvider` gegen den S1-Server des Profils (nur
 //!   `Choice`); [`stufe_erfragen`] fragt damit nach einer Stufe. Die Antwort ist Text eines
 //!   Modells: gültig ist sie nur, wenn `proxy_models::Profile::waehlen` sie annimmt (RM-5).
+//! - [`Zusammenfasser`] (AP 4.H, H-V8, D-H8): Zusammenfassungen großer Dateien auf demselben
+//!   S1-Server, über denselben Provider (Slot und `goose.modell_aufruf` je Aufruf). Der Text ist
+//!   ungeprüfter Text eines Modells; die Context Engine zeigt ihn nur als Daten.
 //!
 //! Der API-Schlüssel kommt aus der Umgebungsvariablen, die das Profil nennt ([`Umgebung`]), und
 //! steht nie im Event Store, in Meldungen oder in `Debug`-Ausgaben (RM-8). Der Provider heißt `proxy` und ist
@@ -57,6 +60,8 @@ pub const SLOT_FRIST: Duration = Duration::from_secs(900);
 pub const CHAT_PFAD: &str = "/v1/chat/completions";
 /// Höchstens so viele Ausgabe-Tokens für eine Frage an den Entscheider.
 pub const ENTSCHEIDER_MAX_TOKENS: i32 = 16;
+/// Höchstens so viele Ausgabe-Tokens für eine Zusammenfassung (H-V8, Annahme).
+pub const ZUSAMMENFASSUNG_MAX_TOKENS: i32 = 1024;
 
 /// Schreibt ein `goose.*`-Ereignis zum Task (siehe [`crate::Bridge::protokoll`]).
 pub type Protokoll = Arc<dyn Fn(&str, Value) -> Result<(), String> + Send + Sync>;
@@ -374,12 +379,15 @@ impl Modellzugang {
         }))
     }
 
-    /// Lokaler Entscheider auf dem S1-Server, wenn das Routing S1 kennt.
-    pub fn entscheider(
+    /// Provider und Modellkonfiguration (höchstens `max_tokens` Ausgabe) für den S1-Server, wenn
+    /// das Routing S1 kennt; dazu der Server.
+    #[allow(clippy::type_complexity)]
+    fn s1(
         &self,
         task_id: &str,
         protokoll: Protokoll,
-    ) -> Option<Result<LokalerEntscheider, String>> {
+        max_tokens: i32,
+    ) -> Option<Result<(Arc<ProfilProvider>, ModelConfig, &Server), String>> {
         let (profil, server) = self.profile.entscheider()?;
         let wahl = Wahl {
             stufe: Stufe::S1,
@@ -389,14 +397,41 @@ impl Modellzugang {
         };
         Some((|| {
             let p = self.provider(&wahl, task_id, protokoll)?;
-            let mc = self
-                .model_config(&wahl)?
-                .with_max_tokens(Some(ENTSCHEIDER_MAX_TOKENS));
-            Ok(LokalerEntscheider {
-                provider: p,
-                model_config: mc,
-            })
+            let mc = self.model_config(&wahl)?.with_max_tokens(Some(max_tokens));
+            Ok((p, mc, server))
         })())
+    }
+
+    /// Lokaler Entscheider auf dem S1-Server, wenn das Routing S1 kennt.
+    pub fn entscheider(
+        &self,
+        task_id: &str,
+        protokoll: Protokoll,
+    ) -> Option<Result<LokalerEntscheider, String>> {
+        self.s1(task_id, protokoll, ENTSCHEIDER_MAX_TOKENS)
+            .map(|r| {
+                r.map(|(provider, model_config, _)| LokalerEntscheider {
+                    provider,
+                    model_config,
+                })
+            })
+    }
+
+    /// H-V8: Zusammenfasser auf dem S1-Server, wenn das Routing S1 kennt (D-H8: sonst keiner).
+    pub fn zusammenfasser(
+        &self,
+        task_id: &str,
+        protokoll: Protokoll,
+    ) -> Option<Result<Zusammenfasser, String>> {
+        self.s1(task_id, protokoll, ZUSAMMENFASSUNG_MAX_TOKENS)
+            .map(|r| {
+                r.map(|(provider, model_config, server)| Zusammenfasser {
+                    provider,
+                    model_config,
+                    modell_sha256: server.modell_sha256.clone(),
+                    kontext: server.kontext as usize,
+                })
+            })
     }
 }
 
@@ -694,6 +729,51 @@ impl DecisionProvider for LokalerEntscheider {
             id: None,
             provider: Some(PROVIDER_NAME.into()),
         })
+    }
+}
+
+/// AP 4.H, H-V8: schreibt Zusammenfassungen auf dem S1-Server (über [`ProfilProvider`]: Slot und
+/// Ereignis je Aufruf).
+pub struct Zusammenfasser {
+    provider: Arc<ProfilProvider>,
+    model_config: ModelConfig,
+    modell_sha256: String,
+    kontext: usize,
+}
+
+impl std::fmt::Debug for Zusammenfasser {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Zusammenfasser")
+            .field("server", &self.provider.wahl.server)
+            .field("modell_sha256", &self.modell_sha256)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Zusammenfasser {
+    /// SHA-256 der Modelldatei laut Profil (Teil des Schlüssels im Cache).
+    pub fn modell_sha256(&self) -> &str {
+        &self.modell_sha256
+    }
+
+    /// Kontext des S1-Servers je Slot in Tokens.
+    pub fn kontext(&self) -> usize {
+        self.kontext
+    }
+
+    /// Eine Anfrage an S1 (`system`, eine Benutzer-Nachricht `text`); die Antwort als Text.
+    pub async fn fragen(&self, system: &str, text: &str) -> Result<String, String> {
+        let (msg, _) = self
+            .provider
+            .complete(
+                &self.model_config,
+                system,
+                &[Message::user().with_text(text)],
+                &[],
+            )
+            .await
+            .map_err(|e| fehlertext(&e))?;
+        Ok(msg.as_concat_text())
     }
 }
 
