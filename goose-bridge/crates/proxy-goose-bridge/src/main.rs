@@ -1,4 +1,11 @@
-//! `proxy-goose`: Goose-Sitzungen eines Proxy-Task (G-5, siehe [`proxy_goose_bridge::cli`]).
+//! `proxy-goose`: Goose-Sitzungen und Züge eines Proxy-Task (G-5, AP 4.G; siehe
+//! [`proxy_goose_bridge::cli`]).
+//!
+//! Unter Windows startet das Programm für `zug --broker` den Broker über
+//! `proxy_sandbox::launcher` (`broker_start.rs`); sonst startet es keine Prozesse (G-4).
+
+#[cfg(windows)]
+mod broker_start;
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -16,5 +23,13 @@ fn main() {
         }
     }
     let mut out = std::io::stdout().lock();
-    std::process::exit(proxy_goose_bridge::cli::run(&args, &mut out, &mut err));
+    #[cfg(windows)]
+    let quelle = broker_start::LauncherQuelle {
+        erhoeht_erlaubt_ci: false,
+    };
+    #[cfg(not(windows))]
+    let quelle = proxy_goose_bridge::cli::OhneBroker;
+    std::process::exit(proxy_goose_bridge::cli::run_mit(
+        &args, &mut out, &mut err, &quelle,
+    ));
 }

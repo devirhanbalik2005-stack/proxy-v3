@@ -302,6 +302,11 @@ impl Modellzugang {
         &self.profile
     }
 
+    /// Umgebung für die API-Schlüssel.
+    pub fn umgebung(&self) -> &Umgebung {
+        &self.umgebung
+    }
+
     /// RM-2 für alle Server eines Profils.
     pub async fn profil_pruefen(&self, profil: &str) -> Result<Vec<ServerAngaben>, String> {
         let p = self

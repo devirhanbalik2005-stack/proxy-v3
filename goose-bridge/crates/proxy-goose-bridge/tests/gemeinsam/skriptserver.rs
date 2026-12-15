@@ -3,6 +3,7 @@
 //! Skript, Aussagen über Leistung folgen daraus keine. Nur Loopback (`127.0.0.1`, Port vom
 //! Betriebssystem).
 
+use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -29,9 +30,11 @@ pub enum Props {
 /// Wie `/v1/chat/completions` antwortet.
 #[derive(Clone, Debug)]
 pub struct Chat {
-    /// Status; bei 200 ein SSE-Strom mit `text` und Verbrauch.
+    /// Status; bei 200 ein SSE-Strom mit `text` (oder dem Werkzeugaufruf) und Verbrauch.
     pub status: u16,
     pub text: String,
+    /// Statt Text ein Werkzeugaufruf (Name, Argumente), wie ein Modell mit `tool_calls`.
+    pub werkzeug: Option<(String, Value)>,
     pub eingabe_tokens: i64,
     pub ausgabe_tokens: i64,
     /// Wartezeit vor der Antwort (hält den Slot belegt).
@@ -43,6 +46,7 @@ impl Default for Chat {
         Chat {
             status: 200,
             text: "fertig".into(),
+            werkzeug: None,
             eingabe_tokens: 42,
             ausgabe_tokens: 7,
             verzoegerung: Duration::ZERO,
@@ -53,7 +57,10 @@ impl Default for Chat {
 #[derive(Clone, Debug)]
 pub struct Skript {
     pub props: Props,
+    /// Antwort auf Chat-Anfragen, wenn `folge` leer ist.
     pub chat: Chat,
+    /// Antworten der nächsten Chat-Anfragen, der Reihe nach (danach wieder `chat`).
+    pub folge: VecDeque<Chat>,
     /// Nur Anfragen mit `Authorization: Bearer <schluessel>`, sonst 401 (wie `--api-key`).
     pub schluessel: Option<String>,
 }
@@ -230,7 +237,15 @@ async fn bedienen(
     let Some(a) = lesen(&mut v).await? else {
         return Ok(());
     };
-    let s = skript.lock().expect("skript").clone();
+    let (s, chat) = {
+        let mut s = skript.lock().expect("skript");
+        let chat = if a.pfad == "/v1/chat/completions" {
+            s.folge.pop_front().unwrap_or_else(|| s.chat.clone())
+        } else {
+            s.chat.clone()
+        };
+        (s.clone(), chat)
+    };
     empfangen.lock().expect("liste").push(a.clone());
     if let Some(k) = &s.schluessel {
         if a.kopfwert("authorization") != Some(&format!("Bearer {k}")) {
@@ -286,8 +301,8 @@ async fn bedienen(
         ("POST", "/v1/chat/completions") => {
             let jetzt = laufend.fetch_add(1, Ordering::SeqCst) + 1;
             hoechstens.fetch_max(jetzt, Ordering::SeqCst);
-            tokio::time::sleep(s.chat.verzoegerung).await;
-            let r = if s.chat.status == 200 {
+            tokio::time::sleep(chat.verzoegerung).await;
+            let r = if chat.status == 200 {
                 let modell = a.json()["model"].as_str().unwrap_or("?").to_owned();
                 let stueck = |delta: Value, ende: Value| {
                     json!({
@@ -305,25 +320,34 @@ async fn bedienen(
                     "model": modell,
                     "choices": [],
                     "usage": {
-                        "prompt_tokens": s.chat.eingabe_tokens,
-                        "completion_tokens": s.chat.ausgabe_tokens,
-                        "total_tokens": s.chat.eingabe_tokens + s.chat.ausgabe_tokens,
+                        "prompt_tokens": chat.eingabe_tokens,
+                        "completion_tokens": chat.ausgabe_tokens,
+                        "total_tokens": chat.eingabe_tokens + chat.ausgabe_tokens,
                     },
                 });
+                let (inhalt, ende) = match &chat.werkzeug {
+                    None => (json!({"role": "assistant", "content": chat.text}), "stop"),
+                    Some((name, argumente)) => (
+                        json!({"role": "assistant", "content": null, "tool_calls": [{
+                            "index": 0,
+                            "id": format!("skript-aufruf-{}", empfangen.lock().expect("liste").len()),
+                            "type": "function",
+                            "function": { "name": name, "arguments": argumente.to_string() },
+                        }]}),
+                        "tool_calls",
+                    ),
+                };
                 let text = format!(
                     "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
-                    stueck(
-                        json!({"role": "assistant", "content": s.chat.text}),
-                        Value::Null
-                    ),
-                    stueck(json!({}), json!("stop")),
+                    stueck(inhalt, Value::Null),
+                    stueck(json!({}), json!(ende)),
                     verbrauch
                 );
                 antworten(&mut v, 200, "text/event-stream", &text).await
             } else {
                 antworten(
                     &mut v,
-                    s.chat.status,
+                    chat.status,
                     "application/json",
                     r#"{"error":{"message":"skript: Fehler"}}"#,
                 )

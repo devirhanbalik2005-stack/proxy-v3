@@ -50,6 +50,7 @@ pub mod pruefung;
 pub mod stopgate;
 pub mod umgebung;
 pub mod verknuepfung;
+pub mod zug;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, RwLock, Weak};

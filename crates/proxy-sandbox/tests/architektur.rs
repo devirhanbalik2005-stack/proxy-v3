@@ -8,6 +8,10 @@
 //!   ADR-018): dort weder `unsafe` noch ein Prozessstart. Ausgenommen ist nur das
 //!   Entwicklungswerkzeug `goose-bridge/holen` (ruft `git` beim Holen von Goose, gehoert nicht
 //!   zum Proxy zur Laufzeit).
+//! * AP 4.G (D-G5, G-4 praezisiert): Die Bridge-Bibliothek startet keine Prozesse. Nur das
+//!   Programm `proxy-goose` startet den Broker, und nur ueber `proxy_sandbox::launcher`
+//!   (`src/main.rs` bindet `src/broker_start.rs` unter Windows ein, die Bibliothek nie). Der
+//!   Schalter `erhoeht_erlaubt_ci` (erhoehter Runner der CI) ist im Produktionscode nie gesetzt.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -177,6 +181,70 @@ fn bridge_verbietet_unsafe_im_workspace() {
     assert!(
         namen.contains(&"goose-bridge/proxy-goose-bridge/src/inspector.rs".to_owned()),
         "{namen:?}"
+    );
+}
+
+/// Dateien der Bridge, die `proxy_sandbox::launcher` verwenden duerfen (nur das Programm).
+const LAUNCHER_IN_DER_BRIDGE: [&str; 2] = [
+    "goose-bridge/proxy-goose-bridge/src/main.rs",
+    "goose-bridge/proxy-goose-bridge/src/broker_start.rs",
+];
+
+#[test]
+fn bridge_startet_den_broker_nur_im_programm() {
+    let alle = quellen();
+    let mut verwendet = Vec::new();
+    for (name, text) in &alle {
+        let c = code(text);
+        if name.starts_with("goose-bridge/") && c.contains("launcher") {
+            assert!(
+                LAUNCHER_IN_DER_BRIDGE.contains(&name.as_str()),
+                "launcher ausserhalb des Programms proxy-goose: {name}"
+            );
+            verwendet.push(name.clone());
+        }
+        // Nie im Produktionscode gesetzt; die Variable fuer den Broker setzt nur der Launcher
+        // aus dem Schalter (und entfernt sie sonst).
+        assert!(
+            !c.contains("erhoeht_erlaubt_ci: true"),
+            "erhoeht_erlaubt_ci im Produktionscode gesetzt: {name}"
+        );
+        assert!(
+            !c.contains("PSB_ERHOEHT_ERLAUBT") || COMMAND_ERLAUBT.contains(&name.as_str()),
+            "PSB_ERHOEHT_ERLAUBT ausserhalb des Launchers: {name}"
+        );
+    }
+    assert_eq!(
+        verwendet,
+        ["goose-bridge/proxy-goose-bridge/src/broker_start.rs"],
+        "nur broker_start.rs verwendet den Launcher"
+    );
+    let text_von = |n: &str| {
+        &alle
+            .iter()
+            .find(|(name, _)| name == n)
+            .unwrap_or_else(|| panic!("{n} fehlt"))
+            .1
+    };
+    // Die Bibliothek bindet broker_start nicht ein; das Programm nur unter Windows und setzt den
+    // Schalter der CI nicht.
+    let lib = code(text_von("goose-bridge/proxy-goose-bridge/src/lib.rs"));
+    assert!(
+        !lib.contains("broker_start"),
+        "lib.rs bindet broker_start ein"
+    );
+    let main = code(text_von("goose-bridge/proxy-goose-bridge/src/main.rs"));
+    assert!(
+        main.contains("#[cfg(windows)]\nmod broker_start;"),
+        "{main}"
+    );
+    assert!(main.contains("erhoeht_erlaubt_ci: false"), "{main}");
+    assert_eq!(
+        alle.iter()
+            .filter(|(_, t)| code(t).contains("mod broker_start"))
+            .count(),
+        1,
+        "broker_start nur in main.rs eingebunden"
     );
 }
 

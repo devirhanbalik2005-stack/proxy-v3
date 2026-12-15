@@ -444,6 +444,16 @@ jobs:
           "PSB_VERIFY_KONFIG=$verKonfig" >> $env:GITHUB_ENV
           "PSB_VERIFY_ARBEIT=$verArbeit" >> $env:GITHUB_ENV
           "PSB_VERIFY_PRUEFLING=$prOrdner\pruefling.exe" >> $env:GITHUB_ENV
+          # G-V5 (AP 4.G): E2E von proxy-goose zug (Broker ueber den Launcher) mit eigenem
+          # Arbeits-/Zustandsverzeichnis (frisches Journal); Arbeitsordner wird im Schritt angelegt.
+          $zugArbeit = Join-Path $ac "Temp\psb-zug"
+          $zugZustand = Join-Path $env:RUNNER_TEMP "psb-zug-zustand"
+          New-Item -ItemType Directory -Force $zugZustand | Out-Null
+          $zugText = $text.Replace("arbeit_basis = $arbeit", "arbeit_basis = $zugArbeit").Replace("zustand_basis = $zustand", "zustand_basis = $zugZustand")
+          $zugKonfig = Join-Path $env:RUNNER_TEMP "psb-zug.conf"
+          [IO.File]::WriteAllText($zugKonfig, $zugText + "`n", [Text.UTF8Encoding]::new($false))
+          "PSB_ZUG_KONFIG=$zugKonfig" >> $env:GITHUB_ENV
+          "PSB_ZUG_ARBEIT=$zugArbeit" >> $env:GITHUB_ENV
       - name: GCC-Einzelschritte E2E (G-00 bis G-08)
         run: |
           cargo test -p proxy-sandbox --test e2e_gcc --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
@@ -479,10 +489,22 @@ jobs:
           foreach ($k in @('VERIFY-06 ok', 'VERIFY-08 ok', 'VERIFY-09 ok', 'VERIFY-10 ok', 'VERIFY-11 ok')) {
             if (-not ($aus | Select-String $k)) { throw "4.E-b: $k fehlt" }
           }
+      - name: proxy-goose zug E2E (4.G G-V5, Broker ueber den Launcher, Skript-Server statt Modell)
+        working-directory: goose-bridge
+        env:
+          RUST_MIN_STACK: "8388608"
+          GOOSE_DISABLE_KEYRING: "1"
+        run: |
+          New-Item -ItemType Directory -Force $env:PSB_ZUG_ARBEIT | Out-Null
+          cargo test -p proxy-goose-bridge --test e2e_zug --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($k in @('ZUG-00 ok', 'ZUG-01 ok', 'ZUG-02 ok', 'ZUG-03 ok', 'ZUG-ENDE ok')) {
+            if (-not ($aus | Select-String $k)) { throw "G-V5: $k fehlt" }
+          }
       - name: Journal anzeigen
         if: always()
         run: |
-          foreach ($n in @("psb-gcc-zustand", "psb-verify-zustand")) {
+          foreach ($n in @("psb-gcc-zustand", "psb-verify-zustand", "psb-zug-zustand")) {
             $z = Join-Path $env:RUNNER_TEMP $n
             Get-ChildItem $z -ErrorAction SilentlyContinue | Format-Table Name, Length
             Get-Content (Join-Path $z "jobs.log") -ErrorAction SilentlyContinue

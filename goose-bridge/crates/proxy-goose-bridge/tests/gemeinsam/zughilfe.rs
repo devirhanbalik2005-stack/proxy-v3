@@ -1,0 +1,208 @@
+//! Hilfen für die Tests von `proxy-goose zug` (AP 4.G, G-V5): Befehlszeile im Prozess, Profildatei
+//! und Skript für den Skript-Server (**kein Modell**), Sitzung und Prüfplan über die Befehlszeile.
+
+use std::path::Path;
+
+use proxy_goose_bridge::cli::{run, run_mit, BrokerQuelle};
+use proxy_goose_bridge::pruefung::WERKZEUG_VOLL;
+use proxy_sandbox::harness::BrokerInfo;
+use proxy_sandbox::pruefplan::{BrokerBindung, Pruefplan};
+use serde_json::{json, Value};
+
+use super::pruefaufbau::{regeln, rezept, s};
+use super::skriptserver::{props_json, Chat, Props, Skript, Skriptserver};
+
+pub const MODELL: &str = "/opt/k1/modelle/coder.gguf";
+pub const ALIAS: &str = "coder-test";
+/// Groß genug, dass Goose im Test nicht verdichtet (das wäre ein weiterer Modellaufruf).
+pub const KONTEXT: u64 = 32_768;
+
+pub fn laufzeit() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+        .expect("Laufzeit")
+}
+
+pub fn rufen_mit(args: &[&str], quelle: &dyn BrokerQuelle) -> (i32, String, String) {
+    let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run_mit(&args, &mut out, &mut err, quelle);
+    (
+        code,
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    )
+}
+
+pub fn rufen(args: &[&str]) -> (i32, String, String) {
+    let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let code = run(&args, &mut out, &mut err);
+    (
+        code,
+        String::from_utf8_lossy(&out).into_owned(),
+        String::from_utf8_lossy(&err).into_owned(),
+    )
+}
+
+pub fn json_von(text: &str) -> Value {
+    serde_json::from_str(text).unwrap_or_else(|e| panic!("JSON-Ausgabe ({e}): {text}"))
+}
+
+pub fn pfad(p: &Path) -> String {
+    p.to_string_lossy().into_owned()
+}
+
+/// Profildatei mit einem Server auf `port` (alle Stufen, Profil `tief`); `mit_regel`: Regel
+/// `coder` → S2, sonst wählt der Entscheider (S1).
+pub fn profiltext(port: u16, slots: u32, mit_regel: bool) -> String {
+    let rollen = if mit_regel {
+        "rollen = { coder = \"S2\" }\n"
+    } else {
+        ""
+    };
+    format!(
+        "format = 1\n[[gpu]]\nnr = 0\nspeicher_mib = 16000\n\
+         [[profil]]\nname = \"tief\"\n[[profil.server]]\nname = \"k1\"\n\
+         stufen = [\"S1\", \"S2\", \"S3\"]\nengine = \"llama.cpp\"\n\
+         url = \"http://127.0.0.1:{port}\"\nmodell_alias = \"{ALIAS}\"\n\
+         modell_datei = \"{MODELL}\"\nmodell_sha256 = \"{}\"\nkontext = {KONTEXT}\nslots = {slots}\n\
+         vram_mib = [9000]\n\
+         [routing]\nstandard_stufe = \"S2\"\nstufen = {{ S1 = \"tief\", S2 = \"tief\", S3 = \"tief\" }}\n\
+         {rollen}",
+        "cd".repeat(32)
+    )
+}
+
+/// Skript: `/props` wie das Profil (mit `alias`), Chat-Antworten der Reihe nach aus `folge`,
+/// danach "Done.".
+pub fn skript(alias: &str, folge: Vec<Chat>) -> Skript {
+    Skript {
+        props: Props::Antwort(200, props_json(alias, MODELL, KONTEXT, 1)),
+        chat: Chat {
+            text: "Done.".into(),
+            ..Chat::default()
+        },
+        folge: folge.into(),
+        schluessel: None,
+    }
+}
+
+/// Antwort mit einem Aufruf von `proxy_verify__build`.
+pub fn bauaufruf() -> Chat {
+    Chat {
+        werkzeug: Some((WERKZEUG_VOLL.to_owned(), json!({}))),
+        ..Chat::default()
+    }
+}
+
+pub fn text(t: &str) -> Chat {
+    Chat {
+        text: t.to_owned(),
+        ..Chat::default()
+    }
+}
+
+/// Regeln wie in den Prüftests, dazu Schreiben im Projekt (nur `RUNNING`).
+pub fn regeln_text(proj: &Path) -> String {
+    format!(
+        "{}\n[[rule]]\nid = \"proj-write\"\neffect = \"allow\"\ncategories = [\"write\"]\n\
+         paths = ['{}']\ntask_states = [\"RUNNING\"]\n",
+        regeln(proj),
+        proj.to_string_lossy()
+    )
+}
+
+pub fn chat_anfragen(server: &Skriptserver) -> Vec<Value> {
+    server
+        .empfangen()
+        .into_iter()
+        .filter(|e| e.pfad == "/v1/chat/completions")
+        .map(|e| e.json())
+        .collect()
+}
+
+pub fn werkzeugnamen(anfrage: &Value) -> Vec<String> {
+    anfrage["tools"]
+        .as_array()
+        .map(|l| {
+            l.iter()
+                .filter_map(|t| t["function"]["name"].as_str().map(str::to_owned))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// `proxy-goose starten` für `task` in `ordner`; gibt die Goose-Sitzung zurück.
+pub fn sitzung_starten(db: &str, task: &str, ordner: &Path) -> String {
+    let (code, out, err) = rufen(&[
+        "starten",
+        "--db",
+        db,
+        "--task",
+        task,
+        "--rolle",
+        "coder",
+        "--arbeitsordner",
+        &pfad(ordner),
+        "--projekt",
+        "clib",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    json_von(&out)["session_id"]
+        .as_str()
+        .expect("session_id")
+        .to_owned()
+}
+
+/// Prüfplan (Rezept `lib`: Objekte aus `src/*.c`) für `ordner` und `broker` über `plan vorlegen`
+/// und `plan freigeben` (ein Mensch, `--von mensch`). Die Plandatei liegt in `wurzel`.
+pub fn plan_freigeben(
+    db: &str,
+    wurzel: &Path,
+    task: &str,
+    ordner: &Path,
+    broker: &BrokerInfo,
+    tabelle_version: u32,
+    jetzt_ms: i64,
+) {
+    let p = Pruefplan {
+        version: 1,
+        projekt: s("clib"),
+        arbeitsordner: pfad(ordner),
+        rezepte: vec![rezept(&["src/*.c", "include/*.h"])],
+        max_laeufe: 4,
+        gueltig_bis_ms: jetzt_ms + 3_600_000,
+        broker: BrokerBindung::from(broker),
+        tabelle_version,
+    };
+    let datei = wurzel.join(format!("plan-{task}.json"));
+    std::fs::write(&datei, serde_json::to_string(&p).expect("json")).expect("plan");
+    let (code, out, err) = rufen(&[
+        "plan",
+        "vorlegen",
+        "--db",
+        db,
+        "--task",
+        task,
+        "--plan",
+        &pfad(&datei),
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let sha = json_von(&out)["sha256"].as_str().expect("sha").to_owned();
+    let (code, _, err) = rufen(&[
+        "plan",
+        "freigeben",
+        "--db",
+        db,
+        "--task",
+        task,
+        "--sha256",
+        &sha,
+        "--von",
+        "mensch",
+    ]);
+    assert_eq!(code, 0, "{err}");
+}

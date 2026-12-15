@@ -1,0 +1,462 @@
+//! AP 4.G, G-V5 (Plan `ap4/AP4_4G_PLAN.md`, D-G4, D-G5, D-G7): ein Zug von Goose für einen Task.
+//!
+//! [`zug`] setzt Goose für eine verknüpfte Sitzung zusammen: Bridge (Policy als erster Inspector,
+//! keine Plugin-Hooks, Hinweis und Stop-Gate als P-B-Operationen), die Erweiterungen `developer`,
+//! `proxy_verify`, `proxy_index` und `proxy_knowledge`, und als Provider den
+//! [`crate::modell::ProfilProvider`] der gewählten Stufe. Dann läuft genau ein Zug. Endet er mit
+//! einem bestandenen Stop-Gate (`goose.stop_gate` mit `PASS` in diesem Zug), schließt der Task mit
+//! den Nachweisen `pruefplan` ab (F-E4); sonst bleibt der Zustand, wie Goose und das Gate ihn
+//! hinterlassen.
+//!
+//! Vor dem Zug ([`zug_pruefen`], RM-7): die Sitzung ist mit genau diesem Task verknüpft, der Task
+//! ist freigegeben und läuft (`RUNNING`), der Arbeitsordner ist der der Sitzung (auch in Goose und
+//! im Prüfplan). Danach Routing ([`stufe_waehlen`], D-G7) und die Identität des Servers (RM-2).
+//! Schlägt eine Prüfung fehl, startet kein Zug und der Task-Zustand bleibt.
+//!
+//! Den Broker bekommt [`zug`] als [`BrokerZugang`]: gestartet wird er nur im Programm
+//! `proxy-goose` über `proxy_sandbox::launcher` (G-4 präzisiert); die Bibliothek startet keine
+//! Prozesse.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use futures::StreamExt;
+use goose::agents::{
+    AgentEvent, ExtensionConfig, GoosePlatform, SessionConfig, StateMachineServices,
+    StateMachineServicesConfig, TurnSettings,
+};
+use goose::config::PermissionManager;
+use goose::conversation::message::{Message, MessageContent};
+use goose::session::SessionManager;
+use oi_kit_providers::base::Provider;
+use proxy_models::{Antwort, Herkunft, Wahl};
+use proxy_policy::fs::FsCheck;
+use proxy_sandbox::prueflauf::Fristen;
+use proxy_tasks::{CheckStatus, Evidence, Principal, TaskState, TransitionInput};
+use rmcp::model::Role;
+use serde_json::{json, Value};
+
+use crate::abbildung::Sitzung;
+use crate::modell::{
+    routing_festhalten, server_pruefen, stufe_erfragen, Modellzugang, Protokoll, EREIGNIS_AUFRUF,
+    PROPS_FRIST,
+};
+use crate::pruefung::{BrokerZugang, EREIGNIS_TOR};
+use crate::Bridge;
+
+/// Name der Erweiterung mit den Datei-Werkzeugen von Goose.
+pub const DEVELOPER: &str = "developer";
+
+/// Was ein Zug braucht.
+#[derive(Debug, Clone)]
+pub struct Zugangaben {
+    pub task_id: String,
+    pub session_id: String,
+    /// Arbeitsordner, den der Aufrufer erwartet; muss der der Sitzung sein (RM-7).
+    pub arbeitsordner: PathBuf,
+    /// Nachricht an das Modell.
+    pub auftrag: String,
+    /// Höchstens so viele Schritte ohne Benutzer (Goose `max_turns`); ohne: Goose-Standard.
+    pub max_schritte: Option<u32>,
+    /// `clib_registry.json` für `proxy_knowledge` (ohne: `NOT_SUPPORTED`).
+    pub registry: Option<String>,
+    /// Goose-Ordner (`umgebung::goose_wurzel`).
+    pub goose_wurzel: PathBuf,
+}
+
+/// Ergebnis eines Zuges.
+#[derive(Debug, Clone)]
+pub struct Zugergebnis {
+    pub wahl: Wahl,
+    /// Texte des Modells (sichtbare Antworten).
+    pub antworten: Vec<String>,
+    /// Notizen an den Benutzer (etwa vom Stop-Gate).
+    pub notizen: Vec<String>,
+    /// Letzte Entscheidung des Stop-Gate in diesem Zug (`goose.stop_gate`).
+    pub tor: Option<Value>,
+    /// Modellaufrufe in diesem Zug (`goose.modell_aufruf`, auch die Frage an den Entscheider).
+    pub modell_aufrufe: usize,
+    /// Zustand des Task nach dem Zug.
+    pub zustand: TaskState,
+    /// Der Zug hat den Task mit Nachweis abgeschlossen.
+    pub abgeschlossen: bool,
+}
+
+fn gleicher_ordner(a: &Path, b: &Path) -> bool {
+    a == b
+}
+
+/// RM-7: Sitzung mit genau diesem Task verknüpft, Task `RUNNING`, Arbeitsordner wie in der
+/// Sitzung (und im Prüfplan, falls einer vorgelegt ist). Gibt die Sitzung zurück.
+pub fn zug_pruefen<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    angaben: &Zugangaben,
+) -> Result<Sitzung, String> {
+    let sitzung = bridge.innen.sitzung(&angaben.session_id).ok_or_else(|| {
+        format!(
+            "session {} is not linked to a proxy task",
+            angaben.session_id
+        )
+    })?;
+    if sitzung.task_id != angaben.task_id {
+        return Err(format!(
+            "session {} belongs to task {}, not to task {}",
+            angaben.session_id, sitzung.task_id, angaben.task_id
+        ));
+    }
+    if !gleicher_ordner(&sitzung.arbeitsordner, &angaben.arbeitsordner) {
+        return Err(format!(
+            "working directory {:?} is not the one of session {} ({:?})",
+            angaben.arbeitsordner, angaben.session_id, sitzung.arbeitsordner
+        ));
+    }
+    bridge
+        .mit_ablage(|a| -> Result<(), String> {
+            let tm = a.tm();
+            let task = tm.get(&angaben.task_id).map_err(|e| e.to_string())?;
+            if task.state != TaskState::Running {
+                return Err(format!(
+                    "task {} is {}; a turn needs an approved task in RUNNING",
+                    angaben.task_id,
+                    task.state.as_str()
+                ));
+            }
+            if let Some(p) = tm.check_plan(&angaben.task_id).map_err(|e| e.to_string())? {
+                let ordner = p.plan["arbeitsordner"].as_str().unwrap_or_default();
+                if !gleicher_ordner(Path::new(ordner), &sitzung.arbeitsordner) {
+                    return Err(format!(
+                        "the check plan of task {} builds in {ordner:?}, not in the working \
+                         directory of session {}",
+                        angaben.task_id, angaben.session_id
+                    ));
+                }
+            }
+            Ok(())
+        })
+        .ok_or("event store not available")??;
+    Ok(sitzung)
+}
+
+/// RM-7 ganz: [`zug_pruefen`] und die Goose-Sitzung (vorhanden im Goose-Ordner, Arbeitsordner
+/// wie in der Verknüpfung). Die Befehlszeile prüft so, bevor sie den Broker startet.
+pub async fn sitzung_pruefen<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    angaben: &Zugangaben,
+) -> Result<Sitzung, String> {
+    let sitzung = zug_pruefen(bridge, angaben)?;
+    let sm = SessionManager::new(angaben.goose_wurzel.join("data"));
+    let goose_sitzung = sm
+        .get_session(&angaben.session_id, false)
+        .await
+        .map_err(|e| format!("Goose session {}: {e}", angaben.session_id))?;
+    if !gleicher_ordner(&goose_sitzung.working_dir, &sitzung.arbeitsordner) {
+        return Err(format!(
+            "Goose session {} works in {:?}, not in the linked working directory {:?}",
+            angaben.session_id, goose_sitzung.working_dir, sitzung.arbeitsordner
+        ));
+    }
+    Ok(sitzung)
+}
+
+/// D-G7: Regel zuerst; ohne Regel fragt der lokale Entscheider (S1-Server, vorher dessen
+/// Identität, RM-2), sonst die Standardstufe. Die Wahl steht als `goose.routing` im Event Store.
+pub async fn stufe_waehlen(
+    zugang: &Modellzugang,
+    rolle: &str,
+    auftrag: &str,
+    task_id: &str,
+    protokoll: &Protokoll,
+) -> Result<Wahl, String> {
+    let profile = zugang.profile();
+    let antwort: Result<String, String> = if profile.regel(rolle).is_some() {
+        Err(String::new())
+    } else {
+        match profile.entscheider() {
+            None => Err(String::new()),
+            Some((_, s1)) => match server_pruefen(s1, zugang.umgebung(), PROPS_FRIST).await {
+                Err(e) => Err(e),
+                Ok(_) => match zugang.entscheider(task_id, Arc::clone(protokoll)) {
+                    None => Err(String::new()),
+                    Some(Err(e)) => Err(e),
+                    Some(Ok(ent)) => {
+                        stufe_erfragen(&ent, &s1.modell_alias, &profile.optionen(), auftrag).await
+                    }
+                },
+            },
+        }
+    };
+    let wahl = match &antwort {
+        Ok(a) => profile.waehlen(rolle, Antwort::Wahl(a)),
+        Err(e) if e.is_empty() => profile.waehlen(rolle, Antwort::Keine),
+        Err(e) => profile.waehlen(rolle, Antwort::Fehler(e)),
+    }?;
+    routing_festhalten(protokoll, rolle, &wahl)?;
+    Ok(wahl)
+}
+
+/// Höchste Folgenummer im Event Store (Beginn eines Zuges).
+fn letzte_folge<F: FsCheck + Send + Sync + 'static>(bridge: &Bridge<F>) -> Result<i64, String> {
+    bridge
+        .mit_ablage(|a| {
+            a.tm()
+                .store()
+                .events()
+                .map(|e| e.last().map(|e| e.seq).unwrap_or(0))
+                .map_err(|e| e.to_string())
+        })
+        .ok_or("event store not available")?
+}
+
+/// Ereignisse `art` des Task seit `seit` (Folgenummer).
+fn ereignisse_seit<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    task_id: &str,
+    art: &str,
+    seit: i64,
+) -> Result<Vec<Value>, String> {
+    bridge
+        .mit_ablage(|a| {
+            a.tm()
+                .store()
+                .task_events(task_id)
+                .map_err(|e| e.to_string())
+                .map(|liste| {
+                    liste
+                        .into_iter()
+                        .filter(|e| e.seq > seit && e.kind == art)
+                        .filter_map(|e| e.payload_value().ok())
+                        .collect()
+                })
+        })
+        .ok_or("event store not available")?
+}
+
+/// Nach einem `PASS` des Gate in diesem Zug: `RUNNING` → `VALIDATING` → `COMPLETED` mit einem
+/// Nachweis `pruefplan` je Rezept (die Prüfung macht `proxy-tasks`, F-E4).
+fn abschliessen<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    task_id: &str,
+    nachweise: &[String],
+) -> Result<(), String> {
+    let belege: Vec<Evidence> = nachweise
+        .iter()
+        .map(|n| Evidence {
+            check: proxy_tasks::CHECK_PLAN_EVIDENCE.to_owned(),
+            status: CheckStatus::Passed,
+            reference: n.clone(),
+        })
+        .collect();
+    bridge
+        .mit_ablage(|a| {
+            let sys = Principal::System;
+            a.tm()
+                .atomic(|t| {
+                    t.transition(
+                        task_id,
+                        TaskState::Validating,
+                        TransitionInput {
+                            reason: "proxy-goose zug: stop gate passed".into(),
+                            ..Default::default()
+                        },
+                        &sys,
+                    )?;
+                    t.transition(
+                        task_id,
+                        TaskState::Completed,
+                        TransitionInput {
+                            reason: "proxy-goose zug: passed check runs of the current files"
+                                .into(),
+                            evidence: belege.clone(),
+                            ..Default::default()
+                        },
+                        &sys,
+                    )?;
+                    Ok(())
+                })
+                .map_err(|e| format!("task {task_id} not completed: {e}"))
+        })
+        .ok_or("event store not available")?
+}
+
+fn zustand<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    task_id: &str,
+) -> Result<TaskState, String> {
+    bridge
+        .mit_ablage(|a| {
+            a.tm()
+                .get(task_id)
+                .map(|t| t.state)
+                .map_err(|e| e.to_string())
+        })
+        .ok_or("event store not available")?
+}
+
+/// Die Erweiterungen einer Proxy-Sitzung.
+pub fn erweiterungen() -> Vec<ExtensionConfig> {
+    vec![
+        ExtensionConfig::Platform {
+            name: DEVELOPER.to_owned(),
+            description: String::new(),
+            display_name: None,
+            bundled: None,
+            available_tools: Vec::new(),
+        },
+        crate::pruefung::erweiterung(),
+        crate::lesewerkzeuge::erweiterung_index(),
+        crate::lesewerkzeuge::erweiterung_wissen(),
+    ]
+}
+
+/// Ein Zug (siehe Modul). `broker`: Zugang für `proxy_verify` und das Stop-Gate
+/// ([`crate::pruefung::KeinBroker`] ohne Broker).
+pub async fn zug<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    zugang: &Modellzugang,
+    broker: Box<dyn BrokerZugang>,
+    angaben: &Zugangaben,
+) -> Result<Zugergebnis, String> {
+    let sitzung = sitzung_pruefen(bridge, angaben).await?;
+    // Alles ab hier gehört zum Zug (auch die Frage an den Entscheider)
+    let beginn = letzte_folge(bridge)?;
+    let sm = Arc::new(SessionManager::new(angaben.goose_wurzel.join("data")));
+
+    let protokoll = bridge.protokoll(&angaben.task_id);
+    let wahl = stufe_waehlen(
+        zugang,
+        &sitzung.rolle,
+        &angaben.auftrag,
+        &angaben.task_id,
+        &protokoll,
+    )
+    .await?;
+    let server = zugang.server(&wahl)?.clone();
+    server_pruefen(&server, zugang.umgebung(), PROPS_FRIST).await?;
+    let provider = zugang.provider(&wahl, &angaben.task_id, Arc::clone(&protokoll))?;
+    let mc = zugang.model_config(&wahl)?;
+
+    // Dienste der Bridge für diese Sitzung (leben bis zum Ende des Zuges)
+    let _pruefung = bridge.pruefung(broker, Fristen::default());
+    let _lesen = bridge.lesewerkzeuge(angaben.registry.as_deref(), server.kontext)?;
+
+    let pm = Arc::new(PermissionManager::new(angaben.goose_wurzel.join("config")));
+    let mut config =
+        StateMachineServicesConfig::new(Arc::clone(&sm), pm, None, true, GoosePlatform::GooseCli);
+    config.turn_settings = Some(TurnSettings {
+        // Goose fragt keine eigenen Entscheider und wählt keinen Aufwand selbst (D-G7)
+        context_relevance: None,
+        auto_effort: None,
+        ..TurnSettings::from_config(provider.as_ref(), &mc)
+    });
+    let services = StateMachineServices::with_config(bridge.dienste(config));
+    sm.update_enabled_extensions(&angaben.session_id, |gewaehlt| {
+        *gewaehlt = erweiterungen();
+    })
+    .await
+    .map_err(|e| format!("extensions of session {}: {e}", angaben.session_id))?;
+    services
+        .update_provider(provider as Arc<dyn Provider>, mc, &angaben.session_id)
+        .await
+        .map_err(|e| format!("provider of session {}: {e}", angaben.session_id))?;
+
+    let mut antworten = Vec::new();
+    let mut notizen = Vec::new();
+    let mut fehler = None;
+    {
+        let mut strom = services
+            .reply(
+                Message::user().with_text(&angaben.auftrag),
+                SessionConfig {
+                    id: angaben.session_id.clone(),
+                    schedule_id: None,
+                    max_turns: angaben.max_schritte,
+                },
+                None,
+            )
+            .await
+            .map_err(|e| format!("turn not started: {e}"))?;
+        while let Some(ereignis) = strom.next().await {
+            match ereignis {
+                Ok(AgentEvent::Message(m)) => {
+                    for c in &m.content {
+                        if let MessageContent::SystemNotification(n) = c {
+                            notizen.push(n.msg.clone());
+                        }
+                    }
+                    let text = m.as_concat_text();
+                    if m.role == Role::Assistant && !text.trim().is_empty() {
+                        antworten.push(text);
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => {
+                    fehler = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+    }
+
+    let tor = ereignisse_seit(bridge, &angaben.task_id, EREIGNIS_TOR, beginn)?
+        .pop()
+        .map(|mut t| {
+            if let Some(o) = t.as_object_mut() {
+                o.remove("goose");
+            }
+            t
+        });
+    let modell_aufrufe = ereignisse_seit(bridge, &angaben.task_id, EREIGNIS_AUFRUF, beginn)?.len();
+    let mut abgeschlossen = false;
+    if let Some(t) = &tor {
+        if t["ergebnis"] == "PASS" && zustand(bridge, &angaben.task_id)? == TaskState::Running {
+            let nachweise: Vec<String> = t["nachweise"]
+                .as_array()
+                .map(|l| {
+                    l.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            abschliessen(bridge, &angaben.task_id, &nachweise)?;
+            abgeschlossen = true;
+        }
+    }
+    if let Some(f) = fehler {
+        if !abgeschlossen {
+            return Err(format!("turn failed: {f}"));
+        }
+    }
+    Ok(Zugergebnis {
+        wahl,
+        antworten,
+        notizen,
+        tor,
+        modell_aufrufe,
+        zustand: zustand(bridge, &angaben.task_id)?,
+        abgeschlossen,
+    })
+}
+
+/// Ergebnis als JSON für die Befehlszeile.
+pub fn als_json(task_id: &str, e: &Zugergebnis) -> Value {
+    let mut wahl = json!({
+        "stufe": e.wahl.stufe.als_str(),
+        "profil": e.wahl.profil,
+        "server": e.wahl.server,
+        "herkunft": e.wahl.herkunft.als_str(),
+    });
+    if let Herkunft::Standard(g) = &e.wahl.herkunft {
+        wahl["grund"] = json!(g);
+    }
+    json!({
+        "task_id": task_id,
+        "wahl": wahl,
+        "antworten": e.antworten,
+        "notizen": e.notizen,
+        "stop_gate": e.tor,
+        "modell_aufrufe": e.modell_aufrufe,
+        "zustand": e.zustand.as_str(),
+        "abgeschlossen": e.abgeschlossen,
+    })
+}

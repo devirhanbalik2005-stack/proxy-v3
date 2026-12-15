@@ -57,6 +57,7 @@ fn skript(alias: &str, slots: u64) -> Skript {
     Skript {
         props: Props::Antwort(200, props_json(alias, MODELL, 8192, slots)),
         chat: Chat::default(),
+        folge: Default::default(),
         schluessel: None,
     }
 }

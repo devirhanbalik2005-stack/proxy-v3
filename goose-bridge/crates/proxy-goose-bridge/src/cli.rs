@@ -8,6 +8,12 @@
 //! proxy-goose abmelden --db <datei> --session <id>
 //! proxy-goose pruefen --db <datei>
 //! proxy-goose umgebung --db <datei> [--kontext <tokens>]
+//! proxy-goose zug --db <datei> --task <id> --session <id> --arbeitsordner <ordner>
+//!                 --regeln <datei> --profile <datei> --auftrag <text>
+//!                 [--registry <datei>] [--max-schritte <n>]
+//!                 [--broker <exe> --broker-konfig <datei> [--pruefling <exe>]]
+//! proxy-goose profil pruefen --profile <datei> [--profil <name>]
+//! proxy-goose profil befehl --profile <datei> --profil <name>
 //! proxy-goose plan vorlegen --db <datei> --task <id> --plan <datei>
 //! proxy-goose plan freigeben --db <datei> --task <id> --sha256 <hash> [--von <name>]
 //! proxy-goose plan ablehnen --db <datei> --task <id> --sha256 <hash> [--von <name>]
@@ -27,8 +33,14 @@
 //! einmal; freigeben nur, solange der Plan gilt (RM-6). Das Modell erreicht die Befehlszeile nicht
 //! (`shell` ist gesperrt).
 //!
-//! Ein Zug mit einem Modell läuft hier noch nicht: Modell und Kontextgröße
-//! kommen aus den Profilen (4.G).
+//! AP 4.G, G-V5: `zug` führt einen Zug von Goose für eine verknüpfte Sitzung aus
+//! ([`crate::zug`]): Regeln (`--regeln`, `proxy-policy`) und Profile (`--profile`) liest
+//! `proxy_sandbox::ablage::geschuetzt_lesen` (wie den Event Store: kein Link, nur für den eigenen
+//! Benutzer beschreibbar). Den Broker startet nur das Programm `proxy-goose` unter Windows
+//! ([`BrokerQuelle`]); ohne `--broker` gibt es keinen Prüflauf (Stop-Gate fail closed, D-E4).
+//! `profil pruefen` prüft die Profildatei und mit `--profil` die laufenden Server (RM-2);
+//! `profil befehl` zeigt die Befehlszeile für `llama-server` aus dem Profil und startet nichts
+//! (D-G4). Kontext und Ausgabegrenze (IK-1a) kommen aus dem Profil.
 //!
 //! Exit-Codes: 0 in Ordnung, 1 Fehler, 4 Event Store oder Verknüpfung inkonsistent.
 
@@ -38,6 +50,10 @@ use std::path::{Path, PathBuf};
 use goose::config::GooseMode;
 use goose::session::session_manager::SessionType;
 use goose::session::SessionManager;
+use proxy_models::Profile;
+use proxy_policy::fs::RealFs;
+use proxy_policy::path::PathFlavor;
+use proxy_policy::Policy;
 use proxy_sandbox::protokoll::Sha256Hex;
 use proxy_sandbox::prueflauf::vorgelegter_plan;
 use proxy_sandbox::pruefplan::{Pruefplan, MAX_PLAN_BYTES};
@@ -46,8 +62,12 @@ use proxy_tasks::{ApprovalStatus, Principal, TaskManager};
 use serde_json::{json, Value};
 
 use crate::abbildung::Sitzung;
+use crate::modell::{prozessumgebung, server_pruefen, Modellzugang, PROPS_FRIST};
+use crate::pruefung::{BrokerZugang, KeinBroker};
 use crate::umgebung::{self, Umgebung};
 use crate::verknuepfung::{self, Verknuepfung};
+use crate::zug::{self as zugmodul, Zugangaben};
+use crate::Bridge;
 
 pub const USAGE: &str = "\
 usage:
@@ -57,6 +77,12 @@ usage:
   proxy-goose abmelden --db <file> --session <id>
   proxy-goose pruefen --db <file>
   proxy-goose umgebung --db <file> [--kontext <tokens>]
+  proxy-goose zug --db <file> --task <id> --session <id> --arbeitsordner <dir>
+                  --regeln <file> --profile <file> --auftrag <text>
+                  [--registry <file>] [--max-schritte <n>]
+                  [--broker <exe> --broker-konfig <file> [--pruefling <exe>]]
+  proxy-goose profil pruefen --profile <file> [--profil <name>]
+  proxy-goose profil befehl --profile <file> --profil <name>
   proxy-goose plan vorlegen --db <file> --task <id> --plan <file>
   proxy-goose plan freigeben --db <file> --task <id> --sha256 <hash> [--von <name>]
   proxy-goose plan ablehnen --db <file> --task <id> --sha256 <hash> [--von <name>]
@@ -68,6 +94,55 @@ exit codes: 0 ok, 1 error, 4 store or links inconsistent
 type Optionen<'a> = Vec<(&'a str, &'a str)>;
 
 const STARTEN: &[&str] = &["db", "task", "rolle", "arbeitsordner", "projekt", "kontext"];
+const ZUG: &[&str] = &[
+    "db",
+    "task",
+    "session",
+    "arbeitsordner",
+    "regeln",
+    "profile",
+    "auftrag",
+    "registry",
+    "max-schritte",
+    "broker",
+    "broker-konfig",
+    "pruefling",
+];
+/// Größte Regeldatei für `zug`.
+pub const MAX_REGELN_BYTES: u64 = 256 * 1024;
+
+/// Broker für einen Zug: wie er gestartet und mit dem Event Store abgeglichen wird.
+#[derive(Debug, Clone)]
+pub struct BrokerAngaben {
+    pub exe: PathBuf,
+    pub konfig: PathBuf,
+    /// Pfad von `programm.pruefling` der Broker-Konfiguration (AP 4.E-b); ohne: Rezepte mit
+    /// Testschritt werden abgelehnt.
+    pub pruefling: Option<PathBuf>,
+}
+
+/// Startet den Broker für `zug`. Die Bibliothek startet keine Prozesse (G-4): das Programm
+/// `proxy-goose` bringt unter Windows eine Quelle über `proxy_sandbox::launcher` mit.
+pub trait BrokerQuelle {
+    fn starten(
+        &self,
+        angaben: &BrokerAngaben,
+        tm: &mut TaskManager,
+    ) -> Result<Box<dyn BrokerZugang>, String>;
+}
+
+/// Ohne Broker: `--broker` wird abgelehnt.
+pub struct OhneBroker;
+
+impl BrokerQuelle for OhneBroker {
+    fn starten(
+        &self,
+        _angaben: &BrokerAngaben,
+        _tm: &mut TaskManager,
+    ) -> Result<Box<dyn BrokerZugang>, String> {
+        Err("this program cannot start the sandbox broker (only proxy-goose on Windows)".into())
+    }
+}
 
 /// `--name wert`; jede Option muss bekannt sein und darf nur einmal vorkommen.
 fn optionen<'a>(args: &'a [String], bekannt: &[&str]) -> Result<Optionen<'a>, String> {
@@ -106,16 +181,44 @@ fn kontext(o: &[(&str, &str)]) -> Result<u32, String> {
     }
 }
 
-/// Umgebung zum Event Store `--db` (für `main`, vor dem Start des Laufzeitsystems).
+/// Umgebung zum Event Store `--db` (für `main`, vor dem Start des Laufzeitsystems). Für `zug`
+/// kommt der Kontext aus der Profildatei: der kleinste Kontext je Slot unter den Servern, die das
+/// Routing erreicht (die Ausgabegrenze gilt für den ganzen Prozess, IK-1a).
 pub fn umgebung_fuer(args: &[String]) -> Result<Option<Umgebung>, String> {
-    if args.first().map(String::as_str) != Some("starten") {
-        return Ok(None);
+    match args.first().map(String::as_str) {
+        Some("starten") => {
+            let o = optionen(&args[1..], STARTEN)?;
+            Ok(Some(Umgebung {
+                goose_wurzel: umgebung::goose_wurzel(Path::new(noetig(&o, "db")?))?,
+                kontext_tokens: kontext(&o)?,
+            }))
+        }
+        Some("zug") => {
+            let o = optionen(&args[1..], ZUG)?;
+            let p = profile_lesen(noetig(&o, "profile")?)?;
+            Ok(Some(Umgebung {
+                goose_wurzel: umgebung::goose_wurzel(Path::new(noetig(&o, "db")?))?,
+                kontext_tokens: kleinster_kontext(&p)?,
+            }))
+        }
+        _ => Ok(None),
     }
-    let o = optionen(&args[1..], STARTEN)?;
-    Ok(Some(Umgebung {
-        goose_wurzel: umgebung::goose_wurzel(Path::new(noetig(&o, "db")?))?,
-        kontext_tokens: kontext(&o)?,
-    }))
+}
+
+/// Liest die Profildatei geschützt (RM-4) und prüft sie (RM-1, RM-3).
+pub fn profile_lesen(pfad: &str) -> Result<Profile, String> {
+    let text = proxy_sandbox::ablage::geschuetzt_lesen(Path::new(pfad), proxy_models::MAX_BYTES)
+        .map_err(|e| format!("profile file {pfad:?}: {e}"))?;
+    Profile::aus_toml(&text).map_err(|e| e.to_string())
+}
+
+/// Kleinster Kontext je Slot unter den gerouteten Servern.
+fn kleinster_kontext(p: &Profile) -> Result<u32, String> {
+    p.optionen()
+        .into_iter()
+        .filter_map(|s| p.ziel(s).map(|(_, server)| server.kontext))
+        .min()
+        .ok_or_else(|| "the profile file routes no stage".to_owned())
 }
 
 fn ausgeben(out: &mut dyn Write, v: &Value) -> Result<(), String> {
@@ -123,8 +226,18 @@ fn ausgeben(out: &mut dyn Write, v: &Value) -> Result<(), String> {
     writeln!(out, "{text}").map_err(|e| e.to_string())
 }
 
-/// Führt die Befehlszeile aus und gibt den Exit-Code zurück.
+/// Führt die Befehlszeile aus und gibt den Exit-Code zurück (ohne Broker, siehe [`run_mit`]).
 pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    run_mit(args, out, err, &OhneBroker)
+}
+
+/// Wie [`run`], mit einer Quelle für den Broker von `zug`.
+pub fn run_mit(
+    args: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    broker: &dyn BrokerQuelle,
+) -> i32 {
     let woerter: Vec<&str> = args.iter().map(String::as_str).collect();
     let ergebnis = match woerter.as_slice() {
         ["--version"] => writeln!(out, "proxy-goose {}", env!("CARGO_PKG_VERSION"))
@@ -136,6 +249,9 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         ["abmelden", ..] => abmelden(&args[1..], out),
         ["pruefen", ..] => pruefen(&args[1..], out),
         ["umgebung", ..] => umgebung_zeigen(&args[1..], out),
+        ["zug", ..] => zug(&args[1..], out, broker),
+        ["profil", "pruefen", ..] => profil_pruefen(&args[2..], out),
+        ["profil", "befehl", ..] => profil_befehl(&args[2..], out),
         ["plan", "vorlegen", ..] => plan_vorlegen(&args[2..], out),
         ["plan", "freigeben", ..] => plan_entscheiden(&args[2..], true, out),
         ["plan", "ablehnen", ..] => plan_entscheiden(&args[2..], false, out),
@@ -421,5 +537,141 @@ fn plan_entscheiden(args: &[String], frei: bool, out: &mut dyn Write) -> Result<
             "gueltig_bis_ms": plan.gueltig_bis_ms,
         }),
     )?;
+    Ok(0)
+}
+
+fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Result<i32, String> {
+    let o = optionen(args, ZUG)?;
+    let db = vorhandene_db(&o)?;
+    let task_id = noetig(&o, "task")?;
+    let arbeitsordner = PathBuf::from(noetig(&o, "arbeitsordner")?);
+    let max_schritte = wert(&o, "max-schritte")
+        .map(|n| {
+            n.parse::<u32>()
+                .ok()
+                .filter(|n| (1..=1000).contains(n))
+                .ok_or_else(|| format!("--max-schritte {n:?}: 1 to 1000"))
+        })
+        .transpose()?;
+    let broker_angaben = match (wert(&o, "broker"), wert(&o, "broker-konfig")) {
+        (Some(exe), Some(konfig)) => Some(BrokerAngaben {
+            exe: PathBuf::from(exe),
+            konfig: PathBuf::from(konfig),
+            pruefling: wert(&o, "pruefling").map(PathBuf::from),
+        }),
+        (None, None) if wert(&o, "pruefling").is_none() => None,
+        _ => {
+            return Err(
+                "--broker and --broker-konfig go together (--pruefling only with them)".into(),
+            )
+        }
+    };
+    let regeln =
+        proxy_sandbox::ablage::geschuetzt_lesen(Path::new(noetig(&o, "regeln")?), MAX_REGELN_BYTES)
+            .map_err(|e| format!("rules file: {e}"))?;
+    let policy = Policy::from_toml(&regeln, PathFlavor::native()).map_err(|e| e.to_string())?;
+    let profile = profile_lesen(noetig(&o, "profile")?)?;
+    let angaben = Zugangaben {
+        task_id: task_id.to_owned(),
+        session_id: noetig(&o, "session")?.to_owned(),
+        arbeitsordner,
+        auftrag: noetig(&o, "auftrag")?.to_owned(),
+        max_schritte,
+        registry: wert(&o, "registry").map(str::to_owned),
+        goose_wurzel: umgebung::goose_wurzel(&db)?,
+    };
+
+    let ablage = proxy_sandbox::ablage::oeffnen(&db).map_err(|e| e.to_string())?;
+    let bridge = Bridge::new(policy, RealFs, ablage).map_err(|e| e.to_string())?;
+    let laufzeit = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    // RM-7 vor dem Start des Brokers
+    laufzeit.block_on(zugmodul::sitzung_pruefen(&bridge, &angaben))?;
+    let zugang_broker: Box<dyn BrokerZugang> = match &broker_angaben {
+        Some(b) => bridge
+            .mit_ablage(|a| quelle.starten(b, a.tm()))
+            .ok_or("event store not available")??,
+        None => Box::new(KeinBroker::plattform()),
+    };
+    let zugang = Modellzugang::neu(profile, prozessumgebung());
+    let e = laufzeit.block_on(zugmodul::zug(&bridge, &zugang, zugang_broker, &angaben))?;
+    ausgeben(out, &zugmodul::als_json(task_id, &e))?;
+    Ok(0)
+}
+
+fn profil_pruefen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let o = optionen(args, &["profile", "profil"])?;
+    let p = profile_lesen(noetig(&o, "profile")?)?;
+    let mut aus = json!({
+        "ok": true,
+        "profile": p.profile().iter().map(|x| json!({
+            "name": x.name,
+            "server": x.server.iter().map(|s| json!({
+                "name": s.name,
+                "url": s.adresse.basis_url(),
+                "stufen": s.stufen.iter().map(|st| st.als_str()).collect::<Vec<_>>(),
+                "modell_alias": s.modell_alias,
+                "kontext_je_slot": s.kontext,
+                "slots": s.slots,
+            })).collect::<Vec<_>>(),
+        })).collect::<Vec<_>>(),
+    });
+    let Some(name) = wert(&o, "profil") else {
+        ausgeben(out, &aus)?;
+        return Ok(0);
+    };
+    let profil = p
+        .profil(name)
+        .ok_or_else(|| format!("unknown profile {name:?}"))?;
+    let umgebung = prozessumgebung();
+    let laufzeit = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let mut alle = true;
+    let mut server = Vec::new();
+    for s in &profil.server {
+        let r = laufzeit.block_on(server_pruefen(s, &umgebung, PROPS_FRIST));
+        alle &= r.is_ok();
+        server.push(match r {
+            Ok(_) => json!({ "server": s.name, "ok": true }),
+            Err(e) => json!({ "server": s.name, "ok": false, "fehler": e }),
+        });
+    }
+    aus["ok"] = json!(alle);
+    aus["laufende_server"] = json!(server);
+    ausgeben(out, &aus)?;
+    Ok(if alle { 0 } else { 4 })
+}
+
+/// D-G4: zeigt die Befehlszeile je Server; startet nichts. Der Schlüssel steht nie darin.
+fn profil_befehl(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let o = optionen(args, &["profile", "profil"])?;
+    let p = profile_lesen(noetig(&o, "profile")?)?;
+    let name = noetig(&o, "profil")?;
+    let profil = p
+        .profil(name)
+        .ok_or_else(|| format!("unknown profile {name:?}"))?;
+    let befehle: Vec<Value> = profil
+        .server
+        .iter()
+        .map(|s| {
+            let mut b = json!({
+                "server": s.name,
+                "programm": s.server_programm.clone().unwrap_or_else(|| "llama-server".into()),
+                "argumente": s.argumente(),
+                "modell_sha256": s.modell_sha256,
+            });
+            if let Some(v) = &s.api_key_env {
+                b["umgebung"] = json!({
+                    "LLAMA_API_KEY": format!("same value as the environment variable {v} of proxy-goose"),
+                });
+            }
+            b
+        })
+        .collect();
+    ausgeben(out, &json!({ "profil": name, "befehle": befehle }))?;
     Ok(0)
 }

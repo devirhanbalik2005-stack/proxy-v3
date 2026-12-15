@@ -343,6 +343,26 @@
   vorgelegten Plan mit genau seinem Hash, nur einmal, freigeben nur vor Ablauf (RM-6).
   `proxy_sandbox::prueflauf::vorgelegter_plan` (aus `freigegebener_plan` herausgelöst, gleiche
   Suche nach der Freigabe). 6 Tests.
+- AP 4.G, G-V5 (D-G4, D-G5, D-G7, D-G8, RM-7): `proxy-goose zug` (Modul
+  `proxy-goose-bridge::zug`) führt einen Zug von Goose für eine verknüpfte Sitzung aus: Regeln und
+  Profile geschützt gelesen (`geschuetzt_lesen`), Erweiterungen `developer`, `proxy_verify`,
+  `proxy_index`, `proxy_knowledge`, Provider der gewählten Stufe (Regel, sonst lokaler Entscheider,
+  sonst Standardstufe; `goose.routing`), Identität des Servers vor dem Zug (RM-2), Goose fragt keine
+  eigenen Entscheider. Vor allem anderen RM-7 (`sitzung_pruefen`: Sitzung mit genau diesem Task,
+  Task `RUNNING`, Arbeitsordner wie Verknüpfung, Goose-Sitzung und Prüfplan); erst danach startet
+  der Broker. Endet der Zug mit `PASS` des Stop-Gate, schließt der Task mit den Nachweisen
+  `pruefplan` ab (`VALIDATING` → `COMPLETED`). Den Broker startet nur das Programm `proxy-goose`
+  unter Windows (`src/broker_start.rs`, über `proxy_sandbox::launcher`, nur abgeglichen mit
+  `Lage::Bereit`); die Bibliothek bekommt ihn als `BrokerQuelle` (`cli::run_mit`). `profil pruefen`
+  (Profildatei, mit `--profil` die laufenden Server, Exit 4 bei Abweichung) und `profil befehl`
+  (Befehlszeile für `llama-server`, startet nichts, kein Schlüssel). Kontext und Ausgabegrenze für
+  `zug` aus der Profildatei (IK-1a). Architekturtest: Launcher in der Bridge nur in
+  `broker_start.rs`, nur `main.rs` bindet es ein, `erhoeht_erlaubt_ci` im Produktionscode nie
+  gesetzt. Skript-Server (kein Modell) mit Werkzeugaufrufen und Antwortfolge. Tests: 12 im Prozess
+  (ganzer Zug mit Testbroker, ohne Broker fail closed, RM-7, RM-2, Entscheider, `load_skill` und
+  `shell` auch über `!` im Auftrag von der Richtlinie abgelehnt, Werkzeugbestand, Eingaben, Links,
+  Profilbefehle, Umgebung) und Windows-E2E `e2e_zug` mit echtem Broker und GCC im Job
+  `gcc einzelschritte` (ZUG-00 bis ZUG-03).
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
