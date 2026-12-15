@@ -488,6 +488,15 @@
   `schicht`. Tests `crates/proxy-plan/tests/plan.rs` (KI-2.1 bis KI-2.14 und weitere),
   Architekturtest `planformat_ohne_datei_netz_und_store` (Hilfsfunktion `abhaengigkeiten` auch für
   den Test der Context Engine). ADR-024, `docs/ARCHITECTURE.md`.
+- AP 4.I, I-V3 (Spezifikation I-V1, freigegeben am 15.12.2026, 23:46): Freigabe je Arbeitsplan in
+  `proxy-tasks` (Modul `work_plan`): `present_work_plan` (Ereignis `arbeitsplan.vorgelegt`,
+  Gegenstand `arbeitsplan:<sha256>`, Wächter V-1 bis V-6), `draw_workflow_start` (S-1 bis S-4),
+  `draw_step` (Ereignis `approval.plan_drawn`, Z-1 bis Z-9, ein Schritt zugleich), Abschlusswächter
+  AB-1 (Nachweis `schritt`) und AB-2 (Nachweis `arbeitsplan`, verbraucht die Freigabe); gewöhnliche
+  Freigaben für Workflow mit Plan und Schritt-Tasks sowie `consume_approval`/`request_approval`
+  für Arbeitsplan-Freigaben gesperrt. Gemeinsame Wächterteile aus `check_plan.rs` wiederverwendet.
+  Tests `crates/proxy-tasks/tests/work_plan.rs`; ADR-024, `docs/TASK_STATES.md`,
+  `docs/POLICY_ATTACK_CASES.md`.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

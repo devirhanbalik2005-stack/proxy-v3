@@ -79,20 +79,6 @@ Das Crate liest weder Dateien noch den Event Store und greift nicht aufs
 Netz zu (Architekturtest `context_engine_ohne_datei_netz_und_store`); die
 Bridge (`proxy-goose-bridge::kontext`) trägt die Daten zusammen.
 
-## proxy-plan (AP 4.I, ADR-024)
-
-Arbeitsplan als reine Logik (D-I4): `pruefen` prüft eine Einreichung (Modell
-im PLAN-Zug oder Mensch) im Format 1 und sammelt alle Fehler mit Ort;
-`Plan::sha256` ist der SHA-256 der kanonischen Form (`proxy_store::canonical_json`,
-dieselbe Form wie Ereignisse und Prüfplan); `fortschreiben` bildet eine neue
-Version, in der erledigte Schritte unverändert bleiben; `naechster` wählt den
-nächsten Schritt nur aus Plan und Stand aus dem Event Store; `unterschied`
-zeigt Änderungen zwischen Versionen; `schicht` liefert den Inhalt der
-Plan-Schicht der Context Engine. Ein Plan gewährt keine Rechte (keine Felder
-für Befehle, Werkzeuge, Rechte, Modelle). Das Crate liest keine Dateien,
-schreibt nicht in den Event Store und greift nicht aufs Netz zu
-(Architekturtest `planformat_ohne_datei_netz_und_store`). Bindung und Freigabe
-im Event Store folgen in `proxy-tasks` (I-V3, nach Freigabe der Spezifikation).
 Zusammenfassungen großer Dateien (`Zusammenfassung`, H-V8) stehen in der
 Schicht `ausschnitte` nach den Ausschnitten, als ungeprüfter Text des
 genannten Modells gekennzeichnet und eingerückt als Daten.
@@ -107,3 +93,20 @@ für das Modell ans Ende des Gesprächs. Ereignisse schreibt sie nur über
 bleiben unverändert. Artefakte und Zusammenfassungen liegen im Ordner des
 Event Store (`artefakte/`), nicht im Arbeitsordner. Einzelheiten:
 `goose-bridge/README.md`, Abschnitt „Context Engine“.
+
+## proxy-plan (AP 4.I, ADR-024)
+
+Arbeitsplan als reine Logik (D-I4): `pruefen` prüft eine Einreichung (Modell
+im PLAN-Zug oder Mensch) im Format 1 und sammelt alle Fehler mit Ort;
+`Plan::sha256` ist der SHA-256 der kanonischen Form (`proxy_store::canonical_json`,
+dieselbe Form wie Ereignisse und Prüfplan); `fortschreiben` bildet eine neue
+Version, in der erledigte Schritte unverändert bleiben; `naechster` wählt den
+nächsten Schritt nur aus Plan und Stand aus dem Event Store; `unterschied`
+zeigt Änderungen zwischen Versionen; `schicht` liefert den Inhalt der
+Plan-Schicht der Context Engine. Ein Plan gewährt keine Rechte (keine Felder
+für Befehle, Werkzeuge, Rechte, Modelle). Das Crate liest keine Dateien,
+schreibt nicht in den Event Store und greift nicht aufs Netz zu
+(Architekturtest `planformat_ohne_datei_netz_und_store`). Bindung und Freigabe
+im Event Store liegen in `proxy-tasks` (Modul `work_plan`, I-V3): eine Freigabe
+je Planversion, Ziehungen für Workflow und Schritt-Tasks, Abschlusswächter
+(`docs/TASK_STATES.md`, Abschnitt „Freigabe je Arbeitsplan“).

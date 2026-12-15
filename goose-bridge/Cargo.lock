@@ -3081,6 +3081,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "proxy-plan"
+version = "0.1.0"
+dependencies = [
+ "proxy-store",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "proxy-policy"
 version = "0.1.0"
 dependencies = [
@@ -3123,6 +3133,7 @@ dependencies = [
 name = "proxy-tasks"
 version = "0.1.0"
 dependencies = [
+ "proxy-plan",
  "proxy-store",
  "rusqlite",
  "serde",

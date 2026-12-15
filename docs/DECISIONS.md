@@ -956,8 +956,9 @@ nicht anders angegeben.
   „Wie empfohlen freigeben“). Zuschnitt (D-I1): 4.I-a (I-V1 bis I-V9: Planformat, Freigabe,
   PLAN-Zug, Befehle, Schritt-Tasks nacheinander, Planänderung, keine doppelte Ausführung) jetzt;
   4.I-b (Koordinator mit parallelen Strängen, Workspace Manager) mit eigener Spezifikation nach der
-  Abnahme von 4.I-a. Umgesetzt: I-V2. Die Arbeitsplan-Freigabe in `proxy-tasks` (I-V3, D-I2
-  Variante B) beginnt erst nach der Freigabe der Spezifikation I-V1 (Änderung am Freigabemodell).
+  Abnahme von 4.I-a. Umgesetzt: I-V2, I-V3. Spezifikation I-V1
+  (`ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md`, Arbeitsplan-Freigabe in `proxy-tasks`, D-I2
+  Variante B) freigegeben am 15.12.2026, 23:46 (Karte „Wie empfohlen freigeben“, F-I1 bis F-I6).
   IK-7 bleibt bis zur Messung außerhalb von 4.I (D-I10); Abnahme ohne Messung (D-I11).
 - **Kontext:** E-3 (4.B) verlangt eine Freigabe je Workflow mit festem, im Event Store gebundenem
   Plan; IK-6 (4.C-1) eine lesende PLAN-Phase, einen Plan als JSON nach Schema und je Schritt einen
@@ -993,12 +994,44 @@ nicht anders angegeben.
     ein erledigter Schritt wird nie gewählt. `fortschritt` (k von n), `unterschied` (für die Anzeige
     vor der Freigabe), `schicht` (Text der Plan-Schicht: Titel, Beschreibung, Kriterien, erwartete
     Dateien, Abhängigkeiten, erledigte Schritte).
-- **Präzisierung gegenüber dem Plan (zur Bestätigung mit der Spezifikation I-V1):** Eine
+- **Präzisierung gegenüber dem Plan (mit F-I5 bestätigt):** Eine
   Wiederholung erledigter Arbeit ist ein **neuer Schritt mit neuer Id** (im Unterschied für den
   Menschen sichtbar, eigene Freigabe) statt einer Markierung „wiederholen“ am erledigten Schritt;
   so gehört jeder Schritt genau einem Schritt-Task, und kein Task läuft zweimal.
+- **Entscheidung (I-V3, Spezifikation I-V1):** Modul `proxy_tasks::work_plan`. Das System legt
+  einen Arbeitsplan vor (`present_work_plan`, Ereignis `arbeitsplan.vorgelegt`, Freigabe mit
+  Gegenstand `arbeitsplan:<sha256>`); ein Mensch erteilt **eine** Freigabe je Planversion
+  (F-I1, kein Ablauf F-I2); Start-Ziehung des Workflow (`draw_workflow_start`) und je Schritt
+  eine Ziehung für einen frischen System-Kind-Task `<workflow>.schritt-<id>` (`draw_step`), höchstens
+  ein aktiver Schritt (F-I3); Abschlusswächter AB-1 (Schritt nur mit Nachweis `schritt` = bestandener
+  Prüf-Task des Workflow, gezogen nach Schrittbeginn) und AB-2 (Workflow nur mit Nachweis
+  `arbeitsplan`, alle Schritte erfolgreich; verbraucht die Freigabe). Planänderung nur nach
+  Zurückziehen der alten Freigabe und ohne offenen Schritt-Task (F-I6). Prüf-Tasks bleiben Kinder
+  des Workflow und ziehen aus dessen Prüfplan (W-1 bis W-7 unverändert, D-I3). Gemeinsame Teile
+  aus `check_plan.rs` wiederverwendet (`fresh_system_child`, `approval_history`,
+  `completion_evidence`, `task_event_rows`); W-7 unverändert.
+- **Abweichungen von der Spezifikation (strenger, bei der Umsetzung festgelegt):**
+  - Ereignis der Ziehung heißt `approval.plan_drawn` statt `approval.drawn`. Grund: `ready_approval`
+    wertet `approval.drawn` als Freigabe eines Sandbox-Laufs (Harness `lauf_mit_freigabe`,
+    `im_sandbox_ausfuehren`); mit eigenem Namen trägt eine Arbeitsplan-Ziehung nie einen
+    Sandbox-Lauf, Builds laufen nur über Prüf-Tasks.
+  - V-2 als „Workflow ohne Eltern-Task“ (oberste Ebene) statt „kein Schritt- oder Prüf-Task“.
+  - V-6 verlangt zusätzlich, dass jeder erfolgreich abgeschlossene Schritt-Task unverändert und
+    vermerkt im neuen Plan steht (nicht nur, dass Vermerke stimmen).
+  - Gewöhnliche Übergänge nach `READY` sind auch für Schritt-Tasks gesperrt (Spezifikation 5.2
+    nannte den Workflow).
+  - Z-9 (keine zweite Ziehung desselben Schritts) ist zusätzliche Absicherung: Z-2 (frischer Task,
+    keine frühere Ziehung) weist jeden solchen Fall vorher ab.
 - **Tests:** `crates/proxy-plan/tests/plan.rs` (KI-2.1 bis KI-2.14, Fortschreiben, Lesen,
   Auswahl, Unterschied, Plan-Schicht, Fehlergrenze), `pruefung::tests` (Ids, Pfade, verbotene
-  Zeichen), Architekturtest; Gegenproben M-79 bis M-96 erkannt.
-- **Folgen:** Keine neue externe Abhängigkeit. `proxy-tasks`, `proxy-policy`, `proxy-store`,
-  Broker, Bridge und Goose-Patches durch I-V2 unverändert.
+  Zeichen), Architekturtest; Gegenproben M-79 bis M-96 erkannt. I-V3:
+  `crates/proxy-tasks/tests/work_plan.rs` (ganzer Ablauf mit einer Freigabe, Planänderung mit neuer
+  Freigabe, A-I1 bis A-I15, S-2, Z-7), Angriffsfälle in `docs/POLICY_ATTACK_CASES.md`. Gegenproben
+  M-97 bis M-133: 34 von 37 erkannt (M-101, M-102 und M-119 erst nach zusätzlichen Tests). Nicht
+  erkannt, weil ein anderer Wächter denselben Fall vorher abweist: M-114 (Z-5 „als erledigt
+  vermerkt“: ein Vermerk verlangt den abgeschlossenen Task mit derselben Id, Z-2), M-118 (Z-9,
+  hinter Z-2) und M-126 (AB-1, Eltern-Task laut Projektion; die Prüfung der Ziehung laut
+  Ereignissen weist ab). Diese drei Prüfungen bleiben als zusätzliche Absicherung.
+- **Folgen:** Keine neue externe Abhängigkeit (`proxy-tasks` hängt neu von `proxy-plan` ab).
+  `proxy-policy`, `proxy-store`, Broker, Bridge und Goose-Patches durch I-V2 und I-V3 unverändert;
+  bestehende Freigaben, Prüfpläne und Ziehungen verhalten sich wie bisher.

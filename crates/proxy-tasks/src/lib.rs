@@ -8,9 +8,12 @@
 //! * Approvals can only be decided by a human user, never by an agent.
 //! * AP 4.E-1: approval per check plan ([`check_plan`]): a granted check-plan approval is a quota
 //!   of check runs that the system draws for child tasks (guards W-1 to W-7, ADR-019).
+//! * AP 4.I: approval per work plan ([`work_plan`]): a granted work-plan approval starts the
+//!   workflow task and its step tasks through draws (guards V, S, Z and AB, ADR-024).
 
 pub mod check_plan;
 mod state;
+pub mod work_plan;
 
 use std::collections::BTreeMap;
 
@@ -25,6 +28,10 @@ pub use check_plan::{
     PROGRAM_STORED_EVENT, RECIPE_EVIDENCE, TEST_EVIDENCE,
 };
 pub use state::{TaskState, ALL_STATES};
+pub use work_plan::{
+    PlanDraw, WorkPlan, PLAN_DRAWN, STEP_EVIDENCE, WORK_PLAN_EVIDENCE, WORK_PLAN_PRESENTED,
+    WORK_PLAN_SUBJECT_PREFIX,
+};
 
 /// Projection schema of this component (see [`Store::migrate_component`]).
 pub const MIGRATIONS: &[&str] = &["
@@ -528,8 +535,11 @@ impl TaskTx<'_, '_> {
             return Err(TaskError::TransitionNotAllowed { from, to });
         }
         check_evidence(to, &input)?;
+        let mut consume_work_plan = None;
         if matches!(to, TaskState::Completed | TaskState::CompletedWithWarnings) {
             check_plan::check_plan_completion(self.tx.sql(), id, to, &input)?;
+            // AP 4.I (AB-1, AB-2)
+            consume_work_plan = work_plan::completion(self.tx.sql(), &task, to, &input)?;
         }
         if to == TaskState::Running {
             for dep in &task.depends_on {
@@ -566,6 +576,9 @@ impl TaskTx<'_, '_> {
                     ),
                 });
             }
+            // AP 4.I (Z-10, specification 5.2): work-plan approvals are only drawn; tasks with a
+            // work plan and step tasks reach READY only through draws
+            work_plan::ordinary_ready(self.tx.sql(), &task, &a.subject)?;
             if a.status != ApprovalStatus::Granted {
                 return Err(TaskError::ApprovalState {
                     id: aid,
@@ -573,6 +586,15 @@ impl TaskTx<'_, '_> {
                     expected: "GRANTED".into(),
                 });
             }
+            self.tx.append(NewEvent::new(
+                Some(id),
+                "approval.consumed",
+                json!({ "approval_id": aid, "by": by }),
+            ))?;
+            set_approval(self.tx, aid, ApprovalStatus::Consumed, None)?;
+        }
+        // AP 4.I (AB-2): completing the workflow consumes its work-plan approval
+        if let Some(aid) = consume_work_plan {
             self.tx.append(NewEvent::new(
                 Some(id),
                 "approval.consumed",
@@ -600,6 +622,12 @@ impl TaskTx<'_, '_> {
             return Err(TaskError::GuardFailed {
                 to: self.get(task_id)?.state,
                 reason: "check-plan approvals are requested with present_check_plan".into(),
+            });
+        }
+        if work_plan::is_work_plan_subject(subject) {
+            return Err(TaskError::GuardFailed {
+                to: self.get(task_id)?.state,
+                reason: "work-plan approvals are requested with present_work_plan".into(),
             });
         }
         self.insert_approval_request(task_id, subject, by)
@@ -657,6 +685,13 @@ impl TaskTx<'_, '_> {
             return Err(TaskError::GuardFailed {
                 to: TaskState::Ready,
                 reason: format!("approval {approval_id} is a check-plan approval"),
+            });
+        }
+        // AP 4.I (Z-10)
+        if work_plan::is_work_plan_subject(&a.subject) {
+            return Err(TaskError::GuardFailed {
+                to: TaskState::Ready,
+                reason: format!("approval {approval_id} is a work-plan approval"),
             });
         }
         if a.status != ApprovalStatus::Granted {

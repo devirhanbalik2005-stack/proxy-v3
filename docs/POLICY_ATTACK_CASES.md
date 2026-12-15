@@ -179,3 +179,26 @@ statt Modell.
 | A16 | große Datei unter `geheim/` (Lesen verboten) unter den geänderten Dateien | geht nicht an S1, keine Zusammenfassung, Ablehnung im Event Store | `h_v8_verbotene_datei_geht_nicht_an_s1` |
 | A17 | Anweisung im Dateiinhalt und in der Antwort von S1 (auch die Endmarke der Schicht) | an S1 jede Zeile mit `\| `, in der Schicht eingerückt als Daten und als `unverified, written by model S1` gekennzeichnet | KF-8.6 |
 | A18 | Datei im Cache nach dem Ablegen verändert | verworfen (nicht gelöscht, nicht gezeigt), S1 schreibt neu | KF-8.4 |
+
+## Freigabe je Arbeitsplan (AP 4.I, I-V3)
+
+Angriffe auf die Freigabe je Arbeitsplan (Spezifikation I-V1, ADR-024); die Wächter liegen in
+`proxy-tasks`, nicht in der Policy Engine. Tests in `crates/proxy-tasks/tests/work_plan.rs`.
+
+| ID | Fall | Erwartet | Test |
+|---|---|---|---|
+| A-I1 | Agent oder Benutzer legt vor oder zieht | `NotAuthorized` (V-1, S-1, Z-1) | `a_i1_nur_das_system_legt_vor_und_zieht` |
+| A-I2 | Agent oder System entscheidet die Arbeitsplan-Freigabe | `NotAuthorized` | `a_i2_nur_menschen_entscheiden` |
+| A-I3 | falscher Hash, fremder Task, nicht kanonische oder unvollständige Form, ungültiger Inhalt, Workflow nicht in `PLANNING` oder Kind-Task | abgelehnt (V-2, V-3) | `a_i3_hash_task_form_inhalt_und_zustand` |
+| A-I4 | erster Plan nicht Version 1, zweite Version 1, falscher Vorgänger, übersprungene Version | abgelehnt (V-4) | `a_i4_und_a_i5_versionen_und_offene_freigaben` |
+| A-I5 | neue Version, solange die alte Freigabe offen oder erteilt ist | abgelehnt (V-5) | `a_i4_und_a_i5_versionen_und_offene_freigaben` |
+| A-I6 | neue Version mit offenem Schritt-Task, gefälschtem Vermerk `erledigt` oder wieder verwendeter Id | abgelehnt (V-6) | `a_i6_offene_und_gefaelschte_schritte` |
+| A-I7 | Ziehung mit der Freigabe einer älteren Version oder eines anderen Workflow | abgelehnt (S-2, S-3, Z-4) | `a_i7_freigabe_einer_aelteren_version`, `s2_freigabe_eines_anderen_workflow` |
+| A-I8 | zweite Ziehung desselben Schritts oder des Starts; Ziehung eines als erledigt vermerkten Schritts | abgelehnt (S-4, Z-2, Z-5) | `a_i8_keine_zweite_ziehung` |
+| A-I9 | Schritt-Task mit fremdem Eltern-Task, falschem Namen, falschen Abhängigkeiten, vom Benutzer angelegt | abgelehnt (Z-2, Z-3, Z-5, Z-6) | `a_i9_eltern_name_abhaengigkeiten_und_ersteller` |
+| A-I10 | zweiter Schritt gleichzeitig aktiv | abgelehnt (Z-8) | `a_i10_nur_ein_aktiver_schritt` |
+| A-I11 | Arbeitsplan-Freigabe über `transition` oder `consume_approval`; gewöhnliche Freigabe für Workflow oder Schritt-Task; `request_approval` mit `arbeitsplan:` | abgelehnt (Z-10) | `a_i11_freigaben_nur_ueber_ziehungen` |
+| A-I12 | Ziehung nach Zurückziehen oder nach Abschluss des Workflow | abgelehnt (Z-4, Z-7) | `a_i12_nach_zurueckziehen_und_abschluss` |
+| A-I13 | Schritt-Abschluss ohne Nachweis `schritt`, mit Prüflauf vor Schrittbeginn oder mit fremdem Prüf-Task | abgelehnt (AB-1) | `a_i13_schrittabschluss_nur_mit_pruefung_nach_beginn` |
+| A-I14 | Workflow-Abschluss mit offenem, gescheitertem oder fehlendem Schritt, oder nach Zurückziehen | abgelehnt (AB-2) | `a_i14_workflow_abschluss_nur_mit_allen_schritten` |
+| A-I15 | Projektion manipuliert (Freigabe auf `GRANTED` gesetzt, Ziehung zurückgesetzt) | Ziehung zählt aus den Ereignissen; `projection_matches_events` false | `a_i15_manipulierte_projektion`, `a_i8_keine_zweite_ziehung` |

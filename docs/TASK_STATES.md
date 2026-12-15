@@ -44,6 +44,8 @@ Zusätzlich zur Tabelle prüft `TaskManager::transition`:
 | → `READY` (aus jedem Zustand) | Eine Freigabe desselben Tasks im Status `GRANTED`; sie wird im selben Schritt `CONSUMED`. Gilt auch für `BLOCKED`, `NEEDS_REVIEW` und `RECOVERY_REQUIRED` → `READY`, damit ein Umweg die Freigabe nicht umgeht. Eine Prüfplan-Freigabe (`pruefplan:<sha256>`) ist hier nie zulässig (A-9) |
 | → `READY` eines Prüf-Task durch eine Ziehung | Nur `draw_check_run`, Wächter W-1 bis W-7 (Abschnitt „Freigabe je Prüfplan“) |
 | → `COMPLETED*` eines Task mit vorgelegtem Prüfplan | Für jedes Rezept des zuletzt vorgelegten Plans ein Nachweis `pruefplan` (`PASSED`) mit Referenz `<Prüf-Task>:<Dateistand>`: der Prüf-Task ist ein Kind, `COMPLETED*`, aus diesem Plan gezogen und mit Nachweisen `dateistand` (derselbe Wert) und `rezept` abgeschlossen (F-E4, A-11) |
+| → `READY` eines Workflow mit Arbeitsplan oder eines Schritt-Task | Nur `draw_workflow_start` (S-1 bis S-4) oder `draw_step` (Z-1 bis Z-9), Abschnitt „Freigabe je Arbeitsplan“; gewöhnliche Freigaben und Arbeitsplan-Freigaben über `transition` sind abgelehnt (Z-10) |
+| → `COMPLETED*` eines Schritt-Task oder eines Workflow mit Arbeitsplan | AB-1 (Nachweis `schritt`) und AB-2 (Nachweis `arbeitsplan`, alle Schritte erfolgreich) |
 
 Nur `VALIDATING` führt in einen abgeschlossenen Zustand. `NOT_VERIFIED`,
 `FAILED`, `BLOCKED` und `NEEDS_REVIEW` erreichen `COMPLETED` nie direkt.
@@ -52,7 +54,8 @@ Nur `VALIDATING` führt in einen abgeschlossenen Zustand. `NOT_VERIFIED`,
 
 Status: `PENDING` → `GRANTED` | `DENIED`; `PENDING`/`GRANTED` → `CANCELLED`;
 `GRANTED` → `CONSUMED` (nur durch einen Übergang nach `READY`, bei einer
-Prüfplan-Freigabe durch die letzte Ziehung).
+Prüfplan-Freigabe durch die letzte Ziehung, bei einer Arbeitsplan-Freigabe durch den Abschluss
+des Workflow).
 
 Nur `Principal::User` darf eine Freigabe entscheiden. Agenten (LLM-Rollen) und
 das System selbst werden mit `NotAuthorized` abgewiesen, auch ein Agent, der
@@ -146,6 +149,62 @@ Spezifikation freigegeben am 11.12.2026, 17:42 (F-B1 A, F-B2, F-B3, F-B4). Code:
 | WT-5 (Harness) | Unmittelbar vor `start`: Datei am Pfad hat den SHA-256 der Testziehung |
 | WT-7 (Harness) | Mindestgarantien und G-19, G-08 `ENFORCED` |
 
+## Freigabe je Arbeitsplan (AP 4.I, ADR-024)
+
+Spezifikation `ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md` (I-V1) freigegeben am 15.12.2026, 23:46
+(F-I1 bis F-I6). Code: `crates/proxy-tasks/src/work_plan.rs`, Format und Prüfung in
+`crates/proxy-plan`.
+
+1. Das System legt für einen Workflow-Task (oberste Ebene, Zustand `PLANNING`) einen Arbeitsplan
+   vor (`present_work_plan`, nur `Principal::System`): Der Plan wird mit `proxy_plan::pruefen`
+   (erste Version) oder `proxy_plan::lesen` geprüft, der Hash muss der SHA-256 der vollständigen
+   kanonischen Form sein. Ereignis `arbeitsplan.vorgelegt` (SHA-256, Version, Vorgänger, Plan,
+   Auslöser), im selben Schritt eine Freigabe mit dem Gegenstand `arbeitsplan:<sha256>` und der
+   Übergang nach `AWAITING_APPROVAL`. `request_approval` mit diesem Gegenstand ist gesperrt.
+2. Ein Mensch erteilt die Freigabe wie jede andere (`decide`, nur `Principal::User`); sie hat
+   kein Ablaufdatum (F-I2) und kann jederzeit zurückgezogen werden (`cancel_approval`).
+3. Start-Ziehung (`draw_workflow_start`): der Workflow geht mit der erteilten Freigabe von
+   `AWAITING_APPROVAL` nach `READY`; die Freigabe bleibt `GRANTED`.
+4. Je Schritt legt das System den Kind-Task `<workflow>.schritt-<id>` mit den Abhängigkeiten des
+   Plans an und führt ihn mit `draw_step` nach `READY` (Ereignis `approval.plan_drawn` mit
+   Schritt und `k`). Es ist höchstens ein Schritt zugleich aktiv (F-I3).
+5. Ein Schritt-Task schließt nur mit dem Nachweis `schritt` ab, der einen bestandenen Prüf-Task
+   des Workflow nennt, der nach dem Beginn des Schritts (`RUNNING`) gezogen wurde (AB-1). Der
+   Workflow schließt nur mit dem Nachweis `arbeitsplan` (= Hash des zuletzt vorgelegten Plans) ab,
+   wenn jeder Schritt dieses Plans erfolgreich abgeschlossen oder als erledigt vermerkt ist (AB-2);
+   dieser Abschluss verbraucht die Freigabe (`approval.consumed`). Der Prüfplan-Wächter (F-E4)
+   gilt für den Workflow weiter.
+6. Planänderung (F-I6): neue Version `n + 1` mit dem Hash der vorigen als Vorgänger, erst wenn die
+   alte Freigabe zurückgezogen und kein Schritt-Task mehr offen ist; erfolgreich abgeschlossene
+   Schritte bleiben unverändert und als `erledigt` vermerkt, Ids anderer Schritt-Tasks werden nicht
+   wieder verwendet (F-I5: Wiederholung = neuer Schritt mit neuer Id). Jede Version braucht eine
+   eigene Freigabe.
+7. Eine Ziehung aus einem Arbeitsplan trägt keinen Sandbox-Lauf: `ready_approval` liefert für
+   solche Tasks nichts, Builds und Tests laufen nur über Prüf-Tasks (Prüfplan, ADR-019).
+
+| Nr. | Wächter (alle in einer Transaktion) |
+|---|---|
+| V-1 | Vorlegen nur durch `Principal::System` |
+| V-2 | Workflow in `PLANNING` und ohne Eltern-Task (kein Schritt- oder Prüf-Task) |
+| V-3 | Plan gültig (`proxy_plan`), für diesen Task, Hash = SHA-256 der vollständigen kanonischen Form |
+| V-4 | Erste Version 1 ohne Vorgänger; sonst Version des letzten Plans + 1 mit seinem Hash als Vorgänger |
+| V-5 | Die Freigabe der vorigen Version ist nicht mehr offen oder erteilt |
+| V-6 | Kein Schritt-Task offen; jeder erfolgreich abgeschlossene Schritt-Task steht unverändert und vermerkt im Plan; ein Vermerk `erledigt` nennt einen erfolgreich abgeschlossenen Schritt-Task; Ids anderer Schritt-Tasks sind gesperrt |
+| S-1 | Start-Ziehung nur durch `Principal::System` |
+| S-2, S-3 | Workflow in `AWAITING_APPROVAL`; Freigabe des Workflow, `GRANTED` laut Projektion **und** Ereignissen, Gegenstand = Hash des zuletzt vorgelegten Plans |
+| S-4 | Höchstens eine Start-Ziehung je Freigabe |
+| Z-1 | Schritt-Ziehung nur durch `Principal::System` |
+| Z-2 | Schritt-Task vom System als Kind des Workflow angelegt, nur `CREATED` → `ANALYZING` → `PLANNING` → `AWAITING_APPROVAL`, keine frühere Ziehung |
+| Z-3, Z-4 | Freigabe des Workflow erteilt (Projektion und Ereignisse) mit dem Gegenstand des zuletzt vorgelegten Plans |
+| Z-5 | Name `<workflow>.schritt-<id>`, der Schritt steht im Plan und ist nicht als erledigt vermerkt |
+| Z-6 | Abhängigkeiten des Task = Abhängigkeiten des Schritts im Plan |
+| Z-7 | Workflow in `RUNNING` |
+| Z-8 | Kein anderer gezogener Schritt-Task des Workflow ist noch nicht abgeschlossen |
+| Z-9 | Derselbe Schritt wurde aus dieser Freigabe noch nicht gezogen (aus den Ereignissen) |
+| Z-10 | Eine Arbeitsplan-Freigabe geht nie über `transition` nach `READY` oder über `consume_approval`; ein Workflow mit Arbeitsplan und ein Schritt-Task gehen nie mit einer gewöhnlichen Freigabe nach `READY` |
+| AB-1 | Schritt-Task → `COMPLETED*` nur mit Nachweis `schritt`: Prüf-Task des Workflow, `COMPLETED*`, gezogen nach dem Beginn des Schritts |
+| AB-2 | Workflow mit Arbeitsplan → `COMPLETED*` nur mit Nachweis `arbeitsplan` (Hash des letzten Plans), Freigabe erteilt, alle Schritte erfolgreich; verbraucht die Freigabe |
+
 ## Ereignisse
 
 Jede Änderung ist ein Ereignis im Event Store; die Tabellen `tasks`,
@@ -164,6 +223,8 @@ Ereignissen neu auf und vergleicht.
 | `pruefplan.vorgelegt` | SHA-256, `max_laeufe`, `gueltig_bis_ms`, Plan, Auslöser (AP 4.E-1) |
 | `approval.drawn` | Freigabe-ID, Eltern-Task, `k`, `max_laeufe`, Plan-Hash, Auslöser; am Prüf-Task (AP 4.E-1) |
 | `approval.test_drawn` | Freigabe-ID, Prüf-Task, Haupt-Task, Rezept, `k`, Plan-Hash, SHA-256 des Programms, Auslöser; am Test-Task (AP 4.E-b) |
+| `arbeitsplan.vorgelegt` | SHA-256, Version, Vorgänger, Plan (vollständige Form), Auslöser; am Workflow-Task (AP 4.I, I-V3) |
+| `approval.plan_drawn` | Freigabe-ID, Workflow, Schritt (leer bei der Start-Ziehung), `k`, Plan-Hash, Auslöser; am gezogenen Task (AP 4.I, I-V3) |
 | `sandbox.pruefling_abgelegt` | Plan-Hash, `k`, Rezept, Programmname, SHA-256, Größe; am Prüf-Task (AP 4.E-b) |
 | `sandbox.test_ausgabe` | Test-Task, Auftrag, Ende, Exit-Code, Auszug der Ausgabe (Ende, höchstens 4 KiB), SHA-256 der Ausgabe, gekürzt; am Prüf-Task (AP 4.E-b) |
 | `policy.decision` | Aktion und Entscheidung der Policy Engine (`crates/proxy-policy`) |

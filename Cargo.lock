@@ -344,6 +344,7 @@ dependencies = [
 name = "proxy-tasks"
 version = "0.1.0"
 dependencies = [
+ "proxy-plan",
  "proxy-store",
  "rusqlite",
  "serde",

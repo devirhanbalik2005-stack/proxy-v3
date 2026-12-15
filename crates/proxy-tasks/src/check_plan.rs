@@ -99,14 +99,14 @@ pub fn check_plan_sha256(plan: &serde_json::Value) -> String {
         .collect()
 }
 
-fn guard(to: TaskState, reason: impl Into<String>) -> TaskError {
+pub(crate) fn guard(to: TaskState, reason: impl Into<String>) -> TaskError {
     TaskError::GuardFailed {
         to,
         reason: reason.into(),
     }
 }
 
-fn json_err(e: serde_json::Error) -> TaskError {
+pub(crate) fn json_err(e: serde_json::Error) -> TaskError {
     TaskError::Store(StoreError::Json(e))
 }
 
@@ -138,7 +138,7 @@ pub(crate) fn test_recipes(plan: &serde_json::Value) -> Vec<String> {
 }
 
 /// Events of one task as (kind, payload).
-fn task_event_rows(
+pub(crate) fn task_event_rows(
     conn: &rusqlite::Connection,
     task_id: &str,
 ) -> Result<Vec<(String, serde_json::Value)>> {
@@ -188,16 +188,21 @@ pub(crate) fn latest_plan(conn: &rusqlite::Connection, task_id: &str) -> Result<
 
 /// State of one approval according to the events alone.
 #[derive(Debug, Default)]
-struct ApprovalHistory {
-    task_id: Option<String>,
-    subject: Option<String>,
-    granted: bool,
-    cancelled: bool,
-    consumed: bool,
-    draws: u32,
+pub(crate) struct ApprovalHistory {
+    pub(crate) task_id: Option<String>,
+    pub(crate) subject: Option<String>,
+    /// AP 4.I: decided at all (granted or denied).
+    pub(crate) decided: bool,
+    pub(crate) granted: bool,
+    pub(crate) cancelled: bool,
+    pub(crate) consumed: bool,
+    pub(crate) draws: u32,
 }
 
-fn approval_history(conn: &rusqlite::Connection, approval_id: i64) -> Result<ApprovalHistory> {
+pub(crate) fn approval_history(
+    conn: &rusqlite::Connection,
+    approval_id: i64,
+) -> Result<ApprovalHistory> {
     let mut stmt = conn.prepare(
         "SELECT task_id, kind, payload FROM events
          WHERE kind IN ('approval.requested', 'approval.decided', 'approval.cancelled',
@@ -223,7 +228,10 @@ fn approval_history(conn: &rusqlite::Connection, approval_id: i64) -> Result<App
                 h.task_id = task;
                 h.subject = p["subject"].as_str().map(str::to_owned);
             }
-            "approval.decided" => h.granted = p["granted"].as_bool() == Some(true),
+            "approval.decided" => {
+                h.decided = true;
+                h.granted = p["granted"].as_bool() == Some(true);
+            }
             "approval.cancelled" => h.cancelled = true,
             "approval.consumed" => h.consumed = true,
             _ => h.draws += 1,
@@ -232,20 +240,21 @@ fn approval_history(conn: &rusqlite::Connection, approval_id: i64) -> Result<App
     Ok(h)
 }
 
-/// W-7: the check task was created by the system for `parent` without dependencies and went
-/// only CREATED -> ANALYZING -> PLANNING -> AWAITING_APPROVAL; nothing else happened to it.
-fn check_fresh_check_task(conn: &rusqlite::Connection, child: &Task, parent: &str) -> Result<()> {
-    let to = TaskState::Ready;
-    if !child.depends_on.is_empty() {
-        return Err(guard(to, "a check task has no dependencies"));
-    }
-    let rows = task_event_rows(conn, &child.id)?;
+/// The task `child_id` was created by the system as a child of `parent` and went only
+/// CREATED -> ANALYZING -> PLANNING -> AWAITING_APPROVAL; nothing else happened to it (W-7, and
+/// Z-2 of the work plan, AP 4.I).
+pub(crate) fn fresh_system_child(
+    conn: &rusqlite::Connection,
+    child_id: &str,
+    parent: &str,
+) -> Result<bool> {
+    let rows = task_event_rows(conn, child_id)?;
     let expected = [
         (TaskState::Created, TaskState::Analyzing),
         (TaskState::Analyzing, TaskState::Planning),
         (TaskState::Planning, TaskState::AwaitingApproval),
     ];
-    let fresh = rows.len() == 1 + expected.len()
+    Ok(rows.len() == 1 + expected.len()
         && rows[0].0 == "task.created"
         && rows[0].1["by"] == json!(Principal::System)
         && rows[0].1["parent_id"].as_str() == Some(parent)
@@ -256,8 +265,17 @@ fn check_fresh_check_task(conn: &rusqlite::Connection, child: &Task, parent: &st
                 kind == "task.transition"
                     && p["from"].as_str() == Some(from.as_str())
                     && p["to"].as_str() == Some(to.as_str())
-            });
-    if !fresh {
+            }))
+}
+
+/// W-7: the check task was created by the system for `parent` without dependencies and went
+/// only CREATED -> ANALYZING -> PLANNING -> AWAITING_APPROVAL; nothing else happened to it.
+fn check_fresh_check_task(conn: &rusqlite::Connection, child: &Task, parent: &str) -> Result<()> {
+    let to = TaskState::Ready;
+    if !child.depends_on.is_empty() {
+        return Err(guard(to, "a check task has no dependencies"));
+    }
+    if !fresh_system_child(conn, &child.id, parent)? {
         return Err(guard(
             to,
             format!(
@@ -328,7 +346,9 @@ fn plan_with_sha(
 }
 
 /// Evidence of the last transition of `task` into `COMPLETED`/`COMPLETED_WITH_WARNINGS`.
-fn completion_evidence(rows: &[(String, serde_json::Value)]) -> Result<Option<Vec<Evidence>>> {
+pub(crate) fn completion_evidence(
+    rows: &[(String, serde_json::Value)],
+) -> Result<Option<Vec<Evidence>>> {
     let Some((_, done)) = rows.iter().rev().find(|(k, p)| {
         k == "task.transition"
             && matches!(
