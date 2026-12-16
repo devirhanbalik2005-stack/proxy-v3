@@ -455,10 +455,21 @@ pub(crate) struct Zugteile {
     pub(crate) erweiterungen: Vec<ExtensionConfig>,
     /// Nachricht an das Modell.
     pub(crate) nachricht: String,
-    /// Broker für `proxy_verify` und das Stop-Gate; ohne: kein Prüfdienst angemeldet.
-    pub(crate) broker: Option<Box<dyn BrokerZugang>>,
+    /// Prüfdienst für `proxy_verify` und das Stop-Gate.
+    pub(crate) pruefung: Pruefquelle,
     /// AP 4.I, I-V6: Schritt des Arbeitsplans für die Plan-Schicht (nur im Schritt-Zug).
     pub(crate) plan: Option<proxy_context::PlanSchritt>,
+}
+
+/// Woher der Prüfdienst eines Zuges kommt (AP 4.I-b, I-V10).
+pub(crate) enum Pruefquelle {
+    /// Kein Prüfdienst (PLAN-Zug).
+    Keine,
+    /// Eigener Broker: der Zug meldet einen Prüfdienst nur für seine Sitzung an.
+    Eigen(Box<dyn BrokerZugang>),
+    /// Der Aufrufer hat einen Prüfdienst für diese Sitzung angemeldet
+    /// ([`Bridge::pruefung_fuer`], ein Broker für mehrere Züge eines Prozesses).
+    Gemeinsam,
 }
 
 /// Ergebnis von [`goose_zug`].
@@ -501,11 +512,13 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
     server_pruefen(&server, zugang.umgebung(), PROPS_FRIST).await?;
     let provider = zugang.provider(&wahl, &angaben.task_id, Arc::clone(&protokoll))?;
     let mc = zugang.model_config(&wahl)?;
-    // IK-1b: kürzere Vorlagen für die Verdichtung, Zielgröße aus dem Kontext des Servers
+    // IK-1b: kürzere Vorlagen für die Verdichtung, Zielgröße aus dem Kontext des Servers; belegt
+    // bis zum Ende des Zuges (I-V10, NB-4: kein gleichzeitiger Zug mit anderer Kontextgröße)
     let kontext = server.kontext as usize;
-    crate::verdichtung::vorlagen_ablegen(&angaben.goose_wurzel, kontext)?;
-    // Dienste der Bridge für diese Sitzung (leben bis zum Ende des Zuges)
-    let lesen = bridge.lesewerkzeuge(angaben.registry.as_deref(), server.kontext)?;
+    let _vorlagen = crate::verdichtung::vorlagen_belegen(&angaben.goose_wurzel, kontext)?;
+    // Dienste der Bridge nur für diese Sitzung (leben bis zum Ende des Zuges; I-V10, NB-1)
+    let eigene = [angaben.session_id.clone()];
+    let lesen = bridge.lesewerkzeuge_fuer(angaben.registry.as_deref(), server.kontext, &eigene)?;
     // IK-1c (H-V4, H-V7, H-V8): Auftrag, Budget, Registry und S1 der Schichten zu Zugbeginn und
     // nach einer Verdichtung; ein zu kleiner Kontext ist ein Fehler, bevor der Zug beginnt
     // H-V8 (D-H8): Zusammenfassungen nur mit S1 im Profil
@@ -523,7 +536,10 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
             plan: teile.plan,
         },
     )?;
-    let _pruefung = teile.broker.map(|b| bridge.pruefung(b, Fristen::default()));
+    let _pruefung = match teile.pruefung {
+        Pruefquelle::Eigen(b) => Some(bridge.pruefung_fuer(b, Fristen::default(), &eigene)),
+        Pruefquelle::Keine | Pruefquelle::Gemeinsam => None,
+    };
 
     let pm = Arc::new(PermissionManager::new(angaben.goose_wurzel.join("config")));
     let mut config =
@@ -604,6 +620,26 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
     broker: Box<dyn BrokerZugang>,
     angaben: &Zugangaben,
 ) -> Result<Zugergebnis, String> {
+    zug_mit(bridge, zugang, Pruefquelle::Eigen(broker), angaben).await
+}
+
+/// AP 4.I-b, I-V10: wie [`zug`], aber mit dem Prüfdienst, den der Aufrufer für diese Sitzung
+/// angemeldet hat ([`Bridge::pruefung_fuer`]); so teilen sich mehrere Züge eines Prozesses einen
+/// Broker. Ohne angemeldeten Prüfdienst zieht das Stop-Gate nicht (fail closed).
+pub async fn zug_gemeinsam<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    zugang: &Modellzugang,
+    angaben: &Zugangaben,
+) -> Result<Zugergebnis, String> {
+    zug_mit(bridge, zugang, Pruefquelle::Gemeinsam, angaben).await
+}
+
+async fn zug_mit<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    zugang: &Modellzugang,
+    pruefung: Pruefquelle,
+    angaben: &Zugangaben,
+) -> Result<Zugergebnis, String> {
     let sitzung = sitzung_pruefen(bridge, angaben).await?;
     let roh = goose_zug(
         bridge,
@@ -613,7 +649,7 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
         Zugteile {
             erweiterungen: erweiterungen(),
             nachricht: angaben.auftrag.clone(),
-            broker: Some(broker),
+            pruefung,
             plan: None,
         },
     )

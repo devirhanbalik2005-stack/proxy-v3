@@ -22,8 +22,10 @@
 //! Weicht eine der drei Vorlagen ab (anderer Kontext, andere Fassung der Bridge), ersetzt die
 //! Bridge sie (neu schreiben, dann umbenennen) und prüft danach den SHA-256 jeder Datei.
 
+use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use goose::agents::TurnSettings;
 use goose::config::paths::Paths;
@@ -240,6 +242,56 @@ pub fn vorlagen_ablegen(
         });
     }
     Ok(ergebnis)
+}
+
+/// AP 4.I-b, I-V10 (NB-4): Kontextgröße der Vorlagen je Goose-Ordner und Zahl der Züge, die sie in
+/// diesem Prozess gerade nutzen.
+static BELEGT: Mutex<BTreeMap<PathBuf, (usize, usize)>> = Mutex::new(BTreeMap::new());
+
+/// Meldung, wenn ein Zug Vorlagen einer anderen Kontextgröße bräuchte als ein laufender Zug.
+pub const VORLAGEN_BELEGT: &str = "another turn of this process uses the compaction templates \
+     for a different context size; turns with different context sizes run one after the other";
+
+/// Belegung der Vorlagen durch einen Zug; endet mit dem Wert.
+#[derive(Debug)]
+pub struct Vorlagenbelegung {
+    wurzel: PathBuf,
+}
+
+impl Drop for Vorlagenbelegung {
+    fn drop(&mut self) {
+        let mut b = BELEGT.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(e) = b.get_mut(&self.wurzel) {
+            e.1 = e.1.saturating_sub(1);
+            if e.1 == 0 {
+                b.remove(&self.wurzel);
+            }
+        }
+    }
+}
+
+/// AP 4.I-b, I-V10 (NB-4): legt die Vorlagen wie [`vorlagen_ablegen`] ab und belegt sie für die
+/// Dauer eines Zuges. Die Vorlagen liegen im gemeinsamen Goose-Ordner; läuft in diesem Prozess
+/// schon ein Zug mit Vorlagen einer anderen Kontextgröße, startet dieser Zug nicht
+/// ([`VORLAGEN_BELEGT`]). Das Ablegen selbst läuft je Prozess nacheinander.
+pub fn vorlagen_belegen(
+    goose_wurzel: &Path,
+    kontext_tokens: usize,
+) -> Result<Vorlagenbelegung, String> {
+    let mut b = BELEGT
+        .lock()
+        .map_err(|_| "compaction templates not available".to_owned())?;
+    let wurzel = goose_wurzel.to_path_buf();
+    if let Some((k, n)) = b.get(&wurzel) {
+        if *n > 0 && *k != kontext_tokens {
+            return Err(VORLAGEN_BELEGT.to_owned());
+        }
+    }
+    vorlagen_ablegen(goose_wurzel, kontext_tokens)?;
+    let e = b.entry(wurzel.clone()).or_insert((kontext_tokens, 0));
+    e.0 = kontext_tokens;
+    e.1 += 1;
+    Ok(Vorlagenbelegung { wurzel })
 }
 
 #[cfg(test)]

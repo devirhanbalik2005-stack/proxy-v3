@@ -565,6 +565,14 @@
   einen Menschen, Schritt 1 mit Bau-FAIL und Korrektur, Planänderung ohne Freigabe ohne Zug,
   Schritt 2, Workflow `COMPLETED`, Hash-Kette und Projektion. Angriffsszenarien des Plans (AW-1
   bis AW-18) mit ihren Tests in `docs/POLICY_ATTACK_CASES.md`; ADR-024, `docs/STATUS.md`.
+- AP 4.I-b, I-V10 (Spezifikation `ap4/AP4_4I_B_SPEZIFIKATION.md`, freigegeben am 16.12.2026, 16:49):
+  mehrere Züge in einem Prozess. Prüf- und Lesedienst eines Zuges nur für die eigene Sitzung
+  (`Bridge::pruefung_fuer`, `Bridge::lesewerkzeuge_fuer`), ein Broker für mehrere Züge
+  (`zug::zug_gemeinsam`), `build` zieht nach einem Abbruch beim Warten keinen Lauf
+  (`ABGEBROCHEN_VOR_DEM_LAUF`), Vorlagen der Verdichtung je Prozess belegt (verschiedene
+  Kontextgrößen nacheinander, `VORLAGEN_BELEGT`). Tests `tests/nebenlaeufig.rs` (KI-10.1 bis
+  KI-10.6, Skript-Server, kein Modell); `goose-bridge/README.md`, ADR-025, `docs/STATUS.md`.
+  Gegenproben M-229 bis M-235: 7 von 7 erkannt.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

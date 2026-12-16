@@ -138,6 +138,31 @@ pub(crate) trait Sitzungsdienst: Send + Sync {
     fn kennt(&self, session_id: &str) -> bool;
 }
 
+/// AP 4.I-b, I-V10 (NB-1): welche Sitzungen ein Dienst bedient. `Alle`: jede verknüpfte Sitzung
+/// der Bridge (wie bisher); `Nur`: nur diese. Laufen mehrere Züge in einem Prozess, meldet jeder
+/// Zug seine Dienste nur für die eigene Sitzung an; sonst fände ein Aufruf zwei Dienste und
+/// würde abgelehnt ([`Dienste::fuer`]).
+#[derive(Debug, Clone)]
+pub(crate) enum Sitzungsauswahl {
+    Alle,
+    Nur(std::collections::BTreeSet<String>),
+}
+
+impl Sitzungsauswahl {
+    pub(crate) fn nur(sitzungen: &[String]) -> Self {
+        Sitzungsauswahl::Nur(sitzungen.iter().cloned().collect())
+    }
+
+    /// `session_id` gehört dazu und ist mit einem Task der Bridge verknüpft.
+    pub(crate) fn kennt<F: FsCheck>(&self, innen: &Innen<F>, session_id: &str) -> bool {
+        let gewaehlt = match self {
+            Sitzungsauswahl::Alle => true,
+            Sitzungsauswahl::Nur(s) => s.contains(session_id),
+        };
+        gewaehlt && innen.sitzung(session_id).is_some()
+    }
+}
+
 /// Angemeldete Dienste einer Erweiterung (prozessweit, schwach: ein Dienst endet mit dem Wert,
 /// den die Anmeldung zurückgibt). Goose startet eingebaute Erweiterungen ohne Zustand; der Server
 /// findet den Dienst über die Sitzung des Aufrufs.

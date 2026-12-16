@@ -91,6 +91,9 @@ pub const EREIGNIS_LAGE: &str = "goose.lagemeldung";
 /// IK-2: so viele Prüfläufe in Folge mit denselben Fehlern lösen die Lagemeldung aus; kommen sie
 /// danach noch einmal, endet der Task mit `NOT_VERIFIED`.
 pub const STILLSTAND_LAEUFE: usize = 3;
+/// AP 4.I-b, I-V10: Grund, wenn ein Aufruf von `build` abgebrochen wurde, während er auf den Event
+/// Store oder den Broker wartete (etwa durch die Frist von Goose); kein Lauf wurde gezogen.
+pub const ABGEBROCHEN_VOR_DEM_LAUF: &str = "the call was cancelled before the sandbox run started";
 /// So oft in Folge darf das Stop-Gate den Zug ohne neuen Prüflauf anhalten (Dateien unverändert
 /// seit einem Lauf, der mit Compiler-Diagnosen scheiterte, nicht lesbar, Auftrag ungültig); beim
 /// nächsten Mal endet der Task mit `NOT_VERIFIED`.
@@ -490,6 +493,8 @@ struct Dienst<F: FsCheck> {
     bridge: Bridge<F>,
     zugang: Mutex<Box<dyn BrokerZugang>>,
     fristen: Fristen,
+    /// AP 4.I-b, I-V10: bediente Sitzungen (ein Broker für alle).
+    sitzungen: crate::Sitzungsauswahl,
 }
 
 impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
@@ -522,7 +527,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
 
 impl<F: FsCheck + Send + Sync + 'static> Sitzungsdienst for Dienst<F> {
     fn kennt(&self, session_id: &str) -> bool {
-        self.bridge.innen.sitzung(session_id).is_some()
+        self.sitzungen.kennt(&self.bridge.innen, session_id)
     }
 }
 
@@ -585,6 +590,11 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
         let Ok(mut zugang) = self.zugang.lock() else {
             return Antwort::nicht("sandbox broker not available", None);
         };
+        // AP 4.I-b, I-V10: wer auf den Event Store oder den Broker gewartet hat und inzwischen
+        // abgebrochen wurde (Frist von Goose), zieht keinen Lauf mehr
+        if abbruch.load(Ordering::SeqCst) {
+            return Antwort::nicht(ABGEBROCHEN_VOR_DEM_LAUF, None);
+        }
         let v = match zugang.verbinden(tm) {
             Ok(v) => v,
             Err(g) => return Antwort::nicht(&g, None),
@@ -1258,6 +1268,7 @@ pub(crate) fn pruefer_fuer<F: FsCheck + Send + Sync + 'static>(
                 "verification is not set up for this session".into(),
             ))),
             fristen: Fristen::default(),
+            sitzungen: crate::Sitzungsauswahl::Alle,
         })
     })
 }
@@ -1281,11 +1292,33 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
     /// Bridge als Prüfdienst für ihre Sitzungen. `zugang`: Broker für die Prüfläufe
     /// ([`KeinBroker`] unter Linux und macOS).
     pub fn pruefung(&self, zugang: Box<dyn BrokerZugang>, fristen: Fristen) -> Pruefung {
+        self.pruefung_mit(zugang, fristen, crate::Sitzungsauswahl::Alle)
+    }
+
+    /// AP 4.I-b, I-V10 (NB-1, NB-3): wie [`Self::pruefung`], aber nur für `sitzungen`, alle mit
+    /// demselben Broker. Laufen mehrere Züge in einem Prozess, gibt es so genau einen Prüfdienst je
+    /// Sitzung und einen Brokerzugang für alle; Prüfläufe laufen nacheinander.
+    pub fn pruefung_fuer(
+        &self,
+        zugang: Box<dyn BrokerZugang>,
+        fristen: Fristen,
+        sitzungen: &[String],
+    ) -> Pruefung {
+        self.pruefung_mit(zugang, fristen, crate::Sitzungsauswahl::nur(sitzungen))
+    }
+
+    fn pruefung_mit(
+        &self,
+        zugang: Box<dyn BrokerZugang>,
+        fristen: Fristen,
+        sitzungen: crate::Sitzungsauswahl,
+    ) -> Pruefung {
         goose::builtin_extension::register_builtin_extension(ERWEITERUNG, server_starten);
         let dienst: Arc<dyn Pruefer> = Arc::new(Dienst {
             bridge: self.clone(),
             zugang: Mutex::new(zugang),
             fristen,
+            sitzungen,
         });
         DIENSTE.anmelden(&dienst);
         Pruefung { _dienst: dienst }

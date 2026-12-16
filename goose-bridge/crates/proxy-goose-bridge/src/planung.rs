@@ -816,7 +816,7 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
                 anlass.as_ref(),
                 &auftrag,
             ),
-            broker: None,
+            pruefung: crate::zug::Pruefquelle::Keine,
             plan: None,
         },
     )

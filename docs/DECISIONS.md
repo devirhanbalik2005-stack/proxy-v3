@@ -1386,3 +1386,66 @@ nicht anders angegeben.
   `proxy-sandbox` und `proxy-context` durch I-V6 bis I-V9 unverändert, die Kern-Crates durch I-V7
   bis I-V9 gar nicht, `.github` nur mit dem neuen Testaufruf aus I-V9, Goose-Patches unverändert; bestehende Freigaben,
   Prüfpläne, Ziehungen und Ausführungszüge ohne Arbeitsplan verhalten sich wie bisher.
+
+## ADR-025: Parallele Stränge, Workspace Manager und Koordinator (AP 4.I-b)
+
+- **Status:** Spezifikation `ap4/AP4_4I_B_SPEZIFIKATION.md` mit F-P1 bis F-P10 (darin die Änderungen
+  am Sicherheits- und Freigabemodell S-A, S-B, S-C) freigegeben am 16.12.2026, 16:49 (Karte „Wie
+  empfohlen freigeben“). Reihenfolge (F-P1): I-V10 Nebenläufigkeit in einem Prozess, I-V11
+  Workspace Manager, I-V12 Koordinator, I-V13 Nachweis. Umgesetzt: I-V10. Kein Goose-Patch (F-P9).
+- **Kontext:** 4.I-a führt die Schritte eines Arbeitsplans nacheinander aus (ADR-024, Z-8). 4.I-b
+  soll unabhängige Schritte gleichzeitig ausführen, jeden in einer eigenen Goose-Sitzung und einer
+  eigenen Arbeitskopie. Die Bestandsaufnahme der Spezifikation (Abschnitt 2, NB-1 bis NB-12) zeigte,
+  dass die Bridge bis dahin genau einen Zug je Prozess annahm.
+- **Entscheidung (I-V10, Nebenläufigkeit in einem Prozess):**
+  - Dienste je Sitzung (NB-1): Die eingebauten Erweiterungen finden ihren Dienst prozessweit über
+    die Sitzung des Aufrufs und verlangen genau einen Treffer. Bisher kannten Prüf- und Lesedienst
+    jede verknüpfte Sitzung der Bridge; zwei gleichzeitige Züge hätten jeden Aufruf von `build`
+    und `proxy_index__*` mit „this session is linked more than once“ abgewiesen. Neu meldet ein
+    Zug seinen Lesedienst (`Bridge::lesewerkzeuge_fuer`) und, mit eigenem Broker, seinen
+    Prüfdienst (`Bridge::pruefung_fuer`) nur für die eigene Sitzung an
+    (`Sitzungsauswahl::Nur`). `Bridge::pruefung` und `Bridge::lesewerkzeuge` bleiben wie bisher
+    (`Alle`).
+  - Ein Broker für mehrere Züge (NB-3, F-P6): `Bridge::pruefung_fuer` mit einer Liste von
+    Sitzungen meldet einen Prüfdienst mit einem Brokerzugang für alle an; `zug::zug_gemeinsam`
+    führt einen Zug mit diesem Dienst aus (`Pruefquelle::Gemeinsam`), ohne einen eigenen
+    anzumelden. Prüfläufe laufen nacheinander (Sperre des Event Store und des Zugangs, NB-2); kein
+    `BUSY` zwischen eigenen Läufen. `proxy-sandbox` bleibt unverändert.
+  - Abbruch vor dem Lauf (R-B6): Goose bricht den Aufruf eines eingebauten Werkzeugs nach seiner
+    Frist ab (ohne eigene Angabe 300 s, `DEFAULT_EXTENSION_TIMEOUT`, über die Goose-Konfiguration
+    änderbar). Ein Prüflauf prüft den Abbruch bisher erst in der Kette, also nach der Ziehung
+    (`proxy-sandbox/src/prueflauf.rs:521`). Neu prüft `build` den Abbruch, sobald es Event Store
+    und Brokerzugang hat, und antwortet ohne Ziehung mit `ABGEBROCHEN_VOR_DEM_LAUF`. Eine
+    ausdrückliche Frist für `proxy_verify` legt I-V12 fest (Wartezeit bis K−1 fremde Läufe).
+  - Vorlagen der Verdichtung (NB-4, F-P7): `verdichtung::vorlagen_belegen` legt die Vorlagen wie
+    bisher ab und belegt sie bis zum Ende des Zuges. Läuft im Prozess schon ein Zug mit Vorlagen
+    einer anderen Kontextgröße im selben Goose-Ordner, startet der neue Zug nicht
+    (`VORLAGEN_BELEGT`, vor jedem Modellaufruf und ohne Zustandsänderung); bei gleicher
+    Kontextgröße laufen beide.
+  - Unverändert nach Prüfung: Goose-Sitzungen mehrerer Züge in einer Datei (NB-5, kein
+    gemeinsamer `SessionManager` nötig), relative Pfade gegen das Arbeitsverzeichnis der Sitzung
+    (NB-6, kein Goose-Patch), Slots je Profil (NB-7), Ergebnis je Task aus den eigenen Ereignissen
+    (NB-8), geteiltes Kontingent je Prüfplan (NB-9, gilt für Schritte eines Workflow, Test in
+    I-V12), prozessweite Umgebung (NB-10), mehrere Threads der Laufzeit (NB-11; die Laufzeit je
+    Runde legt I-V12 fest). NB-12 (Z-8') folgt in I-V12.
+- **Tests (I-V10):** `goose-bridge/crates/proxy-goose-bridge/tests/nebenlaeufig.rs` (Skript-Server,
+  kein Modell, keine Leistungsaussage; Testbroker mit nachgebautem GCC):
+  `ki_10_1_zwei_zuege_gleichzeitig_ein_broker` (KI-10.1, KI-10.4, KI-10.5: zwei Züge
+  gleichzeitig mit einem Broker, je eigener Ordner und Server, eine Goose-Datenbank; beide bauen,
+  bestehen und schließen ab, jede Datei im Ordner ihrer Sitzung, `proxy_index__read` liest im
+  eigenen Ordner, je Task ein Prüflauf, Hash-Kette und Projektion gültig),
+  `ki_10_1b_eigener_broker_nur_fuer_die_eigene_sitzung`, `ki_10_2_dienste_je_sitzung` (alte
+  Anmeldung: zwei Dienste mehrdeutig; neue: jede Sitzung genau einmal bedient),
+  `ki_10_3_langer_prueflauf_mit_zwei_threads` (Prüflauf mit 1,5 s Verzögerung, zwei Threads der
+  Laufzeit: beide enden, der zweite Lauf wartet auf den ersten),
+  `ki_10_3b_abbruch_beim_warten_zieht_keinen_lauf` (Abbruch beim Warten auf den Event Store:
+  kein Lauf, keine Ziehung), `ki_10_6_vorlagen_verschiedener_kontextgroesse_nacheinander`.
+  KI-10.7: die übrigen Tests der Bridge unverändert. Gegenproben M-229 bis M-235 (Auswahl ohne
+  Wirkung, Lesedienst für alle, eigener Prüfdienst für alle, Abbruchprüfung entfernt,
+  Kontextprüfung entfernt, Belegung ohne Freigabe, `pruefung_fuer` ohne Auswahl): 7 von 7
+  erkannt. Bericht `ap4/AP4_4I_B_NEBENLAEUFIGKEIT.md` (Projektdatei).
+- **Folgen (I-V10):** Keine neue Abhängigkeit; nur `proxy-goose-bridge` geändert (Kern-Crates,
+  `proxy-sandbox`, Broker, Goose-Patches unverändert). Ein Zug mit eigenem Broker verhält sich
+  wie bisher, nur sein Prüf- und Lesedienst bedienen keine fremde Sitzung mehr. Mehrere Züge
+  gleichzeitig startet bis I-V12 nur ein Aufrufer der Bibliothek (Tests); `proxy-goose`
+  verhält sich unverändert.

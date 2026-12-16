@@ -903,7 +903,7 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
         Zugteile {
             erweiterungen,
             nachricht: text,
-            broker: Some(broker),
+            pruefung: crate::zug::Pruefquelle::Eigen(broker),
             plan: Some(plan_schicht),
         },
     )

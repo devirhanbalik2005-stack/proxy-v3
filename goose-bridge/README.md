@@ -337,6 +337,29 @@ laufenden Workflow zurückgezogen), holt derselbe Befehl die Rückführung nach
 Tests: `tests/planaenderung.rs` (KI-7.1 bis KI-7.6, Skript-Server und
 Testbroker, kein Modell).
 
+## Mehrere Züge in einem Prozess (AP 4.I-b, I-V10, ADR-025)
+
+Vorstufe der parallelen Stränge (die Befehle ändern sich erst mit I-V12):
+
+- **Dienste je Sitzung:** Ein Zug meldet seinen Lesedienst (`proxy_index`,
+  `proxy_knowledge`) und, mit eigenem Broker, seinen Prüfdienst nur für die
+  eigene Sitzung an (`Bridge::lesewerkzeuge_fuer`, `Bridge::pruefung_fuer`).
+  So findet jeder Aufruf genau einen Dienst, auch wenn mehrere Züge im Prozess
+  laufen.
+- **Ein Broker für mehrere Züge:** `Bridge::pruefung_fuer` mit mehreren
+  Sitzungen und `zug::zug_gemeinsam` teilen einen Brokerzugang; Prüfläufe
+  laufen nacheinander, ein wartender Aufruf ändert nichts.
+- **Abbruch beim Warten:** Bricht Goose `build` ab, während der Aufruf auf
+  den Event Store oder den Broker wartet (Frist von Goose, ohne eigene Angabe
+  300 s), zieht er keinen Lauf („the call was cancelled before the sandbox run
+  started“).
+- **Vorlagen der Verdichtung:** Sie liegen im gemeinsamen Goose-Ordner; Züge
+  mit Servern verschiedener Kontextgröße laufen nacheinander, der zweite
+  startet sonst nicht (`verdichtung::VORLAGEN_BELEGT`).
+
+Tests: `tests/nebenlaeufig.rs` (KI-10.1 bis KI-10.6, Skript-Server, kein
+Modell). Bericht: `ap4/AP4_4I_B_NEBENLAEUFIGKEIT.md` (Projektdatei).
+
 ## Context Engine (AP 4.H, ADR-023)
 
 Plan `ap4/AP4_4H_PLAN.md` (Projektdatei), freigegeben am 15.12.2026, 14:58

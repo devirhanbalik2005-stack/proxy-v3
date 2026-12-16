@@ -301,6 +301,8 @@ struct Dienst<F: FsCheck> {
     hinweise: Option<String>,
     /// Index im Speicher (D-F4), nachgeführt bei jeder Abfrage.
     index: Mutex<Index>,
+    /// AP 4.I-b, I-V10: bediente Sitzungen.
+    sitzungen: crate::Sitzungsauswahl,
 }
 
 /// Sitzung, Arbeitsordner und Zustand des Task für einen Aufruf.
@@ -705,7 +707,7 @@ fn anzeige(p: &ModellPfad) -> &str {
 
 impl<F: FsCheck + Send + Sync + 'static> Sitzungsdienst for Dienst<F> {
     fn kennt(&self, session_id: &str) -> bool {
-        self.bridge.innen.sitzung(session_id).is_some()
+        self.sitzungen.kennt(&self.bridge.innen, session_id)
     }
 }
 
@@ -835,6 +837,30 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         registry: Option<&str>,
         kontext_tokens: u32,
     ) -> Result<Lesewerkzeuge, String> {
+        self.lesewerkzeuge_mit(registry, kontext_tokens, crate::Sitzungsauswahl::Alle)
+    }
+
+    /// AP 4.I-b, I-V10 (NB-1): wie [`Self::lesewerkzeuge`], aber nur für `sitzungen` (je Zug die
+    /// eigene Sitzung, damit mehrere Züge in einem Prozess laufen können).
+    pub fn lesewerkzeuge_fuer(
+        &self,
+        registry: Option<&str>,
+        kontext_tokens: u32,
+        sitzungen: &[String],
+    ) -> Result<Lesewerkzeuge, String> {
+        self.lesewerkzeuge_mit(
+            registry,
+            kontext_tokens,
+            crate::Sitzungsauswahl::nur(sitzungen),
+        )
+    }
+
+    fn lesewerkzeuge_mit(
+        &self,
+        registry: Option<&str>,
+        kontext_tokens: u32,
+        sitzungen: crate::Sitzungsauswahl,
+    ) -> Result<Lesewerkzeuge, String> {
         let registry = registry
             .map(Registry::laden)
             .transpose()
@@ -850,6 +876,7 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
             registry: registry.clone(),
             hinweise,
             index: Mutex::new(Index::neu()),
+            sitzungen,
         });
         DIENSTE.anmelden(&dienst);
         Ok(Lesewerkzeuge {
