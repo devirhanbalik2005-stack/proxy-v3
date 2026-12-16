@@ -60,6 +60,12 @@
 //! die Schicht der Ausschnitte hat, und gibt es einen S1-Server im Profil, steht statt der Symbole
 //! eine Zusammenfassung der Datei in der Schicht (aus dem Cache oder einmal von S1, als
 //! ungeprüft gekennzeichnet; [`crate::zusammenfassung`]).
+//!
+//! **AP 4.I, I-V6, Plan-Schicht:** Im Schritt-Zug ([`crate::ablauf`]) trägt die Schicht den
+//! aktuellen Schritt des freigegebenen Arbeitsplans (`step k of n`, Titel, Beschreibung, Kriterien,
+//! erwartete Dateien, erledigte Schritte mit der Kurzform ihres Nachweises; [`Zugquellen::plan`]).
+//! Sie steht in der Schicht zu Zugbeginn (dann gibt es in einem Schritt-Zug immer eine) und nach
+//! jeder Verdichtung; ihr Text ist wie jede Schicht als Daten gekennzeichnet.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
@@ -122,6 +128,9 @@ pub struct Zugquellen {
     pub registry: Option<Arc<Registry>>,
     /// S1 für Zusammenfassungen großer Dateien (H-V8); ohne S1 im Profil keiner (D-H8).
     pub zusammenfasser: Option<Arc<crate::modell::Zusammenfasser>>,
+    /// AP 4.I, I-V6: aktueller Schritt des Arbeitsplans für die Plan-Schicht (nur im
+    /// Schritt-Zug, [`crate::ablauf`]); zu Zugbeginn und nach jeder Verdichtung eingespielt.
+    pub plan: Option<proxy_context::PlanSchritt>,
 }
 
 /// Angaben eines laufenden Zuges für die Schicht (H-V4, H-V7, H-V8).
@@ -134,6 +143,8 @@ pub(crate) struct Zugdaten {
     registry: Option<Arc<Registry>>,
     /// S1 für Zusammenfassungen (H-V8).
     zusammenfasser: Option<Arc<crate::modell::Zusammenfasser>>,
+    /// AP 4.I, I-V6: Schritt des Arbeitsplans (Plan-Schicht).
+    plan: Option<proxy_context::PlanSchritt>,
     /// Die Schicht zu Zugbeginn ist erledigt (eingespielt, leer oder nach einer Verdichtung).
     beginn: bool,
 }
@@ -199,6 +210,7 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
                     budget,
                     registry: quellen.registry,
                     zusammenfasser: quellen.zusammenfasser,
+                    plan: quellen.plan,
                     beginn: false,
                 },
             );
@@ -372,7 +384,7 @@ fn ereignisse<F: FsCheck + Send + Sync + 'static>(
 /// Pfade der Schreibaufrufe des Task, die die Richtlinie ganz erlaubt hat (absolut, wie die
 /// Richtlinie sie sah): erlaubte Entscheidung der Kategorie `write` und keine Ablehnung zu
 /// demselben Aufruf (`goose.tool_request_id`, etwa für das Werkzeug selbst, Kategorie `mcp`).
-fn geschriebene_pfade<F: FsCheck + Send + Sync + 'static>(
+pub(crate) fn geschriebene_pfade<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     task_id: &str,
 ) -> Result<BTreeSet<String>, String> {
@@ -408,7 +420,7 @@ fn task_zustand<F: FsCheck + Send + Sync + 'static>(
         .ok_or("event store not available")?
 }
 
-fn arbeitsordner(sitzung: &Sitzung) -> Result<Arbeitsordner, String> {
+pub(crate) fn arbeitsordner(sitzung: &Sitzung) -> Result<Arbeitsordner, String> {
     let ordner = sitzung
         .arbeitsordner
         .to_str()
@@ -882,9 +894,11 @@ fn teile<F: FsCheck + Send + Sync + 'static>(
     Ok(teile)
 }
 
-/// H-V4, H-V7: die Eingabe der Schicht (`auftrag` leer: keine Schicht des Auftrags).
+/// H-V4, H-V7: die Eingabe der Schicht (`auftrag` leer: keine Schicht des Auftrags; `plan`: Schritt
+/// des Arbeitsplans im Schritt-Zug, AP 4.I, I-V6).
 fn eingabe(
     auftrag: &str,
+    plan: Option<&proxy_context::PlanSchritt>,
     dateien: &Dateien,
     teile: Teile,
     diagnose: Vec<String>,
@@ -907,7 +921,7 @@ fn eingabe(
     }
     proxy_context::Eingabe {
         auftrag: auftrag.to_owned(),
-        plan: None,
+        plan: plan.cloned(),
         dateien: liste,
         ausschnitte: teile.ausschnitte,
         zusammenfassungen: teile.zusammenfassungen,
@@ -950,7 +964,7 @@ fn schicht_festhalten<F: FsCheck + Send + Sync + 'static>(
 }
 
 /// H-V7 (blockierend): die Schicht zu Zugbeginn ohne den Auftrag (er steht unmittelbar davor);
-/// `None`, wenn es nichts gibt (etwa im ersten Zug eines Task).
+/// `None`, wenn es nichts gibt (etwa im ersten Zug eines Task ohne Arbeitsplan).
 fn zu_zugbeginn<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     session_id: &str,
@@ -963,7 +977,7 @@ fn zu_zugbeginn<F: FsCheck + Send + Sync + 'static>(
     let t = teile(
         bridge, session_id, sitzung, &dateien, &diagnose, zug, handle,
     )?;
-    let e = eingabe("", &dateien, t, diagnose);
+    let e = eingabe("", zug.plan.as_ref(), &dateien, t, diagnose);
     schicht_festhalten(
         bridge,
         sitzung,
@@ -1089,7 +1103,7 @@ fn nach_verdichtung<F: FsCheck + Send + Sync + 'static>(
     let t = teile(
         bridge, session_id, sitzung, &dateien, &diagnose, zug, handle,
     )?;
-    let e = eingabe(&zug.auftrag, &dateien, t, diagnose);
+    let e = eingabe(&zug.auftrag, zug.plan.as_ref(), &dateien, t, diagnose);
     let payload = json!({
         "session_id": session_id,
         "anlass": "verdichtung",

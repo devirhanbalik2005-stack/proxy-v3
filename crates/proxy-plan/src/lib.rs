@@ -25,7 +25,8 @@ pub mod pruefung;
 pub mod unterschied;
 
 pub use auswahl::{
-    fortschritt, naechster, schicht, Auswahl, Blockade, Fortschritt, Schrittanzeige, Stand,
+    fortschritt, naechster, schicht, schicht_mit, Auswahl, Blockade, Fortschritt, Schrittanzeige,
+    Stand,
 };
 pub use format::{schritt_task_id, Erledigt, Plan, Schritt};
 pub use pruefung::{fortschreiben, lesen, pruefen, text_fehler, Belegung, Fehler, Fehlerliste};

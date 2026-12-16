@@ -106,6 +106,10 @@ usage:
   proxy-goose planen --db <file> --task <id> --session <id> --arbeitsordner <dir>
                      --regeln <file> --profile <file> [--auftrag <text>]
                      [--registry <file>] [--max-schritte <n>]
+  proxy-goose schritt --db <file> --task <workflow> --arbeitsordner <dir>
+                      --regeln <file> --profile <file> [--auftrag <text>]
+                      [--projekt <name>] [--registry <file>] [--max-schritte <n>]
+                      [--broker <exe> --broker-konfig <file> [--pruefling <exe>]]
   proxy-goose profil pruefen --profile <file> [--profil <name>]
   proxy-goose profil befehl --profile <file> --profil <name>
   proxy-goose plan vorlegen --db <file> --task <id> --plan <file>
@@ -155,6 +159,21 @@ const PLANEN: &[&str] = &[
     "auftrag",
     "registry",
     "max-schritte",
+];
+/// AP 4.I, I-V6: Optionen von `schritt` (Sitzungen legt der Ablauf je Schritt selbst an).
+const SCHRITT: &[&str] = &[
+    "db",
+    "task",
+    "arbeitsordner",
+    "regeln",
+    "profile",
+    "auftrag",
+    "projekt",
+    "registry",
+    "max-schritte",
+    "broker",
+    "broker-konfig",
+    "pruefling",
 ];
 /// Größte Regeldatei für `zug`.
 pub const MAX_REGELN_BYTES: u64 = 256 * 1024;
@@ -241,8 +260,15 @@ pub fn umgebung_fuer(args: &[String]) -> Result<Option<Umgebung>, String> {
                 kontext_tokens: kontext(&o)?,
             }))
         }
-        Some(befehl @ ("zug" | "planen")) => {
-            let o = optionen(&args[1..], if befehl == "zug" { ZUG } else { PLANEN })?;
+        Some(befehl @ ("zug" | "planen" | "schritt")) => {
+            let o = optionen(
+                &args[1..],
+                match befehl {
+                    "zug" => ZUG,
+                    "planen" => PLANEN,
+                    _ => SCHRITT,
+                },
+            )?;
             let p = profile_lesen(noetig(&o, "profile")?)?;
             Ok(Some(Umgebung {
                 goose_wurzel: umgebung::goose_wurzel(Path::new(noetig(&o, "db")?))?,
@@ -299,6 +325,7 @@ pub fn run_mit(
         ["umgebung", ..] => umgebung_zeigen(&args[1..], out),
         ["zug", ..] => zug(&args[1..], out, broker),
         ["planen", ..] => planen(&args[1..], out),
+        ["schritt", ..] => schritt(&args[1..], out, broker),
         ["profil", "pruefen", ..] => profil_pruefen(&args[2..], out),
         ["profil", "befehl", ..] => profil_befehl(&args[2..], out),
         ["plan", "vorlegen", ..] => plan_vorlegen(&args[2..], out),
@@ -658,21 +685,36 @@ fn planen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
     Ok(0)
 }
 
-fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Result<i32, String> {
-    let o = optionen(args, ZUG)?;
-    let broker_angaben = match (wert(&o, "broker"), wert(&o, "broker-konfig")) {
-        (Some(exe), Some(konfig)) => Some(BrokerAngaben {
+/// `--broker`, `--broker-konfig` und `--pruefling` (nur zusammen).
+fn broker_angaben(o: &[(&str, &str)]) -> Result<Option<BrokerAngaben>, String> {
+    match (wert(o, "broker"), wert(o, "broker-konfig")) {
+        (Some(exe), Some(konfig)) => Ok(Some(BrokerAngaben {
             exe: PathBuf::from(exe),
             konfig: PathBuf::from(konfig),
-            pruefling: wert(&o, "pruefling").map(PathBuf::from),
-        }),
-        (None, None) if wert(&o, "pruefling").is_none() => None,
-        _ => {
-            return Err(
-                "--broker and --broker-konfig go together (--pruefling only with them)".into(),
-            )
-        }
-    };
+            pruefling: wert(o, "pruefling").map(PathBuf::from),
+        })),
+        (None, None) if wert(o, "pruefling").is_none() => Ok(None),
+        _ => Err("--broker and --broker-konfig go together (--pruefling only with them)".into()),
+    }
+}
+
+/// Broker für einen Zug: gestartet über `quelle` oder [`KeinBroker`].
+fn broker_fuer(
+    bridge: &Bridge<RealFs>,
+    angaben: Option<&BrokerAngaben>,
+    quelle: &dyn BrokerQuelle,
+) -> Result<Box<dyn BrokerZugang>, String> {
+    match angaben {
+        Some(b) => bridge
+            .mit_ablage(|a| quelle.starten(b, a.tm()))
+            .ok_or("event store not available")?,
+        None => Ok(Box::new(KeinBroker::plattform())),
+    }
+}
+
+fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Result<i32, String> {
+    let o = optionen(args, ZUG)?;
+    let broker_angaben = broker_angaben(&o)?;
     let (db, policy, profile, angaben) = zug_vorbereiten(&o, true)?;
     let task_id = angaben.task_id.as_str();
 
@@ -684,15 +726,70 @@ fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Resul
         .map_err(|e| e.to_string())?;
     // RM-7 vor dem Start des Brokers
     laufzeit.block_on(zugmodul::sitzung_pruefen(&bridge, &angaben))?;
-    let zugang_broker: Box<dyn BrokerZugang> = match &broker_angaben {
-        Some(b) => bridge
-            .mit_ablage(|a| quelle.starten(b, a.tm()))
-            .ok_or("event store not available")??,
-        None => Box::new(KeinBroker::plattform()),
-    };
+    let zugang_broker = broker_fuer(&bridge, broker_angaben.as_ref(), quelle)?;
     let zugang = Modellzugang::neu(profile, prozessumgebung());
     let e = laufzeit.block_on(zugmodul::zug(&bridge, &zugang, zugang_broker, &angaben))?;
     ausgeben(out, &zugmodul::als_json(task_id, &e))?;
+    Ok(0)
+}
+
+/// AP 4.I, I-V6: ein Zug des nächsten Schritts (siehe [`crate::ablauf`]). Erst prüfen (ohne
+/// Änderung), dann den Broker starten, dann der Aufruf; ohne Zug (Workflow fertig oder gerade
+/// fertig geworden) startet kein Broker.
+fn schritt(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Result<i32, String> {
+    use crate::ablauf::{self, Lage, Schrittangaben};
+    let o = optionen(args, SCHRITT)?;
+    let broker_angaben = broker_angaben(&o)?;
+    let db = vorhandene_db(&o)?;
+    let regeln =
+        proxy_sandbox::ablage::geschuetzt_lesen(Path::new(noetig(&o, "regeln")?), MAX_REGELN_BYTES)
+            .map_err(|e| format!("rules file: {e}"))?;
+    let policy = Policy::from_toml(&regeln, PathFlavor::native()).map_err(|e| e.to_string())?;
+    let profile = profile_lesen(noetig(&o, "profile")?)?;
+    let arbeitsordner = PathBuf::from(noetig(&o, "arbeitsordner")?);
+    if !arbeitsordner.is_absolute() || !arbeitsordner.is_dir() {
+        return Err(format!(
+            "--arbeitsordner {arbeitsordner:?} must be an existing absolute directory"
+        ));
+    }
+    let u = Umgebung {
+        goose_wurzel: umgebung::goose_wurzel(&db)?,
+        kontext_tokens: kleinster_kontext(&profile)?,
+    };
+    let angaben = Schrittangaben {
+        workflow: noetig(&o, "task")?.to_owned(),
+        arbeitsordner,
+        auftrag: match wert(&o, "auftrag") {
+            None => String::new(),
+            Some(a) if a.trim().is_empty() => return Err("--auftrag must not be empty".into()),
+            Some(a) => a.to_owned(),
+        },
+        projekt: wert(&o, "projekt").map(str::to_owned),
+        max_schritte: max_schritte(&o)?,
+        registry: wert(&o, "registry").map(str::to_owned),
+        goose_wurzel: u.goose_wurzel.clone(),
+    };
+    let ablage = proxy_sandbox::ablage::oeffnen(&db).map_err(|e| e.to_string())?;
+    let bridge = Bridge::new(policy, RealFs, ablage).map_err(|e| e.to_string())?;
+    let lage = bridge
+        .mit_ablage(|a| ablauf::lage(a.tm(), &angaben))
+        .ok_or("event store not available")?;
+    let zugang_broker: Box<dyn BrokerZugang> = match lage {
+        Ok(Lage::Zug { .. }) => {
+            u.ordner_anlegen()?;
+            broker_fuer(&bridge, broker_angaben.as_ref(), quelle)?
+        }
+        // kein Zug: der Ablauf schließt ab, hält an oder meldet nur
+        Ok(_) => Box::new(KeinBroker::plattform()),
+        Err(e) => return Err(e),
+    };
+    let laufzeit = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let zugang = Modellzugang::neu(profile, prozessumgebung());
+    let e = laufzeit.block_on(ablauf::schritt(&bridge, &zugang, zugang_broker, &angaben))?;
+    ausgeben(out, &ablauf::als_json(&e))?;
     Ok(0)
 }
 

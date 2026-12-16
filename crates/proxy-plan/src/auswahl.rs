@@ -137,6 +137,17 @@ pub fn fortschritt(plan: &Plan, stand: impl Fn(&Schritt) -> Stand) -> Fortschrit
 /// Abhängigkeiten und die erledigten Schritte (nur Id und Titel). Beschriftungen englisch wie
 /// alle Texte an das Modell; der Inhalt bleibt, wie ihn der Mensch freigegeben hat.
 pub fn schicht(plan: &Plan, id: &str, stand: impl Fn(&Schritt) -> Stand) -> Option<Schrittanzeige> {
+    schicht_mit(plan, id, stand, |_| None)
+}
+
+/// Wie [`schicht`]; `nachweis` gibt die Kurzform des Nachweises eines erledigten Schritts (etwa
+/// den bestandenen Prüflauf), die hinter dessen Titel steht (AP 4.I, I-V6).
+pub fn schicht_mit(
+    plan: &Plan,
+    id: &str,
+    stand: impl Fn(&Schritt) -> Stand,
+    nachweis: impl Fn(&Schritt) -> Option<String>,
+) -> Option<Schrittanzeige> {
     let s = plan.schritt(id)?;
     let nummer = plan.nummer(id)?;
     let mut z = vec![format!("{} ({})", s.titel, s.id), s.beschreibung.clone()];
@@ -157,7 +168,10 @@ pub fn schicht(plan: &Plan, id: &str, stand: impl Fn(&Schritt) -> Stand) -> Opti
         .collect();
     if !erledigt.is_empty() {
         z.push("completed steps (do not repeat them):".into());
-        z.extend(erledigt.iter().map(|x| format!("- {}: {}", x.id, x.titel)));
+        z.extend(erledigt.iter().map(|x| match nachweis(x) {
+            Some(n) => format!("- {}: {} ({n})", x.id, x.titel),
+            None => format!("- {}: {}", x.id, x.titel),
+        }));
     }
     Some(Schrittanzeige {
         nummer,

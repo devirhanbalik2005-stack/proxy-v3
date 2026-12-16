@@ -266,13 +266,34 @@ pub fn plan_freigeben(
     tabelle_version: u32,
     jetzt_ms: i64,
 ) {
+    plan_freigeben_mit(
+        db,
+        wurzel,
+        task,
+        ordner,
+        (broker, tabelle_version),
+        4,
+        jetzt_ms + 3_600_000,
+    );
+}
+
+/// Wie [`plan_freigeben`], mit `max_laeufe` und `gueltig_bis_ms` (AP 4.I, I-V6).
+pub fn plan_freigeben_mit(
+    db: &str,
+    wurzel: &Path,
+    task: &str,
+    ordner: &Path,
+    (broker, tabelle_version): (&BrokerInfo, u32),
+    max_laeufe: u32,
+    gueltig_bis_ms: i64,
+) {
     let p = Pruefplan {
         version: 1,
         projekt: s("clib"),
         arbeitsordner: pfad(ordner),
         rezepte: vec![rezept(&["src/*.c", "include/*.h"])],
-        max_laeufe: 4,
-        gueltig_bis_ms: jetzt_ms + 3_600_000,
+        max_laeufe,
+        gueltig_bis_ms,
         broker: BrokerBindung::from(broker),
         tabelle_version,
     };

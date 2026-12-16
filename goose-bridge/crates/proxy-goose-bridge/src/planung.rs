@@ -536,20 +536,23 @@ fn in_planung<F: FsCheck + Send + Sync + 'static>(
         .ok_or("event store not available")?
 }
 
-/// Der Auftrag des PLAN-Zuges: aus dem Event Store ([`arbeitsplan::auftrag`], `aufgabe anlegen`)
-/// oder aus `angaben.auftrag` (`--auftrag`), nie aus beiden.
-fn auftrag_fuer(gespeichert: Option<Auftrag>, angaben: &Zugangaben) -> Result<String, String> {
-    match (gespeichert, angaben.auftrag.is_empty()) {
+/// Der Auftrag des PLAN-Zuges und der Schritt-Züge (AP 4.I, I-V6) von `task_id`: aus dem Event
+/// Store ([`arbeitsplan::auftrag`], `aufgabe anlegen`) oder aus `angegeben` (`--auftrag`, leer:
+/// nicht angegeben), nie aus beiden.
+pub(crate) fn auftrag_fuer(
+    gespeichert: Option<Auftrag>,
+    task_id: &str,
+    angegeben: &str,
+) -> Result<String, String> {
+    match (gespeichert, angegeben.is_empty()) {
         (Some(a), true) => Ok(a.text),
-        (None, false) => Ok(angaben.auftrag.clone()),
+        (None, false) => Ok(angegeben.to_owned()),
         (Some(_), false) => Err(format!(
-            "task {} has an assignment from `proxy-goose aufgabe anlegen`; omit --auftrag",
-            angaben.task_id
+            "task {task_id} has an assignment from `proxy-goose aufgabe anlegen`; omit --auftrag"
         )),
         (None, true) => Err(format!(
-            "task {} has no assignment: create the task with `proxy-goose aufgabe anlegen` or \
-             give --auftrag",
-            angaben.task_id
+            "task {task_id} has no assignment: create the task with `proxy-goose aufgabe anlegen` \
+             or give --auftrag"
         )),
     }
 }
@@ -576,7 +579,7 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
             ))
         })
         .ok_or("event store not available")??;
-    let auftrag = auftrag_fuer(gespeichert, angaben)?;
+    let auftrag = auftrag_fuer(gespeichert, &angaben.task_id, &angaben.auftrag)?;
     in_planung(bridge, &angaben.task_id)?;
     let _planung = bridge.planung(&angaben.session_id, rollen.clone());
     let roh = goose_zug(
@@ -594,6 +597,7 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
                 &auftrag,
             ),
             broker: None,
+            plan: None,
         },
     )
     .await?;

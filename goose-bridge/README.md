@@ -56,6 +56,10 @@ proxy-goose zug --db <events.db> --task <id> --session <id> --arbeitsordner <ord
 proxy-goose planen --db <events.db> --task <id> --session <id> --arbeitsordner <ordner>
                    --regeln <datei> --profile <datei> [--auftrag <text>]
                    [--registry <datei>] [--max-schritte <n>]
+proxy-goose schritt --db <events.db> --task <workflow> --arbeitsordner <ordner>
+                    --regeln <datei> --profile <datei> [--auftrag <text>] [--projekt <name>]
+                    [--registry <datei>] [--max-schritte <n>]
+                    [--broker <exe> --broker-konfig <datei> [--pruefling <exe>]]
 proxy-goose profil pruefen --profile <datei> [--profil <name>]
 proxy-goose profil befehl --profile <datei> --profil <name>
 proxy-goose plan vorlegen --db <events.db> --task <id> --plan <datei>
@@ -82,7 +86,7 @@ vor), Ausgabegrenze `GOOSE_MAX_TOOL_RESPONSE_SIZE` aus der Kontextgröße
 (IK-1a, Standard 32.768 Token → 12.288 Zeichen), kein Schlüsselbund; andere
 `GOOSE_*`-Variablen werden entfernt. Für `zug` kommt die Kontextgröße aus der
 Profildatei (kleinster Kontext je Slot unter den gerouteten Servern); ebenso
-für `planen`.
+für `planen` und `schritt`.
 
 ## Zug mit Modell (AP 4.G, ADR-022)
 
@@ -223,8 +227,67 @@ proxy-goose aufgabe zeigen --db events.db --task wf
   `arbeitsplan neu`: I-V7).
 
 Tests: `tests/cli_arbeitsplan.rs` (KI-5.1 bis KI-5.6, Skript-Server, kein
-Modell; Schritte für KI-5.3 über die Bibliothek simuliert, bis I-V6 die
-Ausführung bringt).
+Modell; Schritte für KI-5.3 über die Bibliothek simuliert; die Ausführung
+bringt `schritt`, I-V6).
+
+## Arbeitsplan schrittweise ausführen (AP 4.I, I-V6, ADR-024)
+
+`schritt` (`src/ablauf.rs`) führt einen freigegebenen Arbeitsplan Schritt für
+Schritt aus, **höchstens einen Zug je Aufruf**. Der Workflow braucht einen
+freigegebenen, nicht verbrauchten und nicht abgelaufenen Prüfplan für genau den
+Arbeitsordner (`plan vorlegen` und `plan freigeben` mit `--task <workflow>`);
+sonst gibt es keinen Zug und die Ausgabe sagt, was fehlt.
+
+```
+proxy-goose plan vorlegen --db events.db --task wf --plan pruefplan.toml
+proxy-goose plan freigeben --db events.db --task wf --sha256 <hash> --von alice
+proxy-goose schritt --db events.db --task wf --arbeitsordner C:\proj --regeln regeln.toml --profile profile.toml --broker proxy-broker.exe --broker-konfig broker.toml
+proxy-goose aufgabe zeigen --db events.db --task wf
+```
+
+- **Start (Ziehung 0):** Beim ersten Aufruf geht der Workflow mit der
+  Arbeitsplan-Freigabe von `AWAITING_APPROVAL` über `READY` nach `RUNNING`
+  (eine Transaktion).
+- **Nächster Schritt:** `proxy_plan::naechster` wählt aus Plan und Stand im
+  Event Store. Ein neuer Schritt bekommt den Kind-Task
+  `<workflow>.schritt-<id>` mit den Abhängigkeiten des Plans, wird aus der
+  Freigabe gezogen (`approval.plan_drawn`) und läuft in einer eigenen
+  Goose-Sitzung, die nur mit ihm verknüpft ist (Rolle aus dem Plan). Ein
+  Schritt in `RUNNING` wird in derselben Sitzung fortgesetzt, ohne neue
+  Ziehung. Ein Schritt, dessen Abhängigkeiten nicht erledigt sind, wird nie
+  gewählt.
+- **Plan-Schicht:** Jede Anfrage des Schritt-Zugs trägt „step k of n“, Titel,
+  Beschreibung, Kriterien und erwartete Dateien des Schritts sowie die
+  erledigten Schritte mit der Kurzform ihres Nachweises (`passed check run
+  wf.pruef-1`), alles als Daten (`| `), auch nach einer Verdichtung.
+- **Abschluss nur durch den Proxy:** Das Stop-Gate baut mit dem Prüfplan des
+  Workflow; die Prüf-Tasks bleiben Kinder des Workflow-Task. Ein Schritt gilt
+  nur mit einem bestandenen Lauf, der **nach seinem Beginn** gezogen wurde,
+  als belegt; dann wird der Schritt-Task `COMPLETED` mit den Nachweisen
+  `schritt` (Prüf-Task) und `pruefplan`. Was das Modell schreibt („Schritt
+  erledigt“), ändert nichts. Nach dem letzten Schritt wird der Workflow
+  `COMPLETED` (Nachweis `arbeitsplan` mit dem Hash des Plans), die Freigabe ist
+  damit verbraucht.
+- **Abweichung (D-I6):** Schreibt ein Schritt Dateien außerhalb seiner
+  `dateien`, hält der Proxy `goose.schritt_abweichung` fest und schließt mit
+  `COMPLETED_WITH_WARNINGS` ab; der Workflow übernimmt die Warnungen. Ohne
+  `dateien` im Plan gibt es keine Erwartung und keine Abweichung.
+- **Scheitern:** Endet der Schritt `NOT_VERIFIED` oder `FAILED` (etwa
+  verbrauchter Prüfplan, IK-2), geht der Workflow nach `BLOCKED`; ein Mensch
+  entscheidet. Ein Workflow in `BLOCKED`, `NEEDS_REVIEW` oder einem
+  Endzustand bekommt keinen Zug.
+- **Ein Prozess:** `schritt` hält wie `zug` die Sperre des Event Store
+  (R-2); ein zweiter Aufruf auf demselben Event Store wird abgelehnt.
+
+Die Ausgabe (JSON) nennt Workflow und Schritt (`nummer`, `gesamt`,
+`task_id`, `session_id`, `gezogen`, `sitzung_neu`), die Entscheidung des
+Stop-Gate, den Zustand von Schritt und Workflow, `abweichung`,
+`fortschritt` und bei einem Aufruf ohne Zug eine `meldung`. Den Broker startet
+`schritt` nur, wenn es einen Zug gibt. `zug` lehnt Workflow- und
+Schritt-Tasks eines Arbeitsplans ab.
+
+Tests: `tests/ablauf.rs` (KI-6.1 bis KI-6.10, Skript-Server und Testbroker,
+kein Modell).
 
 ## Context Engine (AP 4.H, ADR-023)
 
@@ -482,6 +545,12 @@ Gate nicht neu; ebenso nach einem Test, der von selbst mit Exit ≠ 0 endete
 (AP 4.E-b). Gleiche Testfehler zählen für die Lagemeldung wie gleiche
 Compiler-Fehler (Fingerabdruck ohne Zeilennummern). Die Entscheidungen stehen als `goose.stop_gate` und
 `goose.lagemeldung` im Event Store.
+
+Für einen Schritt-Task eines Arbeitsplans (AP 4.I, I-V6) gelten Prüfplan,
+Kontingent, Läufe, IK-2 und Lagemeldung des Workflow-Task (Inhaber des
+Prüfplans, `pruefung::inhaber`); Entscheidungen des Gate, `NOT_VERIFIED` und
+Artefakte gehören dem Schritt-Task. Als bestanden zählt dort nur ein Lauf, der
+nach dem letzten Übergang des Schritt-Task nach `RUNNING` gezogen wurde.
 
 ## Erweiterungen `proxy_index` und `proxy_knowledge` (AP 4.F, ADR-021)
 

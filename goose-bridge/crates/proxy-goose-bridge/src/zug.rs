@@ -22,6 +22,10 @@
 //! `Zugteile`. Ein Workflow-Task mit Arbeitsplan bekommt keinen Ausführungszug (er läuft nur
 //! Schritt für Schritt).
 //!
+//! AP 4.I, I-V6: Auch der Schritt-Zug ([`crate::ablauf`]) läuft über denselben Ablauf, mit der
+//! Plan-Schicht des Schritts; ein Schritt-Task bekommt keinen Ausführungszug (sein Abschluss braucht
+//! den Nachweis `schritt`). RM-7 prüft den Prüfplan des Inhabers ([`crate::pruefung::inhaber`]).
+//!
 //! Den Broker bekommt [`zug`] als [`BrokerZugang`]: gestartet wird er nur im Programm
 //! `proxy-goose` über `proxy_sandbox::launcher` (G-4 präzisiert); die Bibliothek startet keine
 //! Prozesse.
@@ -103,6 +107,9 @@ pub enum Zugart {
     /// PLAN-Zug (AP 4.I, I-V4): Task ohne Eltern-Task in `CREATED`, `ANALYZING` oder `PLANNING`,
     /// keine offene oder erteilte Freigabe eines früheren Arbeitsplans.
     Plan,
+    /// Schritt-Zug (AP 4.I, I-V6, [`crate::ablauf`]): Schritt-Task `RUNNING`, aus der
+    /// Arbeitsplan-Freigabe seines Workflow gezogen, Workflow-Task `RUNNING`.
+    Schritt,
 }
 
 /// RM-7: Sitzung mit genau diesem Task verknüpft, Task `RUNNING`, Arbeitsordner wie in der
@@ -135,6 +142,45 @@ pub(crate) fn zustand_pruefen(
                     "task {task_id} has a work plan (version {}): it runs step by step, not in \
                      one turn",
                     wp.version
+                ));
+            }
+            // AP 4.I, I-V6: ein Schritt läuft nur als Schritt-Zug (Abschluss mit Nachweis `schritt`)
+            if let Some(z) = tm
+                .plan_draw(task_id)
+                .map_err(|e| e.to_string())?
+                .filter(|z| z.step.is_some())
+            {
+                return Err(format!(
+                    "task {task_id} is a step of the work plan of {}: run `proxy-goose schritt \
+                     --task {}`",
+                    z.workflow, z.workflow
+                ));
+            }
+        }
+        Zugart::Schritt => {
+            if task.state != TaskState::Running {
+                return Err(format!(
+                    "step task {task_id} is {}; a step turn needs it in RUNNING",
+                    task.state.as_str()
+                ));
+            }
+            let z = tm
+                .plan_draw(task_id)
+                .map_err(|e| e.to_string())?
+                .filter(|z| z.step.is_some())
+                .ok_or_else(|| format!("task {task_id} was not drawn as a step of a work plan"))?;
+            if task.parent_id.as_deref() != Some(z.workflow.as_str()) {
+                return Err(format!(
+                    "step task {task_id} is not a child of its workflow {}",
+                    z.workflow
+                ));
+            }
+            let wf = tm.get(&z.workflow).map_err(|e| e.to_string())?;
+            if wf.state != TaskState::Running {
+                return Err(format!(
+                    "workflow {} is {}; a step turn needs it in RUNNING",
+                    z.workflow,
+                    wf.state.as_str()
                 ));
             }
         }
@@ -202,13 +248,15 @@ pub fn zug_pruefen_als<F: FsCheck + Send + Sync + 'static>(
         .mit_ablage(|a| -> Result<(), String> {
             let tm = a.tm();
             zustand_pruefen(tm, &angaben.task_id, art)?;
-            if let Some(p) = tm.check_plan(&angaben.task_id).map_err(|e| e.to_string())? {
+            // AP 4.I, I-V6: ein Schritt-Task baut mit dem Prüfplan seines Workflow
+            let haupt = crate::pruefung::inhaber(tm, &angaben.task_id)?.haupt;
+            if let Some(p) = tm.check_plan(&haupt).map_err(|e| e.to_string())? {
                 let ordner = p.plan["arbeitsordner"].as_str().unwrap_or_default();
                 if !gleicher_ordner(Path::new(ordner), &sitzung.arbeitsordner) {
                     return Err(format!(
-                        "the check plan of task {} builds in {ordner:?}, not in the working \
+                        "the check plan of task {haupt} builds in {ordner:?}, not in the working \
                          directory of session {}",
-                        angaben.task_id, angaben.session_id
+                        angaben.session_id
                     ));
                 }
             }
@@ -370,6 +418,7 @@ fn abschliessen<F: FsCheck + Send + Sync + 'static>(
         .ok_or("event store not available")?
 }
 
+/// Zustand des Task.
 pub(crate) fn zustand<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     task_id: &str,
@@ -408,6 +457,8 @@ pub(crate) struct Zugteile {
     pub(crate) nachricht: String,
     /// Broker für `proxy_verify` und das Stop-Gate; ohne: kein Prüfdienst angemeldet.
     pub(crate) broker: Option<Box<dyn BrokerZugang>>,
+    /// AP 4.I, I-V6: Schritt des Arbeitsplans für die Plan-Schicht (nur im Schritt-Zug).
+    pub(crate) plan: Option<proxy_context::PlanSchritt>,
 }
 
 /// Ergebnis von [`goose_zug`].
@@ -469,6 +520,7 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
         crate::kontext::Zugquellen {
             registry: lesen.registry(),
             zusammenfasser,
+            plan: teile.plan,
         },
     )?;
     let _pruefung = teile.broker.map(|b| bridge.pruefung(b, Fristen::default()));
@@ -562,6 +614,7 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
             erweiterungen: erweiterungen(),
             nachricht: angaben.auftrag.clone(),
             broker: Some(broker),
+            plan: None,
         },
     )
     .await?;

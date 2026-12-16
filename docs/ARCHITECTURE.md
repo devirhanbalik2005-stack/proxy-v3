@@ -65,7 +65,7 @@ Regeldatei aus. Exit-Codes: 0 ok/allow, 1 Fehler, 2 Freigabe nötig, 3 deny,
 
 Context Engine als reine Logik (D-H2): `zusammenstellen(eingabe, budget)`
 baut aus fertigen Daten eine Nachricht für das Modell mit den Schichten
-`auftrag`, `plan` (bis AP 4.I leer), `dateien`, `ausschnitte`, `vertraege`
+`auftrag`, `plan` (nur im Schritt-Zug, AP 4.I), `dateien`, `ausschnitte`, `vertraege`
 und `diagnosen`, in dieser festen Reihenfolge. `Budget::fuer_kontext` nimmt
 10 % des Kontexts des Profils (etwa drei Zeichen je Token, höchstens 48.000
 Zeichen) und teilt es nach festen Anteilen auf die Schichten auf (Annahmen,
@@ -110,3 +110,24 @@ schreibt nicht in den Event Store und greift nicht aufs Netz zu
 im Event Store liegen in `proxy-tasks` (Modul `work_plan`, I-V3): eine Freigabe
 je Planversion, Ziehungen für Workflow und Schritt-Tasks, Abschlusswächter
 (`docs/TASK_STATES.md`, Abschnitt „Freigabe je Arbeitsplan“).
+
+Ablauf (I-V6, Goose-Bridge `src/ablauf.rs`, Befehl `proxy-goose schritt`):
+Ein Aufruf führt höchstens einen Zug eines Schritts aus. Beim ersten Aufruf
+startet der Workflow-Task mit Ziehung 0 (`AWAITING_APPROVAL` → `READY` →
+`RUNNING`); `proxy_plan::naechster` wählt aus Plan und Stand im Event Store
+den nächsten Schritt. Ein neuer Schritt bekommt einen Kind-Task
+`<workflow>.schritt-<id>` mit den Abhängigkeiten des Plans, wird aus der
+Arbeitsplan-Freigabe gezogen, läuft in einer eigenen, mit ihm verknüpften
+Goose-Sitzung (Rolle aus dem Plan) und baut mit dem Prüfplan des Workflow;
+die Prüf-Tasks bleiben Kinder des Workflow-Task. Ein Schritt in `RUNNING`
+wird mit derselben Sitzung fortgesetzt, ohne neue Ziehung. Den Schritt
+schließt nur der Proxy ab, nach einem bestandenen Stop-Gate mit einem
+Prüflauf, der nach dem Beginn des Schritts gezogen wurde (Nachweise
+`schritt` und `pruefplan`); nach dem letzten Schritt folgt der Workflow
+(Nachweis `arbeitsplan`). Die Plan-Schicht zeigt in jeder Anfrage des
+Schritt-Zugs „step k of n“, den Schritt und die erledigten Schritte mit der
+Kurzform ihres Nachweises, auch nach einer Verdichtung. Ohne gültigen
+Prüfplan des Workflow für den Arbeitsordner gibt es keinen Zug; ein
+gescheiterter Schritt hält den Workflow an (`BLOCKED`, ein Mensch
+entscheidet). Einzelheiten: ADR-024 und `goose-bridge/README.md`, Abschnitt
+„Arbeitsplan schrittweise ausführen“.

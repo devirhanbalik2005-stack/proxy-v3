@@ -1,0 +1,981 @@
+//! AP 4.I, I-V6 (Plan `ap4/AP4_4I_PLAN.md`, D-I6, D-I7; ADR-024): Schritt-Ausführung nacheinander.
+//!
+//! [`schritt`] führt genau einen Zug des nächsten Schritts eines freigegebenen Arbeitsplans aus
+//! (`proxy-goose schritt`, beliebig oft wiederholbar). Alles, was der Aufruf entscheidet, liest er
+//! aus dem Event Store ([`lage`]); im Gespräch steht kein Zustand.
+//!
+//! 1. **Prüfung vor jeder Änderung** ([`lage`]): Workflow-Task ohne Eltern-Task mit Arbeitsplan,
+//!    dessen Freigabe erteilt ist; Workflow in `AWAITING_APPROVAL`, `READY` oder `RUNNING`; der
+//!    nächste Schritt nach [`proxy_plan::naechster`]; für einen Zug ein gültiger Prüfplan des
+//!    Workflow-Task (erteilt, nicht verbraucht, nicht abgelaufen) für genau diesen Arbeitsordner.
+//!    Fehlt etwas, gibt es keinen Zug, keine Ziehung und keinen Zustandswechsel.
+//! 2. **Ziehung 0:** Workflow `AWAITING_APPROVAL` → `READY` (Ziehung des Workflow-Starts aus der
+//!    Arbeitsplan-Freigabe) → `RUNNING`, in einer Transaktion.
+//! 3. **Schritt bereitstellen:** Schritt-Task `<wf>.schritt-<id>` als Kind des Workflow mit den
+//!    Abhängigkeiten des Plans (vom System angelegt), über `ANALYZING` und `PLANNING` nach
+//!    `AWAITING_APPROVAL`, Ziehung des Schritts (`READY`) und `RUNNING` in einer Transaktion. Ein
+//!    laufender Schritt wird fortgesetzt: keine neue Ziehung, dieselbe Sitzung.
+//! 4. **Sitzung je Schritt (D-I7, E-1):** eine eigene Goose-Sitzung je Schritt-Task, Rolle aus dem
+//!    Plan, verknüpft mit genau diesem Schritt-Task.
+//! 5. **Zug** mit Auftrag und Plan-Schicht (`step k of n`, [`proxy_plan::schicht_mit`]); das
+//!    Stop-Gate baut mit dem Prüfplan des Workflow ([`crate::pruefung::inhaber`]).
+//! 6. **Abschluss:** Endet der Zug mit einem bestandenen Stop-Gate, schließt der Schritt-Task ab
+//!    (`VALIDATING` → `COMPLETED` mit den Nachweisen `schritt` und `pruefplan`, AB-1). Hat der
+//!    Schritt Dateien außerhalb seiner `dateien` geschrieben (D-I6), steht das als
+//!    [`EREIGNIS_ABWEICHUNG`] im Event Store und der Schritt endet mit `COMPLETED_WITH_WARNINGS`;
+//!    gesperrt wird nichts. Nach dem letzten Schritt schließt der Workflow-Task ab (`VALIDATING` →
+//!    `COMPLETED` mit den Nachweisen `arbeitsplan` und `pruefplan`, AB-2 und F-E4; mit Warnungen,
+//!    wenn ein Schritt welche hatte). Endet der Schritt `NOT_VERIFIED`, geht der Workflow nach
+//!    `BLOCKED`: ein Mensch entscheidet. Ohne bestandenes Gate bleibt der Schritt `RUNNING`; der
+//!    nächste Aufruf setzt ihn fort. Was das Modell schreibt (etwa „Schritt erledigt“), ändert keinen
+//!    Zustand.
+//!
+//! Absturzfenster (I-V8): Jeder Aufruf beginnt mit [`lage`] und setzt fort, was ein abgebrochener
+//! Aufruf hinterließ: einen angelegten, noch nicht gezogenen Schritt-Task; einen laufenden
+//! Schritt ohne Sitzung; erledigte Schritte ohne Abschluss des Workflow; einen gescheiterten
+//! Schritt ohne angehaltenen Workflow.
+
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+
+use goose::config::GooseMode;
+use goose::session::session_manager::SessionType;
+use goose::session::SessionManager;
+use proxy_plan::{Auswahl, Blockade, Plan, Schritt};
+use proxy_policy::fs::FsCheck;
+use proxy_policy::path::PathFlavor;
+use proxy_sandbox::prueflauf;
+use proxy_tasks::{
+    ApprovalStatus, CheckStatus, Evidence, Principal, Task, TaskManager, TaskState,
+    TransitionInput, WorkPlan, CHECK_PLAN_EVIDENCE, STEP_EVIDENCE, WORK_PLAN_EVIDENCE,
+};
+use serde_json::{json, Value};
+
+use crate::abbildung::Sitzung;
+use crate::arbeitsplan;
+use crate::modell::{Modellzugang, EREIGNIS_AUFRUF};
+use crate::pruefung::{BrokerZugang, EREIGNIS_TOR};
+use crate::zug::{
+    ereignisse_seit, erweiterungen, goose_zug, sitzung_pruefen_als, wahl_json, zustand, Zugangaben,
+    Zugart, Zugteile,
+};
+use crate::Bridge;
+
+/// Ereignis am Schritt-Task: Dateien außerhalb der `dateien` des Schritts geschrieben (D-I6).
+pub const EREIGNIS_ABWEICHUNG: &str = "goose.schritt_abweichung";
+/// Anfang der Nachricht eines Schritt-Zuges an das Modell.
+pub const PRAEFIX: &str = "[proxy step]";
+
+fn fehler(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+fn eingabe(reason: &str) -> TransitionInput {
+    TransitionInput {
+        reason: reason.to_owned(),
+        ..Default::default()
+    }
+}
+
+/// Angaben eines Aufrufs von [`schritt`].
+#[derive(Debug, Clone)]
+pub struct Schrittangaben {
+    /// Workflow-Task.
+    pub workflow: String,
+    /// Arbeitsordner (der des Prüfplans und jeder Schritt-Sitzung, RM-7).
+    pub arbeitsordner: PathBuf,
+    /// `--auftrag`; leer: der Auftrag aus `aufgabe anlegen`.
+    pub auftrag: String,
+    /// Projekt neuer Schritt-Sitzungen (wie `proxy-goose starten --projekt`).
+    pub projekt: Option<String>,
+    /// Höchstens so viele Schritte ohne Benutzer je Zug (Goose `max_turns`).
+    pub max_schritte: Option<u32>,
+    /// `clib_registry.json` für `proxy_knowledge`.
+    pub registry: Option<String>,
+    /// Goose-Ordner (`umgebung::goose_wurzel`).
+    pub goose_wurzel: PathBuf,
+}
+
+/// Was der nächste Aufruf tut, nur aus dem Event Store gelesen ([`lage`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Lage {
+    /// Der Workflow ist schon erfolgreich abgeschlossen: nichts zu tun.
+    Abgeschlossen(TaskState),
+    /// Alle Schritte sind erledigt; der Workflow schließt ohne Zug ab.
+    Fertig,
+    /// Der Schritt ist gescheitert; der Workflow wird (oder ist) angehalten.
+    Gescheitert {
+        /// Id des Schritts.
+        schritt: String,
+    },
+    /// Ein Zug für diesen Schritt. `neu`: der Schritt beginnt mit diesem Aufruf.
+    Zug {
+        /// Id des Schritts.
+        schritt: String,
+        /// Der Schritt hat noch keinen Schritt-Task.
+        neu: bool,
+    },
+}
+
+/// Der zuletzt vorgelegte Arbeitsplan von `wf` mit erteilter Freigabe.
+fn freigegebener_arbeitsplan(tm: &TaskManager, wf: &str) -> Result<WorkPlan, String> {
+    let wp = tm.work_plan(wf).map_err(fehler)?.ok_or_else(|| {
+        format!(
+            "task {wf} has no work plan: plan it (`proxy-goose planen` or `arbeitsplan vorlegen`) \
+             and let a human approve it"
+        )
+    })?;
+    let a = tm.approval(wp.approval_id).map_err(fehler)?;
+    match a.status {
+        ApprovalStatus::Granted => Ok(wp),
+        ApprovalStatus::Pending => Err(format!(
+            "work plan version {} of {wf} waits for approval {} (`proxy-goose arbeitsplan \
+             freigeben`)",
+            wp.version, a.id
+        )),
+        s => Err(format!(
+            "the approval {} of work plan version {} of {wf} is {}; no step runs",
+            a.id,
+            wp.version,
+            s.as_str()
+        )),
+    }
+}
+
+/// Stand der Schritte von `wf` (aus den Schritt-Tasks).
+fn staende(tm: &TaskManager, wf: &str) -> Result<std::collections::BTreeMap<String, Task>, String> {
+    arbeitsplan::schritt_tasks(tm, wf)
+}
+
+/// Prüft, was der nächste Aufruf für `angaben.workflow` tut, ohne etwas zu ändern (siehe Modul).
+pub fn lage(tm: &TaskManager, angaben: &Schrittangaben) -> Result<Lage, String> {
+    let wf = angaben.workflow.as_str();
+    let task = tm.get(wf).map_err(fehler)?;
+    if let Some(eltern) = &task.parent_id {
+        return Err(format!(
+            "task {wf} is a child task of {eltern}: steps run for a top-level workflow task"
+        ));
+    }
+    if task.state.is_successful() {
+        return Ok(Lage::Abgeschlossen(task.state));
+    }
+    match task.state {
+        TaskState::AwaitingApproval | TaskState::Ready | TaskState::Running => {}
+        TaskState::Blocked => {
+            return Err(format!(
+                "workflow {wf} is BLOCKED: a step did not end with a passing build (see \
+                 `proxy-goose aufgabe zeigen`); a human decides"
+            ))
+        }
+        s => {
+            return Err(format!(
+                "workflow {wf} is {}; steps run once its work plan is approved \
+                 (AWAITING_APPROVAL) and while it is RUNNING",
+                s.as_str()
+            ))
+        }
+    }
+    let wp = freigegebener_arbeitsplan(tm, wf)?;
+    let tasks = staende(tm, wf)?;
+    let auswahl = proxy_plan::naechster(&wp.plan, |s| arbeitsplan::stand(tasks.get(&s.id)));
+    let lage = match auswahl {
+        Auswahl::Fertig => {
+            if task.state != TaskState::Running {
+                return Err(format!(
+                    "all steps of {wf} are done, but the workflow is {}",
+                    task.state.as_str()
+                ));
+            }
+            return Ok(Lage::Fertig);
+        }
+        Auswahl::Blockiert {
+            schritt,
+            grund: Blockade::Gescheitert,
+        } => {
+            return Ok(Lage::Gescheitert {
+                schritt: schritt.id.clone(),
+            })
+        }
+        Auswahl::Blockiert {
+            schritt,
+            grund: Blockade::AbhaengigkeitOffen,
+        } => {
+            return Err(format!(
+                "no step of {wf} can begin: step {} depends on steps that are not done",
+                schritt.id
+            ))
+        }
+        Auswahl::Beginnen(s) => Lage::Zug {
+            schritt: s.id.clone(),
+            neu: true,
+        },
+        Auswahl::Fortsetzen(s) => {
+            let t = tasks.get(&s.id).ok_or("step task missing")?;
+            if !matches!(
+                t.state,
+                TaskState::Created
+                    | TaskState::Analyzing
+                    | TaskState::Planning
+                    | TaskState::AwaitingApproval
+                    | TaskState::Ready
+                    | TaskState::Running
+            ) {
+                return Err(format!(
+                    "step task {} is {}; a human decides",
+                    t.id,
+                    t.state.as_str()
+                ));
+            }
+            Lage::Zug {
+                schritt: s.id.clone(),
+                neu: false,
+            }
+        }
+    };
+    // Kein Zug ohne gültigen Prüfplan des Workflow für genau diesen Arbeitsordner
+    let frei = prueflauf::freigegebener_plan(tm, wf).map_err(|g| {
+        format!(
+            "no usable check plan for workflow {wf} ({g}): a human presents and approves one \
+             (`proxy-goose plan vorlegen` and `plan freigeben` with --task {wf})"
+        )
+    })?;
+    if std::path::Path::new(&frei.plan.arbeitsordner) != angaben.arbeitsordner.as_path() {
+        return Err(format!(
+            "the check plan of workflow {wf} builds in {:?}, not in {:?}",
+            frei.plan.arbeitsordner, angaben.arbeitsordner
+        ));
+    }
+    Ok(lage)
+}
+
+/// Ziehung 0: Workflow `AWAITING_APPROVAL` → `READY` → `RUNNING` (eine Transaktion); aus `READY`
+/// nur `RUNNING`. `true`: der Workflow wurde mit diesem Aufruf gestartet.
+fn workflow_starten(tm: &mut TaskManager, wf: &str) -> Result<bool, String> {
+    let sys = Principal::System;
+    match tm.get(wf).map_err(fehler)?.state {
+        TaskState::Running => Ok(false),
+        TaskState::Ready => {
+            tm.transition(
+                wf,
+                TaskState::Running,
+                eingabe("proxy-goose schritt: the workflow runs step by step"),
+                &sys,
+            )
+            .map_err(fehler)?;
+            Ok(false)
+        }
+        TaskState::AwaitingApproval => {
+            let wp = freigegebener_arbeitsplan(tm, wf)?;
+            tm.atomic(|t| {
+                t.draw_workflow_start(
+                    wf,
+                    wp.approval_id,
+                    "proxy-goose schritt: start of the workflow (draw 0)",
+                    &sys,
+                )?;
+                t.transition(
+                    wf,
+                    TaskState::Running,
+                    eingabe("proxy-goose schritt: the workflow runs step by step"),
+                    &sys,
+                )?;
+                Ok(())
+            })
+            .map_err(|e| format!("workflow {wf} not started: {e}"))?;
+            Ok(true)
+        }
+        s => Err(format!("workflow {wf} is {}; not started", s.as_str())),
+    }
+}
+
+/// Schritt-Task anlegen (falls nötig), bis `AWAITING_APPROVAL` führen, ziehen und nach `RUNNING`
+/// (siehe Modul). `true`: der Schritt wurde mit diesem Aufruf gezogen.
+fn bereitstellen(
+    tm: &mut TaskManager,
+    wf: &str,
+    wp: &WorkPlan,
+    s: &Schritt,
+) -> Result<bool, String> {
+    let sys = Principal::System;
+    let id = s.task_id(wf);
+    if !staende(tm, wf)?.contains_key(&s.id) {
+        let deps: Vec<String> = s
+            .abhaengig_von
+            .iter()
+            .map(|d| proxy_plan::schritt_task_id(wf, d))
+            .collect();
+        let deps: Vec<&str> = deps.iter().map(String::as_str).collect();
+        tm.create(&id, &s.titel, Some(wf), &deps, &sys)
+            .map_err(|e| format!("step task {id} not created: {e}"))?;
+    }
+    let grund = format!(
+        "proxy-goose schritt: step {} of work plan {}",
+        s.id, wp.sha256
+    );
+    tm.atomic(|t| {
+        let mut gezogen = false;
+        let mut zustand = t.get(&id)?.state;
+        for (von, nach) in [
+            (TaskState::Created, TaskState::Analyzing),
+            (TaskState::Analyzing, TaskState::Planning),
+            (TaskState::Planning, TaskState::AwaitingApproval),
+        ] {
+            if zustand == von {
+                t.transition(&id, nach, eingabe(&grund), &sys)?;
+                zustand = nach;
+            }
+        }
+        if zustand == TaskState::AwaitingApproval {
+            t.draw_step(&id, wp.approval_id, &grund, &sys)?;
+            gezogen = true;
+            zustand = TaskState::Ready;
+        }
+        if zustand == TaskState::Ready {
+            t.transition(&id, TaskState::Running, eingabe(&grund), &sys)?;
+        }
+        Ok(gezogen)
+    })
+    .map_err(|e| format!("step task {id} not started: {e}"))
+}
+
+/// Die Sitzung des Schritt-Task `task_id`: die verknüpfte (genau eine) oder eine neue (Goose-Sitzung
+/// anlegen und mit dem Schritt-Task verknüpfen). `true`: neu angelegt.
+async fn sitzung_fuer<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    angaben: &Schrittangaben,
+    task_id: &str,
+    rolle: &str,
+) -> Result<(String, bool), String> {
+    let vorhanden: Vec<_> = bridge
+        .verknuepfungen()
+        .map_err(fehler)?
+        .into_iter()
+        .filter(|v| v.aktiv && v.sitzung.task_id == task_id)
+        .collect();
+    match vorhanden.as_slice() {
+        [v] => {
+            if let Some(p) = &angaben.projekt {
+                if v.sitzung.projekt.as_deref() != Some(p.as_str()) {
+                    return Err(format!(
+                        "session {} of step task {task_id} belongs to project {:?}, not {p:?}",
+                        v.session_id, v.sitzung.projekt
+                    ));
+                }
+            }
+            return Ok((v.session_id.clone(), false));
+        }
+        [] => {}
+        _ => {
+            return Err(format!(
+                "step task {task_id} has {} linked sessions; a human decides",
+                vorhanden.len()
+            ))
+        }
+    }
+    let sm = SessionManager::new(angaben.goose_wurzel.join("data"));
+    let session = sm
+        .create_session(
+            angaben.arbeitsordner.clone(),
+            format!("proxy:{task_id}"),
+            SessionType::User,
+            GooseMode::Auto,
+        )
+        .await
+        .map_err(|e| format!("Goose session not created: {e}"))?;
+    bridge
+        .sitzung_anmelden(
+            &session.id,
+            Sitzung {
+                task_id: task_id.to_owned(),
+                rolle: rolle.to_owned(),
+                projekt: angaben.projekt.clone(),
+                arbeitsordner: angaben.arbeitsordner.clone(),
+            },
+        )
+        .map_err(|e| {
+            format!(
+                "Goose session {} created but not linked (all its tool calls are denied): {e}",
+                session.id
+            )
+        })?;
+    Ok((session.id, true))
+}
+
+/// Erfolgreicher Abschluss eines Task (letzter Übergang nach `COMPLETED` oder
+/// `COMPLETED_WITH_WARNINGS`).
+struct Abschluss {
+    belege: Vec<Evidence>,
+    warnungen: Vec<String>,
+    /// Folgenummer des Übergangs.
+    seq: i64,
+}
+
+/// Der erfolgreiche Abschluss von `task_id`, falls es einen gibt.
+fn abschluss(tm: &TaskManager, task_id: &str) -> Result<Option<Abschluss>, String> {
+    let Some(e) = tm
+        .store()
+        .task_events(task_id)
+        .map_err(fehler)?
+        .into_iter()
+        .filter(|e| e.kind == "task.transition")
+        .rfind(|e| {
+            e.payload_value().is_ok_and(|p| {
+                matches!(
+                    p["to"].as_str(),
+                    Some("COMPLETED") | Some("COMPLETED_WITH_WARNINGS")
+                )
+            })
+        })
+    else {
+        return Ok(None);
+    };
+    let p = e.payload_value().map_err(fehler)?;
+    Ok(Some(Abschluss {
+        belege: serde_json::from_value(p["input"]["evidence"].clone()).map_err(fehler)?,
+        warnungen: serde_json::from_value(p["input"]["warnings"].clone()).unwrap_or_default(),
+        seq: e.seq,
+    }))
+}
+
+/// Kurzform des Nachweises eines erledigten Schritts für die Plan-Schicht.
+fn kurzform(tm: &TaskManager, task_id: &str) -> Option<String> {
+    let Abschluss {
+        belege, warnungen, ..
+    } = abschluss(tm, task_id).ok()??;
+    let laeufe: Vec<&str> = belege
+        .iter()
+        .filter(|b| b.check == STEP_EVIDENCE)
+        .map(|b| b.reference.as_str())
+        .collect();
+    if laeufe.is_empty() {
+        return None;
+    }
+    let mut t = format!("passed check run {}", laeufe.join(", "));
+    if !warnungen.is_empty() {
+        t.push_str("; with warnings");
+    }
+    Some(t)
+}
+
+/// Plan-Schicht für den Schritt `id`.
+fn plan_schicht(
+    tm: &TaskManager,
+    wf: &str,
+    plan: &Plan,
+    id: &str,
+) -> Result<proxy_context::PlanSchritt, String> {
+    let tasks = staende(tm, wf)?;
+    let a = proxy_plan::schicht_mit(
+        plan,
+        id,
+        |s| arbeitsplan::stand(tasks.get(&s.id)),
+        |s| kurzform(tm, &s.task_id(wf)),
+    )
+    .ok_or_else(|| format!("step {id} is not in the work plan of {wf}"))?;
+    Ok(proxy_context::PlanSchritt {
+        nummer: a.nummer,
+        gesamt: a.gesamt,
+        text: a.text,
+    })
+}
+
+/// Nachricht an das Modell für einen Schritt-Zug: was zu tun ist; der Schritt selbst steht als
+/// Daten in der Plan-Schicht, der Auftrag des Menschen am Ende.
+pub fn nachricht(
+    wf: &str,
+    task_id: &str,
+    schritt: &proxy_context::PlanSchritt,
+    auftrag: &str,
+) -> String {
+    format!(
+        "{PRAEFIX} Step {k} of {n} of the approved work plan for task {wf} (step task {task_id}). \
+         The proxy context below shows this step as data: title, description, criteria and \
+         expected files, and the steps that are already done. Work only on this step; do not \
+         repeat completed steps and do not start later ones. Before you finish, build with the \
+         approved check plan (proxy_verify__build): the proxy completes the step only after a \
+         passing build of the current files. Writing that the step is done changes nothing.\n\n\
+         Task:\n{auftrag}",
+        k = schritt.nummer,
+        n = schritt.gesamt
+    )
+}
+
+/// D-I6: Pfade (relativ zum Arbeitsordner), die der Schritt-Task geschrieben hat und die nicht in
+/// den `dateien` des Schritts stehen. Ohne `dateien` im Plan gibt es keine Erwartung und damit keine
+/// Abweichung.
+fn abweichung<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    sitzung: &Sitzung,
+    s: &Schritt,
+) -> Result<Vec<String>, String> {
+    if s.dateien.is_empty() {
+        return Ok(Vec::new());
+    }
+    let ao = crate::kontext::arbeitsordner(sitzung)?;
+    let windows = matches!(PathFlavor::native(), PathFlavor::Windows);
+    let mut aus = BTreeSet::new();
+    for p in crate::kontext::geschriebene_pfade(bridge, &sitzung.task_id)? {
+        let rel = ao.aufloesen(&p).map(|m| m.relativ).unwrap_or(p);
+        let erwartet = s.dateien.iter().any(|d| {
+            if windows {
+                d.eq_ignore_ascii_case(&rel)
+            } else {
+                *d == rel
+            }
+        });
+        if !erwartet {
+            aus.insert(rel);
+        }
+    }
+    Ok(aus.into_iter().collect())
+}
+
+/// Schritt-Task nach bestandenem Stop-Gate abschließen (eine Transaktion): Abweichung festhalten,
+/// `VALIDATING`, dann `COMPLETED` oder `COMPLETED_WITH_WARNINGS` mit den Nachweisen `schritt` (je
+/// Prüf-Task des Gate) und `pruefplan` (wie das Gate sie nannte).
+fn schritt_abschliessen(
+    tm: &mut TaskManager,
+    task_id: &str,
+    s: &Schritt,
+    session_id: &str,
+    nachweise: &[String],
+    abweichung: &[String],
+) -> Result<TaskState, String> {
+    let sys = Principal::System;
+    let mut kinder: Vec<&str> = Vec::new();
+    for n in nachweise {
+        let k = n.split_once(':').map_or(n.as_str(), |(k, _)| k);
+        if !kinder.contains(&k) {
+            kinder.push(k);
+        }
+    }
+    let mut belege: Vec<Evidence> = kinder
+        .iter()
+        .map(|k| Evidence {
+            check: STEP_EVIDENCE.to_owned(),
+            status: CheckStatus::Passed,
+            reference: (*k).to_owned(),
+        })
+        .collect();
+    belege.extend(nachweise.iter().map(|n| Evidence {
+        check: CHECK_PLAN_EVIDENCE.to_owned(),
+        status: CheckStatus::Passed,
+        reference: n.clone(),
+    }));
+    let warnungen = if abweichung.is_empty() {
+        Vec::new()
+    } else {
+        vec![format!(
+            "step {} changed files outside its expected files: {}",
+            s.id,
+            abweichung.join(", ")
+        )]
+    };
+    let ziel = if warnungen.is_empty() {
+        TaskState::Completed
+    } else {
+        TaskState::CompletedWithWarnings
+    };
+    tm.atomic(|t| {
+        if !abweichung.is_empty() {
+            t.record_goose(
+                task_id,
+                EREIGNIS_ABWEICHUNG,
+                json!({ "schritt": s.id, "dateien": abweichung, "erwartet": s.dateien,
+                        "session_id": session_id }),
+                &sys,
+            )?;
+        }
+        t.transition(
+            task_id,
+            TaskState::Validating,
+            eingabe("proxy-goose schritt: stop gate passed"),
+            &sys,
+        )?;
+        t.transition(
+            task_id,
+            ziel,
+            TransitionInput {
+                reason: "proxy-goose schritt: passed check run of the workflow's check plan \
+                         after the step started"
+                    .into(),
+                evidence: belege.clone(),
+                warnings: warnungen.clone(),
+                approval_id: None,
+            },
+            &sys,
+        )?;
+        Ok(())
+    })
+    .map_err(|e| format!("step task {task_id} not completed: {e}"))?;
+    Ok(ziel)
+}
+
+/// Workflow-Task abschließen, wenn alle Schritte erledigt sind (eine Transaktion): `VALIDATING`,
+/// dann `COMPLETED` (oder mit Warnungen der Schritte `COMPLETED_WITH_WARNINGS`) mit den Nachweisen
+/// `arbeitsplan` (Hash des Plans) und `pruefplan` (die des zuletzt abgeschlossenen Schritts).
+fn workflow_abschliessen(tm: &mut TaskManager, wf: &str) -> Result<TaskState, String> {
+    let wp = freigegebener_arbeitsplan(tm, wf)?;
+    let mut letzte: Option<(Vec<Evidence>, i64)> = None;
+    let mut warnungen = Vec::new();
+    for s in &wp.plan.schritte {
+        let id = s.task_id(wf);
+        let Some(a) = abschluss(tm, &id)? else {
+            return Err(format!("step {} of {wf} is not completed ({id})", s.id));
+        };
+        warnungen.extend(a.warnungen.iter().map(|w| format!("{id}: {w}")));
+        if letzte.as_ref().is_none_or(|(_, l)| a.seq > *l) {
+            letzte = Some((a.belege, a.seq));
+        }
+    }
+    let mut belege = vec![Evidence {
+        check: WORK_PLAN_EVIDENCE.to_owned(),
+        status: CheckStatus::Passed,
+        reference: wp.sha256.clone(),
+    }];
+    belege.extend(
+        letzte
+            .map(|(b, _)| b)
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|b| b.check == CHECK_PLAN_EVIDENCE && b.status == CheckStatus::Passed),
+    );
+    let ziel = if warnungen.is_empty() {
+        TaskState::Completed
+    } else {
+        TaskState::CompletedWithWarnings
+    };
+    let sys = Principal::System;
+    tm.atomic(|t| {
+        t.transition(
+            wf,
+            TaskState::Validating,
+            eingabe("proxy-goose schritt: all steps of the work plan are done"),
+            &sys,
+        )?;
+        t.transition(
+            wf,
+            ziel,
+            TransitionInput {
+                reason: format!(
+                    "proxy-goose schritt: every step of work plan {} completed",
+                    wp.sha256
+                ),
+                evidence: belege.clone(),
+                warnings: warnungen.clone(),
+                approval_id: None,
+            },
+            &sys,
+        )?;
+        Ok(())
+    })
+    .map_err(|e| format!("workflow {wf} not completed: {e}"))?;
+    Ok(ziel)
+}
+
+/// Workflow `RUNNING` → `BLOCKED`, weil der Schritt `id` gescheitert ist (ein Mensch entscheidet).
+/// `true`: mit diesem Aufruf angehalten.
+fn workflow_anhalten(tm: &mut TaskManager, wf: &str, id: &str) -> Result<bool, String> {
+    if tm.get(wf).map_err(fehler)?.state != TaskState::Running {
+        return Ok(false);
+    }
+    let step = proxy_plan::schritt_task_id(wf, id);
+    let st = tm.get(&step).map_err(fehler)?.state;
+    tm.transition(
+        wf,
+        TaskState::Blocked,
+        eingabe(&format!(
+            "proxy-goose schritt: step {id} ({step}) ended {}; a human decides",
+            st.as_str()
+        )),
+        &Principal::System,
+    )
+    .map_err(|e| format!("workflow {wf} not blocked: {e}"))?;
+    Ok(true)
+}
+
+/// Ein Schritt-Zug in einem Aufruf.
+#[derive(Debug, Clone)]
+pub struct Schrittzug {
+    /// Id des Schritts im Plan.
+    pub schritt: String,
+    pub nummer: u32,
+    pub gesamt: u32,
+    /// Schritt-Task.
+    pub task_id: String,
+    /// Goose-Sitzung des Schritt-Task.
+    pub session_id: String,
+    /// Der Schritt wurde mit diesem Aufruf gezogen.
+    pub gezogen: bool,
+    /// Die Sitzung wurde mit diesem Aufruf angelegt.
+    pub sitzung_neu: bool,
+    pub wahl: proxy_models::Wahl,
+    pub antworten: Vec<String>,
+    pub notizen: Vec<String>,
+    /// Letzte Entscheidung des Stop-Gate in diesem Zug.
+    pub tor: Option<Value>,
+    pub modell_aufrufe: usize,
+    /// Zustand des Schritt-Task nach dem Zug.
+    pub zustand: TaskState,
+    /// Der Schritt wurde mit diesem Aufruf abgeschlossen.
+    pub abgeschlossen: bool,
+    /// D-I6: Dateien außerhalb der `dateien` des Schritts (nur beim Abschluss ermittelt).
+    pub abweichung: Vec<String>,
+}
+
+/// Ergebnis von [`schritt`].
+#[derive(Debug, Clone)]
+pub struct Schrittergebnis {
+    pub workflow: String,
+    /// Ziehung 0 in diesem Aufruf.
+    pub workflow_gestartet: bool,
+    pub zug: Option<Schrittzug>,
+    /// Zustand des Workflow-Task nach dem Aufruf.
+    pub workflow_zustand: TaskState,
+    /// Der Workflow wurde mit diesem Aufruf abgeschlossen.
+    pub workflow_abgeschlossen: bool,
+    /// Hinweis an den Menschen, wenn es keinen Zug gab.
+    pub meldung: Option<String>,
+    /// Fortschritt nach dem Aufruf: erledigte und alle Schritte.
+    pub erledigt: u32,
+    pub gesamt: u32,
+}
+
+fn fortschritt(tm: &TaskManager, wf: &str) -> Result<(u32, u32), String> {
+    let Some(wp) = tm.work_plan(wf).map_err(fehler)? else {
+        return Ok((0, 0));
+    };
+    let tasks = staende(tm, wf)?;
+    let f = proxy_plan::fortschritt(&wp.plan, |s| arbeitsplan::stand(tasks.get(&s.id)));
+    Ok((f.erledigt, f.gesamt))
+}
+
+fn mit_tm<F: FsCheck + Send + Sync + 'static, T>(
+    bridge: &Bridge<F>,
+    f: impl FnOnce(&mut TaskManager) -> Result<T, String>,
+) -> Result<T, String> {
+    bridge
+        .mit_ablage(|a| f(a.tm()))
+        .ok_or("event store not available")?
+}
+
+fn ergebnis<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    wf: &str,
+    workflow_gestartet: bool,
+    zug: Option<Schrittzug>,
+    workflow_abgeschlossen: bool,
+    meldung: Option<String>,
+) -> Result<Schrittergebnis, String> {
+    let (erledigt, gesamt) = mit_tm(bridge, |tm| fortschritt(tm, wf))?;
+    Ok(Schrittergebnis {
+        workflow: wf.to_owned(),
+        workflow_gestartet,
+        zug,
+        workflow_zustand: zustand(bridge, wf)?,
+        workflow_abgeschlossen,
+        meldung,
+        erledigt,
+        gesamt,
+    })
+}
+
+/// Ein Aufruf (siehe Modul). `broker`: Zugang für `proxy_verify` und das Stop-Gate
+/// ([`crate::pruefung::KeinBroker`] ohne Broker). Fehler ohne Zug lassen den Zustand, wie er war;
+/// nur ein gescheiterter Schritt hält dabei noch den laufenden Workflow an.
+pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    zugang: &Modellzugang,
+    broker: Box<dyn BrokerZugang>,
+    angaben: &Schrittangaben,
+) -> Result<Schrittergebnis, String> {
+    let wf = angaben.workflow.as_str();
+    let (id, _) = match mit_tm(bridge, |tm| lage(tm, angaben))? {
+        Lage::Abgeschlossen(st) => {
+            return ergebnis(
+                bridge,
+                wf,
+                false,
+                None,
+                false,
+                Some(format!(
+                    "workflow {wf} is already {}; nothing to do",
+                    st.as_str()
+                )),
+            )
+        }
+        Lage::Fertig => {
+            mit_tm(bridge, |tm| workflow_abschliessen(tm, wf))?;
+            return ergebnis(
+                bridge,
+                wf,
+                false,
+                None,
+                true,
+                Some(format!(
+                    "all steps of {wf} were done; the workflow is completed"
+                )),
+            );
+        }
+        Lage::Gescheitert { schritt } => {
+            mit_tm(bridge, |tm| workflow_anhalten(tm, wf, &schritt))?;
+            return Err(format!(
+                "step {schritt} of {wf} did not end with a passing build; the workflow is \
+                 BLOCKED and a human decides"
+            ));
+        }
+        Lage::Zug { schritt, neu } => (schritt, neu),
+    };
+
+    // Ziehung 0, Schritt bereitstellen, Plan-Schicht und Auftrag
+    let (gestartet, gezogen, s, plan_schicht, auftrag) = mit_tm(bridge, |tm| {
+        let gestartet = workflow_starten(tm, wf)?;
+        let wp = freigegebener_arbeitsplan(tm, wf)?;
+        let s = wp
+            .plan
+            .schritt(&id)
+            .cloned()
+            .ok_or_else(|| format!("step {id} is not in the work plan of {wf}"))?;
+        let gezogen = bereitstellen(tm, wf, &wp, &s)?;
+        let schicht = plan_schicht(tm, wf, &wp.plan, &id)?;
+        let auftrag =
+            crate::planung::auftrag_fuer(arbeitsplan::auftrag(tm, wf)?, wf, &angaben.auftrag)?;
+        Ok((gestartet, gezogen, s, schicht, auftrag))
+    })?;
+    let task_id = s.task_id(wf);
+    let (session_id, sitzung_neu) = sitzung_fuer(bridge, angaben, &task_id, &s.rolle).await?;
+    let text = nachricht(wf, &task_id, &plan_schicht, &auftrag);
+    let zangaben = Zugangaben {
+        task_id: task_id.clone(),
+        session_id: session_id.clone(),
+        arbeitsordner: angaben.arbeitsordner.clone(),
+        auftrag: text.clone(),
+        max_schritte: angaben.max_schritte,
+        registry: angaben.registry.clone(),
+        goose_wurzel: angaben.goose_wurzel.clone(),
+    };
+    let sitzung = sitzung_pruefen_als(bridge, &zangaben, Zugart::Schritt).await?;
+    let (nummer, gesamt) = (plan_schicht.nummer, plan_schicht.gesamt);
+    let roh = goose_zug(
+        bridge,
+        zugang,
+        &zangaben,
+        &sitzung,
+        Zugteile {
+            erweiterungen: erweiterungen(),
+            nachricht: text,
+            broker: Some(broker),
+            plan: Some(plan_schicht),
+        },
+    )
+    .await?;
+
+    let tor = ereignisse_seit(bridge, &task_id, EREIGNIS_TOR, roh.beginn)?
+        .pop()
+        .map(|mut t| {
+            if let Some(o) = t.as_object_mut() {
+                o.remove("goose");
+            }
+            t
+        });
+    let modell_aufrufe = ereignisse_seit(bridge, &task_id, EREIGNIS_AUFRUF, roh.beginn)?.len();
+    let mut abgeschlossen = false;
+    let mut abw = Vec::new();
+    if let Some(t) = &tor {
+        if t["ergebnis"] == "PASS" && zustand(bridge, &task_id)? == TaskState::Running {
+            let nachweise: Vec<String> = t["nachweise"]
+                .as_array()
+                .map(|l| {
+                    l.iter()
+                        .filter_map(Value::as_str)
+                        .map(str::to_owned)
+                        .collect()
+                })
+                .unwrap_or_default();
+            abw = abweichung(bridge, &sitzung, &s)?;
+            mit_tm(bridge, |tm| {
+                schritt_abschliessen(tm, &task_id, &s, &session_id, &nachweise, &abw)
+            })?;
+            abgeschlossen = true;
+        }
+    }
+    let schritt_zustand = zustand(bridge, &task_id)?;
+    let mut workflow_abgeschlossen = false;
+    let mut meldung = None;
+    if abgeschlossen {
+        if mit_tm(bridge, |tm| lage(tm, angaben).map(|l| l == Lage::Fertig)).unwrap_or(false) {
+            mit_tm(bridge, |tm| workflow_abschliessen(tm, wf))?;
+            workflow_abgeschlossen = true;
+        }
+    } else if arbeitsplan::stand(Some(&mit_tm(bridge, |tm| {
+        tm.get(&task_id).map_err(fehler)
+    })?))
+        == proxy_plan::Stand::Gescheitert
+    {
+        mit_tm(bridge, |tm| workflow_anhalten(tm, wf, &s.id))?;
+        meldung = Some(format!(
+            "step {} ended {}; the workflow is BLOCKED and a human decides",
+            s.id,
+            schritt_zustand.as_str()
+        ));
+    }
+    if let Some(f) = roh.fehler {
+        if !abgeschlossen {
+            return Err(format!("turn failed: {f}"));
+        }
+    }
+    let zug = Schrittzug {
+        schritt: s.id.clone(),
+        nummer,
+        gesamt,
+        task_id,
+        session_id,
+        gezogen,
+        sitzung_neu,
+        wahl: roh.wahl,
+        antworten: roh.antworten,
+        notizen: roh.notizen,
+        tor,
+        modell_aufrufe,
+        zustand: schritt_zustand,
+        abgeschlossen,
+        abweichung: abw,
+    };
+    ergebnis(
+        bridge,
+        wf,
+        gestartet,
+        Some(zug),
+        workflow_abgeschlossen,
+        meldung,
+    )
+}
+
+/// Ergebnis als JSON für die Befehlszeile.
+pub fn als_json(e: &Schrittergebnis) -> Value {
+    json!({
+        "task_id": e.workflow,
+        "workflow_gestartet": e.workflow_gestartet,
+        "schritt": e.zug.as_ref().map(|z| json!({
+            "id": z.schritt,
+            "nummer": z.nummer,
+            "gesamt": z.gesamt,
+            "task_id": z.task_id,
+            "session_id": z.session_id,
+            "gezogen": z.gezogen,
+            "sitzung_neu": z.sitzung_neu,
+            "wahl": wahl_json(&z.wahl),
+            "antworten": z.antworten,
+            "notizen": z.notizen,
+            "stop_gate": z.tor,
+            "modell_aufrufe": z.modell_aufrufe,
+            "zustand": z.zustand.as_str(),
+            "abgeschlossen": z.abgeschlossen,
+            "abweichung": z.abweichung,
+        })),
+        "zustand": e.workflow_zustand.as_str(),
+        "abgeschlossen": e.workflow_abgeschlossen,
+        "fortschritt": { "erledigt": e.erledigt, "gesamt": e.gesamt },
+        "meldung": e.meldung,
+    })
+}

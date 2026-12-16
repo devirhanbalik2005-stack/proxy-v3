@@ -521,6 +521,20 @@
   `proxy_plan::text_fehler` öffentlich (Regeln für Plantexte auch für Auftrag und Grund). Tests
   `tests/cli_arbeitsplan.rs` (KI-5.1 bis KI-5.6 und weitere); `goose-bridge/README.md`,
   `README.md`, `docs/TASK_STATES.md`, `docs/POLICY_ATTACK_CASES.md` (AM-1 bis AM-9), ADR-024.
+- AP 4.I, I-V6 (D-I3, D-I6, D-I7): Schritt-Ausführung nacheinander, Befehl `proxy-goose schritt`
+  (`src/ablauf.rs`), höchstens ein Zug je Aufruf: Start-Ziehung des Workflow, nächster Schritt
+  nach `proxy_plan::naechster`, Schritt-Task `<workflow>.schritt-<id>` mit Abhängigkeiten, Ziehung
+  aus der Arbeitsplan-Freigabe, eigene Goose-Sitzung je Schritt (Rolle aus dem Plan), Fortsetzen
+  in derselben Sitzung ohne neue Ziehung. Schritt-Tasks bauen mit dem Prüfplan des Workflow
+  (`pruefung::inhaber`, nur Läufe nach Beginn des Schritts); Abschluss nur durch den Proxy nach
+  `PASS` des Stop-Gate (Nachweise `schritt`, `pruefplan`), nach dem letzten Schritt Workflow
+  `COMPLETED` (Nachweis `arbeitsplan`); Abweichung von den `dateien` als Warnung und Ereignis
+  `goose.schritt_abweichung`; gescheiterter Schritt hält den Workflow an (`BLOCKED`). Plan-Schicht
+  der Context Engine im Schritt-Zug („step k of n“, erledigte Schritte mit Nachweis-Kurzform,
+  `proxy_plan::schicht_mit`), auch nach Verdichtung. `zug` lehnt Schritt-Tasks ab. Tests
+  `tests/ablauf.rs` (KI-6.1 bis KI-6.10); `goose-bridge/README.md`, `docs/ARCHITECTURE.md`,
+  `docs/TASK_STATES.md`, `docs/POLICY_ATTACK_CASES.md` (AS-1 bis AS-9), ADR-024, Nachtrag ADR-019.
+  Gegenproben M-169 bis M-195: 23 von 27 erkannt.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

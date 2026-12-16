@@ -28,6 +28,15 @@
 //! dann PASS nur mit bestandenem Test oder FAIL mit Ende, Exit-Code und den letzten Zeilen der
 //! Testausgabe, als Daten markiert ([`diagnose::test_bericht`]). IK-2 zählt gleiche Testfehler wie
 //! gleiche Compiler-Fehler ([`prueflauf::fehler_fingerabdruck`]).
+//!
+//! AP 4.I, I-V6 (ADR-019 Nachtrag, ADR-024): **Inhaber des Prüfplans** ([`inhaber`]). Ein
+//! Schritt-Task (aus der Arbeitsplan-Freigabe seines Workflow gezogen) hat keinen eigenen Prüfplan:
+//! er baut mit dem Prüfplan des Workflow-Task, und seine Prüf-Tasks sind Kinder des Workflow-Task
+//! (W-1 bis W-7 gelten unverändert). Kontingent, Fehlerfolge (IK-2) und Lagemeldungen gehören zum
+//! Inhaber; Entscheidungen des Stop-Gate, das Ende mit `NOT_VERIFIED` und Artefakte zum Task der
+//! Sitzung (dem Schritt-Task). Für das Stop-Gate eines Schritt-Task zählt ein bestandener Lauf nur,
+//! wenn er nach dem Beginn des Schritts gezogen wurde (wie der Abschlusswächter AB-1); sonst zieht
+//! das Gate einen neuen Lauf.
 
 use std::collections::BTreeSet;
 use std::io::Read;
@@ -369,6 +378,99 @@ pub fn dateien_sammeln(
 }
 
 // ---------------------------------------------------------------------------------------------
+// Inhaber des Prüfplans (AP 4.I, I-V6)
+
+/// Wessen Prüfplan ein Task benutzt.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Inhaber {
+    /// Task mit dem Prüfplan: der Task selbst oder, für einen Schritt-Task, sein Workflow-Task.
+    pub haupt: String,
+    /// Nur Läufe, die nach dieser Folgenummer gezogen wurden, belegen den Task: `0` für einen Task
+    /// mit eigenem Prüfplan; für einen Schritt-Task sein letzter Übergang nach `RUNNING` (AB-1;
+    /// `i64::MAX`, solange er nie lief).
+    pub seit: i64,
+}
+
+impl Inhaber {
+    /// Ist der Task ein Schritt eines Arbeitsplans?
+    pub fn schritt(&self) -> bool {
+        self.seit != 0
+    }
+}
+
+/// Inhaber des Prüfplans für `task_id` (aus dem Event Store): ein Task mit einer Ziehung aus der
+/// Arbeitsplan-Freigabe eines Schritts (`approval.plan_drawn` mit Schritt) baut mit dem Prüfplan
+/// seines Workflow-Task; jeder andere Task mit seinem eigenen.
+pub fn inhaber(tm: &TaskManager, task_id: &str) -> Result<Inhaber, String> {
+    let gezogen = tm.plan_draw(task_id).map_err(|e| e.to_string())?;
+    let Some(z) = gezogen.filter(|z| z.step.is_some()) else {
+        return Ok(Inhaber {
+            haupt: task_id.to_owned(),
+            seit: 0,
+        });
+    };
+    let seit = tm
+        .store()
+        .task_events(task_id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|e| e.kind == "task.transition")
+        .filter(|e| {
+            e.payload_value()
+                .is_ok_and(|p| p["to"] == TaskState::Running.as_str())
+        })
+        .map(|e| e.seq)
+        .next_back()
+        .unwrap_or(i64::MAX);
+    Ok(Inhaber {
+        haupt: z.workflow,
+        seit,
+    })
+}
+
+/// Wurde der Prüf-Task `kind` nach der Folgenummer `seit` gezogen?
+fn gezogen_nach(tm: &TaskManager, kind: &str, seit: i64) -> Result<bool, String> {
+    Ok(tm
+        .store()
+        .task_events(kind)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .any(|e| e.kind == "approval.drawn" && e.seq > seit))
+}
+
+/// Ein bestandener Lauf von `rezept` zum Dateistand `stand`, der den Task belegt
+/// ([`prueflauf::bestandener_lauf`]; für einen Schritt-Task nur Läufe, die nach seinem Beginn
+/// gezogen wurden).
+fn bestandener_lauf(
+    tm: &TaskManager,
+    inhaber: &Inhaber,
+    frei: &Freigegeben,
+    rezept: &str,
+    stand: &Sha256Hex,
+) -> Result<Option<String>, String> {
+    if !inhaber.schritt() {
+        return prueflauf::bestandener_lauf(tm, &inhaber.haupt, frei, rezept, stand);
+    }
+    let sha = frei.plan.sha256();
+    for t in prueflauf::pruef_tasks(tm, &inhaber.haupt)?
+        .into_iter()
+        .rev()
+    {
+        if t.state != TaskState::Completed || !gezogen_nach(tm, &t.id, inhaber.seit)? {
+            continue;
+        }
+        let referenz = format!("{}:{}", t.id, stand.as_str());
+        if tm
+            .check_run_passed(&inhaber.haupt, sha.as_str(), rezept, &referenz)
+            .map_err(|e| e.to_string())?
+        {
+            return Ok(Some(referenz));
+        }
+    }
+    Ok(None)
+}
+
+// ---------------------------------------------------------------------------------------------
 // Dienst je Bridge und Anmeldung beim Server
 
 /// Ein Prüfdienst (je Bridge), wie ihn der Server und das Stop-Gate sehen.
@@ -440,7 +542,14 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
         };
         let store_ordner = ablage.ordner().to_path_buf();
         let tm = ablage.tm();
-        let haupt = sitzung.task_id.as_str();
+        // AP 4.I, I-V6: Prüfplan, Kontingent und IK-2 beim Inhaber; der Task der Sitzung bleibt
+        // der, dessen Zustand die Richtlinie sieht und dem das Artefakt gehört
+        let task = sitzung.task_id.as_str();
+        let inhaber = match inhaber(tm, task) {
+            Ok(i) => i,
+            Err(g) => return Antwort::nicht(&g, None),
+        };
+        let haupt = inhaber.haupt.as_str();
         let frei = match prueflauf::freigegebener_plan(tm, haupt) {
             Ok(f) => f,
             Err(g) => return Antwort::nicht(&g, None),
@@ -461,7 +570,7 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
             Ok(_) => {}
             Err(g) => return Antwort::nicht(&g, None),
         }
-        let zustand = match tm.get(haupt) {
+        let zustand = match tm.get(task) {
             Ok(t) => t.state.as_str().to_owned(),
             Err(e) => return Antwort::nicht(&e.to_string(), None),
         };
@@ -524,7 +633,7 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
                         let r = crate::artefakte::ablegen(
                             &store_ordner,
                             tm,
-                            haupt,
+                            task,
                             ausgabe,
                             &goose,
                             crate::artefakte::MAX_JE_TASK_BYTES,
@@ -824,11 +933,14 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         goose: &Value,
         abbruch: &AtomicBool,
     ) -> Result<Tor, String> {
-        let haupt = sitzung.task_id.as_str();
-        let task = tm.get(haupt).map_err(|e| e.to_string())?;
-        if task.state != TaskState::Running {
+        // AP 4.I, I-V6: `task` ist der Task der Sitzung (Entscheidungen, Ende), `haupt` der
+        // Inhaber des Prüfplans (Plan, Läufe, IK-2)
+        let task = sitzung.task_id.as_str();
+        if tm.get(task).map_err(|e| e.to_string())?.state != TaskState::Running {
             return Ok(Tor::Frei);
         }
+        let inh = inhaber(tm, task)?;
+        let haupt = inh.haupt.as_str();
         let Some(vorgelegt) = tm.check_plan(haupt).map_err(|e| e.to_string())? else {
             return Ok(Tor::Frei);
         };
@@ -837,7 +949,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             Err(g) => {
                 return beenden(
                     tm,
-                    haupt,
+                    task,
                     goose,
                     &format!("no usable check plan ({g})"),
                     nachweis(CheckStatus::NotExecuted, &vorgelegt.sha256),
@@ -849,7 +961,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         if ordner != sitzung.arbeitsordner {
             return beenden(
                 tm,
-                haupt,
+                task,
                 goose,
                 "the check plan belongs to another working directory than this session",
                 nachweis(CheckStatus::NotExecuted, sha.as_str()),
@@ -864,7 +976,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 .map_or(kind, |l| format!("{}:{}", l.task.id, l.dateistand));
             return beenden(
                 tm,
-                haupt,
+                task,
                 goose,
                 &format!(
                     "the same errors came back in {} builds in a row, also after the status report",
@@ -887,7 +999,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 Err(g) => {
                     return anhalten_ohne(
                         tm,
-                        haupt,
+                        task,
                         goose,
                         &frei,
                         &format!("the files of recipe '{}' cannot be built ({g})", r.name),
@@ -896,7 +1008,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 }
             };
             let stand = dateistand(&dateien);
-            match prueflauf::bestandener_lauf(tm, haupt, &frei, &r.name, &stand)? {
+            match bestandener_lauf(tm, &inh, &frei, &r.name, &stand)? {
                 Some(n) => nachweise.push(n),
                 None => offen.push(Offen {
                     rezept: r.clone(),
@@ -908,7 +1020,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         if offen.is_empty() {
             festhalten(
                 tm,
-                haupt,
+                task,
                 goose,
                 json!({ "ergebnis": "PASS", "nachweise": nachweise }),
             )?;
@@ -956,7 +1068,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             };
             return anhalten_ohne(
                 tm,
-                haupt,
+                task,
                 goose,
                 &frei,
                 &format!(
@@ -976,7 +1088,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             Err(g) => {
                 return beenden(
                     tm,
-                    haupt,
+                    task,
                     goose,
                     &format!("no build is possible ({g})"),
                     nachweis(CheckStatus::NotExecuted, sha.as_str()),
@@ -1007,7 +1119,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 Ok(l) => match &l.ergebnis {
                     PruefErgebnis::Bestanden { nachweis, .. } => nachweise.push(nachweis.clone()),
                     PruefErgebnis::Gescheitert { .. } => {
-                        return nach_fail(tm, haupt, goose, &frei, &l)
+                        return nach_fail(tm, task, haupt, goose, &frei, &l)
                     }
                 },
                 Err(_) if abbruch.load(Ordering::SeqCst) => {
@@ -1019,7 +1131,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                     return match e.ziehung {
                         Some(z) => beenden(
                             tm,
-                            haupt,
+                            task,
                             goose,
                             &format!(
                                 "check run {} of {} did not complete ({})",
@@ -1029,7 +1141,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                         ),
                         None => anhalten_ohne(
                             tm,
-                            haupt,
+                            task,
                             goose,
                             &frei,
                             &format!("recipe '{}' cannot be built ({})", r.name, e.grund),
@@ -1041,7 +1153,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         }
         festhalten(
             tm,
-            haupt,
+            task,
             goose,
             json!({ "ergebnis": "PASS", "nachweise": nachweise }),
         )?;
@@ -1053,6 +1165,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
 /// Ende (Kontingent, IK-2).
 fn nach_fail(
     tm: &mut TaskManager,
+    task: &str,
     haupt: &str,
     goose: &Value,
     frei: &Freigegeben,
@@ -1067,7 +1180,7 @@ fn nach_fail(
     if rest == 0 {
         return beenden(
             tm,
-            haupt,
+            task,
             goose,
             &format!(
                 "all {} approved check runs are used and the last build failed",
@@ -1088,7 +1201,7 @@ fn nach_fail(
         Stillstand::Erschoepft(f) => {
             return beenden(
                 tm,
-                haupt,
+                task,
                 goose,
                 &format!(
                     "the same errors came back in {} builds in a row, also after the status report",
@@ -1113,7 +1226,7 @@ fn nach_fail(
     };
     festhalten(
         tm,
-        haupt,
+        task,
         goose,
         json!({ "ergebnis": "FAIL", "ziehung": true, "kind": z.kind,
                 "lagemeldung": lage.is_some(), "diagnosen": diagnose_zeilen(l) }),

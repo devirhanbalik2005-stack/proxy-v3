@@ -512,6 +512,15 @@ nicht anders angegeben.
   Einzelfreigabe), `diagnose` (Bericht und Fingerabdruck der Testausgabe),
   `goose-bridge/.../tests/testlauf.rs` (`build` und Stop-Gate mit Test, B-13, IK-2, unveränderte
   Dateien, Zeitgrenze) und `tests/e2e_verify.rs` (VERIFY-06 bis VERIFY-12).
+- **Nachtrag (AP 4.I, I-V6, ADR-024):** Ein Schritt-Task eines Arbeitsplans hat keinen eigenen
+  Prüfplan; er baut mit dem des Workflow-Task (Inhaber, `pruefung::inhaber`: Task mit Ziehung
+  `approval.plan_drawn` eines Schritts → Eltern-Workflow). Plan, Kontingent, Ziehungen, Prüf-Tasks
+  (Kinder des Workflow, W-1 bis W-7 unverändert), IK-2 und Lagemeldung zählen am Workflow;
+  Entscheidungen des Stop-Gate, `NOT_VERIFIED` und Artefakte am Schritt-Task. Als bestandener Lauf
+  für einen Schritt zählt nur einer, dessen Ziehung (`approval.drawn`) nach dem letzten Übergang
+  des Schritt-Task nach `RUNNING` liegt (wie AB-1 für den Abschluss); ein früherer Lauf mit
+  demselben Dateistand belegt den Schritt nicht. `proxy-tasks` und `proxy-sandbox` bleiben dafür
+  unverändert; Tasks ohne Arbeitsplan bauen wie bisher mit ihrem eigenen Prüfplan.
 
 ## ADR-020: Schreibweise auf der Platte in der Dateisystemprüfung der Richtlinie (AP 4.F, Befund I-6)
 
@@ -956,7 +965,7 @@ nicht anders angegeben.
   „Wie empfohlen freigeben“). Zuschnitt (D-I1): 4.I-a (I-V1 bis I-V9: Planformat, Freigabe,
   PLAN-Zug, Befehle, Schritt-Tasks nacheinander, Planänderung, keine doppelte Ausführung) jetzt;
   4.I-b (Koordinator mit parallelen Strängen, Workspace Manager) mit eigener Spezifikation nach der
-  Abnahme von 4.I-a. Umgesetzt: I-V2, I-V3, I-V4, I-V5. Spezifikation I-V1
+  Abnahme von 4.I-a. Umgesetzt: I-V2, I-V3, I-V4, I-V5, I-V6. Spezifikation I-V1
   (`ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md`, Arbeitsplan-Freigabe in `proxy-tasks`, D-I2
   Variante B) freigegeben am 15.12.2026, 23:46 (Karte „Wie empfohlen freigeben“, F-I1 bis F-I6).
   IK-7 bleibt bis zur Messung außerhalb von 4.I (D-I10); Abnahme ohne Messung (D-I11).
@@ -1133,8 +1142,83 @@ nicht anders angegeben.
   M-164 (Prüfungen `zug::Zugart::Plan` vor einer Vorlage durch den Menschen), weil V-2 und V-5 in
   `present_work_plan` dieselben Fälle abweisen; die Prüfung bleibt, damit der Weg des Menschen
   dieselben Fehler früher und gleich meldet wie der PLAN-Zug.
+- **Entscheidung (I-V6, D-I3, D-I6, D-I7):** Befehl `proxy-goose schritt --task <workflow>`
+  (`src/ablauf.rs`), höchstens ein Zug je Aufruf, Zustand nur aus dem Event Store:
+  - `ablauf::lage` entscheidet ohne Änderung: Workflow abgeschlossen (nur Meldung), fertig (alle
+    Schritte erledigt → Abschluss), gescheiterter Schritt (Workflow `RUNNING` → `BLOCKED`) oder
+    Zug (`naechster`: `Beginnen` oder `Fortsetzen`). Ein Zug nur mit freigegebenem, nicht
+    verbrauchtem und nicht abgelaufenem Prüfplan des Workflow (`prueflauf::freigegebener_plan`)
+    für genau den angegebenen Arbeitsordner; sonst Fehler mit Hinweis auf `plan vorlegen` und
+    `plan freigeben` (D-I3: ein Mensch legt einen neuen Prüfplan vor).
+  - Ziehung 0 (`draw_workflow_start`) und `RUNNING` in einer Transaktion. Schritt-Task
+    `<workflow>.schritt-<id>` mit den Abhängigkeiten des Plans (`TaskManager::create`), dann in
+    einer Transaktion `CREATED` → `ANALYZING` → `PLANNING` → `AWAITING_APPROVAL`, `draw_step`,
+    `RUNNING`. Ein Schritt in `CREATED` bis `RUNNING` wird fortgesetzt (fehlende Übergänge
+    nachgeholt, keine zweite Ziehung).
+  - D-I7: je Schritt-Task genau eine aktive, mit ihm verknüpfte Goose-Sitzung (Rolle aus dem Plan,
+    `Bridge::sitzung_anmelden`); beim Fortsetzen dieselbe. Mehrere verknüpfte Sitzungen oder ein
+    anderes Projekt: Fehler, ein Mensch entscheidet.
+  - Zugart `Schritt` (`zug::zustand_pruefen`): Schritt-Task `RUNNING`, aus einem Arbeitsplan
+    gezogen, Kind seines Workflow, Workflow `RUNNING`. Der Ausführungszug (`zug`) lehnt
+    Schritt-Tasks ab (Hinweis auf `schritt`), wie schon Workflow-Tasks mit Arbeitsplan (I-V4).
+  - Prüfplan-Inhaber (`pruefung::inhaber`, Nachtrag in ADR-019): Ein Schritt-Task baut mit dem
+    Prüfplan seines Workflow; Prüf-Tasks, Kontingent, IK-2 und Lagemeldung am Workflow,
+    Entscheidungen des Gate, `NOT_VERIFIED` und Artefakte am Schritt-Task. Als bestanden zählt
+    nur ein Lauf, der nach dem letzten Übergang des Schritt-Task nach `RUNNING` gezogen wurde
+    (AB-1).
+  - Abschluss nur durch den Proxy: nach `PASS` des Gate im Zug (Ereignis `goose.stop_gate` des
+    Schritt-Task) und Schritt-Task noch `RUNNING` in einer Transaktion `goose.schritt_abweichung`
+    (falls nötig), `VALIDATING`, `COMPLETED` oder `COMPLETED_WITH_WARNINGS` mit `schritt` je
+    Prüf-Task und `pruefplan` je Rezept. Nach dem letzten Schritt Workflow `VALIDATING` →
+    `COMPLETED` mit `arbeitsplan` (Hash) und den `pruefplan`-Nachweisen des zuletzt
+    abgeschlossenen Schritts (AB-2 verbraucht die Freigabe); Warnungen der Schritte werden zu
+    Warnungen des Workflow (`<schritt-task>: <warnung>`, `COMPLETED_WITH_WARNINGS`).
+  - D-I6: geschriebene Pfade des Schritt-Task (von der Richtlinie ganz erlaubte Schreibaufrufe,
+    Kategorie `write`, wie für die Dateien-Schicht) relativ zum Arbeitsordner gegen `dateien` (unter Windows ohne Unterschied der
+    Groß-/Kleinschreibung); Abweichung als Warnung, keine Sperre.
+  - Plan-Schicht (`proxy_context::PlanSchritt` über `Zugquellen::plan`): „step k of n“, Titel,
+    Beschreibung, Kriterien, erwartete Dateien, erledigte Schritte mit Titel und Kurzform des
+    Nachweises; zu Zugbeginn und nach jeder Verdichtung neu eingespielt (H-V4, H-V7), Budget wie
+    in 4.H. Die Nachricht an das Modell (`[proxy step]`) sagt, dass Text keinen Schritt
+    abschließt.
+  - Scheitert ein Schritt (`NOT_VERIFIED`, `FAILED`, `CANCELLED`), hält derselbe Aufruf den
+    Workflow an (`RUNNING` → `BLOCKED`); ein späterer Aufruf ebenso, falls der erste abbrach.
+  - Die Befehlszeile startet den Broker nur, wenn `lage` einen Zug ergibt; sonst `KeinBroker`.
+- **Abweichungen vom Plan (I-V6):**
+  - `proxy_plan::schicht_mit` neu (Kurzform des Nachweises je erledigtem Schritt, Plan: „nur mit
+    Titel und Nachweis-Kurzform“); `schicht` ruft es ohne Nachweis auf. `proxy-context` und
+    `PlanSchritt` unverändert (Titel, Kriterien und erledigte Schritte stehen im Text).
+  - Ort der Inhaber-Logik: `pruefung.rs` (Plan: `pruefung.rs`/`stopgate.rs`); `stopgate.rs`
+    unverändert, weil das Gate dort nur `Dienst::tor_in` ruft.
+  - Anlegen und Ziehen des Schritt-Task sind zwei Transaktionen (`TaskManager::create` hat keine
+    Variante in `TaskTx` mit Eltern und Abhängigkeiten, `proxy-tasks` bleibt unverändert). Bricht
+    der Aufruf dazwischen ab, setzt der nächste beim angelegten Task fort.
+  - Ohne `dateien` im Schritt gibt es keine Erwartung und keine Abweichung (Format 1 erlaubt eine
+    leere Liste).
+  - KI-6.2 zählt die Anfrage der Verdichtung selbst nicht (Goose fasst dort ohne Plan-Schicht
+    zusammen); geprüft werden die Anfragen davor und danach.
+  - KI-6.7 deckt eine aktive und eine gescheiterte Abhängigkeit ab (gescheitert: Workflow
+    angehalten, kein Zug des abhängigen Schritts).
+  - KI-6.6 „verbrauchter Prüfplan“ mit Kontingent 1 und einem Fehler im Quelltext: der Schritt
+    endet `NOT_VERIFIED`, der Workflow `BLOCKED`.
+- **Tests (I-V6):** `goose-bridge/crates/proxy-goose-bridge/tests/ablauf.rs` über
+  `cli::run_mit` mit Skript-Server (kein Modell) und Testbroker: KI-6.1 bis KI-6.10 (KI-6.6
+  zweifach: ohne, abgelaufener und fremder Prüfplan; verbrauchter Prüfplan), dazu
+  `angehaltener_schritt_wird_nicht_fortgesetzt` (Schritt-Task `BLOCKED`: kein Zug), dazu
+  `proxy-plan` `plan_schicht_mit_nachweis_der_erledigten_schritte`. Angriffsfälle AS-1 bis AS-9
+  in `docs/POLICY_ATTACK_CASES.md`. Gegenproben M-169 bis M-195: 23 von 27 erkannt (M-183
+  erst mit dem Test zum angehaltenen Schritt, der dafür hinzukam). Nicht erkannt, weil eine
+  andere Prüfung denselben Fall vorher abweist; alle bleiben als zusätzliche Absicherung:
+  M-184 (Zweig „Abhängigkeit offen“ in `lage`: für einen gültigen, kreisfreien Plan liefert
+  `naechster` ihn nie, solange kein Schritt aktiv oder gescheitert ist; dahinter der Wächter
+  `depends_on` für `RUNNING`), M-190 (Workflow `RUNNING` in der Zugart `Schritt`: `lage` und der
+  Start führen ihn vorher dorthin, Z-7 in `draw_step`), M-191 (Schritt-Task Kind des Workflow:
+  Z-2 und Z-5 in `draw_step`),
+  M-192 (Arbeitsordner des Prüfplans des Inhabers in `sitzung_pruefen_als`: `lage` prüft ihn
+  vorher).
 - **Folgen:** Keine neue externe Abhängigkeit (`proxy-tasks` hängt neu von `proxy-plan` ab, die
-  Bridge mit I-V4 ebenso). `proxy-policy`, `proxy-store` und Broker durch I-V2 bis I-V5
-  unverändert, `proxy-tasks` durch I-V4 und I-V5 unverändert (I-V5 macht nur
-  `proxy_plan::text_fehler` öffentlich), Goose-Patches unverändert; bestehende Freigaben,
+  Bridge mit I-V4 ebenso). `proxy-policy`, `proxy-store` und Broker durch I-V2 bis I-V6
+  unverändert, `proxy-tasks` durch I-V4 bis I-V6 unverändert (I-V5 macht nur
+  `proxy_plan::text_fehler` öffentlich, I-V6 ergänzt `proxy_plan::schicht_mit`),
+  `proxy-sandbox` und `proxy-context` durch I-V6 unverändert, Goose-Patches unverändert; bestehende Freigaben,
   Prüfpläne, Ziehungen und Ausführungszüge ohne Arbeitsplan verhalten sich wie bisher.

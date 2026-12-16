@@ -62,9 +62,15 @@
 //! Store, Vorlage eines eigenen Plans, Freigeben, Ablehnen und Zurückziehen mit Hash und Namen,
 //! Anzeige von Plan und Fortschritt (Befehle `aufgabe` und `arbeitsplan` in [`cli`]).
 //!
+//! AP 4.I, I-V6: Schritt-Ausführung nacheinander ([`ablauf`], Befehl `schritt`): je Aufruf ein Zug
+//! des nächsten Schritts mit eigener Sitzung und Plan-Schicht; Schritt-Tasks bauen mit dem
+//! Prüfplan ihres Workflow ([`pruefung::inhaber`]); Abschluss von Schritt und Workflow nur mit
+//! Nachweis.
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
+pub mod ablauf;
 pub mod arbeitsplan;
 pub mod artefakte;
 pub mod cli;

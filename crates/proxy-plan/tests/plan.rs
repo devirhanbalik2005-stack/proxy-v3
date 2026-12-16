@@ -4,8 +4,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use proxy_plan::{
-    fortschreiben, fortschritt, lesen, naechster, pruefen, schicht, schritt_task_id, unterschied,
-    Aenderung, Auswahl, Belegung, Blockade, Fehlerliste, Plan, Stand, MAX_PLAN_BYTES,
+    fortschreiben, fortschritt, lesen, naechster, pruefen, schicht, schicht_mit, schritt_task_id,
+    unterschied, Aenderung, Auswahl, Belegung, Blockade, Fehlerliste, Plan, Stand, MAX_PLAN_BYTES,
 };
 use serde_json::{json, Value};
 
@@ -586,4 +586,31 @@ fn plan_schicht_zeigt_schritt_und_erledigte_schritte() {
         .contains("criteria:\n- Bau mit dem Prüfplan bestanden"));
     assert!(!a.text.contains("completed steps"));
     assert!(schicht(&p, "s9", stand_aus(&[])).is_none());
+}
+
+/// AP 4.I, I-V6: erledigte Schritte mit der Kurzform ihres Nachweises; ohne Nachweis wie
+/// [`schicht`].
+#[test]
+fn plan_schicht_mit_nachweis_der_erledigten_schritte() {
+    let p = ok(&e01());
+    let st = [
+        ("s1", Stand::Erledigt),
+        ("s2", Stand::Erledigt),
+        ("s3", Stand::Aktiv),
+    ];
+    let a = schicht_mit(&p, "s3", stand_aus(&st), |s| {
+        (s.id == "s1").then(|| "passed check run wf.pruef-1".to_owned())
+    })
+    .expect("schritt");
+    assert!(
+        a.text.ends_with(
+            "completed steps (do not repeat them):\n\
+             - s1: Deklaration und Implementierung (passed check run wf.pruef-1)\n\
+             - s2: Unit-Tests"
+        ),
+        "{}",
+        a.text
+    );
+    let ohne = schicht_mit(&p, "s3", stand_aus(&st), |_| None).expect("schritt");
+    assert_eq!(ohne, schicht(&p, "s3", stand_aus(&st)).expect("schritt"));
 }
