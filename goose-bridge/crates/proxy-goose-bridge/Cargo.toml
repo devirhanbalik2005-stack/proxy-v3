@@ -18,6 +18,7 @@ proxy-context.workspace = true
 proxy-index.workspace = true
 proxy-knowledge.workspace = true
 proxy-models.workspace = true
+proxy-plan.workspace = true
 proxy-policy.workspace = true
 proxy-sandbox.workspace = true
 proxy-store.workspace = true

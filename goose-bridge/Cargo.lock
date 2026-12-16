@@ -3036,6 +3036,7 @@ dependencies = [
  "proxy-index",
  "proxy-knowledge",
  "proxy-models",
+ "proxy-plan",
  "proxy-policy",
  "proxy-sandbox",
  "proxy-store",

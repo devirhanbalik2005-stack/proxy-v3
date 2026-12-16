@@ -17,6 +17,11 @@
 //! [`crate::kontext`]; ein zu kleiner Kontext ist ein Fehler).
 //! Schlägt eine Prüfung fehl, startet kein Zug und der Task-Zustand bleibt.
 //!
+//! AP 4.I, I-V4: Derselbe Ablauf trägt den PLAN-Zug ([`crate::planung`]); was je Zugart verschieden
+//! ist (Prüfung vor dem Zug, Erweiterungen, Nachricht, Prüfdienst), steht in [`Zugart`] und
+//! `Zugteile`. Ein Workflow-Task mit Arbeitsplan bekommt keinen Ausführungszug (er läuft nur
+//! Schritt für Schritt).
+//!
 //! Den Broker bekommt [`zug`] als [`BrokerZugang`]: gestartet wird er nur im Programm
 //! `proxy-goose` über `proxy_sandbox::launcher` (G-4 präzisiert); die Bibliothek startet keine
 //! Prozesse.
@@ -90,11 +95,90 @@ fn gleicher_ordner(a: &Path, b: &Path) -> bool {
     a == b
 }
 
+/// Art eines Zuges.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Zugart {
+    /// Ausführungszug: Task `RUNNING`, ohne Arbeitsplan (AP 4.G).
+    Ausfuehrung,
+    /// PLAN-Zug (AP 4.I, I-V4): Task ohne Eltern-Task in `CREATED`, `ANALYZING` oder `PLANNING`,
+    /// keine offene oder erteilte Freigabe eines früheren Arbeitsplans.
+    Plan,
+}
+
 /// RM-7: Sitzung mit genau diesem Task verknüpft, Task `RUNNING`, Arbeitsordner wie in der
 /// Sitzung (und im Prüfplan, falls einer vorgelegt ist). Gibt die Sitzung zurück.
 pub fn zug_pruefen<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     angaben: &Zugangaben,
+) -> Result<Sitzung, String> {
+    zug_pruefen_als(bridge, angaben, Zugart::Ausfuehrung)
+}
+
+/// Zustand des Task für die Zugart `art` (RM-7; AP 4.I, I-V4).
+fn zustand_pruefen(
+    tm: &mut proxy_tasks::TaskManager,
+    task_id: &str,
+    art: Zugart,
+) -> Result<(), String> {
+    let task = tm.get(task_id).map_err(|e| e.to_string())?;
+    let plan = tm.work_plan(task_id).map_err(|e| e.to_string())?;
+    match art {
+        Zugart::Ausfuehrung => {
+            if task.state != TaskState::Running {
+                return Err(format!(
+                    "task {task_id} is {}; a turn needs an approved task in RUNNING",
+                    task.state.as_str()
+                ));
+            }
+            if let Some(wp) = plan {
+                return Err(format!(
+                    "task {task_id} has a work plan (version {}): it runs step by step, not in \
+                     one turn",
+                    wp.version
+                ));
+            }
+        }
+        Zugart::Plan => {
+            if let Some(eltern) = &task.parent_id {
+                return Err(format!(
+                    "task {task_id} is a child task of {eltern}: only a top-level task is planned"
+                ));
+            }
+            if !matches!(
+                task.state,
+                TaskState::Created | TaskState::Analyzing | TaskState::Planning
+            ) {
+                return Err(format!(
+                    "task {task_id} is {}; a PLAN turn needs a task in CREATED, ANALYZING or \
+                     PLANNING",
+                    task.state.as_str()
+                ));
+            }
+            if let Some(wp) = plan {
+                let a = tm.approval(wp.approval_id).map_err(|e| e.to_string())?;
+                if matches!(
+                    a.status,
+                    proxy_tasks::ApprovalStatus::Pending | proxy_tasks::ApprovalStatus::Granted
+                ) {
+                    return Err(format!(
+                        "the approval {} of work plan version {} is {}: withdraw it before \
+                         planning again",
+                        a.id,
+                        wp.version,
+                        a.status.as_str()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Wie [`zug_pruefen`], für die Zugart `art`.
+pub fn zug_pruefen_als<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    angaben: &Zugangaben,
+    art: Zugart,
 ) -> Result<Sitzung, String> {
     let sitzung = bridge.innen.sitzung(&angaben.session_id).ok_or_else(|| {
         format!(
@@ -117,14 +201,7 @@ pub fn zug_pruefen<F: FsCheck + Send + Sync + 'static>(
     bridge
         .mit_ablage(|a| -> Result<(), String> {
             let tm = a.tm();
-            let task = tm.get(&angaben.task_id).map_err(|e| e.to_string())?;
-            if task.state != TaskState::Running {
-                return Err(format!(
-                    "task {} is {}; a turn needs an approved task in RUNNING",
-                    angaben.task_id,
-                    task.state.as_str()
-                ));
-            }
+            zustand_pruefen(tm, &angaben.task_id, art)?;
             if let Some(p) = tm.check_plan(&angaben.task_id).map_err(|e| e.to_string())? {
                 let ordner = p.plan["arbeitsordner"].as_str().unwrap_or_default();
                 if !gleicher_ordner(Path::new(ordner), &sitzung.arbeitsordner) {
@@ -147,7 +224,16 @@ pub async fn sitzung_pruefen<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     angaben: &Zugangaben,
 ) -> Result<Sitzung, String> {
-    let sitzung = zug_pruefen(bridge, angaben)?;
+    sitzung_pruefen_als(bridge, angaben, Zugart::Ausfuehrung).await
+}
+
+/// Wie [`sitzung_pruefen`], für die Zugart `art`.
+pub async fn sitzung_pruefen_als<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    angaben: &Zugangaben,
+    art: Zugart,
+) -> Result<Sitzung, String> {
+    let sitzung = zug_pruefen_als(bridge, angaben, art)?;
     let sm = SessionManager::new(angaben.goose_wurzel.join("data"));
     let goose_sitzung = sm
         .get_session(&angaben.session_id, false)
@@ -199,7 +285,9 @@ pub async fn stufe_waehlen(
 }
 
 /// Höchste Folgenummer im Event Store (Beginn eines Zuges).
-fn letzte_folge<F: FsCheck + Send + Sync + 'static>(bridge: &Bridge<F>) -> Result<i64, String> {
+pub(crate) fn letzte_folge<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+) -> Result<i64, String> {
     bridge
         .mit_ablage(|a| {
             a.tm()
@@ -212,7 +300,7 @@ fn letzte_folge<F: FsCheck + Send + Sync + 'static>(bridge: &Bridge<F>) -> Resul
 }
 
 /// Ereignisse `art` des Task seit `seit` (Folgenummer).
-fn ereignisse_seit<F: FsCheck + Send + Sync + 'static>(
+pub(crate) fn ereignisse_seit<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     task_id: &str,
     art: &str,
@@ -282,7 +370,7 @@ fn abschliessen<F: FsCheck + Send + Sync + 'static>(
         .ok_or("event store not available")?
 }
 
-fn zustand<F: FsCheck + Send + Sync + 'static>(
+pub(crate) fn zustand<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     task_id: &str,
 ) -> Result<TaskState, String> {
@@ -312,15 +400,36 @@ pub fn erweiterungen() -> Vec<ExtensionConfig> {
     ]
 }
 
-/// Ein Zug (siehe Modul). `broker`: Zugang für `proxy_verify` und das Stop-Gate
-/// ([`crate::pruefung::KeinBroker`] ohne Broker).
-pub async fn zug<F: FsCheck + Send + Sync + 'static>(
+/// Was je Zugart verschieden ist.
+pub(crate) struct Zugteile {
+    /// Erweiterungen der Goose-Sitzung für diesen Zug.
+    pub(crate) erweiterungen: Vec<ExtensionConfig>,
+    /// Nachricht an das Modell.
+    pub(crate) nachricht: String,
+    /// Broker für `proxy_verify` und das Stop-Gate; ohne: kein Prüfdienst angemeldet.
+    pub(crate) broker: Option<Box<dyn BrokerZugang>>,
+}
+
+/// Ergebnis von [`goose_zug`].
+pub(crate) struct Rohzug {
+    pub(crate) wahl: Wahl,
+    /// Folgenummer vor dem Zug (Ereignisse danach gehören zum Zug).
+    pub(crate) beginn: i64,
+    pub(crate) antworten: Vec<String>,
+    pub(crate) notizen: Vec<String>,
+    /// Fehler im Strom von Goose (der Zug brach ab).
+    pub(crate) fehler: Option<String>,
+}
+
+/// Der gemeinsame Teil eines Zuges (nach der Prüfung vor dem Zug): Vorlagenordner, Routing,
+/// Identität des Servers, Verdichtung, Dienste der Bridge, Goose-Sitzung und der Zug selbst.
+pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     zugang: &Modellzugang,
-    broker: Box<dyn BrokerZugang>,
     angaben: &Zugangaben,
-) -> Result<Zugergebnis, String> {
-    let sitzung = sitzung_pruefen(bridge, angaben).await?;
+    sitzung: &Sitzung,
+    teile: Zugteile,
+) -> Result<Rohzug, String> {
     // D-H5: Goose liest Konfiguration und Vorlagen aus dem Goose-Ordner dieses Event Store, und
     // dort liegt keine fremde Vorlage (vor jedem Modellaufruf, auch dem des Entscheiders)
     crate::verdichtung::vorlagenordner_pruefen(&angaben.goose_wurzel)?;
@@ -362,7 +471,7 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
             zusammenfasser,
         },
     )?;
-    let _pruefung = bridge.pruefung(broker, Fristen::default());
+    let _pruefung = teile.broker.map(|b| bridge.pruefung(b, Fristen::default()));
 
     let pm = Arc::new(PermissionManager::new(angaben.goose_wurzel.join("config")));
     let mut config =
@@ -378,8 +487,9 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
         kontext,
     ));
     let services = StateMachineServices::with_config(bridge.dienste(config));
+    let erweiterungen = teile.erweiterungen;
     sm.update_enabled_extensions(&angaben.session_id, |gewaehlt| {
-        *gewaehlt = erweiterungen();
+        *gewaehlt = erweiterungen;
     })
     .await
     .map_err(|e| format!("extensions of session {}: {e}", angaben.session_id))?;
@@ -394,7 +504,7 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
     {
         let mut strom = services
             .reply(
-                Message::user().with_text(&angaben.auftrag),
+                Message::user().with_text(&teile.nachricht),
                 SessionConfig {
                     id: angaben.session_id.clone(),
                     schedule_id: None,
@@ -425,6 +535,37 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
             }
         }
     }
+    Ok(Rohzug {
+        wahl,
+        beginn,
+        antworten,
+        notizen,
+        fehler,
+    })
+}
+
+/// Ein Zug (siehe Modul). `broker`: Zugang für `proxy_verify` und das Stop-Gate
+/// ([`crate::pruefung::KeinBroker`] ohne Broker).
+pub async fn zug<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    zugang: &Modellzugang,
+    broker: Box<dyn BrokerZugang>,
+    angaben: &Zugangaben,
+) -> Result<Zugergebnis, String> {
+    let sitzung = sitzung_pruefen(bridge, angaben).await?;
+    let roh = goose_zug(
+        bridge,
+        zugang,
+        angaben,
+        &sitzung,
+        Zugteile {
+            erweiterungen: erweiterungen(),
+            nachricht: angaben.auftrag.clone(),
+            broker: Some(broker),
+        },
+    )
+    .await?;
+    let beginn = roh.beginn;
 
     let tor = ereignisse_seit(bridge, &angaben.task_id, EREIGNIS_TOR, beginn)?
         .pop()
@@ -451,15 +592,15 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
             abgeschlossen = true;
         }
     }
-    if let Some(f) = fehler {
+    if let Some(f) = roh.fehler {
         if !abgeschlossen {
             return Err(format!("turn failed: {f}"));
         }
     }
     Ok(Zugergebnis {
-        wahl,
-        antworten,
-        notizen,
+        wahl: roh.wahl,
+        antworten: roh.antworten,
+        notizen: roh.notizen,
         tor,
         modell_aufrufe,
         zustand: zustand(bridge, &angaben.task_id)?,
@@ -467,20 +608,25 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
     })
 }
 
-/// Ergebnis als JSON für die Befehlszeile.
-pub fn als_json(task_id: &str, e: &Zugergebnis) -> Value {
+/// Wahl der Stufe als JSON (Befehlszeile).
+pub(crate) fn wahl_json(w: &Wahl) -> Value {
     let mut wahl = json!({
-        "stufe": e.wahl.stufe.als_str(),
-        "profil": e.wahl.profil,
-        "server": e.wahl.server,
-        "herkunft": e.wahl.herkunft.als_str(),
+        "stufe": w.stufe.als_str(),
+        "profil": w.profil,
+        "server": w.server,
+        "herkunft": w.herkunft.als_str(),
     });
-    if let Herkunft::Standard(g) = &e.wahl.herkunft {
+    if let Herkunft::Standard(g) = &w.herkunft {
         wahl["grund"] = json!(g);
     }
+    wahl
+}
+
+/// Ergebnis als JSON für die Befehlszeile.
+pub fn als_json(task_id: &str, e: &Zugergebnis) -> Value {
     json!({
         "task_id": task_id,
-        "wahl": wahl,
+        "wahl": wahl_json(&e.wahl),
         "antworten": e.antworten,
         "notizen": e.notizen,
         "stop_gate": e.tor,

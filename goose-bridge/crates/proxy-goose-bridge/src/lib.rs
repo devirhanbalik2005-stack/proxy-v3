@@ -54,6 +54,10 @@
 //! H-V8: Zusammenfassungs-Cache ([`zusammenfassung`]): große geänderte Dateien stehen in der
 //! Schicht als Zusammenfassung von S1 (ungeprüft), aus dem Cache nach SHA-256 oder einmal erzeugt.
 //!
+//! AP 4.I, I-V4: PLAN-Zug ([`planung`]): Zug am Workflow-Task in `PLANNING` nur mit lesenden
+//! Werkzeugen und `proxy_plan__submit_plan` (Einreichung, Prüfung, Vorlage zur Freigabe);
+//! Phasen-Invariante in [`abbildung::phasenregel`].
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
@@ -64,6 +68,7 @@ pub mod inspector;
 pub mod kontext;
 pub mod lesewerkzeuge;
 pub mod modell;
+pub mod planung;
 pub mod pruefung;
 pub mod stopgate;
 pub mod umgebung;

@@ -179,7 +179,12 @@ Spezifikation `ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md` (I-V1) freigegeben am 15
    Schritte bleiben unverändert und als `erledigt` vermerkt, Ids anderer Schritt-Tasks werden nicht
    wieder verwendet (F-I5: Wiederholung = neuer Schritt mit neuer Id). Jede Version braucht eine
    eigene Freigabe.
-7. Eine Ziehung aus einem Arbeitsplan trägt keinen Sandbox-Lauf: `ready_approval` liefert für
+7. PLAN-Zug (I-V4, `proxy-goose planen`): Das System führt den Workflow-Task nach `PLANNING`;
+   das Modell liest nur und reicht den Plan mit `proxy_plan__submit_plan` ein, die Bridge legt ihn
+   als System vor. Nach mehr als 3 ungültigen Einreichungen in einem Zug geht der Task von
+   `PLANNING` nach `NEEDS_REVIEW`. Ein Workflow-Task mit Arbeitsplan bekommt keinen
+   Ausführungszug.
+8. Eine Ziehung aus einem Arbeitsplan trägt keinen Sandbox-Lauf: `ready_approval` liefert für
    solche Tasks nichts, Builds und Tests laufen nur über Prüf-Tasks (Prüfplan, ADR-019).
 
 | Nr. | Wächter (alle in einer Transaktion) |
@@ -236,3 +241,4 @@ Ereignissen neu auf und vergleicht.
 | `goose.artefakt` | ein abgelegtes Artefakt eines Task (AP 4.H, H-V6): `sha256`, `bytes`, `zeilen`, `quelle` (Werkzeug), `neu` (Datei in diesem Aufruf geschrieben), `goose` (Sitzung, Aufruf, Werkzeug); nie der Inhalt. Zugleich der Besitznachweis: `proxy_index__artifact` liest nur Artefakte, zu denen der Task ein solches Ereignis hat |
 | `goose.kontext` | eine eingespielte Schicht der Context Engine: Sitzung, `anlass` (`verdichtung` mit Kennung der Zusammenfassung und `verdichtung_nr`; `zugbeginn` ohne beides, H-V7), Zeichen, Budget, SHA-256 der Nachricht, je Schicht Art (auch `ausschnitte`, `vertraege`), Zeichen, Budget, SHA-256, Zeilen, ganz gezeigte Zeilen, gekürzt; nie Inhalte oder Pfade (AP 4.H, H-V4, H-V7) |
 | `goose.zusammenfassung` | ein Bedarf einer Zusammenfassung in der Schicht (AP 4.H, H-V8): Sitzung, Pfad der Datei, ihr SHA-256, Modell `S1` und SHA-256 der Modelldatei, Vorlagenversion, Wortgrenze, `cache_schluessel`, `ergebnis` (`treffer`, `erzeugt`, `fehler` mit Fehlertext, `zu_gross` mit `eingabe_zeichen`), `artefakt` (SHA-256 oder leer), `verworfen` (Artefakte mit falschem Inhalt), Zeichen; bei `erzeugt` ohne Ablage `ablage_fehler`; nie der Text der Datei oder der Zusammenfassung |
+| `goose.plan_einreichung` | eine Einreichung im PLAN-Zug (AP 4.I, I-V4): Sitzung, Aufruf, `ergebnis` (`vorgelegt` mit SHA-256, Version, Vorgänger und Freigabe-ID; `ungueltig` mit `versuch`, Fehlerliste mit Ort, `weitere` und bei der Grenze `ende` = `NEEDS_REVIEW`; `abgelehnt` mit Grund), SHA-256 der Eingabe; nie der Plan selbst (der steht in `arbeitsplan.vorgelegt`) |

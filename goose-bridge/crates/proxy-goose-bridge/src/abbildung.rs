@@ -49,7 +49,15 @@
 //!   - `read_image` auf Dateien, die keine Bilder sind (K1: 34 Aufrufe);
 //!   - `analyze` auf C/C++-Dateien, die Goose `9cb35ed` nicht kennt (K1: 41 Fehler).
 //!
-//! Zu jeder dieser Sperren gibt es einen Hinweis an das Modell
+//! - Phasen-Invariante (AP 4.I, I-V4, D-I5, [`phasenregel`]): Ist der Task in
+//!   `PLANNING`, sind nur die lesenden Werkzeuge des PLAN-Zuges zulässig
+//!   ([`crate::planung::plan_werkzeug`]: `proxy_index__*`, `proxy_knowledge__*`,
+//!   `tree`, `proxy_plan__submit_plan`); in `AWAITING_APPROVAL` und `NEEDS_REVIEW`
+//!   (Plan eingereicht oder zu viele ungültige Pläne) gar keines;
+//!   `proxy_plan__submit_plan` nur in `PLANNING`. Die Richtlinie entscheidet über
+//!   die zulässigen Werkzeuge zusätzlich wie bisher.
+//!
+//! Zu jeder der Sperren außer der Phasen-Invariante gibt es einen Hinweis an das Modell
 //! ([`Werkzeugregel::hinweis`]), den [`crate::hinweis::HinweisOperation`]
 //! nach der Ablehnung einspielt.
 
@@ -239,6 +247,26 @@ pub fn werkzeugregel(name: &str, argumente: Option<&Map<String, Value>>) -> Opti
     }
 }
 
+/// Grund der Phasen-Invariante in `PLANNING`.
+pub const GRUND_PLAN_LESEND: &str =
+    "invariant: phase PLAN is read-only (proxy_index, proxy_knowledge, tree, proxy_plan__submit_plan)";
+/// Grund der Phasen-Invariante nach dem PLAN-Zug (`AWAITING_APPROVAL`, `NEEDS_REVIEW`).
+pub const GRUND_PLAN_ENDE: &str =
+    "invariant: phase PLAN has ended (work plan submitted or too many invalid plans), no tools";
+/// Grund, wenn `proxy_plan__submit_plan` außerhalb von `PLANNING` gerufen wird.
+pub const GRUND_EINREICHEN: &str = "invariant: proxy_plan__submit_plan only in phase PLAN";
+
+/// Phasen-Invariante (AP 4.I, I-V4, D-I5): Sperre nach dem Zustand des Task, vor jeder Regel.
+pub fn phasenregel(name: &str, task_state: Option<&str>) -> Option<&'static str> {
+    match task_state {
+        Some("PLANNING") if !crate::planung::plan_werkzeug(name) => Some(GRUND_PLAN_LESEND),
+        Some("PLANNING") => None,
+        Some("AWAITING_APPROVAL" | "NEEDS_REVIEW") => Some(GRUND_PLAN_ENDE),
+        _ if name == crate::planung::WERKZEUG_VOLL => Some(GRUND_EINREICHEN),
+        _ => None,
+    }
+}
+
 /// Pfad wie Goose ihn auflöst: absolut bleibt, relativ an den Arbeitsordner.
 fn aufloesen(roh: &str, arbeitsordner: &Path) -> PathBuf {
     let pfad = Path::new(roh);
@@ -269,6 +297,9 @@ pub fn planen(
 ) -> Plan {
     if let Some(regel) = werkzeugregel(name, argumente) {
         return Plan::Gesperrt(regel.grund);
+    }
+    if let Some(grund) = phasenregel(name, task_state) {
+        return Plan::Gesperrt(grund.to_owned());
     }
     let grund = Action {
         project: sitzung.projekt.clone(),

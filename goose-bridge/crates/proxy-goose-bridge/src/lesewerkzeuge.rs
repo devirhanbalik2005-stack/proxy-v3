@@ -178,6 +178,16 @@ impl Art {
     }
 }
 
+/// Ob `name` der volle Name eines Werkzeugs von `proxy_index` oder `proxy_knowledge` ist (AP 4.I,
+/// Phasen-Invariante des PLAN-Zuges, [`crate::abbildung::phasenregel`]).
+pub fn ist_lesewerkzeug(name: &str) -> bool {
+    [Art::Index, Art::Wissen].iter().any(|a| {
+        name.strip_prefix(a.name())
+            .and_then(|r| r.strip_prefix("__"))
+            .is_some_and(|w| a.werkzeuge().contains(&w))
+    })
+}
+
 /// Kürzt auf `grenze` Zeichen (Sicherheitsnetz hinter den Grenzen von `proxy-index`).
 fn begrenzen(text: String, grenze: usize) -> String {
     if text.chars().count() <= grenze {

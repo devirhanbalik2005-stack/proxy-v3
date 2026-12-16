@@ -497,6 +497,17 @@
   für Arbeitsplan-Freigaben gesperrt. Gemeinsame Wächterteile aus `check_plan.rs` wiederverwendet.
   Tests `crates/proxy-tasks/tests/work_plan.rs`; ADR-024, `docs/TASK_STATES.md`,
   `docs/POLICY_ATTACK_CASES.md`.
+- AP 4.I, I-V4 (D-I5, D-I12): PLAN-Zug in der Goose-Bridge. Befehl `proxy-goose planen`
+  (`src/planung.rs`): Zug am Workflow-Task in `PLANNING` mit `developer` nur `tree`,
+  `proxy_index`, `proxy_knowledge` und der eingebauten Erweiterung `proxy_plan`
+  (`submit_plan`: Prüfung mit `proxy-plan`, Fortschreiben einer Vorversion, Vorlage als System,
+  Ereignis `goose.plan_einreichung`, höchstens 3 ungültige Einreichungen, dann `NEEDS_REVIEW`).
+  Phasen-Invariante vor jeder Regel (`abbildung::phasenregel`): in `PLANNING` nur die Werkzeuge
+  des PLAN-Zuges, in `AWAITING_APPROVAL` und `NEEDS_REVIEW` keines, `proxy_plan__submit_plan` nur
+  in `PLANNING`. `zug` lehnt einen Workflow-Task mit Arbeitsplan ab. Gemeinsamer Teil von `zug`
+  und `planen` in `zug::goose_zug` (Zugarten `Ausfuehrung`, `Plan`). Tests `tests/planung.rs`
+  (KI-4.1 bis KI-4.9, neue Version nach Ablehnung); `docs/POLICY.md`, `goose-bridge/README.md`,
+  `docs/TASK_STATES.md`, `docs/POLICY_ATTACK_CASES.md` (AW-1 bis AW-5), ADR-024.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

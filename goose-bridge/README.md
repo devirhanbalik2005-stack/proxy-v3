@@ -53,6 +53,9 @@ proxy-goose zug --db <events.db> --task <id> --session <id> --arbeitsordner <ord
                 --regeln <datei> --profile <datei> --auftrag <text>
                 [--registry <datei>] [--max-schritte <n>]
                 [--broker <exe> --broker-konfig <datei> [--pruefling <exe>]]
+proxy-goose planen --db <events.db> --task <id> --session <id> --arbeitsordner <ordner>
+                   --regeln <datei> --profile <datei> --auftrag <text>
+                   [--registry <datei>] [--max-schritte <n>]
 proxy-goose profil pruefen --profile <datei> [--profil <name>]
 proxy-goose profil befehl --profile <datei> --profil <name>
 proxy-goose plan vorlegen --db <events.db> --task <id> --plan <datei>
@@ -67,7 +70,8 @@ Umgebung für Goose (`umgebung` zeigt sie): eigener Goose-Ordner
 vor), Ausgabegrenze `GOOSE_MAX_TOOL_RESPONSE_SIZE` aus der Kontextgröße
 (IK-1a, Standard 32.768 Token → 12.288 Zeichen), kein Schlüsselbund; andere
 `GOOSE_*`-Variablen werden entfernt. Für `zug` kommt die Kontextgröße aus der
-Profildatei (kleinster Kontext je Slot unter den gerouteten Servern).
+Profildatei (kleinster Kontext je Slot unter den gerouteten Servern); ebenso
+für `planen`.
 
 ## Zug mit Modell (AP 4.G, ADR-022)
 
@@ -118,6 +122,40 @@ erlaubende Regel. Tests: `s1_skills_im_projekt_erreichen_das_modell_nicht`,
 `load_skill_ist_trotz_regel_gesperrt` (`tests/inspector.rs`). Ein Auftrag, der
 mit `!` beginnt, wäre in Goose ein direkter `shell`-Aufruf; er wird abgelehnt
 (Test `goose_eigene_wege_gehen_durch_die_richtlinie`).
+
+## PLAN-Zug (AP 4.I, I-V4, ADR-024)
+
+`planen` führt einen PLAN-Zug für einen Workflow-Task aus (`src/planung.rs`):
+
+1. **Vor dem Zug** (wie RM-7): Sitzung mit genau diesem Task verknüpft,
+   Arbeitsordner wie in Verknüpfung, Goose-Sitzung und Prüfplan; der Task hat
+   keinen Eltern-Task und steht in `CREATED`, `ANALYZING` oder `PLANNING`; eine
+   Freigabe eines früheren Arbeitsplans ist nicht mehr offen oder erteilt.
+   Sonst Abbruch ohne Modellaufruf. Dann führt das System den Task nach
+   `PLANNING`.
+2. Die Sitzung bekommt nur `developer` mit `tree` (über `available_tools`),
+   `proxy_index`, `proxy_knowledge` und die eingebaute Erweiterung
+   `proxy_plan` mit `submit_plan`; kein `proxy_verify`, kein Broker. Die
+   Phasen-Invariante sperrt in `PLANNING` jedes andere Werkzeug vor jeder
+   Regel, in `AWAITING_APPROVAL` und `NEEDS_REVIEW` jedes
+   (`docs/POLICY.md`, „Werkzeuge je Phase“).
+3. Die Nachricht an das Modell nennt die Phase, die Rollen der Profildatei,
+   eine Vorversion (falls vorhanden) und den Auftrag.
+4. `proxy_plan__submit_plan` prüft den Plan (`proxy_plan::pruefen`; bei einer
+   Vorversion `fortschreiben` mit dem Stand der Schritt-Tasks) und legt ihn als
+   System vor (`present_work_plan`: Ereignis `arbeitsplan.vorgelegt`, Freigabe
+   `arbeitsplan:<sha256>`, Task `AWAITING_APPROVAL`). Ein ungültiger Plan
+   bekommt alle Fehler mit Ort zurück; nach 3 ungültigen geht der Task bei der
+   nächsten ungültigen Einreichung nach `NEEDS_REVIEW`. Jede Einreichung steht
+   als `goose.plan_einreichung` im Event Store (Ergebnis, Versuch, Fehler oder
+   Hash, Version, Freigabe; nie der Plan selbst).
+5. Das Stop-Gate greift in `PLANNING` nicht. Die Ausgabe ist JSON (Wahl,
+   Antworten, Notizen, Modellaufrufe, Einreichungen, vorgelegter Plan,
+   Zustand).
+
+Ein Workflow-Task mit Arbeitsplan bekommt keinen Ausführungszug (`zug` lehnt
+ab, auch in `RUNNING`); er läuft Schritt für Schritt (I-V6). Tests:
+`tests/planung.rs` (KI-4.1 bis KI-4.9, Skript-Server, kein Modell).
 
 ## Context Engine (AP 4.H, ADR-023)
 

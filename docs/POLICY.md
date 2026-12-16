@@ -114,6 +114,38 @@ Inhalte. Links werden schon von der Richtlinie abgelehnt; gelesen wird über
 den Index (keine Links, nur normale Dateien, Größengrenze). Fälle: A13 bis A18
 in `docs/POLICY_ATTACK_CASES.md`.
 
+## Werkzeuge je Phase (AP 4.I, I-V4)
+
+Die Goose-Bridge sperrt nach dem Zustand des Task, **vor** jeder Regel
+(Phasen-Invariante, `abbildung::phasenregel`, D-I5):
+
+| Zustand des Task | zulässige Werkzeuge (danach entscheiden die Regeln) |
+|---|---|
+| `PLANNING` (PLAN-Zug) | `proxy_index__*`, `proxy_knowledge__*`, `tree`, `proxy_plan__submit_plan` |
+| `AWAITING_APPROVAL`, `NEEDS_REVIEW` | keine |
+| alle anderen | wie bisher; `proxy_plan__submit_plan` nie |
+
+`write`, `edit`, `proxy_verify__build` und alles andere sind in `PLANNING`
+abgelehnt, auch wenn eine Regel sie erlaubt (Grund
+`invariant: phase PLAN is read-only …`). Für den PLAN-Zug braucht es
+erlaubende Regeln für die Werkzeuge der Phase und für `read` im Projekt; eine
+Regel mit `task_states = ["RUNNING"]` greift in `PLANNING` nicht. Beispiel:
+
+```toml
+[[rule]]
+id = "plan-zug"
+effect = "allow"
+categories = ["mcp"]
+tools = ["proxy_plan__submit_plan", "tree", "proxy_index__read", "proxy_index__search",
+         "proxy_index__symbols", "proxy_index__includes", "proxy_index__callers"]
+task_states = ["PLANNING"]
+```
+
+Die Einreichung gewährt keine Rechte: Der Plan hat keine Felder für Befehle,
+Werkzeuge, Modelle oder Rechte; vorgelegt wird er vom System, freigegeben nur
+von einem Menschen (`Principal::User`). Fälle: AW-1 bis AW-4 in
+`docs/POLICY_ATTACK_CASES.md`.
+
 ## Netzwerk
 
 Ziele haben die Form `host:port`. Hostnamen werden klein geschrieben, ein Punkt

@@ -956,7 +956,7 @@ nicht anders angegeben.
   „Wie empfohlen freigeben“). Zuschnitt (D-I1): 4.I-a (I-V1 bis I-V9: Planformat, Freigabe,
   PLAN-Zug, Befehle, Schritt-Tasks nacheinander, Planänderung, keine doppelte Ausführung) jetzt;
   4.I-b (Koordinator mit parallelen Strängen, Workspace Manager) mit eigener Spezifikation nach der
-  Abnahme von 4.I-a. Umgesetzt: I-V2, I-V3. Spezifikation I-V1
+  Abnahme von 4.I-a. Umgesetzt: I-V2, I-V3, I-V4. Spezifikation I-V1
   (`ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md`, Arbeitsplan-Freigabe in `proxy-tasks`, D-I2
   Variante B) freigegeben am 15.12.2026, 23:46 (Karte „Wie empfohlen freigeben“, F-I1 bis F-I6).
   IK-7 bleibt bis zur Messung außerhalb von 4.I (D-I10); Abnahme ohne Messung (D-I11).
@@ -1032,6 +1032,62 @@ nicht anders angegeben.
   vermerkt“: ein Vermerk verlangt den abgeschlossenen Task mit derselben Id, Z-2), M-118 (Z-9,
   hinter Z-2) und M-126 (AB-1, Eltern-Task laut Projektion; die Prüfung der Ziehung laut
   Ereignissen weist ab). Diese drei Prüfungen bleiben als zusätzliche Absicherung.
-- **Folgen:** Keine neue externe Abhängigkeit (`proxy-tasks` hängt neu von `proxy-plan` ab).
-  `proxy-policy`, `proxy-store`, Broker, Bridge und Goose-Patches durch I-V2 und I-V3 unverändert;
-  bestehende Freigaben, Prüfpläne und Ziehungen verhalten sich wie bisher.
+- **Entscheidung (I-V4, D-I5, D-I12):** PLAN-Zug in der Goose-Bridge (`src/planung.rs`, Befehl
+  `planen`). Der Zug läuft am Workflow-Task der obersten Ebene; Goose bekommt nur lesende
+  Werkzeuge: `proxy_index__*`, `proxy_knowledge__*`, `developer` nur mit `tree` (über
+  `available_tools`) und die eingebaute Erweiterung `proxy_plan` mit `submit_plan` (wie
+  `proxy_verify` im Prozess der Bridge, Dienst je Sitzung). Kein Broker, kein Sandbox-Lauf, keine
+  Ziehung.
+  - **Phasen-Invariante** in `abbildung::phasenregel`, nach den bisherigen Invarianten und **vor**
+    jeder Regel: in `PLANNING` nur die Werkzeuge oben (Grund `invariant: phase PLAN is read-only …`),
+    in `AWAITING_APPROVAL` und `NEEDS_REVIEW` keines (`… phase PLAN has ended …`), `submit_plan` in
+    jedem anderen Zustand abgelehnt (`… only in phase PLAN`). Eine erlaubende Regel ändert daran
+    nichts; die Richtlinie entscheidet für zugelassene Werkzeuge wie bisher.
+  - **Einreichung:** `proxy_plan::pruefen` mit den Rollen der Profildatei; gibt es einen früheren
+    Plan, `fortschreiben` mit dem Stand der Schritt-Tasks aus dem Event Store. Ein gültiger Plan
+    wird in einer Transaktion mit `present_work_plan` vorgelegt (Freigabeanfrage,
+    `AWAITING_APPROVAL`) und als `goose.plan_einreichung` (Ergebnis, Versuch, Hash, Version,
+    Vorgänger, Freigabe) festgehalten; danach ist der Zug für Werkzeuge beendet. Ein ungültiger
+    Plan liefert die Fehlerliste (`ort: text`) als Werkzeugantwort und wird mit Hash der Eingabe
+    festgehalten. Die vierte ungültige Einreichung (höchstens 3 erlaubt, [Annahme] aus dem Plan)
+    setzt den Task nach `NEEDS_REVIEW`; ein Mensch entscheidet.
+  - **Prüfungen vor dem ersten Modellaufruf** (`zug::Zugart::Plan`): Sitzung und Arbeitsordner wie
+    beim Ausführungszug, Task ohne Eltern-Task, Zustand `CREATED`, `ANALYZING` oder `PLANNING`,
+    keine offene oder erteilte Arbeitsplan-Freigabe (erst zurückziehen). Der Zug führt den Task als
+    System nach `PLANNING`. Umgekehrt lehnt der Ausführungszug (`zug`) einen Workflow-Task mit
+    Arbeitsplan ab (Ausführung nur schrittweise, I-V6).
+  - Gemeinsamer Zugkern `zug::goose_zug` für Ausführungs- und PLAN-Zug (keine zweite Kopie der
+    Goose-Anbindung); Prüfung durch den Broker nur, wenn der Zug einen Broker hat.
+  - Das Modell kann nichts freigeben: kein Werkzeug dafür, `decide` bleibt dem User vorbehalten,
+    Plantext ist nur Daten (KI-4.8).
+- **Abweichungen vom Plan (I-V4):**
+  - Der Befehl `planen` ist schon mit I-V4 entstanden (Plan: I-V5), weil KI-4.7 und die Zugtests
+    ihn als Weg in den PLAN-Zug brauchen; die übrigen Befehle bleiben bei I-V5.
+  - Kein Hinweis der Plan-Schicht in `kontext.rs`: Die Anweisung für die PLAN-Phase steht in der
+    Zugnachricht (`[proxy plan] Phase PLAN …`, mit Hinweis auf eine Vorversion); die Plan-Schicht
+    der Context Engine füllt I-V6.
+  - Die Phasen-Invariante sperrt zusätzlich alle Werkzeuge in `AWAITING_APPROVAL` und
+    `NEEDS_REVIEW` (Plan: nur „nach gültiger Einreichung gesperrt“). So greift die Sperre auch
+    im Inspector und nicht nur im Dienst.
+  - Der PLAN-Zug nimmt einen Task auch in `CREATED` oder `ANALYZING` an und führt ihn nach
+    `PLANNING` (Plan: Task in `PLANNING`); eine offene oder erteilte Freigabe muss vorher
+    zurückgezogen sein.
+  - Die [Annahme] aus D-I5 ist bestätigt: Goose bietet `developer` mit `available_tools` nur `tree`
+    an (KI-4.1, genaue Werkzeugliste). Ein Goose-Patch ist nicht nötig (D-I12); P-A, P-B und P-C
+    unverändert.
+- **Tests (I-V4):** `goose-bridge/crates/proxy-goose-bridge/tests/planung.rs` mit Skript-Server, kein
+  Modell: KI-4.1 und KI-4.2 (genaue Werkzeugliste, gültige Einreichung), KI-4.3 (Fehlerliste, zweite
+  Einreichung gültig), KI-4.4 zweifach (Inspector: `write`, `edit`, `developer__write`,
+  `proxy_verify__build` in `PLANNING` trotz erlaubender Regel abgelehnt; im Zug: `write`, `edit`,
+  `proxy_verify__build`, `shell` nicht angeboten und nicht erlaubt, Datei unverändert), KI-4.5 bis KI-4.9 und eine neue Version
+  nach Ablehnung (Version 2 mit Vorgänger-Hash). Angriffsfälle AW-1 bis AW-5 in
+  `docs/POLICY_ATTACK_CASES.md`. Gegenproben M-134 bis M-150: 15 von 17 erkannt (M-146 erst mit
+  einer kompilierbaren Mutation). Nicht erkannt, weil eine andere Prüfung denselben Fall vorher
+  abweist: M-147 (Sperre im Dienst nach der Vorlage; die Phasen-Invariante lehnt im Zustand
+  `AWAITING_APPROVAL` jeden Aufruf schon im Inspector ab) und M-148 (Zustandsprüfung `PLANNING`
+  im Dienst; dahinter Phasen-Invariante und V-2 in `present_work_plan`). Beide bleiben als
+  zusätzliche Absicherung.
+- **Folgen:** Keine neue externe Abhängigkeit (`proxy-tasks` hängt neu von `proxy-plan` ab, die
+  Bridge mit I-V4 ebenso). `proxy-policy`, `proxy-store` und Broker durch I-V2 bis I-V4
+  unverändert, Goose-Patches unverändert; bestehende Freigaben, Prüfpläne, Ziehungen und
+  Ausführungszüge ohne Arbeitsplan verhalten sich wie bisher.

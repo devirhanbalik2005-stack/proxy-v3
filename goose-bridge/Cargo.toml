@@ -24,6 +24,7 @@ proxy-context = { path = "../crates/proxy-context" }
 proxy-index = { path = "../crates/proxy-index" }
 proxy-knowledge = { path = "../crates/proxy-knowledge" }
 proxy-models = { path = "../crates/proxy-models" }
+proxy-plan = { path = "../crates/proxy-plan" }
 proxy-policy = { path = "../crates/proxy-policy" }
 proxy-sandbox = { path = "../crates/proxy-sandbox" }
 proxy-store = { path = "../crates/proxy-store" }

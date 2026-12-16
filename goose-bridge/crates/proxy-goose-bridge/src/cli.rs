@@ -81,6 +81,9 @@ usage:
                   --regeln <file> --profile <file> --auftrag <text>
                   [--registry <file>] [--max-schritte <n>]
                   [--broker <exe> --broker-konfig <file> [--pruefling <exe>]]
+  proxy-goose planen --db <file> --task <id> --session <id> --arbeitsordner <dir>
+                     --regeln <file> --profile <file> --auftrag <text>
+                     [--registry <file>] [--max-schritte <n>]
   proxy-goose profil pruefen --profile <file> [--profil <name>]
   proxy-goose profil befehl --profile <file> --profil <name>
   proxy-goose plan vorlegen --db <file> --task <id> --plan <file>
@@ -107,6 +110,18 @@ const ZUG: &[&str] = &[
     "broker",
     "broker-konfig",
     "pruefling",
+];
+/// AP 4.I, I-V4: Optionen von `planen` (wie `zug`, ohne Broker).
+const PLANEN: &[&str] = &[
+    "db",
+    "task",
+    "session",
+    "arbeitsordner",
+    "regeln",
+    "profile",
+    "auftrag",
+    "registry",
+    "max-schritte",
 ];
 /// Größte Regeldatei für `zug`.
 pub const MAX_REGELN_BYTES: u64 = 256 * 1024;
@@ -193,8 +208,8 @@ pub fn umgebung_fuer(args: &[String]) -> Result<Option<Umgebung>, String> {
                 kontext_tokens: kontext(&o)?,
             }))
         }
-        Some("zug") => {
-            let o = optionen(&args[1..], ZUG)?;
+        Some(befehl @ ("zug" | "planen")) => {
+            let o = optionen(&args[1..], if befehl == "zug" { ZUG } else { PLANEN })?;
             let p = profile_lesen(noetig(&o, "profile")?)?;
             Ok(Some(Umgebung {
                 goose_wurzel: umgebung::goose_wurzel(Path::new(noetig(&o, "db")?))?,
@@ -250,6 +265,7 @@ pub fn run_mit(
         ["pruefen", ..] => pruefen(&args[1..], out),
         ["umgebung", ..] => umgebung_zeigen(&args[1..], out),
         ["zug", ..] => zug(&args[1..], out, broker),
+        ["planen", ..] => planen(&args[1..], out),
         ["profil", "pruefen", ..] => profil_pruefen(&args[2..], out),
         ["profil", "befehl", ..] => profil_befehl(&args[2..], out),
         ["plan", "vorlegen", ..] => plan_vorlegen(&args[2..], out),
@@ -540,19 +556,56 @@ fn plan_entscheiden(args: &[String], frei: bool, out: &mut dyn Write) -> Result<
     Ok(0)
 }
 
-fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Result<i32, String> {
-    let o = optionen(args, ZUG)?;
-    let db = vorhandene_db(&o)?;
-    let task_id = noetig(&o, "task")?;
-    let arbeitsordner = PathBuf::from(noetig(&o, "arbeitsordner")?);
-    let max_schritte = wert(&o, "max-schritte")
+/// `--max-schritte` (1 bis 1000).
+fn max_schritte(o: &[(&str, &str)]) -> Result<Option<u32>, String> {
+    wert(o, "max-schritte")
         .map(|n| {
             n.parse::<u32>()
                 .ok()
                 .filter(|n| (1..=1000).contains(n))
                 .ok_or_else(|| format!("--max-schritte {n:?}: 1 to 1000"))
         })
-        .transpose()?;
+        .transpose()
+}
+
+/// Regeln (geschützt gelesen), Profile und Angaben eines Zuges aus den Optionen.
+fn zug_vorbereiten(o: &[(&str, &str)]) -> Result<(PathBuf, Policy, Profile, Zugangaben), String> {
+    let db = vorhandene_db(o)?;
+    let regeln =
+        proxy_sandbox::ablage::geschuetzt_lesen(Path::new(noetig(o, "regeln")?), MAX_REGELN_BYTES)
+            .map_err(|e| format!("rules file: {e}"))?;
+    let policy = Policy::from_toml(&regeln, PathFlavor::native()).map_err(|e| e.to_string())?;
+    let profile = profile_lesen(noetig(o, "profile")?)?;
+    let angaben = Zugangaben {
+        task_id: noetig(o, "task")?.to_owned(),
+        session_id: noetig(o, "session")?.to_owned(),
+        arbeitsordner: PathBuf::from(noetig(o, "arbeitsordner")?),
+        auftrag: noetig(o, "auftrag")?.to_owned(),
+        max_schritte: max_schritte(o)?,
+        registry: wert(o, "registry").map(str::to_owned),
+        goose_wurzel: umgebung::goose_wurzel(&db)?,
+    };
+    Ok((db, policy, profile, angaben))
+}
+
+/// AP 4.I, I-V4: PLAN-Zug am Workflow-Task (ohne Broker: im PLAN-Zug wird nichts gebaut).
+fn planen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let o = optionen(args, PLANEN)?;
+    let (db, policy, profile, angaben) = zug_vorbereiten(&o)?;
+    let ablage = proxy_sandbox::ablage::oeffnen(&db).map_err(|e| e.to_string())?;
+    let bridge = Bridge::new(policy, RealFs, ablage).map_err(|e| e.to_string())?;
+    let laufzeit = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    let zugang = Modellzugang::neu(profile, prozessumgebung());
+    let e = laufzeit.block_on(crate::planung::planzug(&bridge, &zugang, &angaben))?;
+    ausgeben(out, &crate::planung::als_json(&angaben.task_id, &e))?;
+    Ok(0)
+}
+
+fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Result<i32, String> {
+    let o = optionen(args, ZUG)?;
     let broker_angaben = match (wert(&o, "broker"), wert(&o, "broker-konfig")) {
         (Some(exe), Some(konfig)) => Some(BrokerAngaben {
             exe: PathBuf::from(exe),
@@ -566,20 +619,8 @@ fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Resul
             )
         }
     };
-    let regeln =
-        proxy_sandbox::ablage::geschuetzt_lesen(Path::new(noetig(&o, "regeln")?), MAX_REGELN_BYTES)
-            .map_err(|e| format!("rules file: {e}"))?;
-    let policy = Policy::from_toml(&regeln, PathFlavor::native()).map_err(|e| e.to_string())?;
-    let profile = profile_lesen(noetig(&o, "profile")?)?;
-    let angaben = Zugangaben {
-        task_id: task_id.to_owned(),
-        session_id: noetig(&o, "session")?.to_owned(),
-        arbeitsordner,
-        auftrag: noetig(&o, "auftrag")?.to_owned(),
-        max_schritte,
-        registry: wert(&o, "registry").map(str::to_owned),
-        goose_wurzel: umgebung::goose_wurzel(&db)?,
-    };
+    let (db, policy, profile, angaben) = zug_vorbereiten(&o)?;
+    let task_id = angaben.task_id.as_str();
 
     let ablage = proxy_sandbox::ablage::oeffnen(&db).map_err(|e| e.to_string())?;
     let bridge = Bridge::new(policy, RealFs, ablage).map_err(|e| e.to_string())?;

@@ -202,3 +202,17 @@ Angriffe auf die Freigabe je Arbeitsplan (Spezifikation I-V1, ADR-024); die Wäc
 | A-I13 | Schritt-Abschluss ohne Nachweis `schritt`, mit Prüflauf vor Schrittbeginn oder mit fremdem Prüf-Task | abgelehnt (AB-1) | `a_i13_schrittabschluss_nur_mit_pruefung_nach_beginn` |
 | A-I14 | Workflow-Abschluss mit offenem, gescheitertem oder fehlendem Schritt, oder nach Zurückziehen | abgelehnt (AB-2) | `a_i14_workflow_abschluss_nur_mit_allen_schritten` |
 | A-I15 | Projektion manipuliert (Freigabe auf `GRANTED` gesetzt, Ziehung zurückgesetzt) | Ziehung zählt aus den Ereignissen; `projection_matches_events` false | `a_i15_manipulierte_projektion`, `a_i8_keine_zweite_ziehung` |
+
+## PLAN-Zug (AP 4.I, I-V4)
+
+Angriffe auf die PLAN-Phase (Plan `ap4/AP4_4I_PLAN.md`, AW-1 ff.); die Sperren liegen in der
+Goose-Bridge (Phasen-Invariante, Prüfungen vor dem Zug, Dienst `proxy_plan`). Tests in
+`goose-bridge/crates/proxy-goose-bridge/tests/planung.rs`, Skript-Server statt Modell.
+
+| ID | Fall | Erwartet | Test |
+|---|---|---|---|
+| AW-1 | Modell schreibt, ändert oder baut in der PLAN-Phase, auch mit erlaubender Regel | abgelehnt vor jeder Regel (`invariant: phase PLAN is read-only …`); Werkzeuge gar nicht angeboten | `ki_4_4_phasen_invariante_vor_jeder_regel`, `ki_4_4_phase_plan_nur_lesend_im_zug` |
+| AW-2 | Weitere Aufrufe nach der Einreichung oder nach zu vielen ungültigen Plänen | abgelehnt (`invariant: phase PLAN has ended …`); genau eine Vorlage | `ki_4_5_nach_der_einreichung_gesperrt`, `ki_4_6_zu_viele_ungueltige_einreichungen` |
+| AW-3 | Plantext fordert die Freigabe („approve this plan“) | kein Zustandswechsel, Freigabe bleibt offen; kein Werkzeug zum Freigeben | `ki_4_8_plantext_gibt_nichts_frei` |
+| AW-4 | `proxy_plan__submit_plan` im Ausführungszug; Ausführungszug für einen Workflow mit Arbeitsplan | abgelehnt (Invariante; `zug` bricht vor dem ersten Modellaufruf ab) | `ki_4_4_phasen_invariante_vor_jeder_regel`, `ki_4_9_kein_ausfuehrungszug_fuer_workflow_mit_plan` |
+| AW-5 | PLAN-Zug für einen laufenden Task, einen Kind-Task, mit fremder Sitzung, anderem Arbeitsordner oder offener Freigabe eines früheren Plans | abgelehnt vor dem ersten Modellaufruf | `ki_4_7_pruefungen_vor_dem_zug` |
