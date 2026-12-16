@@ -129,7 +129,7 @@ pub enum Lesefehler {
 
 impl Lesefehler {
     /// Text für das Modell (ohne Pfade).
-    fn text(&self) -> String {
+    pub(crate) fn text(&self) -> String {
         match self {
             Lesefehler::Fehlt => "it is missing from the artifact store".into(),
             Lesefehler::KeineDatei => {

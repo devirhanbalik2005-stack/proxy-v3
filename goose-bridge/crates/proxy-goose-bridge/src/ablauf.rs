@@ -38,6 +38,16 @@
 //! (`planaenderung`), ohne Fehler. Ein Workflow in `PLANNING` bekommt keinen Schritt-Zug, bis eine
 //! neue Version freigegeben ist.
 //!
+//! AP 4.I-b, I-V11 (Workspace Manager, [`crate::strang`]): Mit [`Schrittoptionen::kopie`] arbeitet
+//! ein Schritt in einer Arbeitskopie im Ordner des Event Store (Strang): Kopie und Goose-Sitzung
+//! entstehen nach der Ziehung; nach dem bestandenen Stop-Gate übernimmt das System die geänderten
+//! Dateien als schnellen Vorlauf in den Hauptordner und schließt erst danach ab (Nachweise der
+//! Übernahme), dann wird die Kopie entfernt. Hat sich der Hauptordner geändert, wird die Kopie
+//! aufgefrischt und der nächste Aufruf baut neu; bei einem Konflikt gehen Schritt und Workflow nach
+//! `BLOCKED`. Eine unterbrochene Übernahme setzt der nächste Aufruf ohne Zug fort. Lässt sich keine
+//! Kopie anlegen (Grenzen, Links, Namen), arbeitet der Schritt mit einer Meldung im Hauptordner.
+//! Ohne die Option (bis I-V12 immer im Programm) bleibt alles wie in 4.I-a.
+//!
 //! Absturzfenster (I-V8): Jeder Aufruf beginnt mit [`lage`] und setzt fort, was ein abgebrochener
 //! Aufruf hinterließ; nichts wird zweimal gezogen oder abgeschlossen. Ziehung 0 und `RUNNING` des
 //! Workflow sowie Ziehung und `RUNNING` eines Schritts sind je eine Transaktion. Danach bleiben:
@@ -50,7 +60,7 @@
 //! 4.J (D-I9).
 
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use goose::config::GooseMode;
 use goose::session::session_manager::SessionType;
@@ -113,6 +123,14 @@ pub struct Schrittangaben {
     pub registry: Option<String>,
     /// Goose-Ordner (`umgebung::goose_wurzel`).
     pub goose_wurzel: PathBuf,
+}
+
+/// AP 4.I-b, I-V11: Optionen eines Aufrufs von [`schritt_mit`].
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Schrittoptionen {
+    /// Der Schritt arbeitet in einer Arbeitskopie ([`crate::strang`]). Bis I-V12 (Planfeld
+    /// `parallel`) nur in Tests; ohne: wie in 4.I-a im Hauptordner.
+    pub kopie: bool,
 }
 
 /// Was der nächste Aufruf tut, nur aus dem Event Store gelesen ([`lage`]).
@@ -535,18 +553,25 @@ pub fn nachricht(
 /// D-I6: Pfade (relativ zum Arbeitsordner), die der Schritt-Task geschrieben hat und die nicht in
 /// den `dateien` des Schritts stehen. Ohne `dateien` im Plan gibt es keine Erwartung und damit keine
 /// Abweichung.
+///
+/// AP 4.I-b, I-V11: relativ zum Hauptordner `logisch` (die Entscheidungen nennen ihn auch für eine
+/// Strang-Sitzung).
 fn abweichung<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
-    sitzung: &Sitzung,
+    logisch: &Path,
+    task_id: &str,
     s: &Schritt,
 ) -> Result<Vec<String>, String> {
     if s.dateien.is_empty() {
         return Ok(Vec::new());
     }
-    let ao = crate::kontext::arbeitsordner(sitzung)?;
+    let ordner = logisch
+        .to_str()
+        .ok_or("the working directory is not valid Unicode")?;
+    let ao = proxy_index::Arbeitsordner::neu(ordner).map_err(|e| e.to_string())?;
     let windows = matches!(PathFlavor::native(), PathFlavor::Windows);
     let mut aus = BTreeSet::new();
-    for p in crate::kontext::geschriebene_pfade(bridge, &sitzung.task_id)? {
+    for p in crate::kontext::geschriebene_pfade(bridge, task_id)? {
         let rel = ao.aufloesen(&p).map(|m| m.relativ).unwrap_or(p);
         let erwartet = s.dateien.iter().any(|d| {
             if windows {
@@ -774,6 +799,8 @@ pub struct Schrittergebnis {
     /// Fortschritt nach dem Aufruf: erledigte und alle Schritte.
     pub erledigt: u32,
     pub gesamt: u32,
+    /// AP 4.I-b, I-V11: Strang des Schritts (Kopie, Übernahme), wenn es einen gibt.
+    pub strang: Option<Value>,
 }
 
 fn fortschritt(tm: &TaskManager, wf: &str) -> Result<(u32, u32), String> {
@@ -812,6 +839,7 @@ fn ergebnis<F: FsCheck + Send + Sync + 'static>(
         meldung,
         erledigt,
         gesamt,
+        strang: None,
     })
 }
 
@@ -823,6 +851,17 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
     zugang: &Modellzugang,
     broker: Box<dyn BrokerZugang>,
     angaben: &Schrittangaben,
+) -> Result<Schrittergebnis, String> {
+    schritt_mit(bridge, zugang, broker, angaben, Schrittoptionen::default()).await
+}
+
+/// Wie [`schritt`], mit Optionen (AP 4.I-b, I-V11: Arbeitskopie).
+pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    zugang: &Modellzugang,
+    broker: Box<dyn BrokerZugang>,
+    angaben: &Schrittangaben,
+    optionen: Schrittoptionen,
 ) -> Result<Schrittergebnis, String> {
     let wf = angaben.workflow.as_str();
     let (id, _) = match mit_tm(bridge, |tm| lage(tm, angaben))? {
@@ -841,6 +880,7 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
         }
         Lage::Fertig => {
             mit_tm(bridge, |tm| workflow_abschliessen(tm, wf))?;
+            let _ = crate::strang::aufraeumen(bridge, wf);
             return ergebnis(
                 bridge,
                 wf,
@@ -878,7 +918,64 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
         Ok((gestartet, gezogen, s, schicht, auftrag))
     })?;
     let task_id = s.task_id(wf);
-    let (session_id, sitzung_neu) = sitzung_fuer(bridge, angaben, &task_id, &s.rolle).await?;
+    // AP 4.I-b, I-V11: Strang des Schritts, nur aus dem Event Store
+    let strang = mit_tm(bridge, |tm| crate::strang::stand(tm, &task_id))?.filter(|st| !st.entfernt);
+    // UW-8, UW-9: eine begonnene oder beendete Übernahme ohne Zug zu Ende bringen
+    if let Some(st) = strang
+        .as_ref()
+        .filter(|st| st.beginn.is_some() && st.konflikt.is_none())
+    {
+        let u = strang_uebernehmen(bridge, angaben, &s, &task_id, &st.session_id)?;
+        let mut workflow_abgeschlossen = false;
+        if u.abgeschlossen
+            && mit_tm(bridge, |tm| lage(tm, angaben).map(|l| l == Lage::Fertig)).unwrap_or(false)
+        {
+            mit_tm(bridge, |tm| workflow_abschliessen(tm, wf))?;
+            let _ = crate::strang::aufraeumen(bridge, wf);
+            workflow_abgeschlossen = true;
+        }
+        let meldung = u.meldung.clone().or_else(|| {
+            Some(format!(
+                "the interrupted takeover of step {} was finished without a turn; the step is {}",
+                s.id,
+                zustand(bridge, &task_id)
+                    .map(|z| z.as_str().to_owned())
+                    .unwrap_or_default()
+            ))
+        });
+        let mut e = ergebnis(bridge, wf, gestartet, None, workflow_abgeschlossen, meldung)?;
+        e.strang = Some(u.json);
+        return Ok(e);
+    }
+    let mut strang_meldung = None;
+    let verknuepft = bridge
+        .verknuepfungen()
+        .map_err(fehler)?
+        .iter()
+        .any(|v| v.aktiv && v.sitzung.task_id == task_id);
+    let (session_id, sitzung_neu) = if optionen.kopie && strang.is_none() && !verknuepft {
+        let vorlage = Sitzung {
+            task_id: task_id.clone(),
+            rolle: s.rolle.clone(),
+            projekt: angaben.projekt.clone(),
+            arbeitsordner: angaben.arbeitsordner.clone(),
+        };
+        match crate::strang::anlegen(bridge, &vorlage) {
+            Ok(anlage) => (
+                strang_sitzung(bridge, angaben, &vorlage, &anlage).await?,
+                true,
+            ),
+            Err(g) => {
+                strang_meldung = Some(format!(
+                    "no working copy for step {}: {g}; the step works in the main folder",
+                    s.id
+                ));
+                sitzung_fuer(bridge, angaben, &task_id, &s.rolle).await?
+            }
+        }
+    } else {
+        sitzung_fuer(bridge, angaben, &task_id, &s.rolle).await?
+    };
     let text = nachricht(wf, &task_id, &plan_schicht, &auftrag);
     let zangaben = Zugangaben {
         task_id: task_id.clone(),
@@ -926,8 +1023,21 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
         });
     let mut abgeschlossen = false;
     let mut abw = Vec::new();
+    let mut strang_json = None;
     if let Some(t) = &tor {
-        if t["ergebnis"] == "PASS" && zustand(bridge, &task_id)? == TaskState::Running {
+        if t["ergebnis"] == "PASS"
+            && zustand(bridge, &task_id)? == TaskState::Running
+            && bridge.strangpfade(&sitzung).is_some()
+        {
+            // AP 4.I-b, I-V11: erst übernehmen (UW-1 bis UW-9), dann abschließen
+            let u = strang_uebernehmen(bridge, angaben, &s, &task_id, &session_id)?;
+            abgeschlossen = u.abgeschlossen;
+            abw = u.abweichung;
+            strang_json = Some(u.json);
+            if u.meldung.is_some() {
+                strang_meldung = u.meldung;
+            }
+        } else if t["ergebnis"] == "PASS" && zustand(bridge, &task_id)? == TaskState::Running {
             let nachweise: Vec<String> = t["nachweise"]
                 .as_array()
                 .map(|l| {
@@ -937,7 +1047,7 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
                         .collect()
                 })
                 .unwrap_or_default();
-            abw = abweichung(bridge, &sitzung, &s)?;
+            abw = abweichung(bridge, &angaben.arbeitsordner, &task_id, &s)?;
             mit_tm(bridge, |tm| {
                 schritt_abschliessen(tm, &task_id, &s, &session_id, &nachweise, &abw)
             })?;
@@ -959,6 +1069,7 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
     } else if abgeschlossen {
         if mit_tm(bridge, |tm| lage(tm, angaben).map(|l| l == Lage::Fertig)).unwrap_or(false) {
             mit_tm(bridge, |tm| workflow_abschliessen(tm, wf))?;
+            let _ = crate::strang::aufraeumen(bridge, wf);
             workflow_abgeschlossen = true;
         }
     } else if arbeitsplan::stand(Some(&mit_tm(bridge, |tm| {
@@ -978,6 +1089,12 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
             return Err(format!("turn failed: {f}"));
         }
     }
+    if meldung.is_none() {
+        meldung = strang_meldung;
+    }
+    if strang_json.is_none() {
+        strang_json = strang_anzeige(bridge, &task_id)?;
+    }
     let zug = Schrittzug {
         schritt: s.id.clone(),
         nummer,
@@ -996,19 +1113,138 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
         abweichung: abw,
         planaenderung,
     };
-    ergebnis(
+    let mut e = ergebnis(
         bridge,
         wf,
         gestartet,
         Some(zug),
         workflow_abgeschlossen,
         meldung,
-    )
+    )?;
+    e.strang = strang_json;
+    Ok(e)
+}
+
+/// AP 4.I-b, I-V11: Goose-Sitzung in der Kopie anlegen und mit dem Schritt-Task verknüpfen
+/// (Ereignis `goose.strang` in derselben Transaktion, SW-7).
+async fn strang_sitzung<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    angaben: &Schrittangaben,
+    vorlage: &Sitzung,
+    anlage: &crate::strang::Anlage,
+) -> Result<String, String> {
+    let sm = SessionManager::new(angaben.goose_wurzel.join("data"));
+    let session = sm
+        .create_session(
+            anlage.pfade.kopie.clone(),
+            format!("proxy:{}", vorlage.task_id),
+            SessionType::User,
+            GooseMode::Auto,
+        )
+        .await
+        .map_err(|e| format!("Goose session not created: {e}"))?;
+    bridge
+        .strang_anmelden(
+            &session.id,
+            Sitzung {
+                arbeitsordner: anlage.pfade.kopie.clone(),
+                ..vorlage.clone()
+            },
+            anlage,
+        )
+        .map_err(|e| {
+            format!(
+                "Goose session {} created but not linked (all its tool calls are denied): {e}",
+                session.id
+            )
+        })?;
+    Ok(session.id)
+}
+
+/// Ergebnis von [`strang_uebernehmen`].
+struct Strangabschluss {
+    abgeschlossen: bool,
+    abweichung: Vec<String>,
+    json: Value,
+    meldung: Option<String>,
+}
+
+/// AP 4.I-b, I-V11: Übernahme ([`crate::strang::uebernehmen`]); nach `ende` Abschluss des Schritts
+/// mit den Nachweisen der Übernahme und Entfernen der Kopie.
+fn strang_uebernehmen<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    angaben: &Schrittangaben,
+    s: &Schritt,
+    task_id: &str,
+    session_id: &str,
+) -> Result<Strangabschluss, String> {
+    use crate::strang::Uebernahme;
+    let u = crate::strang::uebernehmen(bridge, session_id)?;
+    let mut json = u.als_json();
+    match u {
+        Uebernahme::Uebernommen { nachweise, .. } => {
+            let abw = abweichung(bridge, &angaben.arbeitsordner, task_id, s)?;
+            mit_tm(bridge, |tm| {
+                schritt_abschliessen(tm, task_id, s, session_id, &nachweise, &abw)
+            })?;
+            let meldung = match crate::strang::entfernen(bridge, task_id) {
+                Ok(_) => {
+                    json["kopie_entfernt"] = json!(true);
+                    None
+                }
+                Err(g) => Some(format!(
+                    "step {} is completed, but its working copy was not removed: {g}",
+                    s.id
+                )),
+            };
+            Ok(Strangabschluss {
+                abgeschlossen: true,
+                abweichung: abw,
+                json,
+                meldung,
+            })
+        }
+        Uebernahme::Aufgefrischt { nr, dateien } => Ok(Strangabschluss {
+            abgeschlossen: false,
+            abweichung: Vec::new(),
+            json,
+            meldung: Some(format!(
+                "the main folder changed since step {} began ({}): its working copy was \
+                 refreshed ({nr} of {}); the next call builds again before the takeover",
+                s.id,
+                dateien.join(", "),
+                crate::strang::MAX_AUFFRISCHUNGEN
+            )),
+        }),
+        Uebernahme::Konflikt { dateien, grund } => Ok(Strangabschluss {
+            abgeschlossen: false,
+            abweichung: Vec::new(),
+            json,
+            meldung: Some(format!(
+                "step {} cannot be taken over: {grund} ({}); the step and the workflow are \
+                 BLOCKED, the working copy stays for review and a human decides",
+                s.id,
+                dateien.join(", ")
+            )),
+        }),
+    }
+}
+
+/// AP 4.I-b, I-V11: Kopie des Strangs für die Ausgabe, wenn es eine gibt.
+fn strang_anzeige<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    task_id: &str,
+) -> Result<Option<Value>, String> {
+    let st = mit_tm(bridge, |tm| crate::strang::stand(tm, task_id))?;
+    Ok(st.map(|st| {
+        json!({ "kopie": st.pfade.kopie, "entfernt": st.entfernt,
+                "auffrischungen": st.auffrischungen })
+    }))
 }
 
 /// Ergebnis als JSON für die Befehlszeile.
 pub fn als_json(e: &Schrittergebnis) -> Value {
-    json!({
+    let mut aus = json!({
         "task_id": e.workflow,
         "workflow_gestartet": e.workflow_gestartet,
         "schritt": e.zug.as_ref().map(|z| json!({
@@ -1033,5 +1269,10 @@ pub fn als_json(e: &Schrittergebnis) -> Value {
         "abgeschlossen": e.workflow_abgeschlossen,
         "fortschritt": { "erledigt": e.erledigt, "gesamt": e.gesamt },
         "meldung": e.meldung,
-    })
+    });
+    // AP 4.I-b, I-V11: nur mit Strang (die Ausgabe von 4.I-a bleibt gleich)
+    if let Some(st) = &e.strang {
+        aus["strang"] = st.clone();
+    }
+    aus
 }

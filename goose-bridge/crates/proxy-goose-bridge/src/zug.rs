@@ -238,10 +238,13 @@ pub fn zug_pruefen_als<F: FsCheck + Send + Sync + 'static>(
             angaben.session_id, sitzung.task_id, angaben.task_id
         ));
     }
-    if !gleicher_ordner(&sitzung.arbeitsordner, &angaben.arbeitsordner) {
+    // AP 4.I-b, I-V11: eine Strang-Sitzung arbeitet in ihrer Kopie; Angaben und Prüfplan nennen
+    // den Hauptordner (logisch)
+    let logisch = bridge.logischer_ordner(&sitzung);
+    if !gleicher_ordner(&logisch, &angaben.arbeitsordner) {
         return Err(format!(
             "working directory {:?} is not the one of session {} ({:?})",
-            angaben.arbeitsordner, angaben.session_id, sitzung.arbeitsordner
+            angaben.arbeitsordner, angaben.session_id, logisch
         ));
     }
     bridge
@@ -252,7 +255,7 @@ pub fn zug_pruefen_als<F: FsCheck + Send + Sync + 'static>(
             let haupt = crate::pruefung::inhaber(tm, &angaben.task_id)?.haupt;
             if let Some(p) = tm.check_plan(&haupt).map_err(|e| e.to_string())? {
                 let ordner = p.plan["arbeitsordner"].as_str().unwrap_or_default();
-                if !gleicher_ordner(Path::new(ordner), &sitzung.arbeitsordner) {
+                if !gleicher_ordner(Path::new(ordner), &logisch) {
                     return Err(format!(
                         "the check plan of task {haupt} builds in {ordner:?}, not in the working \
                          directory of session {}",

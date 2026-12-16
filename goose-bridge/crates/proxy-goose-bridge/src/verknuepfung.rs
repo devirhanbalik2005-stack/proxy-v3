@@ -87,6 +87,18 @@ pub fn anmelden(
     session_id: &str,
     sitzung: &Sitzung,
 ) -> Result<(), VerknuepfungsFehler> {
+    anmelden_mit(tm, session_id, sitzung, |_| Ok(()))
+}
+
+/// Wie [`anmelden`]; `zusatz` läuft in derselben Transaktion (AP 4.I-b, I-V11: Ereignis
+/// `goose.strang` mit der Verknüpfung, SW-7). Gleiche Anmeldung noch einmal: ohne Wirkung, auch
+/// ohne `zusatz`.
+pub(crate) fn anmelden_mit(
+    tm: &mut TaskManager,
+    session_id: &str,
+    sitzung: &Sitzung,
+    zusatz: impl FnOnce(&mut proxy_tasks::TaskTx<'_, '_>) -> Result<(), TaskError>,
+) -> Result<(), VerknuepfungsFehler> {
     gueltige_id(session_id)?;
     let ordner = sitzung
         .arbeitsordner
@@ -123,7 +135,7 @@ pub fn anmelden(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![session_id, sitzung.task_id, sitzung.rolle, sitzung.projekt, ordner, ev.seq],
         )?;
-        Ok(())
+        zusatz(t)
     })?;
     Ok(())
 }

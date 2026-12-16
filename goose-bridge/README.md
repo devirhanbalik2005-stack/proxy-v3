@@ -360,6 +360,38 @@ Vorstufe der parallelen Stränge (die Befehle ändern sich erst mit I-V12):
 Tests: `tests/nebenlaeufig.rs` (KI-10.1 bis KI-10.6, Skript-Server, kein
 Modell). Bericht: `ap4/AP4_4I_B_NEBENLAEUFIGKEIT.md` (Projektdatei).
 
+## Arbeitskopien (Workspace Manager, AP 4.I-b, I-V11, ADR-025)
+
+Ein Schritt kann in einer eigenen Arbeitskopie arbeiten (Strang). Bis I-V12
+(Planfeld `parallel`) legt nur ein Aufrufer der Bibliothek Kopien an
+(`ablauf::Schrittoptionen { kopie: true }`, `cli::run_mit_schrittoptionen`);
+`proxy-goose schritt` arbeitet unverändert im Hauptordner.
+
+- **Ort und Inhalt:** `<Ordner des Event Store>/straenge/<schritt-task>/`, nur
+  Dateien, die die Richtlinie dem Schritt zu lesen erlaubt (je Datei eine
+  Entscheidung `proxy_strang`), ohne `.git`, `.svn`, `.hg`. Links,
+  Abzweigungen, harte Verweise, unter Windows unmögliche Namen, mehr als
+  20.000 Dateien oder 256 MiB, schon 4 Kopien: kein Strang, der Schritt
+  arbeitet mit Meldung im Hauptordner.
+- **Richtlinie:** Pfade in der Kopie werden auf den Hauptordner abgebildet;
+  es gelten dieselben Regeln und Sperren. `policy.decision` nennt den
+  logischen Pfad und `goose.strang_pfad`. Pfade aus der Kopie hinaus werden
+  ohne Regelprüfung abgelehnt.
+- **Übernahme:** nach dem bestandenen Stop-Gate des Strangs. Unveränderter
+  Hauptordner: die geänderten Dateien werden geschrieben (je Datei eine
+  Entscheidung `proxy_uebernahme`, Ereignisse `goose.uebernahme` `beginn`
+  und `ende`), dann wird der Schritt abgeschlossen und die Kopie entfernt.
+  Geänderter Hauptordner ohne Überschneidung: die Kopie wird aufgefrischt
+  (höchstens 3-mal), der nächste Aufruf baut neu. Überschneidung, gelöschte
+  Datei, Schreibverbot oder ein Stand, für den der Lauf nicht gälte:
+  Konflikt, Schritt und Workflow `BLOCKED`, die Kopie bleibt zur Ansicht.
+  Bricht eine Übernahme ab, setzt der nächste Aufruf sie ohne Zug fort.
+- **Ausgabe:** `schritt` nennt mit Strang das Feld `strang` (Kopie bzw.
+  Ergebnis der Übernahme); `aufgabe zeigen` nennt je Schritt eine noch
+  vorhandene Kopie (`kopie`, etwa nach einem Konflikt).
+
+Tests: `tests/strang.rs` (KI-11.1 bis KI-11.10, Skript-Server, kein Modell).
+
 ## Context Engine (AP 4.H, ADR-023)
 
 Plan `ap4/AP4_4H_PLAN.md` (Projektdatei), freigegeben am 15.12.2026, 14:58

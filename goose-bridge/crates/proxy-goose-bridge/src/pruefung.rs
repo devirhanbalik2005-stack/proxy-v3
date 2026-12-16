@@ -431,6 +431,81 @@ pub fn inhaber(tm: &TaskManager, task_id: &str) -> Result<Inhaber, String> {
     })
 }
 
+/// AP 4.I-b, I-V11 (UW-2, UW-9): Dateistand je Rezept des freigegebenen Prüfplans von `task` für
+/// die Dateien in `ordner`. Ohne Entscheidungen der Richtlinie: nur zum Vergleich mit Läufen, die
+/// Inhalte gehen an niemanden.
+pub(crate) fn staende(
+    tm: &TaskManager,
+    task: &str,
+    ordner: &Path,
+) -> Result<Vec<(String, Sha256Hex)>, String> {
+    let inh = inhaber(tm, task)?;
+    let frei = prueflauf::freigegebener_plan(tm, &inh.haupt)?;
+    let mut aus = Vec::new();
+    for r in &frei.plan.rezepte {
+        let d = dateien_sammeln(ordner, r, |_, _| Ok(()))
+            .and_then(|d| r.auswahl(&d).map(|(a, _)| a))
+            .map_err(|g| format!("recipe '{}': {g}", r.name))?;
+        aus.push((r.name.clone(), dateistand(&d)));
+    }
+    Ok(aus)
+}
+
+/// AP 4.I-b, I-V11 (UW-4, UW-9 vorab): Dateistand je Rezept, den der Hauptordner `haupt` hätte,
+/// wenn die Dateien `dateien` aus `kopie` hineingeschrieben würden. Weicht er vom geprüften Stand
+/// der Kopie ab (etwa wegen einer Datei eines Rezepts, die die Richtlinie nicht lesen lässt und die
+/// deshalb nicht in der Kopie ist), darf die Übernahme nichts schreiben.
+pub(crate) fn staende_nach(
+    tm: &TaskManager,
+    task: &str,
+    haupt: &Path,
+    kopie: &Path,
+    dateien: &BTreeSet<String>,
+) -> Result<Vec<(String, Sha256Hex)>, String> {
+    let inh = inhaber(tm, task)?;
+    let frei = prueflauf::freigegebener_plan(tm, &inh.haupt)?;
+    let mut aus = Vec::new();
+    for r in &frei.plan.rezepte {
+        let mut alle: std::collections::BTreeMap<String, Vec<u8>> =
+            dateien_sammeln(haupt, r, |_, _| Ok(()))
+                .map_err(|g| format!("recipe '{}': {g}", r.name))?
+                .into_iter()
+                .collect();
+        for (rel, b) in dateien_sammeln(kopie, r, |_, _| Ok(()))
+            .map_err(|g| format!("recipe '{}': {g}", r.name))?
+        {
+            if dateien.contains(&rel) {
+                alle.insert(rel, b);
+            }
+        }
+        let d: Vec<(String, Vec<u8>)> = alle.into_iter().collect();
+        let (a, _) = r
+            .auswahl(&d)
+            .map_err(|g| format!("recipe '{}': {g}", r.name))?;
+        aus.push((r.name.clone(), dateistand(&a)));
+    }
+    Ok(aus)
+}
+
+/// AP 4.I-b, I-V11 (UW-2): Nachweise `<prüf-task>:<dateistand>` je Rezept, wenn es für jeden
+/// Stand einen bestandenen Lauf gibt, der `task` belegt (wie beim Stop-Gate); sonst `None`.
+pub(crate) fn nachweise_fuer(
+    tm: &TaskManager,
+    task: &str,
+    staende: &[(String, Sha256Hex)],
+) -> Result<Option<Vec<String>>, String> {
+    let inh = inhaber(tm, task)?;
+    let frei = prueflauf::freigegebener_plan(tm, &inh.haupt)?;
+    let mut aus = Vec::new();
+    for (rezept, stand) in staende {
+        match bestandener_lauf(tm, &inh, &frei, rezept, stand)? {
+            Some(n) => aus.push(n),
+            None => return Ok(None),
+        }
+    }
+    Ok(Some(aus))
+}
+
 /// Wurde der Prüf-Task `kind` nach der Folgenummer `seit` gezogen?
 fn gezogen_nach(tm: &TaskManager, kind: &str, seit: i64) -> Result<bool, String> {
     Ok(tm
@@ -514,10 +589,13 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         let pfad_text = pfad
             .to_str()
             .ok_or_else(|| format!("{rel}: path is not valid Unicode"))?;
-        let (aktion, d) = self
+        // AP 4.I-b, I-V11: in einer Arbeitskopie entscheidet die Richtlinie über den Pfad im
+        // Hauptordner (S-A); der physische Pfad steht als `goose.strang_pfad` dabei
+        let (aktion, d, physisch) = self
             .bridge
-            .lesen_entscheiden(sitzung, zustand, werkzeug, pfad_text);
-        crate::entscheidung_festhalten(tm, &sitzung.task_id, &aktion, &d, goose, rel)?;
+            .lesen_entscheiden_mit(sitzung, zustand, werkzeug, pfad_text);
+        let goose = crate::mit_strang_pfad(goose, physisch.as_deref());
+        crate::entscheidung_festhalten(tm, &sitzung.task_id, &aktion, &d, &goose, rel)?;
         match d.effect {
             Effect::Allow => Ok(()),
             _ => Err(format!("reading {rel} is not allowed ({})", d.reason)),
@@ -559,8 +637,10 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
             Ok(f) => f,
             Err(g) => return Antwort::nicht(&g, None),
         };
-        let ordner = Path::new(&frei.plan.arbeitsordner);
-        if ordner != sitzung.arbeitsordner.as_path() {
+        // AP 4.I-b, I-V11: eine Strang-Sitzung baut die Dateien ihrer Kopie; der Prüfplan nennt
+        // den Hauptordner
+        let ordner = sitzung.arbeitsordner.as_path();
+        if Path::new(&frei.plan.arbeitsordner) != self.bridge.logischer_ordner(&sitzung) {
             return Antwort::nicht(
                 "the check plan belongs to another working directory than this session",
                 None,
@@ -967,8 +1047,9 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             }
         };
         let sha = frei.plan.sha256();
-        let ordner = PathBuf::from(&frei.plan.arbeitsordner);
-        if ordner != sitzung.arbeitsordner {
+        // AP 4.I-b, I-V11: Dateien der Kopie einer Strang-Sitzung, Prüfplan des Hauptordners
+        let ordner = sitzung.arbeitsordner.clone();
+        if Path::new(&frei.plan.arbeitsordner) != self.bridge.logischer_ordner(sitzung) {
             return beenden(
                 tm,
                 task,

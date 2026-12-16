@@ -467,6 +467,17 @@ pub fn geaenderte_dateien<F: FsCheck + Send + Sync + 'static>(
     sitzung: &Sitzung,
 ) -> Result<Dateien, String> {
     let pfade = geschriebene_pfade(bridge, &sitzung.task_id)?;
+    // AP 4.I-b, I-V11: Entscheidungen nennen den Pfad im Hauptordner; eine Strang-Sitzung liest
+    // die Datei in ihrer Kopie
+    let strang = bridge.strangpfade(sitzung);
+    let flavor = bridge.innen.engine.policy().flavor();
+    let pfade: Vec<String> = pfade
+        .into_iter()
+        .map(|p| match &strang {
+            Some(sp) => sp.physisch(&p, flavor).unwrap_or(p),
+            None => p,
+        })
+        .collect();
     let ao = arbeitsordner(sitzung)?;
     let zustand = task_zustand(bridge, &sitzung.task_id)?;
     let goose = json!({ "session_id": session_id, "werkzeug": NAME });

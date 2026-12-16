@@ -10,6 +10,11 @@
 //!   Proxy (proxy-tasks), nicht über eine Rückfrage in Goose.
 //! - `Allow` hebt die Entscheidung anderer Goose-Inspectors nicht auf; sie
 //!   können nur strenger entscheiden.
+//! - AP 4.I-b, I-V11 (S-A): In einer Strang-Sitzung (Arbeitskopie, [`crate::strang`])
+//!   entscheidet die Richtlinie über den abgebildeten Pfad im Hauptordner; ein Pfad
+//!   außerhalb der eigenen Kopie oder ein physischer Befund (Link, Abzweigung,
+//!   Schreibweise, harter Verweis) wird ohne Regelprüfung abgelehnt. Der physische
+//!   Pfad steht als `goose.strang_pfad` in der Entscheidung.
 
 use std::sync::Arc;
 
@@ -96,12 +101,19 @@ impl<F: FsCheck + Send + Sync + 'static> PolicyInspector<F> {
                 return self.gesperrt(Some(&sitzung), name, &grund, goose(name));
             }
         };
+        let aktionen = match self.innen.aktionen_abbilden(&sitzung, aktionen) {
+            Ok(a) => a,
+            Err(grund) => {
+                drop(ablage);
+                return self.gesperrt(Some(&sitzung), name, &grund, goose(name));
+            }
+        };
         let mut gesamt = Effect::Allow;
         let mut gruende = Vec::new();
-        for aktion in &aktionen {
+        for (aktion, physisch) in &aktionen {
             let entscheidung = self.innen.engine.evaluate(aktion);
             let mut payload = decision_payload(aktion, &entscheidung);
-            payload["goose"] = goose(name);
+            payload["goose"] = crate::mit_strang_pfad(&goose(name), physisch.as_deref());
             if let Err(e) =
                 ablage
                     .tm()

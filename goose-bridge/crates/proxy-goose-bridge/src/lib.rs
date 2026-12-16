@@ -76,6 +76,13 @@
 //! fortgesetzt, ohne zweite Ziehung und ohne zweiten Abschluss; passt die Projektion der Tasks
 //! nicht zu den Ereignissen, läuft nichts ([`ablauf::lage`]).
 //!
+//! AP 4.I-b, I-V10: mehrere Züge in einem Prozess (Dienste je Sitzung, ein Broker für mehrere
+//! Züge, [`zug::zug_gemeinsam`]).
+//!
+//! AP 4.I-b, I-V11: Workspace Manager ([`strang`]): Arbeitskopie eines Schritts im Ordner des Event
+//! Store, Richtlinie über den abgebildeten Pfad im Hauptordner, Übernahme nach eigenem PASS nur
+//! als schneller Vorlauf.
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
@@ -92,6 +99,7 @@ pub mod planaenderung;
 pub mod planung;
 pub mod pruefung;
 pub mod stopgate;
+pub mod strang;
 pub mod umgebung;
 pub mod verdichtung;
 pub mod verknuepfung;
@@ -122,6 +130,8 @@ pub(crate) struct Innen<F: FsCheck> {
     sitzungen: RwLock<HashMap<String, Sitzung>>,
     /// AP 4.H, H-V4: laufende Züge je Sitzung (`Bridge::kontext_zug`).
     pub(crate) zuege: kontext::Zuege,
+    /// AP 4.I-b, I-V11: Pfade der Stränge je Schritt-Task ([`strang`]).
+    straenge: RwLock<HashMap<String, strang::Strangpfade>>,
 }
 
 impl<F: FsCheck> Innen<F> {
@@ -131,6 +141,43 @@ impl<F: FsCheck> Innen<F> {
             .ok()
             .and_then(|s| s.get(session_id).cloned())
     }
+
+    /// AP 4.I-b, I-V11: Pfade des Strangs, wenn die Sitzung in der Arbeitskopie ihres Schritt-Task
+    /// arbeitet; sonst `None` (die Sitzung arbeitet im Hauptordner).
+    pub(crate) fn strangpfade(&self, sitzung: &Sitzung) -> Option<strang::Strangpfade> {
+        self.straenge
+            .read()
+            .ok()
+            .and_then(|s| s.get(&sitzung.task_id).cloned())
+            .filter(|p| p.kopie == sitzung.arbeitsordner)
+    }
+
+    /// AP 4.I-b, I-V11 (S-A): die Aktionen eines Werkzeugaufrufs mit den Pfaden, über die die
+    /// Richtlinie entscheidet, und je Aktion der physische Pfad in der Arbeitskopie (nur in einer
+    /// Strang-Sitzung). `Err`: ohne Regelprüfung abzulehnen ([`strang::AUSSERHALB`] oder ein
+    /// physischer Befund).
+    pub(crate) fn aktionen_abbilden(
+        &self,
+        sitzung: &Sitzung,
+        aktionen: Vec<Action>,
+    ) -> Result<Vec<(Action, Option<String>)>, String> {
+        match self.strangpfade(sitzung) {
+            None => Ok(aktionen.into_iter().map(|a| (a, None)).collect()),
+            Some(p) => p.aktionen(aktionen, self.engine.policy().flavor()),
+        }
+    }
+}
+
+/// `goose` mit `strang_pfad` (physischer Pfad in einer Arbeitskopie, AP 4.I-b), wenn es einen gibt.
+pub(crate) fn mit_strang_pfad(
+    goose: &serde_json::Value,
+    physisch: Option<&str>,
+) -> serde_json::Value {
+    let mut g = goose.clone();
+    if let Some(p) = physisch {
+        g["strang_pfad"] = serde_json::json!(p);
+    }
+    g
 }
 
 /// Ein Dienst der eingebauten Erweiterungen (je Bridge): bedient die Sitzungen, die er kennt.
@@ -242,17 +289,19 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
     /// Legt bei Bedarf die Verknüpfungstabelle an und lädt die aktiven Sitzungen.
     pub fn new(policy: Policy, fs: F, mut ablage: Ablage) -> Result<Self, VerknuepfungsFehler> {
         verknuepfung::einrichten(ablage.tm())?;
-        let aktiv = verknuepfung::lesen(ablage.tm(), None)?
+        let aktiv: HashMap<String, Sitzung> = verknuepfung::lesen(ablage.tm(), None)?
             .into_iter()
             .filter(|v| v.aktiv)
             .map(|v| (v.session_id, v.sitzung))
             .collect();
+        let straenge = strang::laden(ablage.tm(), &aktiv);
         Ok(Bridge {
             innen: Arc::new(Innen {
                 engine: Engine::new(policy, fs),
                 ablage: Mutex::new(ablage),
                 sitzungen: RwLock::new(aktiv),
                 zuege: Mutex::new(HashMap::new()),
+                straenge: RwLock::new(straenge),
             }),
         })
     }
@@ -292,6 +341,56 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
             s.remove(session_id);
         }
         self.mit_tm(|tm| verknuepfung::abmelden(tm, session_id))
+    }
+
+    /// AP 4.I-b, I-V11 (SW-7): verknüpft die Goose-Sitzung eines Strangs (Arbeitsordner = Kopie)
+    /// mit seinem Schritt-Task und hält [`strang::EREIGNIS_STRANG`] in derselben Transaktion fest.
+    pub fn strang_anmelden(
+        &self,
+        session_id: &str,
+        sitzung: Sitzung,
+        anlage: &strang::Anlage,
+    ) -> Result<(), String> {
+        if sitzung.arbeitsordner != anlage.pfade.kopie || sitzung.task_id != anlage.task_id {
+            return Err("the session does not work in this working copy".into());
+        }
+        let nutzlast = anlage.ereignis(session_id)?;
+        let task = sitzung.task_id.clone();
+        self.mit_tm(|tm| {
+            verknuepfung::anmelden_mit(tm, session_id, &sitzung, |t| {
+                t.record_goose(&task, strang::EREIGNIS_STRANG, nutzlast, &Principal::System)
+                    .map(|_| ())
+            })
+        })
+        .map_err(|e| e.to_string())?;
+        if let Ok(mut s) = self.innen.straenge.write() {
+            s.insert(task, anlage.pfade.clone());
+        }
+        if let Ok(mut s) = self.innen.sitzungen.write() {
+            s.insert(session_id.to_owned(), sitzung);
+        }
+        Ok(())
+    }
+
+    /// AP 4.I-b, I-V11: die Kopie des Strangs von `task` ist entfernt; seine Sitzung bildet nichts
+    /// mehr ab (jeder Pfad dort wird wie ein fremder Pfad entschieden).
+    pub(crate) fn strang_vergessen(&self, task: &str) {
+        if let Ok(mut s) = self.innen.straenge.write() {
+            s.remove(task);
+        }
+    }
+
+    /// AP 4.I-b, I-V11: Ordner, über den die Richtlinie und der Prüfplan einer Sitzung reden: in
+    /// einer Strang-Sitzung der Hauptordner, sonst ihr Arbeitsordner.
+    pub fn logischer_ordner(&self, sitzung: &Sitzung) -> std::path::PathBuf {
+        self.innen
+            .strangpfade(sitzung)
+            .map_or_else(|| sitzung.arbeitsordner.clone(), |p| p.logisch)
+    }
+
+    /// AP 4.I-b, I-V11: Pfade des Strangs der Sitzung, wenn sie in einer Arbeitskopie arbeitet.
+    pub fn strangpfade(&self, sitzung: &Sitzung) -> Option<strang::Strangpfade> {
+        self.innen.strangpfade(sitzung)
     }
 
     /// Alle Verknüpfungen aus dem Event Store (aktive und abgemeldete).
@@ -363,7 +462,22 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         werkzeug: &str,
         pfad: &str,
     ) -> (Action, Decision) {
-        let aktion = Action {
+        let (aktion, d, _) = self.lesen_entscheiden_mit(sitzung, zustand, werkzeug, pfad);
+        (aktion, d)
+    }
+
+    /// Wie [`Self::lesen_entscheiden`]; in einer Strang-Sitzung (AP 4.I-b, I-V11, S-A) ist `pfad`
+    /// der physische Pfad in der Kopie: entschieden wird über den abgebildeten Pfad im Hauptordner,
+    /// der physische kommt mit zurück (für `goose.strang_pfad`). Ein Pfad außerhalb der Kopie oder
+    /// ein physischer Befund wird ohne Regelprüfung abgelehnt.
+    pub(crate) fn lesen_entscheiden_mit(
+        &self,
+        sitzung: &Sitzung,
+        zustand: &str,
+        werkzeug: &str,
+        pfad: &str,
+    ) -> (Action, Decision, Option<String>) {
+        let mut aktion = Action {
             project: sitzung.projekt.clone(),
             task_id: Some(sitzung.task_id.clone()),
             task_state: Some(zustand.to_owned()),
@@ -371,8 +485,25 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
             tool: Some(werkzeug.to_owned()),
             ..Action::new(Principal::Agent(sitzung.rolle.clone()), Category::Read)
         };
-        let d = self.innen.engine.evaluate(&aktion);
-        (aktion, d)
+        let Some(sp) = self.innen.strangpfade(sitzung) else {
+            let d = self.innen.engine.evaluate(&aktion);
+            return (aktion, d, None);
+        };
+        match sp.abbilden(pfad, self.innen.engine.policy().flavor()) {
+            Ok(logisch) => {
+                aktion.path = Some(logisch);
+                let d = self.innen.engine.evaluate(&aktion);
+                (aktion, d, Some(pfad.to_owned()))
+            }
+            Err(grund) => {
+                let d = Decision {
+                    effect: Effect::Deny,
+                    matched_rules: Vec::new(),
+                    reason: grund,
+                };
+                (aktion, d, Some(pfad.to_owned()))
+            }
+        }
     }
 
     /// Prüft `read` von `werkzeug` auf `p` mit der Richtlinie und hält die Entscheidung im Event
@@ -387,14 +518,16 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         goose: &serde_json::Value,
         p: &proxy_index::ModellPfad,
     ) -> Result<(bool, String), String> {
-        let (aktion, d) = self.lesen_entscheiden(sitzung, zustand, werkzeug, &p.absolut);
+        let (aktion, d, physisch) =
+            self.lesen_entscheiden_mit(sitzung, zustand, werkzeug, &p.absolut);
+        let goose = mit_strang_pfad(goose, physisch.as_deref());
         let rel = if p.relativ.is_empty() {
             "."
         } else {
             &p.relativ
         };
         self.mit_ablage(|a| {
-            entscheidung_festhalten(a.tm(), &sitzung.task_id, &aktion, &d, goose, rel)
+            entscheidung_festhalten(a.tm(), &sitzung.task_id, &aktion, &d, &goose, rel)
         })
         .ok_or("event store not available")??;
         Ok((d.effect == Effect::Allow, d.reason))
@@ -412,8 +545,11 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         match abbildung::planen(werkzeug, None, sitzung, Some(zustand)) {
             abbildung::Plan::Gesperrt(_) => None,
             abbildung::Plan::Aktionen(a) => Some(
-                a.into_iter()
-                    .map(|x| {
+                self.innen
+                    .aktionen_abbilden(sitzung, a)
+                    .ok()?
+                    .into_iter()
+                    .map(|(x, _)| {
                         let d = self.innen.engine.evaluate(&x);
                         (x, d)
                     })

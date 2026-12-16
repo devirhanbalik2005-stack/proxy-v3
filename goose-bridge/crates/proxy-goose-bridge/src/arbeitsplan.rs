@@ -654,7 +654,7 @@ pub fn uebersicht(tm: &TaskManager, wf: &str) -> Result<Value, String> {
                 .enumerate()
                 .map(|(i, s)| {
                     let t = tasks.get(&s.id);
-                    json!({
+                    let mut e = json!({
                         "nummer": i + 1,
                         "id": s.id,
                         "titel": s.titel,
@@ -664,9 +664,24 @@ pub fn uebersicht(tm: &TaskManager, wf: &str) -> Result<Value, String> {
                         "zustand": t.map(|t| t.state.as_str()),
                         "stand": stand_str(stand(t)),
                         "erledigt_vermerkt": s.erledigt.is_some(),
-                    })
+                    });
+                    // AP 4.I-b, I-V11 (Spezifikation 4.4): eine (liegengebliebene) Arbeitskopie,
+                    // etwa nach Konflikt oder Abbruch; nur wenn es sie gibt
+                    if let Some(st) =
+                        crate::strang::stand(tm, &s.task_id(wf))?.filter(|st| !st.entfernt)
+                    {
+                        e["kopie"] = json!({
+                            "ordner": st.pfade.kopie,
+                            "auffrischungen": st.auffrischungen,
+                            "konflikt": st.konflikt.is_some(),
+                            "unterbrochen": st.beginn.is_some()
+                                && st.ende.is_none()
+                                && st.konflikt.is_none(),
+                        });
+                    }
+                    Ok(e)
                 })
-                .collect();
+                .collect::<Result<_, String>>()?;
             let text = match f.aktuell {
                 Some(k) => format!("step {k} of {} ({} done)", f.gesamt, f.erledigt),
                 None => format!("{} of {} steps done", f.erledigt, f.gesamt),

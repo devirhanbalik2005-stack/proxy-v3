@@ -573,6 +573,17 @@
   Kontextgrößen nacheinander, `VORLAGEN_BELEGT`). Tests `tests/nebenlaeufig.rs` (KI-10.1 bis
   KI-10.6, Skript-Server, kein Modell); `goose-bridge/README.md`, ADR-025, `docs/STATUS.md`.
   Gegenproben M-229 bis M-235: 7 von 7 erkannt.
+- AP 4.I-b, I-V11: Workspace Manager mit einem Strang (`proxy_goose_bridge::strang`). Kopie im
+  Ordner des Event Store (`straenge/<schritt-task>`) mit Leseentscheidung je Datei, ohne Links,
+  harte Verweise und Versionsverwaltung, Grenzen 20.000 Dateien, 256 MiB, 4 Kopien; Basis als
+  Artefakt, Ereignis `goose.strang`. Richtlinie über den logischen Pfad (S-A, `goose.strang_pfad`),
+  Pfade aus der Kopie hinaus ohne Regelprüfung abgelehnt. Übernahme nach eigenem PASS (S-B):
+  schneller Vorlauf mit Vorhersage des Dateistands, Schreibentscheidung je Datei, Hilfsdatei und
+  Umbenennen, `goose.uebernahme` `beginn`/`ende`, Fortsetzen nach Abbruch; sonst Auffrischen
+  (höchstens 3) oder Konflikt (Schritt und Workflow `BLOCKED`). Bis I-V12 nur über
+  `ablauf::Schrittoptionen` und `cli::run_mit_schrittoptionen`; `proxy-goose` unverändert. Tests
+  `tests/strang.rs` (KI-11.1 bis KI-11.10 und Zusatzfälle, Skript-Server, kein Modell);
+  `goose-bridge/README.md`, ADR-025, `docs/STATUS.md`.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

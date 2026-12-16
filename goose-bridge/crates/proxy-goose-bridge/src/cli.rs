@@ -323,6 +323,25 @@ pub fn run_mit(
     err: &mut dyn Write,
     broker: &dyn BrokerQuelle,
 ) -> i32 {
+    run_mit_schrittoptionen(
+        args,
+        out,
+        err,
+        broker,
+        crate::ablauf::Schrittoptionen::default(),
+    )
+}
+
+/// Wie [`run_mit`], mit Optionen für `schritt` (AP 4.I-b, I-V11: Arbeitskopie). Das Programm
+/// `proxy-goose` ruft [`run_mit`], also ohne Kopie, bis I-V12 das Planfeld `parallel` einführt;
+/// diese Fassung ist für Tests.
+pub fn run_mit_schrittoptionen(
+    args: &[String],
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    broker: &dyn BrokerQuelle,
+    schrittoptionen: crate::ablauf::Schrittoptionen,
+) -> i32 {
     let woerter: Vec<&str> = args.iter().map(String::as_str).collect();
     let ergebnis = match woerter.as_slice() {
         ["--version"] => writeln!(out, "proxy-goose {}", env!("CARGO_PKG_VERSION"))
@@ -336,7 +355,7 @@ pub fn run_mit(
         ["umgebung", ..] => umgebung_zeigen(&args[1..], out),
         ["zug", ..] => zug(&args[1..], out, broker),
         ["planen", ..] => planen(&args[1..], out),
-        ["schritt", ..] => schritt(&args[1..], out, broker),
+        ["schritt", ..] => schritt(&args[1..], out, broker, schrittoptionen),
         ["profil", "pruefen", ..] => profil_pruefen(&args[2..], out),
         ["profil", "befehl", ..] => profil_befehl(&args[2..], out),
         ["plan", "vorlegen", ..] => plan_vorlegen(&args[2..], out),
@@ -748,7 +767,12 @@ fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Resul
 /// AP 4.I, I-V6: ein Zug des nächsten Schritts (siehe [`crate::ablauf`]). Erst prüfen (ohne
 /// Änderung), dann den Broker starten, dann der Aufruf; ohne Zug (Workflow fertig oder gerade
 /// fertig geworden) startet kein Broker.
-fn schritt(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Result<i32, String> {
+fn schritt(
+    args: &[String],
+    out: &mut dyn Write,
+    quelle: &dyn BrokerQuelle,
+    schrittoptionen: crate::ablauf::Schrittoptionen,
+) -> Result<i32, String> {
     use crate::ablauf::{self, Lage, Schrittangaben};
     let o = optionen(args, SCHRITT)?;
     let broker_angaben = broker_angaben(&o)?;
@@ -800,7 +824,13 @@ fn schritt(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> R
         .build()
         .map_err(|e| e.to_string())?;
     let zugang = Modellzugang::neu(profile, prozessumgebung());
-    let e = laufzeit.block_on(ablauf::schritt(&bridge, &zugang, zugang_broker, &angaben))?;
+    let e = laufzeit.block_on(ablauf::schritt_mit(
+        &bridge,
+        &zugang,
+        zugang_broker,
+        &angaben,
+        schrittoptionen,
+    ))?;
     ausgeben(out, &ablauf::als_json(&e))?;
     Ok(0)
 }

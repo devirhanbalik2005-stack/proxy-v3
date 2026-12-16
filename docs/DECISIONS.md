@@ -1392,7 +1392,8 @@ nicht anders angegeben.
 - **Status:** Spezifikation `ap4/AP4_4I_B_SPEZIFIKATION.md` mit F-P1 bis F-P10 (darin die Änderungen
   am Sicherheits- und Freigabemodell S-A, S-B, S-C) freigegeben am 16.12.2026, 16:49 (Karte „Wie
   empfohlen freigeben“). Reihenfolge (F-P1): I-V10 Nebenläufigkeit in einem Prozess, I-V11
-  Workspace Manager, I-V12 Koordinator, I-V13 Nachweis. Umgesetzt: I-V10. Kein Goose-Patch (F-P9).
+  Workspace Manager, I-V12 Koordinator, I-V13 Nachweis. Umgesetzt: I-V10, I-V11. Kein Goose-Patch
+  (F-P9).
 - **Kontext:** 4.I-a führt die Schritte eines Arbeitsplans nacheinander aus (ADR-024, Z-8). 4.I-b
   soll unabhängige Schritte gleichzeitig ausführen, jeden in einer eigenen Goose-Sitzung und einer
   eigenen Arbeitskopie. Die Bestandsaufnahme der Spezifikation (Abschnitt 2, NB-1 bis NB-12) zeigte,
@@ -1449,3 +1450,77 @@ nicht anders angegeben.
   wie bisher, nur sein Prüf- und Lesedienst bedienen keine fremde Sitzung mehr. Mehrere Züge
   gleichzeitig startet bis I-V12 nur ein Aufrufer der Bibliothek (Tests); `proxy-goose`
   verhält sich unverändert.
+- **Entscheidung (I-V11, Workspace Manager mit einem Strang; S-A, S-B):** Modul
+  `goose-bridge/crates/proxy-goose-bridge/src/strang.rs`. Bis I-V12 legt nur ein Aufrufer der
+  Bibliothek Kopien an (`ablauf::Schrittoptionen { kopie: true }`,
+  `cli::run_mit_schrittoptionen`); das Programm `proxy-goose` arbeitet unverändert im Hauptordner.
+  - Kopie (SW-1 bis SW-8): `<Ordner des Event Store>/straenge/<schritt-task>/`, nur für einen
+    gezogenen Schritt-Task in `RUNNING` ohne Strang. Liegt der Ordner `straenge` im Hauptordner oder
+    umgekehrt, gibt es keinen Strang. Kopiert wird jede reguläre Datei, die die Richtlinie dem
+    Schritt-Task zu lesen erlaubt (Entscheidung `read` je Datei mit Werkzeug `proxy_strang`,
+    festgehalten); `.git`, `.svn`, `.hg` nicht. Links, Abzweigungen, Dateien mit mehreren harten
+    Verweisen, Namen, die unter Windows nicht gingen (`:`, reservierte Namen, ADR-005; auf allen
+    Plattformen geprüft), und unter Windows und macOS Namen, die sich nur in der Schreibweise
+    unterscheiden: kein Strang. Lehnt die Richtlinie eine Datei wegen einer Invariante ab (statt
+    wegen einer Regel), ist das ebenfalls kein Auslassen, sondern kein Strang. Grenzen 20.000
+    Dateien, 256 MiB, höchstens 4 Kopien (die Größe wird vor dem Lesen geprüft). SHA-256 jeder Kopie
+    wie die Quelle; Basis (Name und SHA-256) als Artefakt; Ereignis `goose.strang` (`anlegen`:
+    Ordner, logischer Ordner, Basis, Zahl, Bytes, ausgelassene Dateien, Sitzung) in derselben
+    Transaktion wie die Verknüpfung der Goose-Sitzung (`verknuepfung::anmelden_mit`). Scheitert das
+    Anlegen, bleibt keine Kopie zurück; der Schritt arbeitet mit Meldung im Hauptordner.
+  - Abbildung (S-A): Eine Strang-Sitzung hat als Arbeitsordner die Kopie (Goose-Arbeitsverzeichnis);
+    der logische Ordner (Hauptordner) steht in `goose.strang` und wird beim Start aus dem Event
+    Store geladen. Inspector, Lesewerkzeuge, Prüflauf und Stop-Gate bilden jeden Pfad lexikalisch
+    von der Kopie auf den Hauptordner ab und lassen die Richtlinie über den logischen Pfad
+    entscheiden; der physische steht als `goose.strang_pfad` in `policy.decision`. Ein Pfad außerhalb
+    der eigenen Kopie (Hauptordner, andere Kopie, anderes Laufwerk) wird ohne Regelprüfung mit
+    `invariant: a strand works only inside its own working copy` abgelehnt, `..` schon von der
+    lexikalischen Prüfung; der physische Pfad wird zusätzlich auf Links, Abzweigungen, harte
+    Verweise und Schreibweise geprüft. Ist eine Abbildung nicht (mehr) bekannt, entscheidet die
+    Richtlinie über den physischen Pfad und lehnt mangels Regel ab. Die Abbildung liegt in
+    `strang.rs` (nicht in einem eigenen `abbildung.rs`, wie die Spezifikation schrieb: dort liegt
+    seit AP 4.C die Abbildung der Werkzeugaufrufe auf Aktionen). Prüfplan, RM-7 und Abweichung
+    vergleichen mit dem logischen Ordner, das Goose-Arbeitsverzeichnis mit der Kopie.
+  - Übernahme (S-B, UW-1 bis UW-9): nach dem Stop-Gate-PASS des Strangs, vor dem Abschluss des
+    Schritts, unter der Sperre des Event Store. UW-2 verlangt einen bestandenen Lauf dieses
+    Schritts für den aktuellen Stand der Kopie je Rezept. Geänderte Dateien = Kopie gegen Basis;
+    Dateien, die in Kopie und Hauptordner gleich sind, zählen nicht. Fehlt eine Datei der Basis in
+    der Kopie: Konflikt. Hat sich der Hauptordner seit der Basis nicht geändert, folgt der schnelle
+    Vorlauf: zuerst wird vorhergesagt, ob der Hauptordner nach dem Schreiben den geprüften Stand je
+    Rezept hätte (sonst Konflikt, nichts geschrieben; Befund aus I-V11: eine Datei eines Rezepts
+    ohne Leseerlaubnis fehlt der Kopie, ihr PASS gälte nicht für den Hauptordner), dann je Datei
+    die Schreibentscheidung (Werkzeug `proxy_uebernahme`, eine Ablehnung: Konflikt, nichts
+    geschrieben), dann `goose.uebernahme` `beginn` (Dateien mit Hash vorher und nachher,
+    Nachweise, Basis), Schreiben über eine Hilfsdatei `.<name>.proxy-neu` und Umbenennen (Rechte
+    einer ersetzten Datei bleiben; eine fremde Hilfsdatei im Hauptordner wird nicht angetastet)
+    mit SHA-256-Prüfung danach, dann `ende` mit dem Dateistand des Hauptordners (weicht er vom
+    geprüften ab: Konflikt). Erst danach Abschluss des Schritts mit den Nachweisen des Laufs und
+    Entfernen der Kopie (`goose.strang` `entfernt`). Hat sich der Hauptordner ohne Überschneidung
+    geändert: Auffrischen der Kopie (neue Basis, `auffrischung`), das Stop-Gate verlangt im nächsten
+    Aufruf einen neuen Lauf; höchstens 3 Auffrischungen, dann Konflikt. Überschneidung, im
+    Hauptordner gelöschte Datei der Basis [Entscheidung in I-V11: Löschen wird weder übernommen noch
+    aufgefrischt] oder ein unlesbarer Stand: Konflikt (`goose.uebernahme` `konflikt`), Schritt und
+    Workflow `BLOCKED` in einer Transaktion, die Kopie bleibt zur Ansicht. Nach einem Abbruch
+    zwischen `beginn` und `ende` setzt der nächste Aufruf ohne Zug fort (UW-8: jede Datei mit Hash
+    vorher oder nachher → Rest schreiben, sonst Konflikt). Kopien nach Konflikt, Abbruch oder
+    Planänderung entfernt der Abschluss des Workflow; bis dahin nennt `aufgabe zeigen` sie je
+    Schritt (`kopie`: Ordner, Auffrischungen, Konflikt, unterbrochene Übernahme).
+- **Tests (I-V11):** `tests/strang.rs` (Skript-Server, kein Modell; Testbroker mit nachgebautem
+  GCC): KI-11.1 (Kopie, Hashes, Leseverbot und `.git` nicht kopiert, Ereignis, Basis, Entscheidungen
+  mit beiden Pfaden; ohne PASS keine Übernahme), KI-11.2 (Abzweigung bzw. Link auf einen Ordner,
+  harter Verweis; unter Unix Link auf eine Datei, `:` und reservierter Name; unter Linux zwei
+  Schreibweisen erlaubt), KI-11.3 (Regel des Menschen gilt in der Kopie, Pfade nach außen
+  abgelehnt; unter Windows auch anderes Laufwerk und UNC), KI-11.3b (Link bzw. Abzweigung in der
+  Kopie), KI-11.4/11.5 (Lauf liest die Kopie, schneller Vorlauf, `ende` mit Dateistand, Kopie
+  entfernt), KI-11.5b (Rezeptdatei ohne Leseerlaubnis), KI-11.5c (Schreibverbot zur Zeit der
+  Übernahme), KI-11.6 und 11.6b (Auffrischen, alter PASS gilt nicht, höchstens 3), KI-11.7 und
+  11.7b (Überschneidung; gleiche Änderung), KI-11.8 und 11.8b (gelöscht in Kopie bzw.
+  Hauptordner), KI-11.9 und 11.9b (Abbruch zwischen `beginn` und `ende`, nachgebildet über ein
+  echtes Scheitern des Schreibens: Fortsetzen ohne Zug bzw. Konflikt), KI-11.10 (Dateien, Bytes,
+  Zahl der Kopien). Dazu Einheitentests in `strang.rs` (Namen, Schreibweise, Abbildung, Schreiben
+  mit Hash-Prüfung). Abweichung von der Spezifikation: den externen Killer für KI-11.9 gibt es
+  erst mit I-V12, weil das Programm bis dahin keine Kopie anlegt (KI-12.8).
+- **Folgen (I-V11):** Nur `proxy-goose-bridge` geändert; keine neue Abhängigkeit; Kern-Crates,
+  `proxy-policy` (Engine), `proxy-sandbox`, Broker und Goose-Patches unverändert. Ohne
+  `Schrittoptionen::kopie` (also im Programm bis I-V12) verhalten sich `schritt` und alle Züge wie
+  in 4.I-a; die Ausgabe von `schritt` hat nur mit Strang das Feld `strang`.
