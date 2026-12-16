@@ -30,6 +30,12 @@
 //!    nächste Aufruf setzt ihn fort. Was das Modell schreibt (etwa „Schritt erledigt“), ändert keinen
 //!    Zustand.
 //!
+//! Planänderung (I-V7, [`crate::planaenderung`]): Im Schritt-Zug bietet `proxy_plan` nur
+//! `request_replan`. Verlangt das Modell damit eine neue Version, endet der Schritt `CANCELLED`,
+//! die Freigabe ist zurückgezogen und der Workflow steht in `PLANNING`; der Aufruf meldet das
+//! (`planaenderung`), ohne Fehler. Ein Workflow in `PLANNING` bekommt keinen Schritt-Zug, bis eine
+//! neue Version freigegeben ist.
+//!
 //! Absturzfenster (I-V8): Jeder Aufruf beginnt mit [`lage`] und setzt fort, was ein abgebrochener
 //! Aufruf hinterließ: einen angelegten, noch nicht gezogenen Schritt-Task; einen laufenden
 //! Schritt ohne Sitzung; erledigte Schritte ohne Abschluss des Workflow; einen gescheiterten
@@ -54,6 +60,7 @@ use serde_json::{json, Value};
 use crate::abbildung::Sitzung;
 use crate::arbeitsplan;
 use crate::modell::{Modellzugang, EREIGNIS_AUFRUF};
+use crate::planaenderung::EREIGNIS_PLANAENDERUNG;
 use crate::pruefung::{BrokerZugang, EREIGNIS_TOR};
 use crate::zug::{
     ereignisse_seit, erweiterungen, goose_zug, sitzung_pruefen_als, wahl_json, zustand, Zugangaben,
@@ -164,7 +171,14 @@ pub fn lage(tm: &TaskManager, angaben: &Schrittangaben) -> Result<Lage, String> 
         TaskState::Blocked => {
             return Err(format!(
                 "workflow {wf} is BLOCKED: a step did not end with a passing build (see \
-                 `proxy-goose aufgabe zeigen`); a human decides"
+                 `proxy-goose aufgabe zeigen`); a human decides (for example a new plan version \
+                 with `proxy-goose arbeitsplan neu --task {wf} --grund ...`)"
+            ))
+        }
+        TaskState::Planning => {
+            return Err(format!(
+                "workflow {wf} is PLANNING: a new work plan version is needed (`proxy-goose \
+                 planen` or `arbeitsplan vorlegen`) and a human approves it before any step runs"
             ))
         }
         s => {
@@ -493,7 +507,9 @@ pub fn nachricht(
          expected files, and the steps that are already done. Work only on this step; do not \
          repeat completed steps and do not start later ones. Before you finish, build with the \
          approved check plan (proxy_verify__build): the proxy completes the step only after a \
-         passing build of the current files. Writing that the step is done changes nothing.\n\n\
+         passing build of the current files. Writing that the step is done changes nothing. If \
+         the approved plan cannot work, do not improvise: call proxy_plan__request_replan with \
+         the reason; a human approves a new plan.\n\n\
          Task:\n{auftrag}",
         k = schritt.nummer,
         n = schritt.gesamt
@@ -721,6 +737,9 @@ pub struct Schrittzug {
     pub abgeschlossen: bool,
     /// D-I6: Dateien außerhalb der `dateien` des Schritts (nur beim Abschluss ermittelt).
     pub abweichung: Vec<String>,
+    /// I-V7: Planänderung des Modells in diesem Zug (Schritt, Grund, abgebrochene Tasks,
+    /// Freigabe).
+    pub planaenderung: Option<Value>,
 }
 
 /// Ergebnis von [`schritt`].
@@ -856,13 +875,17 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
     };
     let sitzung = sitzung_pruefen_als(bridge, &zangaben, Zugart::Schritt).await?;
     let (nummer, gesamt) = (plan_schicht.nummer, plan_schicht.gesamt);
+    // I-V7: `proxy_plan__request_replan` nur für diese Sitzung und diesen Schritt
+    let _planaenderung = bridge.planaenderung(&session_id, wf, &s.id);
+    let mut erweiterungen = erweiterungen();
+    erweiterungen.push(crate::planung::erweiterung_schritt());
     let roh = goose_zug(
         bridge,
         zugang,
         &zangaben,
         &sitzung,
         Zugteile {
-            erweiterungen: erweiterungen(),
+            erweiterungen,
             nachricht: text,
             broker: Some(broker),
             plan: Some(plan_schicht),
@@ -879,6 +902,12 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
             t
         });
     let modell_aufrufe = ereignisse_seit(bridge, &task_id, EREIGNIS_AUFRUF, roh.beginn)?.len();
+    let planaenderung = ereignisse_seit(bridge, wf, EREIGNIS_PLANAENDERUNG, roh.beginn)?
+        .pop()
+        .map(|p| {
+            json!({ "schritt": p["schritt"], "grund": p["grund"],
+                    "abgebrochen": p["abgebrochen"], "freigabe": p["freigabe"] })
+        });
     let mut abgeschlossen = false;
     let mut abw = Vec::new();
     if let Some(t) = &tor {
@@ -902,7 +931,16 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
     let schritt_zustand = zustand(bridge, &task_id)?;
     let mut workflow_abgeschlossen = false;
     let mut meldung = None;
-    if abgeschlossen {
+    if planaenderung.is_some() {
+        meldung = Some(format!(
+            "the model requested a plan change during step {}: the step is {}, the approval is \
+             withdrawn and workflow {wf} is {}; plan again (`proxy-goose planen --task {wf}`) and \
+             approve the new version",
+            s.id,
+            schritt_zustand.as_str(),
+            zustand(bridge, wf)?.as_str()
+        ));
+    } else if abgeschlossen {
         if mit_tm(bridge, |tm| lage(tm, angaben).map(|l| l == Lage::Fertig)).unwrap_or(false) {
             mit_tm(bridge, |tm| workflow_abschliessen(tm, wf))?;
             workflow_abgeschlossen = true;
@@ -920,7 +958,7 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
         ));
     }
     if let Some(f) = roh.fehler {
-        if !abgeschlossen {
+        if !abgeschlossen && planaenderung.is_none() {
             return Err(format!("turn failed: {f}"));
         }
     }
@@ -940,6 +978,7 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
         zustand: schritt_zustand,
         abgeschlossen,
         abweichung: abw,
+        planaenderung,
     };
     ergebnis(
         bridge,
@@ -972,6 +1011,7 @@ pub fn als_json(e: &Schrittergebnis) -> Value {
             "zustand": z.zustand.as_str(),
             "abgeschlossen": z.abgeschlossen,
             "abweichung": z.abweichung,
+            "planaenderung": z.planaenderung,
         })),
         "zustand": e.workflow_zustand.as_str(),
         "abgeschlossen": e.workflow_abgeschlossen,

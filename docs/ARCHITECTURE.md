@@ -131,3 +131,10 @@ Prüfplan des Workflow für den Arbeitsordner gibt es keinen Zug; ein
 gescheiterter Schritt hält den Workflow an (`BLOCKED`, ein Mensch
 entscheidet). Einzelheiten: ADR-024 und `goose-bridge/README.md`, Abschnitt
 „Arbeitsplan schrittweise ausführen“.
+
+Planänderung (I-V7, `src/planaenderung.rs`): Ein Mensch (`arbeitsplan neu`)
+oder das Modell im Schritt-Zug (`proxy_plan__request_replan`) hält die
+Ausführung an: Freigabe zurückgezogen, offene Schritt-Tasks abgebrochen,
+Workflow zurück nach `PLANNING`. Die neue Version schreibt
+`proxy_plan::fortschreiben` fort (erledigte Schritte bleiben erledigt) und
+braucht eine neue Freigabe.

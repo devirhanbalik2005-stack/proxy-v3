@@ -619,7 +619,8 @@ fn laeufe(tm: &TaskManager, wf: &str, aid: i64) -> Result<usize, String> {
 }
 
 /// `proxy-goose aufgabe zeigen`: Zustand, Auftrag, Planversion und Freigabe, Fortschritt
-/// („step k of n“), nächster Schritt, Schritte mit Zustand, Prüfplan mit verbrauchten Läufen.
+/// („step k of n“), nächster Schritt, Schritte mit Zustand, Prüfplan mit verbrauchten Läufen;
+/// seit I-V7 auch der Grund einer Planänderung, die die laufende PLAN-Phase auslöste.
 pub fn uebersicht(tm: &TaskManager, wf: &str) -> Result<Value, String> {
     let task = tm.get(wf).map_err(fehler)?;
     let auftrag = auftrag(tm, wf)?.map(|a| {
@@ -701,6 +702,17 @@ pub fn uebersicht(tm: &TaskManager, wf: &str) -> Result<Value, String> {
             })
         }
     };
+    // I-V7: Grund der laufenden PLAN-Phase, wenn eine Planänderung sie auslöste
+    let planaenderung = crate::planaenderung::anlass(tm, wf)?.map(|a| {
+        let (quelle, von, schritt) = match &a.quelle {
+            crate::planaenderung::Quelle::Mensch { von } => ("mensch", Some(von.clone()), None),
+            crate::planaenderung::Quelle::Modell { schritt, .. } => {
+                ("modell", None, Some(schritt.clone()))
+            }
+        };
+        json!({ "quelle": quelle, "von": von, "schritt": schritt, "grund": a.grund,
+                "version": a.version })
+    });
     Ok(json!({
         "task_id": wf,
         "titel": task.title,
@@ -708,6 +720,7 @@ pub fn uebersicht(tm: &TaskManager, wf: &str) -> Result<Value, String> {
         "eltern_task": task.parent_id,
         "auftrag": auftrag,
         "arbeitsplan": arbeitsplan,
+        "planaenderung": planaenderung,
         "pruefplan": pruefplan,
     }))
 }

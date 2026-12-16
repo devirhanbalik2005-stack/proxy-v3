@@ -207,6 +207,12 @@ Spezifikation `ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md` (I-V1) freigegeben am 15
     Schritte `COMPLETED_WITH_WARNINGS`). Endet ein Schritt `NOT_VERIFIED`, `FAILED` oder
     `CANCELLED`, geht der Workflow `RUNNING` → `BLOCKED`; ein Mensch entscheidet. Ohne gültigen
     Prüfplan des Workflow für den Arbeitsordner gibt es keinen Zug und keine Änderung.
+11. Planänderung (I-V7, `proxy-goose arbeitsplan neu --grund` oder `proxy_plan__request_replan`
+    im Schritt-Zug): Freigabe des zuletzt vorgelegten Plans → `CANCELLED`; dann in einer
+    Transaktion jeder offene Schritt-Task → `CANCELLED`, Workflow `RUNNING`/`READY` → `BLOCKED` →
+    `PLANNING` (aus `BLOCKED` und `NEEDS_REVIEW` direkt → `PLANNING`) und Ereignis
+    `goose.planaenderung`. Danach wie Punkt 6 und 7: neue Version mit Vorgänger, erledigte Schritte
+    vermerkt, neue Freigabe, neue Start-Ziehung.
 
 | Nr. | Wächter (alle in einer Transaktion) |
 |---|---|
@@ -264,5 +270,6 @@ Ereignissen neu auf und vergleicht.
 | `goose.zusammenfassung` | ein Bedarf einer Zusammenfassung in der Schicht (AP 4.H, H-V8): Sitzung, Pfad der Datei, ihr SHA-256, Modell `S1` und SHA-256 der Modelldatei, Vorlagenversion, Wortgrenze, `cache_schluessel`, `ergebnis` (`treffer`, `erzeugt`, `fehler` mit Fehlertext, `zu_gross` mit `eingabe_zeichen`), `artefakt` (SHA-256 oder leer), `verworfen` (Artefakte mit falschem Inhalt), Zeichen; bei `erzeugt` ohne Ablage `ablage_fehler`; nie der Text der Datei oder der Zusammenfassung |
 | `goose.plan_einreichung` | eine Einreichung im PLAN-Zug (AP 4.I, I-V4): Sitzung, Aufruf, `ergebnis` (`vorgelegt` mit SHA-256, Version, Vorgänger und Freigabe-ID; `ungueltig` mit `versuch`, Fehlerliste mit Ort, `weitere` und bei der Grenze `ende` = `NEEDS_REVIEW`; `abgelehnt` mit Grund), SHA-256 der Eingabe; nie der Plan selbst (der steht in `arbeitsplan.vorgelegt`). Für einen Plan aus `arbeitsplan vorlegen` (I-V5) mit `quelle` = `mensch` und `von` statt der Sitzung |
 | `goose.auftrag` | Auftrag eines Workflow-Task aus `aufgabe anlegen` (AP 4.I, I-V5): Text, SHA-256, Zeichen, Name des Menschen; in derselben Transaktion wie `task.created` |
+| `goose.planaenderung` | Planänderung (AP 4.I, I-V7): `quelle` (`mensch` mit `von`, `modell` mit `session_id`, `tool_request_id`, `schritt`), `grund`, `version`, `sha256`, `freigabe`, `freigabe_vorher`, `abgebrochen` (Schritt-Tasks), `vorher` (Zustand des Workflow), `nachgeholt`; in derselben Transaktion wie die Abbrüche und die Rückführung nach `PLANNING` |
 | `goose.schritt_abweichung` | Ein Schritt-Task hat beim Abschluss Dateien außerhalb der `dateien` seines Schritts geschrieben (AP 4.I, I-V6, D-I6): `schritt`, `dateien` (relativ zum Arbeitsordner), `erwartet`, `session_id`; in derselben Transaktion wie der Abschluss mit Warnung |
 | `goose.arbeitsplan_ruecknahme` | Ablehnung oder Rücknahme der Freigabe des zuletzt vorgelegten Plans durch einen Menschen (AP 4.I, I-V5): `art` (`abgelehnt`, `zurueckgezogen`), SHA-256, Version, Freigabe-ID, Name, Grund, `nachgeholt`; in derselben Transaktion wie die Rückführung nach `PLANNING` |

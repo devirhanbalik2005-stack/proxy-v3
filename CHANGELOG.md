@@ -535,6 +535,16 @@
   `tests/ablauf.rs` (KI-6.1 bis KI-6.10); `goose-bridge/README.md`, `docs/ARCHITECTURE.md`,
   `docs/TASK_STATES.md`, `docs/POLICY_ATTACK_CASES.md` (AS-1 bis AS-9), ADR-024, Nachtrag ADR-019.
   Gegenproben M-169 bis M-195: 23 von 27 erkannt.
+- AP 4.I, I-V7 (D-I8, F-I5, F-I6): Planänderung mit neuer Freigabe (`src/planaenderung.rs`).
+  `proxy-goose arbeitsplan neu --von --grund` (Mensch) und Werkzeug `proxy_plan__request_replan`
+  (Modell, nur im Schritt-Zug, Phasen-Invariante: nur `RUNNING`): Freigabe zurückgezogen, offene
+  Schritt-Tasks `CANCELLED`, Workflow nach `PLANNING`, Ereignis `goose.planaenderung`; nach Abbruch
+  nachholbar, auch nach `zurueckziehen` an einem laufenden Workflow und aus `NEEDS_REVIEW`. Der
+  PLAN-Zug zeigt den Grund und die vorige Version mit dem Stand ihrer Schritte als Daten;
+  `aufgabe zeigen` nennt den Grund. Neue Version nur mit neuer Freigabe, danach neue
+  Start-Ziehung. Tests `tests/planaenderung.rs` (KI-7.1 bis KI-7.6), Hilfen der Schritt-Tests in
+  `tests/gemeinsam/ablaufhilfe.rs`; `goose-bridge/README.md`, `docs/POLICY.md`,
+  `docs/TASK_STATES.md`, `docs/POLICY_ATTACK_CASES.md` (AN-1 bis AN-9), ADR-024. Gegenproben M-196 bis M-221: 21 von 26 erkannt.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

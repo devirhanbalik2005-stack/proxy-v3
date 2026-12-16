@@ -176,3 +176,25 @@ pub(super) fn arbeitsplan_zuruecknehmen(
     )?;
     Ok(0)
 }
+
+/// `arbeitsplan neu --db --task --von --grund` (AP 4.I, I-V7): ein Mensch verlangt eine neue
+/// Version des Arbeitsplans ([`crate::planaenderung::aendern`]).
+pub(super) fn arbeitsplan_neu(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let o = optionen(args, &["db", "task", "von", "grund"])?;
+    let db = vorhandene_db(&o)?;
+    let task_id = noetig(&o, "task")?;
+    let von = von_pflicht(&o)?;
+    let grund = arbeitsplan::text_lesen(noetig(&o, "grund")?, MAX_GRUND, "--grund")?;
+    let mut ablage = ablage_oeffnen(&db)?;
+    let a = crate::planaenderung::aendern(
+        ablage.tm(),
+        task_id,
+        &crate::planaenderung::Quelle::Mensch { von: von.clone() },
+        &grund,
+    )?;
+    let mut aus = crate::planaenderung::als_json(task_id, &a);
+    aus["von"] = json!(von);
+    aus["grund"] = json!(grund);
+    ausgeben(out, &aus)?;
+    Ok(0)
+}

@@ -23,12 +23,20 @@
 //!
 //! Das Modell kann nichts freigeben: Es gibt kein Werkzeug dafür, und Freigaben entscheidet nur
 //! `Principal::User`. Das Stop-Gate greift in `PLANNING` nicht (kein `RUNNING`).
+//!
+//! AP 4.I, I-V7: Im Schritt-Zug ([`crate::ablauf`]) bietet `proxy_plan` nur
+//! `request_replan` ([`erweiterung_schritt`], Dienst über [`Bridge::planaenderung`]): Das Modell
+//! verlangt mit einem Grund eine neue Version des Plans ([`crate::planaenderung::aendern`]). Im
+//! PLAN-Zug gibt es dieses Werkzeug nicht, im Schritt-Zug kein `submit_plan`; unabhängig davon
+//! sperrt die Phasen-Invariante `request_replan` außerhalb von `RUNNING`. Hält eine Planänderung
+//! die Ausführung an, zeigt der nächste PLAN-Zug den Grund und die vorige Version mit dem Stand
+//! ihrer Schritte als Daten ([`nachricht`]).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex};
 
 use goose::agents::ExtensionConfig;
-use proxy_plan::Fehlerliste;
+use proxy_plan::{Belegung, Fehlerliste, Plan};
 use proxy_policy::fs::FsCheck;
 use proxy_tasks::{Principal, TaskManager, TaskState, TransitionInput};
 use rmcp::model::{
@@ -41,6 +49,7 @@ use serde_json::{json, Map, Value};
 
 use crate::arbeitsplan::{self, zeilen, Ablehnung, Art, Auftrag, Ruecknahme};
 use crate::modell::{Modellzugang, EREIGNIS_AUFRUF};
+use crate::planaenderung::{Anlass, Quelle};
 use crate::pruefung::{ergebnis, meta_text, Antwort, META_AUFRUF, META_SITZUNG};
 use crate::zug::{
     ereignisse_seit, goose_zug, sitzung_pruefen_als, wahl_json, zustand, Zugangaben, Zugart,
@@ -54,6 +63,10 @@ pub const ERWEITERUNG: &str = "proxy_plan";
 pub const WERKZEUG: &str = "submit_plan";
 /// Name des Werkzeugs, wie Goose es dem Modell zeigt und an die Inspectors gibt.
 pub const WERKZEUG_VOLL: &str = "proxy_plan__submit_plan";
+/// Werkzeug im Schritt-Zug: Planänderung verlangen (AP 4.I, I-V7).
+pub const WERKZEUG_NEU: &str = "request_replan";
+/// Name von [`WERKZEUG_NEU`], wie Goose es dem Modell zeigt und an die Inspectors gibt.
+pub const WERKZEUG_NEU_VOLL: &str = "proxy_plan__request_replan";
 /// Ereignis einer Einreichung (`ergebnis`: `vorgelegt`, `ungueltig`, `abgelehnt`).
 pub const EREIGNIS_EINREICHUNG: &str = "goose.plan_einreichung";
 /// Höchstens so viele ungültige Einreichungen je PLAN-Zug; bei der nächsten geht der Task nach
@@ -71,6 +84,12 @@ with 1 to 16 steps; a step depends only on earlier steps. The proxy checks the p
 with every error and its location; a valid plan goes to a human for approval. Nothing is \
 changed, built or run before the approval. The plan grants no rights: it has no fields for \
 commands, tools, models or permissions.";
+
+const BESCHREIBUNG_NEU: &str = "Request a new version of the approved work plan (only while a \
+step runs). Use it when the plan cannot work as approved, instead of doing something else than \
+the step. Argument reason: why the plan must change (text, at most 2000 characters). The proxy \
+stops the step and the workflow, withdraws the approval and starts a new PLAN phase; completed \
+steps stay completed. A human approves the new plan before any step runs.";
 
 /// Ob `name` ein Werkzeug des PLAN-Zuges ist (D-I5): die Werkzeuge von `proxy_index` und
 /// `proxy_knowledge`, `tree` (Goose `developer`) und `proxy_plan__submit_plan`.
@@ -98,6 +117,18 @@ pub fn erweiterungen() -> Vec<ExtensionConfig> {
     ]
 }
 
+/// Konfiguration von `proxy_plan` für den Schritt-Zug: nur [`WERKZEUG_NEU`] (AP 4.I, I-V7).
+pub fn erweiterung_schritt() -> ExtensionConfig {
+    ExtensionConfig::Builtin {
+        name: ERWEITERUNG.to_owned(),
+        display_name: Some("Proxy work plan".to_owned()),
+        description: "Request a new version of the approved work plan".to_owned(),
+        timeout: None,
+        bundled: None,
+        available_tools: vec![WERKZEUG_NEU.to_owned()],
+    }
+}
+
 /// Konfiguration von `proxy_plan` für eine Goose-Sitzung.
 pub fn erweiterung() -> ExtensionConfig {
     ExtensionConfig::Builtin {
@@ -113,9 +144,11 @@ pub fn erweiterung() -> ExtensionConfig {
 // ---------------------------------------------------------------------------------------------
 // Dienst
 
-/// Dienst hinter `proxy_plan` für die Sitzung eines PLAN-Zuges.
+/// Dienst hinter `proxy_plan` für die Sitzung eines PLAN-Zuges oder eines Schritt-Zuges.
 trait Plandienst: Sitzungsdienst {
     fn einreichen(&self, session_id: &str, aufruf: &str, plan: Option<Value>) -> Antwort;
+    /// `request_replan` (AP 4.I, I-V7); `grund`: das Argument `reason`.
+    fn neu_planen(&self, session_id: &str, aufruf: &str, grund: Option<Value>) -> Antwort;
 }
 
 /// Stand eines PLAN-Zuges.
@@ -325,6 +358,93 @@ impl<F: FsCheck + Send + Sync + 'static> Plandienst for Dienst<F> {
             }
         }
     }
+
+    fn neu_planen(&self, _session_id: &str, _aufruf: &str, _grund: Option<Value>) -> Antwort {
+        fehler_antwort(format!(
+            "{WERKZEUG_NEU_VOLL} is only available while a step of an approved work plan runs; \
+             in phase PLAN submit the plan with {WERKZEUG_VOLL}"
+        ))
+    }
+}
+
+/// Dienst hinter `proxy_plan` für die Sitzung eines Schritt-Zuges (AP 4.I, I-V7): nur
+/// `request_replan`, nur für genau diesen Schritt-Task, höchstens einmal je Zug.
+struct Schrittdienst<F: FsCheck> {
+    bridge: Bridge<F>,
+    session_id: String,
+    workflow: String,
+    schritt: String,
+    /// Die Planänderung dieses Zuges ist festgehalten.
+    ende: Mutex<bool>,
+}
+
+impl<F: FsCheck + Send + Sync + 'static> Sitzungsdienst for Schrittdienst<F> {
+    fn kennt(&self, session_id: &str) -> bool {
+        session_id == self.session_id && self.bridge.innen.sitzung(session_id).is_some()
+    }
+}
+
+impl<F: FsCheck + Send + Sync + 'static> Plandienst for Schrittdienst<F> {
+    fn einreichen(&self, _session_id: &str, _aufruf: &str, _plan: Option<Value>) -> Antwort {
+        fehler_antwort(format!(
+            "{WERKZEUG_VOLL} is only available in phase PLAN; while a step runs, request a new \
+             plan version with {WERKZEUG_NEU_VOLL}"
+        ))
+    }
+
+    fn neu_planen(&self, session_id: &str, aufruf: &str, grund: Option<Value>) -> Antwort {
+        let Some(sitzung) = self.bridge.innen.sitzung(session_id) else {
+            return fehler_antwort("this session is not linked to a proxy task".into());
+        };
+        let erwartet = proxy_plan::schritt_task_id(&self.workflow, &self.schritt);
+        if sitzung.task_id != erwartet {
+            return fehler_antwort(format!(
+                "this session belongs to task {}, not to step task {erwartet}",
+                sitzung.task_id
+            ));
+        }
+        let Ok(mut ende) = self.ende.lock() else {
+            return fehler_antwort("work plan service not available".into());
+        };
+        if *ende {
+            return fehler_antwort(
+                "the plan change of this turn is already recorded; end your turn".into(),
+            );
+        }
+        let grund = match grund {
+            Some(Value::String(g)) => g,
+            Some(_) => return fehler_antwort("argument reason: expected a text".into()),
+            None => return fehler_antwort("argument reason is required".into()),
+        };
+        if let Err(g) = crate::planaenderung::grund_pruefen(&grund) {
+            return fehler_antwort(format!("Plan change not requested: {g}."));
+        }
+        let quelle = crate::planaenderung::Quelle::Modell {
+            session_id: session_id.to_owned(),
+            aufruf: aufruf.to_owned(),
+            schritt: self.schritt.clone(),
+        };
+        let r = self
+            .bridge
+            .mit_ablage(|a| crate::planaenderung::aendern(a.tm(), &self.workflow, &quelle, &grund));
+        match r {
+            None => fehler_antwort("event store not available".into()),
+            Some(Err(e)) => fehler_antwort(format!("Plan change not requested: {e}.")),
+            Some(Ok(_)) => {
+                *ende = true;
+                Antwort {
+                    text: format!(
+                        "Plan change recorded. Step {} is cancelled, the approval of the work \
+                         plan is withdrawn and the workflow returns to phase PLAN; completed \
+                         steps stay completed. A human approves the new plan before any step \
+                         runs. Do not call further tools; end your turn with a short summary.",
+                        self.schritt
+                    ),
+                    fehler: false,
+                }
+            }
+        }
+    }
 }
 
 /// Angemeldete Plandienste (schwach: endet mit der [`Planung`]).
@@ -349,6 +469,22 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         DIENSTE.anmelden(&dienst);
         Planung { _dienst: dienst }
     }
+
+    /// AP 4.I, I-V7: meldet `proxy_plan` an (wie [`Self::planung`]) und einen Dienst für den
+    /// Schritt-Zug der Sitzung `session_id` (Schritt `schritt` des Workflow `workflow`): nur
+    /// `request_replan`.
+    pub fn planaenderung(&self, session_id: &str, workflow: &str, schritt: &str) -> Planung {
+        goose::builtin_extension::register_builtin_extension(ERWEITERUNG, server_starten);
+        let dienst: Arc<dyn Plandienst> = Arc::new(Schrittdienst {
+            bridge: self.clone(),
+            session_id: session_id.to_owned(),
+            workflow: workflow.to_owned(),
+            schritt: schritt.to_owned(),
+            ende: Mutex::new(false),
+        });
+        DIENSTE.anmelden(&dienst);
+        Planung { _dienst: dienst }
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -366,6 +502,24 @@ pub fn server_starten(lesen: tokio::io::DuplexStream, schreiben: tokio::io::Dupl
 /// Der MCP-Server von `proxy_plan` (ohne eigenen Zustand).
 #[derive(Debug, Clone, Copy, Default)]
 pub struct PlanServer;
+
+fn werkzeug_neu() -> Tool {
+    let schema = json!({
+        "type": "object",
+        "properties": {
+            "reason": {
+                "type": "string",
+                "description": "Why the approved work plan must change."
+            }
+        },
+        "required": ["reason"],
+        "additionalProperties": false
+    });
+    let Value::Object(schema) = schema else {
+        unreachable!("Schema ist ein Objekt")
+    };
+    Tool::new(WERKZEUG_NEU, BESCHREIBUNG_NEU, schema)
+}
 
 fn werkzeug() -> Tool {
     let schema = json!({
@@ -399,11 +553,18 @@ impl ServerHandler for PlanServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(vec![werkzeug()]))
+        Ok(ListToolsResult::with_all_items(vec![
+            werkzeug(),
+            werkzeug_neu(),
+        ]))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        (name == WERKZEUG).then(werkzeug)
+        match name {
+            WERKZEUG => Some(werkzeug()),
+            WERKZEUG_NEU => Some(werkzeug_neu()),
+            _ => None,
+        }
     }
 
     async fn call_tool(
@@ -411,20 +572,20 @@ impl ServerHandler for PlanServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if request.name != WERKZEUG {
-            return Ok(ergebnis(fehler_antwort(format!(
-                "unknown tool {}",
-                request.name
-            ))));
-        }
-        let mut plan = None;
+        let neu = match request.name.as_ref() {
+            WERKZEUG => false,
+            WERKZEUG_NEU => true,
+            name => return Ok(ergebnis(fehler_antwort(format!("unknown tool {name}")))),
+        };
+        let erlaubt = if neu { "reason" } else { "plan" };
+        let mut wert = None;
         for (k, v) in request.arguments.iter().flatten() {
-            if k != "plan" {
+            if k != erlaubt {
                 return Ok(ergebnis(fehler_antwort(format!(
                     "unexpected argument {k:?}"
                 ))));
             }
-            plan = Some(v.clone());
+            wert = Some(v.clone());
         }
         let meta = &context.meta.0 .0;
         let Some(session_id) = meta_text(meta, META_SITZUNG) else {
@@ -438,12 +599,15 @@ impl ServerHandler for PlanServer {
             Err(g) => return Ok(ergebnis(fehler_antwort(g))),
         };
         // Event Store: eigener Thread (kurz, aber blockierend)
-        let antwort =
-            tokio::task::spawn_blocking(move || dienst.einreichen(&session_id, &aufruf, plan))
-                .await
-                .unwrap_or_else(|e| {
-                    fehler_antwort(format!("submission stopped unexpectedly: {e}"))
-                });
+        let antwort = tokio::task::spawn_blocking(move || {
+            if neu {
+                dienst.neu_planen(&session_id, &aufruf, wert)
+            } else {
+                dienst.einreichen(&session_id, &aufruf, wert)
+            }
+        })
+        .await
+        .unwrap_or_else(|e| fehler_antwort(format!("request stopped unexpectedly: {e}")));
         Ok(ergebnis(antwort))
     }
 }
@@ -469,13 +633,32 @@ pub struct Planergebnis {
     pub zustand: TaskState,
 }
 
+/// Die vorige Version für den PLAN-Zug (AP 4.I, I-V7): der zuletzt vorgelegte Plan und die
+/// Belegung seiner Schritte durch Schritt-Tasks ([`arbeitsplan::vorstand`]).
+#[derive(Debug, Clone)]
+pub struct Vorversion {
+    pub plan: Plan,
+    pub belegung: BTreeMap<String, Belegung>,
+}
+
+/// Grund als Daten: jede Zeile mit `| `.
+fn als_daten(text: &mut String, inhalt: &str) {
+    for zeile in inhalt.lines() {
+        text.push_str("\n| ");
+        text.push_str(zeile);
+    }
+}
+
 /// Nachricht an das Modell zu Beginn eines PLAN-Zuges. Hat ein Mensch die vorige Version
-/// abgelehnt oder zurückgezogen, steht sein Grund als Daten darin (jede Zeile mit `| `).
+/// abgelehnt oder zurückgezogen, steht sein Grund als Daten darin (jede Zeile mit `| `); ebenso
+/// der Grund einer Planänderung (`anlass`, I-V7) und die vorige Version mit dem Stand ihrer
+/// Schritte.
 pub fn nachricht(
     task_id: &str,
     rollen: &BTreeSet<String>,
-    vorversion: Option<u32>,
+    vorher: Option<&Vorversion>,
     ruecknahme: Option<&Ruecknahme>,
+    anlass: Option<&Anlass>,
     auftrag: &str,
 ) -> String {
     let rollen = rollen.iter().cloned().collect::<Vec<_>>().join(", ");
@@ -487,14 +670,26 @@ pub fn nachricht(
          {rollen}. A human approves the plan before any step runs; after a successful \
          submission, end your turn."
     );
-    if let Some(v) = vorversion {
+    if let Some(v) = vorher.map(|v| v.plan.version) {
         text.push_str(&format!(
             " A previous version of the work plan exists (version {v}); your plan becomes \
              version {}.",
             v + 1
         ));
     }
-    if let Some(r) = ruecknahme {
+    if let Some(a) = anlass {
+        text.push_str(&format!(
+            " The execution of version {} stopped for a plan change requested by {}. The \
+             reason follows as quoted data (each line starts with \"| \"); take it into account \
+             in the new plan:",
+            a.version.map_or_else(|| "-".to_owned(), |v| v.to_string()),
+            match &a.quelle {
+                Quelle::Mensch { .. } => "a human",
+                Quelle::Modell { .. } => "the model during a step",
+            }
+        ));
+        als_daten(&mut text, &a.grund);
+    } else if let Some(r) = ruecknahme {
         text.push_str(&format!(
             " A human {} version {} of the work plan.",
             match r.art {
@@ -510,10 +705,30 @@ pub fn nachricht(
                 " The reason follows as quoted data (each line starts with \"| \"); take it \
                  into account in the new plan:",
             );
-            for zeile in r.grund.lines() {
-                text.push_str("\n| ");
-                text.push_str(zeile);
-            }
+            als_daten(&mut text, &r.grund);
+        }
+    }
+    if let Some(v) = vorher {
+        text.push_str(&format!(
+            "\n\nVersion {} as quoted data (each line starts with \"| \"): its goal, then each \
+             step as JSON with its state. A step marked [done] must appear in your plan \
+             unchanged (same id and content). The id of a step marked [used] must not appear \
+             again: plan that work as a new step with a new id. Steps marked [open] may change.",
+            v.plan.version
+        ));
+        text.push_str("\n| goal: ");
+        text.push_str(&Value::String(v.plan.ziel.clone()).to_string());
+        for s in &v.plan.schritte {
+            let marke = match v.belegung.get(&s.id) {
+                Some(Belegung::Erledigt) => "done",
+                Some(Belegung::Verbraucht) => "used",
+                None if s.erledigt.is_some() => "done",
+                None => "open",
+            };
+            text.push_str(&format!(
+                "\n| [{marke}] {}",
+                proxy_store::canonical_json(&s.inhalt())
+            ));
         }
     }
     text.push_str("\n\nTask:\n");
@@ -565,16 +780,20 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
 ) -> Result<Planergebnis, String> {
     let sitzung = sitzung_pruefen_als(bridge, angaben, Zugart::Plan).await?;
     let rollen: BTreeSet<String> = zugang.profile().routing().rollen.keys().cloned().collect();
-    let (vorversion, ruecknahme, gespeichert) = bridge
+    let (vorher, ruecknahme, anlass, gespeichert) = bridge
         .mit_ablage(|a| -> Result<_, String> {
             let tm = a.tm();
-            let vorversion = tm
-                .work_plan(&angaben.task_id)
-                .map_err(|e| e.to_string())?
-                .map(|w| w.version);
+            let vorher = match tm.work_plan(&angaben.task_id).map_err(|e| e.to_string())? {
+                None => None,
+                Some(w) => Some(Vorversion {
+                    plan: w.plan,
+                    belegung: arbeitsplan::vorstand(tm, &angaben.task_id)?,
+                }),
+            };
             Ok((
-                vorversion,
+                vorher,
                 arbeitsplan::ruecknahme(tm, &angaben.task_id)?,
+                crate::planaenderung::anlass(tm, &angaben.task_id)?,
                 arbeitsplan::auftrag(tm, &angaben.task_id)?,
             ))
         })
@@ -592,8 +811,9 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
             nachricht: nachricht(
                 &angaben.task_id,
                 &rollen,
-                vorversion,
+                vorher.as_ref(),
                 ruecknahme.as_ref(),
+                anlass.as_ref(),
                 &auftrag,
             ),
             broker: None,

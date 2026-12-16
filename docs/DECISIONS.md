@@ -965,7 +965,7 @@ nicht anders angegeben.
   „Wie empfohlen freigeben“). Zuschnitt (D-I1): 4.I-a (I-V1 bis I-V9: Planformat, Freigabe,
   PLAN-Zug, Befehle, Schritt-Tasks nacheinander, Planänderung, keine doppelte Ausführung) jetzt;
   4.I-b (Koordinator mit parallelen Strängen, Workspace Manager) mit eigener Spezifikation nach der
-  Abnahme von 4.I-a. Umgesetzt: I-V2, I-V3, I-V4, I-V5, I-V6. Spezifikation I-V1
+  Abnahme von 4.I-a. Umgesetzt: I-V2, I-V3, I-V4, I-V5, I-V6, I-V7. Spezifikation I-V1
   (`ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md`, Arbeitsplan-Freigabe in `proxy-tasks`, D-I2
   Variante B) freigegeben am 15.12.2026, 23:46 (Karte „Wie empfohlen freigeben“, F-I1 bis F-I6).
   IK-7 bleibt bis zur Messung außerhalb von 4.I (D-I10); Abnahme ohne Messung (D-I11).
@@ -1216,9 +1216,83 @@ nicht anders angegeben.
   Z-2 und Z-5 in `draw_step`),
   M-192 (Arbeitsordner des Prüfplans des Inhabers in `sitzung_pruefen_als`: `lage` prüft ihn
   vorher).
+- **Entscheidung (I-V7, D-I8, F-I5, F-I6):** Planänderung in `src/planaenderung.rs`
+  (`planaenderung::aendern`), ausgelöst von einem Menschen (`proxy-goose arbeitsplan neu --von
+  --grund`) oder vom Modell im Schritt-Zug (Werkzeug `proxy_plan__request_replan`, Argument
+  `reason`):
+  - Zulässig für einen Workflow-Task ohne Eltern-Task in `RUNNING`, `READY`, `BLOCKED` oder
+    `NEEDS_REVIEW` (auch ohne Plan); in `AWAITING_APPROVAL` verweist der Befehl auf `arbeitsplan
+    ablehnen`/`zurueckziehen`, in `PLANNING` auf `planen`. Für das Modell nur aus dem laufenden
+    Schritt: Schritt-Task `RUNNING` und aus dem Plan gezogen, Workflow `RUNNING`, Freigabe
+    erteilt. Grund Pflicht (Regeln für mehrzeilige Plantexte, höchstens 2.000 Zeichen).
+  - Erst die Freigabe zurückziehen (`cancel_approval`; Mensch mit Namen, für das Modell das
+    System): ab hier keine Ziehung mehr. Dann in einer Transaktion jeden offenen Schritt-Task →
+    `CANCELLED` (F-I6, V-6), Workflow `RUNNING`/`READY` → `BLOCKED` → `PLANNING` (aus `BLOCKED`
+    und `NEEDS_REVIEW` direkt) und Ereignis `goose.planaenderung` (Quelle, Name oder Sitzung,
+    Aufruf und Schritt, Grund, Version, Hash, Freigabe vorher, abgebrochene Tasks, `nachgeholt`).
+  - Im Schritt-Zug hat `proxy_plan` nur `request_replan` (`planung::erweiterung_schritt`, Dienst
+    nur für die Sitzung und den Schritt dieses Zuges, höchstens eine Änderung je Zug); im PLAN-Zug
+    gibt es das Werkzeug nicht, und `submit_plan` gibt es im Schritt-Zug nicht. Phasen-Invariante:
+    `request_replan` nur in `RUNNING`. Nach der Änderung ist der Schritt-Task `CANCELLED`; jeder
+    weitere Werkzeugaufruf im Zug wird abgelehnt, das Stop-Gate greift nicht (kein `RUNNING`).
+    `schritt` meldet die Änderung (`planaenderung`, `meldung`) ohne Fehler.
+  - Der nächste PLAN-Zug zeigt den Grund der Änderung (statt einer Rücknahme) und die vorige
+    Version als Daten: Ziel und je Schritt das kanonische JSON mit Stand `[done]`, `[used]` oder
+    `[open]`. Die neue Version schreibt `proxy_plan::fortschreiben` fort (erledigte Schritte
+    unverändert und vermerkt, Ids abgebrochener Schritte gesperrt); sie braucht eine neue
+    Freigabe. Danach startet `schritt` den Workflow mit einer neuen Ziehung 0 und setzt beim
+    ersten offenen Schritt fort.
+  - `aufgabe zeigen` nennt den Grund der Planänderung, die die laufende PLAN-Phase auslöste
+    (`planaenderung`; nach der nächsten Vorlage nicht mehr).
+- **Abweichungen vom Plan (I-V7):**
+  - Der laufende Schritt endet direkt `CANCELLED` (Plan: „laufender Schritt `BLOCKED`“), wie es
+    die freigegebene Spezifikation verlangt (F-I6, V-6: jeder Schritt-Task final, bevor eine neue
+    Version vorgelegt wird). „Nicht begonnene Schritt-Tasks“ gibt es nicht: Ein Schritt-Task
+    entsteht erst beim Beginn des Schritts.
+  - Zwei Transaktionen (Freigabe zurückziehen, dann der Rest): `TaskTx` hat kein
+    `cancel_approval`, `proxy-tasks` bleibt unverändert. Bricht der Prozess dazwischen ab, zieht
+    der Workflow keinen Schritt mehr; `arbeitsplan neu` holt den Rest nach (`nachgeholt`, die
+    Freigabe wird nicht ein zweites Mal angefasst). Ebenso nach `arbeitsplan zurueckziehen` an
+    einem laufenden Workflow und für einen Workflow in `NEEDS_REVIEW`; das schließt die beiden
+    offenen Punkte aus I-V5.
+  - „Erledigte Schritte übernimmt der Proxy mit Task und Inhalts-Hash“: Die neue Version muss die
+    erledigten Schritte unverändert enthalten, der Proxy vermerkt sie (`fortschreiben` wie seit
+    I-V2); damit das Modell sie genau übernehmen kann, zeigt der PLAN-Zug sie als kanonisches
+    JSON. Die vorige Version steht auch nach einer Ablehnung oder Rücknahme in der Nachricht.
+    [Annahme] Die Größe dieser Nachricht (höchstens etwa ein Plan, 64 KiB) ist nicht gemessen
+    (Tokenmessung offen).
+  - KI-7.5 prüft die Start-Ziehung aus der Freigabe von Version 1 vor und nach der Freigabe von
+    Version 2 über die Bibliothek; die Schritt-Ziehung aus einer alten Freigabe deckt
+    `proxy-tasks` `planaenderung_mit_neuer_freigabe` (I-V3) ab.
+  - Argument des Werkzeugs heißt `reason` (englische Werkzeugschnittstelle wie `plan`); `--von` ist
+    wie bei den Entscheidungen aus I-V5 Pflicht.
+- **Tests (I-V7):** `goose-bridge/crates/proxy-goose-bridge/tests/planaenderung.rs` über
+  `cli::run_mit` mit Skript-Server (kein Modell) und Testbroker: KI-7.1 bis KI-7.3 und KI-7.5
+  (Änderung nach Schritt 2 durch den Menschen bis zum Abschluss mit Version 2), KI-7.4 (geänderter
+  erledigter Schritt, wieder verwendete Id), KI-7.6 (`request_replan` im PLAN-Zug, ohne Grund,
+  Grund kein Text; Phasen-Invariante), Planänderung durch das Modell bis zum Abschluss mit Version
+  2 (Nachricht des PLAN-Zuges mit Grund und Stand, ungültige Einreichung), zulässige Zustände und
+  Nachholen nach `zurueckziehen`. Die Hilfen der Schritt-Tests liegen gemeinsam in
+  `tests/gemeinsam/ablaufhilfe.rs`. Angriffsfälle AN-1 bis AN-9 in
+  `docs/POLICY_ATTACK_CASES.md`. Gegenproben M-196 bis M-221: 21 von 26 erkannt (M-220 erst, nachdem der
+  Test die genaue Meldung `--grund is required` prüft; vorher traf die Prüfung auch den Hinweis
+  der Ablehnung in `AWAITING_APPROVAL`). Nicht erkannt, weil eine andere Prüfung denselben Fall
+  vorher abweist; alle bleiben als zusätzliche Absicherung: M-198 (Schritt-Task `RUNNING` und
+  gezogen in `aendern` für das Modell: die Phasen-Invariante lässt `request_replan` nur bei
+  laufendem Task der Sitzung zu, der Dienst ist nur für die Sitzung des laufenden Schritts
+  eingetragen), M-205 (Workflow `RUNNING` und offene Freigabe für das Modell: ein laufender
+  Schritt setzt beides voraus, Z-7 in `draw_step`), M-206 (Task der Sitzung gleich dem
+  Schritt-Task im `Schrittdienst`: Eintrag je Sitzung), M-207 (nur eine Planänderung je Zug:
+  nach der ersten ist der Schritt-Task `CANCELLED`, die Phasen-Invariante sperrt den zweiten
+  Aufruf, dahinter die Zustandsprüfung in `aendern`). M-217 (Zugfehler trotz Planänderung kein
+  Fehler des Befehls) ist mit dem Skript-Server nicht auslösbar: Goose meldet Fehler des Anbieters
+  als Nachricht und beendet den Zug (`error_outcome` in `oi-kit-agent/src/inference.rs`), ein
+  Fehler im Ereignisstrom selbst entsteht im Test nicht; derselbe Zweig ist auch in `zug.rs` und
+  `planung.rs` ohne Test.
 - **Folgen:** Keine neue externe Abhängigkeit (`proxy-tasks` hängt neu von `proxy-plan` ab, die
-  Bridge mit I-V4 ebenso). `proxy-policy`, `proxy-store` und Broker durch I-V2 bis I-V6
-  unverändert, `proxy-tasks` durch I-V4 bis I-V6 unverändert (I-V5 macht nur
+  Bridge mit I-V4 ebenso). `proxy-policy`, `proxy-store` und Broker durch I-V2 bis I-V7
+  unverändert, `proxy-tasks` durch I-V4 bis I-V7 unverändert (I-V5 macht nur
   `proxy_plan::text_fehler` öffentlich, I-V6 ergänzt `proxy_plan::schicht_mit`),
-  `proxy-sandbox` und `proxy-context` durch I-V6 unverändert, Goose-Patches unverändert; bestehende Freigaben,
+  `proxy-sandbox` und `proxy-context` durch I-V6 und I-V7 unverändert, die Kern-Crates durch I-V7
+  gar nicht, Goose-Patches unverändert; bestehende Freigaben,
   Prüfpläne, Ziehungen und Ausführungszüge ohne Arbeitsplan verhalten sich wie bisher.

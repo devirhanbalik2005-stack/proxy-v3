@@ -1,6 +1,7 @@
 //! Gemeinsame Hilfen der Bridge-Tests.
 #![allow(dead_code)]
 
+pub mod ablaufhilfe;
 pub mod pruefaufbau;
 pub mod schichthilfe;
 pub mod skriptserver;

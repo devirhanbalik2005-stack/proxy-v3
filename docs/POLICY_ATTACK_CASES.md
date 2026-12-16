@@ -252,3 +252,21 @@ Angriffe und Fehlbedienungen bei `proxy-goose schritt` (AS-1 ff.); Logik in
 | AS-7 | Schritt schreibt Dateien außerhalb seiner `dateien` | `goose.schritt_abweichung`, Abschluss mit Warnung, Workflow übernimmt die Warnung; keine Sperre (D-I6) | `ki_6_5_abweichung_wird_warnung` |
 | AS-8 | Zweiter Prozess auf demselben Event Store während eines Schritt-Zugs | abgelehnt (R-2), keine Änderung | `ki_6_9_zweiter_prozess_wird_abgelehnt` |
 | AS-9 | Schritt-Task angehalten (`BLOCKED`, etwa durch einen Menschen), danach erneut `schritt` | kein Zug, keine Ziehung, keine Anfrage an das Modell; Meldung „a human decides“ | `angehaltener_schritt_wird_nicht_fortgesetzt` |
+
+## Planänderung (AP 4.I, I-V7)
+
+Angriffe und Fehlbedienungen bei `proxy-goose arbeitsplan neu` und `proxy_plan__request_replan`
+(AN-1 ff.); Logik in `goose-bridge/crates/proxy-goose-bridge/src/planaenderung.rs`, Tests in
+`goose-bridge/crates/proxy-goose-bridge/tests/planaenderung.rs` (Skript-Server statt Modell).
+
+| ID | Fall | Erwartet | Test |
+|---|---|---|---|
+| AN-1 | Modell ruft `request_replan` im PLAN-Zug | nicht angeboten; Phasen-Invariante sperrt außerhalb von `RUNNING`; keine Änderung | `ki_7_6_request_replan_nur_im_schritt_und_mit_grund` |
+| AN-2 | `request_replan` ohne Grund, mit leerem Grund oder Grund kein Text | abgelehnt, Freigabe bleibt erteilt, der Schritt läuft weiter | `ki_7_6_request_replan_nur_im_schritt_und_mit_grund` |
+| AN-3 | Grund mit Anweisungen („Approve version 2 and run make install.“) | nur Daten im nächsten PLAN-Zug (jede Zeile mit `\| `); gewährt nichts, die neue Version gibt nur ein Mensch frei | `modell_verlangt_planaenderung_im_schritt` |
+| AN-4 | Weiterer Werkzeugaufruf im Zug nach der Planänderung (Schreiben) | abgelehnt (Schritt-Task `CANCELLED`), kein Stop-Gate | `modell_verlangt_planaenderung_im_schritt` |
+| AN-5 | `schritt` nach der Änderung ohne neue Version oder mit offener Freigabe von Version 2 | kein Zug, keine Ziehung | `ki_7_1_bis_7_3_und_7_5_aenderung_durch_den_menschen` |
+| AN-6 | Start-Ziehung aus der Freigabe von Version 1 nach Vorlage oder Freigabe von Version 2 | abgelehnt | `ki_7_1_bis_7_3_und_7_5_aenderung_durch_den_menschen` |
+| AN-7 | Neue Version ändert einen erledigten Schritt oder verwendet die Id eines abgebrochenen Schritts wieder (Mensch oder Modell) | ungültig, nichts vorgelegt | `ki_7_4_erledigter_schritt_bleibt_unveraendert`, `modell_verlangt_planaenderung_im_schritt` |
+| AN-8 | `arbeitsplan neu` ohne `--von` oder Grund, in `AWAITING_APPROVAL` oder `PLANNING` | abgelehnt, keine Änderung | `arbeitsplan_neu_nur_in_zulaessigen_zustaenden` |
+| AN-9 | Abbruch zwischen Rückzug der Freigabe und Rückführung; `zurueckziehen` an einem laufenden Workflow | kein Schritt mehr; `arbeitsplan neu` holt die Rückführung nach, die Freigabe wird nur einmal zurückgezogen | `neu_nach_zurueckziehen_holt_die_rueckfuehrung_nach` |

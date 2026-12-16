@@ -54,8 +54,9 @@
 //!   ([`crate::planung::plan_werkzeug`]: `proxy_index__*`, `proxy_knowledge__*`,
 //!   `tree`, `proxy_plan__submit_plan`); in `AWAITING_APPROVAL` und `NEEDS_REVIEW`
 //!   (Plan eingereicht oder zu viele ungültige Pläne) gar keines;
-//!   `proxy_plan__submit_plan` nur in `PLANNING`. Die Richtlinie entscheidet über
-//!   die zulässigen Werkzeuge zusätzlich wie bisher.
+//!   `proxy_plan__submit_plan` nur in `PLANNING`; `proxy_plan__request_replan`
+//!   nur in `RUNNING` (AP 4.I, I-V7). Die Richtlinie entscheidet über die
+//!   zulässigen Werkzeuge zusätzlich wie bisher.
 //!
 //! Zu jeder der Sperren außer der Phasen-Invariante gibt es einen Hinweis an das Modell
 //! ([`Werkzeugregel::hinweis`]), den [`crate::hinweis::HinweisOperation`]
@@ -255,6 +256,9 @@ pub const GRUND_PLAN_ENDE: &str =
     "invariant: phase PLAN has ended (work plan submitted or too many invalid plans), no tools";
 /// Grund, wenn `proxy_plan__submit_plan` außerhalb von `PLANNING` gerufen wird.
 pub const GRUND_EINREICHEN: &str = "invariant: proxy_plan__submit_plan only in phase PLAN";
+/// Grund, wenn `proxy_plan__request_replan` außerhalb von `RUNNING` gerufen wird (AP 4.I, I-V7).
+pub const GRUND_NEU_PLANEN: &str =
+    "invariant: proxy_plan__request_replan only while a step runs (RUNNING)";
 
 /// Phasen-Invariante (AP 4.I, I-V4, D-I5): Sperre nach dem Zustand des Task, vor jeder Regel.
 pub fn phasenregel(name: &str, task_state: Option<&str>) -> Option<&'static str> {
@@ -263,6 +267,8 @@ pub fn phasenregel(name: &str, task_state: Option<&str>) -> Option<&'static str>
         Some("PLANNING") => None,
         Some("AWAITING_APPROVAL" | "NEEDS_REVIEW") => Some(GRUND_PLAN_ENDE),
         _ if name == crate::planung::WERKZEUG_VOLL => Some(GRUND_EINREICHEN),
+        Some("RUNNING") => None,
+        _ if name == crate::planung::WERKZEUG_NEU_VOLL => Some(GRUND_NEU_PLANEN),
         _ => None,
     }
 }

@@ -67,6 +67,11 @@
 //! Prüfplan ihres Workflow ([`pruefung::inhaber`]); Abschluss von Schritt und Workflow nur mit
 //! Nachweis.
 //!
+//! AP 4.I, I-V7: Planänderung ([`planaenderung`]): ein Mensch (`arbeitsplan neu --grund`) oder
+//! das Modell im Schritt-Zug (`proxy_plan__request_replan`) hält die Ausführung an; Freigabe
+//! zurückgezogen, offene Schritt-Tasks abgebrochen, Workflow zurück nach `PLANNING`; die neue
+//! Version braucht eine neue Freigabe.
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
@@ -79,6 +84,7 @@ pub mod inspector;
 pub mod kontext;
 pub mod lesewerkzeuge;
 pub mod modell;
+pub mod planaenderung;
 pub mod planung;
 pub mod pruefung;
 pub mod stopgate;

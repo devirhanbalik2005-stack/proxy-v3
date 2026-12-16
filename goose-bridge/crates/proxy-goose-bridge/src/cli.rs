@@ -12,6 +12,13 @@
 //!                 --regeln <datei> --profile <datei> --auftrag <text>
 //!                 [--registry <datei>] [--max-schritte <n>]
 //!                 [--broker <exe> --broker-konfig <datei> [--pruefling <exe>]]
+//! proxy-goose planen --db <datei> --task <id> --session <id> --arbeitsordner <ordner>
+//!                    --regeln <datei> --profile <datei> [--auftrag <text>]
+//!                    [--registry <datei>] [--max-schritte <n>]
+//! proxy-goose schritt --db <datei> --task <workflow> --arbeitsordner <ordner>
+//!                     --regeln <datei> --profile <datei> [--auftrag <text>] [--projekt <name>]
+//!                     [--registry <datei>] [--max-schritte <n>]
+//!                     [--broker <exe> --broker-konfig <datei> [--pruefling <exe>]]
 //! proxy-goose profil pruefen --profile <datei> [--profil <name>]
 //! proxy-goose profil befehl --profile <datei> --profil <name>
 //! proxy-goose plan vorlegen --db <datei> --task <id> --plan <datei>
@@ -28,6 +35,7 @@
 //!                                  [--grund <text>]
 //! proxy-goose arbeitsplan zurueckziehen --db <datei> --task <id> --sha256 <hash> --von <name>
 //!                                       [--grund <text>]
+//! proxy-goose arbeitsplan neu --db <datei> --task <id> --von <name> --grund <text>
 //! proxy-goose --version | --help
 //! ```
 //!
@@ -60,6 +68,8 @@
 //! `zurueckziehen` tragen die Entscheidung eines Menschen ein: nur mit `--von` und dem Hash des
 //! zuletzt vorgelegten Plans; nach Ablehnen oder Zurückziehen führt das System einen wartenden
 //! Workflow nach `PLANNING` zurück, der Grund geht als Daten in den nächsten PLAN-Zug.
+//! AP 4.I, I-V7 ([`crate::planaenderung`]): `arbeitsplan neu` verlangt eine neue Version: Freigabe
+//! zurückgezogen, offene Schritt-Tasks abgebrochen, Workflow zurück nach `PLANNING`.
 //!
 //! Exit-Codes: 0 in Ordnung, 1 Fehler, 4 Event Store oder Verknüpfung inkonsistent.
 
@@ -126,6 +136,7 @@ usage:
                                    [--grund <text>]
   proxy-goose arbeitsplan zurueckziehen --db <file> --task <id> --sha256 <hash> --von <name>
                                         [--grund <text>]
+  proxy-goose arbeitsplan neu --db <file> --task <id> --von <name> --grund <text>
   proxy-goose --version | --help
 
 exit codes: 0 ok, 1 error, 4 store or links inconsistent
@@ -342,6 +353,7 @@ pub fn run_mit(
         ["arbeitsplan", "zurueckziehen", ..] => {
             aufgaben::arbeitsplan_zuruecknehmen(&args[2..], Art::Zurueckgezogen, out)
         }
+        ["arbeitsplan", "neu", ..] => aufgaben::arbeitsplan_neu(&args[2..], out),
         _ => Err(format!("unknown command\n{USAGE}")),
     };
     match ergebnis {

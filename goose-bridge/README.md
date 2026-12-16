@@ -76,6 +76,7 @@ proxy-goose arbeitsplan ablehnen --db <events.db> --task <id> --sha256 <hash> --
                                  [--grund <text>]
 proxy-goose arbeitsplan zurueckziehen --db <events.db> --task <id> --sha256 <hash>
                                       --von <name> [--grund <text>]
+proxy-goose arbeitsplan neu --db <events.db> --task <id> --von <name> --grund <text>
 ```
 
 `starten` legt eine Goose-Sitzung im Goose-Ordner `<Ordner von events.db>/goose`
@@ -288,6 +289,36 @@ Schritt-Tasks eines Arbeitsplans ab.
 
 Tests: `tests/ablauf.rs` (KI-6.1 bis KI-6.10, Skript-Server und Testbroker,
 kein Modell).
+
+## Planänderung (AP 4.I, I-V7, ADR-024)
+
+Jede Änderung des Plans braucht eine neue Version und eine neue Freigabe
+(`src/planaenderung.rs`). Eine Änderung verlangt
+
+- ein Mensch: `proxy-goose arbeitsplan neu --task wf --von bob --grund "..."`
+  (Workflow in `RUNNING`, `READY`, `BLOCKED` oder `NEEDS_REVIEW`; in
+  `AWAITING_APPROVAL` gelten `arbeitsplan ablehnen` und `zurueckziehen`), oder
+- das Modell im Schritt-Zug mit `proxy_plan__request_replan` (Argument
+  `reason`, Pflicht). Das Werkzeug gibt es nur im Schritt-Zug und nur in
+  `RUNNING`; es braucht eine erlaubende Regel (Kategorie `mcp`).
+
+Dann zieht der Proxy die Freigabe zurück, bricht offene Schritt-Tasks ab
+(`CANCELLED`), führt den Workflow nach `PLANNING` zurück und hält
+`goose.planaenderung` fest. `schritt` meldet eine Änderung des Modells
+(`planaenderung`, `meldung`) und führt bis zur neuen Freigabe keinen Zug mehr
+aus. Der nächste PLAN-Zug (`planen`) zeigt den Grund und die vorige Version
+als Daten: je Schritt das kanonische JSON mit `[done]` (muss unverändert
+bleiben), `[used]` (Id gesperrt, Arbeit als neuer Schritt mit neuer Id) oder
+`[open]`. Ein Mensch kann die neue Version auch selbst vorlegen
+(`arbeitsplan vorlegen`). Nach der Freigabe startet `schritt` den Workflow
+neu (Ziehung 0 aus der neuen Freigabe) und setzt beim ersten offenen Schritt
+fort; erledigte Schritte bleiben erledigt. Bricht `arbeitsplan neu` nach dem
+Rückzug der Freigabe ab (oder wurde sie mit `zurueckziehen` an einem
+laufenden Workflow zurückgezogen), holt derselbe Befehl die Rückführung nach
+(`"nachgeholt": true`).
+
+Tests: `tests/planaenderung.rs` (KI-7.1 bis KI-7.6, Skript-Server und
+Testbroker, kein Modell).
 
 ## Context Engine (AP 4.H, ADR-023)
 

@@ -123,7 +123,8 @@ Die Goose-Bridge sperrt nach dem Zustand des Task, **vor** jeder Regel
 |---|---|
 | `PLANNING` (PLAN-Zug) | `proxy_index__*`, `proxy_knowledge__*`, `tree`, `proxy_plan__submit_plan` |
 | `AWAITING_APPROVAL`, `NEEDS_REVIEW` | keine |
-| alle anderen | wie bisher; `proxy_plan__submit_plan` nie |
+| `RUNNING` | wie bisher; `proxy_plan__request_replan` (I-V7, nur im Schritt-Zug angeboten); `proxy_plan__submit_plan` nie |
+| alle anderen | wie bisher; `proxy_plan__submit_plan` und `proxy_plan__request_replan` nie |
 
 `write`, `edit`, `proxy_verify__build` und alles andere sind in `PLANNING`
 abgelehnt, auch wenn eine Regel sie erlaubt (Grund
@@ -145,6 +146,12 @@ Die Einreichung gewährt keine Rechte: Der Plan hat keine Felder für Befehle,
 Werkzeuge, Modelle oder Rechte; vorgelegt wird er vom System, freigegeben nur
 von einem Menschen (`Principal::User`). Fälle: AW-1 bis AW-4 in
 `docs/POLICY_ATTACK_CASES.md`.
+
+Planänderung im Schritt-Zug (I-V7): `proxy_plan__request_replan` braucht eine
+erlaubende Regel (Kategorie `mcp`) und gilt nur in `RUNNING`. Das Werkzeug
+gewährt ebenfalls keine Rechte: Es hält die Ausführung an (Schritt
+`CANCELLED`, Freigabe zurückgezogen, Workflow `PLANNING`); die neue Version
+gibt nur ein Mensch frei. Fälle: AN-1 bis AN-9.
 
 ## Netzwerk
 
