@@ -169,7 +169,7 @@ fn staende(tm: &TaskManager, wf: &str) -> Result<std::collections::BTreeMap<Stri
 /// Prüft, was der nächste Aufruf für `angaben.workflow` tut, ohne etwas zu ändern (siehe Modul).
 pub fn lage(tm: &TaskManager, angaben: &Schrittangaben) -> Result<Lage, String> {
     let wf = angaben.workflow.as_str();
-    // I-V8 (AW-15, KI-8.3): die Ereignisse sind die Quelle; weicht die Projektion ab, läuft nichts
+    // I-V8 (Plan AW-15, KI-8.3): Ereignisse sind die Quelle; weicht die Projektion ab, läuft nichts
     if !tm.projection_matches_events().map_err(fehler)? {
         return Err(PROJEKTION_ABWEICHEND.to_owned());
     }

@@ -302,6 +302,11 @@ läuft kein Schritt: `proxy-goose pruefen --db <datei>` zeigt die Abweichung.
 Tests: `tests/ablauf_abbruch.rs` (KI-8.1 bis KI-8.3; externer Killer am
 eigenen Prozess `proxy-goose`, Skript-Server, kein Modell).
 
+Ganzer Ablauf mit echtem Broker und GCC (I-V9): `tests/e2e_arbeitsplan.rs`
+läuft nur in der Windows-CI (Job `gcc einzelschritte`, `--ignored`, eigene
+Broker-Konfiguration `PSB_PLAN_KONFIG`): Auftrag, PLAN-Zug, Freigabe, Schritt
+mit Bau-FAIL und Korrektur, Planänderung, Schritt 2, Abschluss.
+
 ## Planänderung (AP 4.I, I-V7, ADR-024)
 
 Jede Änderung des Plans braucht eine neue Version und eine neue Freigabe

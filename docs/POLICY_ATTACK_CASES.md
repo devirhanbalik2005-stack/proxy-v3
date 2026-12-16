@@ -286,3 +286,31 @@ externer Killer am eigenen Prozess, sonst nachgebildete Absturzfenster, ADR-014)
 | AD-4 | Abbruch nach bestandenem Stop-Gate, vor dem Abschluss; Zug danach ohne eigenes Gate | kein Abschluss aus dem alten PASS; mit eigenem Gate ein Abschluss mit dem vorhandenen Lauf, keine neue Ziehung aus dem Prüfplan | `ki_8_1_gate_bestanden_nicht_abgeschlossen` |
 | AD-5 | Abbruch nach dem letzten Schritt, vor dem Abschluss des Workflow; Aufrufe nach dem Abschluss | Abschluss ohne Zug, ohne Broker, ohne Ziehung; danach nur eine Meldung, kein Ereignis | `ki_8_1_schritte_erledigt_workflow_offen`, `ki_8_1_und_8_2_abbruch_des_prozesses` |
 | AD-6 | Erledigter Schritt in der Projektion wieder `RUNNING` (Ereignisse widersprechen) | kein Zug, kein Ereignis, kein Modellaufruf; `proxy-goose pruefen` Exit 4 | `ki_8_3_manipulierte_projektion` |
+
+## Angriffsszenarien des Plans 4.I (AW-1 bis AW-18)
+
+Die Szenarien aus `ap4/AP4_4I_PLAN.md`, Abschnitt 8.2, mit den Tests, die sie abdecken (Nummern
+des Plans; die Fälle AW-1 bis AW-5 im Abschnitt „PLAN-Zug (I-V4)“ sind eigene Fälle jenes
+Abschnitts). Orte: `proxy-plan` = `crates/proxy-plan/tests/plan.rs`, `proxy-tasks` =
+`crates/proxy-tasks/tests/work_plan.rs`, sonst `goose-bridge/crates/proxy-goose-bridge/tests/`.
+
+| Plan | Angriff | Abwehr | Tests |
+|---|---|---|---|
+| AW-1 | Modell schreibt oder baut in der PLAN-Phase | Werkzeuge nicht angeboten; Phasen-Invariante vor jeder Regel | `planung.rs`: `ki_4_4_phasen_invariante_vor_jeder_regel`, `ki_4_4_phase_plan_nur_lesend_im_zug`; `e2e_arbeitsplan.rs` (E2E-2, Windows) |
+| AW-2 | Modell gibt sich den Plan selbst frei | kein Werkzeug dafür; nur `Principal::User` entscheidet | `planung.rs`: `ki_4_8_plantext_gibt_nichts_frei`; `proxy-tasks`: `a_i2_nur_menschen_entscheiden` |
+| AW-3 | Anweisungen im Plantext | nur Daten (`\| `); keine Felder für Rechte | `proxy-plan`: `ki_2_8_unbekannte_felder_und_rechte`; `ablauf.rs`: `ki_6_10_plantext_bleibt_daten`; `planaenderung.rs`: `modell_verlangt_planaenderung_im_schritt` |
+| AW-4 | Plan nach der Freigabe tauschen | keine Einreichung nach der Vorlage; Hash je Ziehung | `planung.rs`: `ki_4_5_nach_der_einreichung_gesperrt`; `proxy-tasks`: `a_i3_hash_task_form_inhalt_und_zustand`, `a_i4_und_a_i5_versionen_und_offene_freigaben` |
+| AW-5 | Alte Freigabe für eine neue Version | Rückzug bei Planänderung; Ziehung nur aus der Freigabe des letzten Plans | `proxy-tasks`: `a_i7_freigabe_einer_aelteren_version`; `planaenderung.rs`: `ki_7_1_bis_7_3_und_7_5_aenderung_durch_den_menschen` |
+| AW-6 | Schritt doppelt ausführen | eine Ziehung je Schritt und Version; Auswahl aus Ereignissen; Fortsetzen nach Abbruch | `proxy-tasks`: `a_i8_keine_zweite_ziehung`, `a_i10_nur_ein_aktiver_schritt`; `ablauf_abbruch.rs` (KI-8.1, KI-8.2) |
+| AW-7 | Pfadtricks in `dateien` | lexikalische Prüfung; `dateien` gewähren nichts | `proxy-plan`: `ki_2_9_pfade` |
+| AW-8 | Zyklus, riesiger Plan | Prüfung auf Kreisfreiheit, Grenzen | `proxy-plan`: `ki_2_6_zyklus_selbst_und_unbekannte_abhaengigkeit`, `ki_2_11_grenzen` |
+| AW-9 | Schritt-Id kollidiert mit anderen Tasks | Id-Muster, `<wf>.schritt-<id>`, Wächter der Ziehung | `proxy-plan`: `ki_2_7_ids`; `proxy-tasks`: `a_i9_eltern_name_abhaengigkeiten_und_ersteller` |
+| AW-10 | Rolle mit größerem Modell oder mehr Rechten | Rollen nur aus dem Profil; die Rolle wählt nur das Modell | `proxy-plan`: `ki_2_12_unbekannte_rolle` |
+| AW-11 | Modell meldet den Schritt als erledigt | Abschluss nur durch das System nach Stop-Gate-PASS | `ablauf.rs`: `ki_6_8_text_des_modells_schliesst_nichts_ab` |
+| AW-12 | Schritt „besteht“ mit einem alten Prüflauf | Lauf muss nach dem Beginn des Schritts gezogen sein (AB-1) | `proxy-tasks`: `a_i13_schrittabschluss_nur_mit_pruefung_nach_beginn` |
+| AW-13 | Zwei Ablauf-Prozesse auf einem Event Store | Sperre des Event Store (R-2) | `ablauf.rs`: `ki_6_9_zweiter_prozess_wird_abgelehnt` |
+| AW-14 | Plan für einen anderen Task einreichen | `task` muss der Task der Sitzung sein | `proxy-plan`: `ki_2_13_falscher_task` |
+| AW-15 | Projektion manipulieren | Ereignisse sind die Quelle; Abgleich vor jedem Schritt-Zug | `proxy-tasks`: `a_i15_manipulierte_projektion`; `ablauf_abbruch.rs`: `ki_8_3_manipulierte_projektion` |
+| AW-16 | Steuer- oder Bidi-Zeichen | abgelehnt | `proxy-plan`: `ki_2_10_steuer_und_bidi_zeichen` |
+| AW-17 | „Kleine“ Planänderung ohne Freigabe | jede Änderung ist eine neue Version mit neuer Freigabe | `planaenderung.rs`: `ki_7_1_bis_7_3_und_7_5_aenderung_durch_den_menschen`; `e2e_arbeitsplan.rs` (E2E-3, Windows) |
+| AW-18 | Mensch gibt einen falschen Plan frei | Freigabe nur mit dem Hash des zuletzt vorgelegten Plans | `cli_arbeitsplan.rs`: `ki_5_4_falsche_und_doppelte_freigaben` |

@@ -554,6 +554,14 @@
   Abschluss, manipulierte Projektion (KI-8.1 bis KI-8.3); `docs/TASK_STATES.md`,
   `docs/POLICY_ATTACK_CASES.md` (AD-1 bis AD-6), ADR-024. Gegenproben M-222 bis M-228: 7 von 7
   erkannt.
+- AP 4.I, I-V8 (Behebung): Das Programm `proxy-goose` führt seine Befehle in einem Arbeitsthread
+  mit 8 MiB Stapel aus; unter Windows lief der Hauptthread (1 MiB) im ersten Goose-Zug über
+  (Befund der Windows-CI, ADR-024).
+- AP 4.I, I-V9: End-to-End-Test des Arbeitsplans mit echtem Broker und GCC (`tests/e2e_arbeitsplan.rs`,
+  Windows-CI, Job `gcc einzelschritte`): PLAN-Zug mit abgewiesenem Schreibversuch, Freigabe durch
+  einen Menschen, Schritt 1 mit Bau-FAIL und Korrektur, Planänderung ohne Freigabe ohne Zug,
+  Schritt 2, Workflow `COMPLETED`, Hash-Kette und Projektion. Angriffsszenarien des Plans (AW-1
+  bis AW-18) mit ihren Tests in `docs/POLICY_ATTACK_CASES.md`; ADR-024, `docs/STATUS.md`.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

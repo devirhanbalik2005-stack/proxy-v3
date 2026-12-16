@@ -965,7 +965,7 @@ nicht anders angegeben.
   „Wie empfohlen freigeben“). Zuschnitt (D-I1): 4.I-a (I-V1 bis I-V9: Planformat, Freigabe,
   PLAN-Zug, Befehle, Schritt-Tasks nacheinander, Planänderung, keine doppelte Ausführung) jetzt;
   4.I-b (Koordinator mit parallelen Strängen, Workspace Manager) mit eigener Spezifikation nach der
-  Abnahme von 4.I-a. Umgesetzt: I-V2, I-V3, I-V4, I-V5, I-V6, I-V7, I-V8. Spezifikation I-V1
+  Abnahme von 4.I-a. Umgesetzt: I-V2 bis I-V9 (4.I-a vollständig, Abnahme ausstehend). Spezifikation I-V1
   (`ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md`, Arbeitsplan-Freigabe in `proxy-tasks`, D-I2
   Variante B) freigegeben am 15.12.2026, 23:46 (Karte „Wie empfohlen freigeben“, F-I1 bis F-I6).
   IK-7 bleibt bis zur Messung außerhalb von 4.I (D-I10); Abnahme ohne Messung (D-I11).
@@ -1295,7 +1295,7 @@ nicht anders angegeben.
     der Tasks, Abhängigkeiten und Freigaben muss dem entsprechen, was die Ereignisse ergeben
     (`TaskManager::projection_matches_events`, dieselbe Prüfung wie `proxy-goose pruefen`). Sonst
     endet der Aufruf ohne Zug, Ereignis und Zustandswechsel mit `ablauf::PROJEKTION_ABWEICHEND`
-    (AW-15, KI-8.3). Die Hash-Kette prüft `lage` nicht (weiter `proxy-goose pruefen`): Wer die
+    (Plan AW-15, KI-8.3). Die Hash-Kette prüft `lage` nicht (weiter `proxy-goose pruefen`): Wer die
     Datei schreiben kann, kann auch eine gültige Kette schreiben; davor schützt R-2.
   - Absturzfenster: Ziehung 0 und `RUNNING` des Workflow sowie Ziehung und `RUNNING` eines
     Schritts sind je eine Transaktion (seit I-V6). Nach einem Abbruch setzt der nächste Aufruf
@@ -1339,10 +1339,48 @@ nicht anders angegeben.
   macOS und Windows. Angriffsfälle AD-1 bis AD-6 in `docs/POLICY_ATTACK_CASES.md`. Gegenproben
   M-222 bis M-228 (Abgleich, altes Gate-PASS, Abschluss ohne Zug, Anlegen, Sitzung, Ziehung,
   Fortsetzen eines angelegten Schritts): 7 von 7 erkannt.
+- **Befund und Behebung (I-V8, Windows-CI):** In den CI-Läufen von 9ab3222 und 8d92ce7 brach der
+  eigene Prozess `proxy-goose` unter Windows im ersten Modellaufruf mit einem Stapelüberlauf ab
+  („thread 'main' has overflowed its stack“, Exit 0xc00000fd), bevor der Killer ihn traf
+  (`ki_8_1_und_8_2_abbruch_des_prozesses`, Job `goose-bridge (windows-2025)`). Ursache: Der
+  Hauptthread hat unter Windows 1 MiB Stapel, `RUST_MIN_STACK` der CI gilt nur für neu gestartete
+  Threads, und Goose baut tiefe async-Stapel. Bis dahin lief kein Test einen Goose-Zug im eigenen
+  Prozess; die übrigen Tests rufen `cli::run_mit` in einem Testthread auf. Behebung in
+  `src/main.rs`: Die Umgebung für Goose wird weiter zuerst im Hauptthread gesetzt, solange nur er
+  läuft; danach läuft `cli::run_mit` in einem Arbeitsthread mit 8 MiB Stapel (wie
+  `RUST_MIN_STACK` der Goose-CI). Exit-Codes bleiben, eine Panik ergibt wie bisher 101.
+  Gegenprobe unter Linux mit `ulimit -s 1024` (1 MiB Hauptstapel): Der alte Stand bricht mit
+  demselben Überlauf ab, der neue besteht. [Annahme] Ob ein Release-Build unter Windows mit
+  1 MiB ausgekommen wäre, ist nicht geprüft; Aufrufe von `zug` oder `schritt` als eigener Prozess
+  unter Windows vor diesem Stand können ebenso abbrechen.
+- **Entscheidung (I-V9):** End-to-End-Test des Arbeitsplans mit echtem Broker und GCC
+  (`goose-bridge/crates/proxy-goose-bridge/tests/e2e_arbeitsplan.rs`, nur Windows, `--ignored`, im
+  CI-Job `gcc einzelschritte` mit eigener Broker-Konfiguration und frischem Journal). Die Befehle
+  laufen wie im Programm (`cli::run_mit`), `schritt` startet den Broker über den Launcher; Modell
+  ist der Skript-Server (kein Modell). Menschliche Entscheidungen über die Befehlszeile mit
+  `--von`. Ablauf: Auftrag (`aufgabe anlegen`) → PLAN-Zug mit Schreibversuch und Einreichung →
+  Freigabe → Prüfplan → Schritt 1 mit Bau-FAIL im Container und Korrektur → Gate PASS →
+  Planänderung (`arbeitsplan neu`) und Version 2 ohne Freigabe: kein Zug → Freigabe → Schritt 2 →
+  Workflow `COMPLETED` → Hash-Kette und Projektion (Kennungen `PLAN-00` bis `PLAN-ENDE`).
+- **Abweichungen vom Plan (I-V9):**
+  - E2E-2: `write` erreicht im PLAN-Zug den Inspector nicht. Das Werkzeug wird dort gar nicht
+    angeboten (D-I5, `available_tools`), Goose weist den Aufruf ab („Tool 'write' was not
+    available in this request“), bevor er ausgeführt oder geprüft wird. Der Test prüft das, die
+    unveränderte Datei und dass keine Entscheidung `write` erlaubt. Die Phasen-Invariante des
+    Inspector als zweite Linie belegt `tests/planung.rs` (KI-4.4, echter Inspector mit Richtlinie).
+  - E2E-3 prüft „Planänderung ohne Freigabe bleibt stehen“ an Version 2 nach einer Änderung
+    durch den Menschen (kein Zug, keine Ziehung, kein Broker-Start), danach geht es mit der
+    Freigabe weiter; der Ablauf ist ein Test mit Kennungen wie `e2e_zug.rs`.
+  - Den Ablauf habe ich vor dem ersten CI-Lauf unter Linux mit dem Testbroker durchgespielt (Datei
+    nur vorübergehend, nicht im Repository); maßgeblich ist der Lauf in der Windows-CI.
+  - Die Angriffsszenarien des Plans (Abschnitt 8.2, AW-1 bis AW-18) stehen mit ihren Tests in
+    `docs/POLICY_ATTACK_CASES.md`, Abschnitt „Angriffsszenarien des Plans 4.I“. Die Fälle AW-1
+    bis AW-5 im Abschnitt „PLAN-Zug (I-V4)“ sind eigene Fälle dieses Abschnitts, nicht die
+    gleichnamigen des Plans.
 - **Folgen:** Keine neue externe Abhängigkeit (`proxy-tasks` hängt neu von `proxy-plan` ab, die
-  Bridge mit I-V4 ebenso). `proxy-policy`, `proxy-store` und Broker durch I-V2 bis I-V8
-  unverändert, `proxy-tasks` durch I-V4 bis I-V8 unverändert (I-V5 macht nur
+  Bridge mit I-V4 ebenso). `proxy-policy`, `proxy-store` und Broker durch I-V2 bis I-V9
+  unverändert, `proxy-tasks` durch I-V4 bis I-V9 unverändert (I-V5 macht nur
   `proxy_plan::text_fehler` öffentlich, I-V6 ergänzt `proxy_plan::schicht_mit`),
-  `proxy-sandbox` und `proxy-context` durch I-V6 bis I-V8 unverändert, die Kern-Crates durch I-V7
-  und I-V8 gar nicht, Goose-Patches unverändert; bestehende Freigaben,
+  `proxy-sandbox` und `proxy-context` durch I-V6 bis I-V9 unverändert, die Kern-Crates durch I-V7
+  bis I-V9 gar nicht, `.github` nur mit dem neuen Testaufruf aus I-V9, Goose-Patches unverändert; bestehende Freigaben,
   Prüfpläne, Ziehungen und Ausführungszüge ohne Arbeitsplan verhalten sich wie bisher.
