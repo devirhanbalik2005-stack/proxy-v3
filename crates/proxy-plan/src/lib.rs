@@ -28,7 +28,7 @@ pub use auswahl::{
     fortschritt, naechster, schicht, Auswahl, Blockade, Fortschritt, Schrittanzeige, Stand,
 };
 pub use format::{schritt_task_id, Erledigt, Plan, Schritt};
-pub use pruefung::{fortschreiben, lesen, pruefen, Belegung, Fehler, Fehlerliste};
+pub use pruefung::{fortschreiben, lesen, pruefen, text_fehler, Belegung, Fehler, Fehlerliste};
 pub use unterschied::{unterschied, Aenderung};
 
 /// Version des Planformats.

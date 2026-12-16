@@ -17,6 +17,17 @@
 //! proxy-goose plan vorlegen --db <datei> --task <id> --plan <datei>
 //! proxy-goose plan freigeben --db <datei> --task <id> --sha256 <hash> [--von <name>]
 //! proxy-goose plan ablehnen --db <datei> --task <id> --sha256 <hash> [--von <name>]
+//! proxy-goose aufgabe anlegen --db <datei> --task <id> --titel <text> --auftrag-datei <datei>
+//!                             [--von <name>]
+//! proxy-goose aufgabe zeigen --db <datei> --task <id>
+//! proxy-goose arbeitsplan zeigen --db <datei> --task <id>
+//! proxy-goose arbeitsplan vorlegen --db <datei> --task <id> --datei <datei> --profile <datei>
+//!                                  [--von <name>]
+//! proxy-goose arbeitsplan freigeben --db <datei> --task <id> --sha256 <hash> --von <name>
+//! proxy-goose arbeitsplan ablehnen --db <datei> --task <id> --sha256 <hash> --von <name>
+//!                                  [--grund <text>]
+//! proxy-goose arbeitsplan zurueckziehen --db <datei> --task <id> --sha256 <hash> --von <name>
+//!                                       [--grund <text>]
 //! proxy-goose --version | --help
 //! ```
 //!
@@ -42,6 +53,14 @@
 //! `profil befehl` zeigt die Befehlszeile für `llama-server` aus dem Profil und startet nichts
 //! (D-G4). Kontext und Ausgabegrenze (IK-1a) kommen aus dem Profil.
 //!
+//! AP 4.I, I-V5 ([`crate::arbeitsplan`]): `aufgabe anlegen` legt einen Workflow-Task mit Auftrag
+//! aus einer Datei an; `planen` nimmt dann den Auftrag aus dem Event Store (ohne `--auftrag`).
+//! `aufgabe zeigen` und `arbeitsplan zeigen` lesen nur. `arbeitsplan vorlegen` legt einen Plan
+//! vor, den ein Mensch als Datei geschrieben hat (D-I8). `arbeitsplan freigeben`, `ablehnen` und
+//! `zurueckziehen` tragen die Entscheidung eines Menschen ein: nur mit `--von` und dem Hash des
+//! zuletzt vorgelegten Plans; nach Ablehnen oder Zurückziehen führt das System einen wartenden
+//! Workflow nach `PLANNING` zurück, der Grund geht als Daten in den nächsten PLAN-Zug.
+//!
 //! Exit-Codes: 0 in Ordnung, 1 Fehler, 4 Event Store oder Verknüpfung inkonsistent.
 
 use std::io::Write;
@@ -61,7 +80,10 @@ use proxy_store::Store;
 use proxy_tasks::{ApprovalStatus, Principal, TaskManager};
 use serde_json::{json, Value};
 
+mod aufgaben;
+
 use crate::abbildung::Sitzung;
+use crate::arbeitsplan::Art;
 use crate::modell::{prozessumgebung, server_pruefen, Modellzugang, PROPS_FRIST};
 use crate::pruefung::{BrokerZugang, KeinBroker};
 use crate::umgebung::{self, Umgebung};
@@ -82,13 +104,24 @@ usage:
                   [--registry <file>] [--max-schritte <n>]
                   [--broker <exe> --broker-konfig <file> [--pruefling <exe>]]
   proxy-goose planen --db <file> --task <id> --session <id> --arbeitsordner <dir>
-                     --regeln <file> --profile <file> --auftrag <text>
+                     --regeln <file> --profile <file> [--auftrag <text>]
                      [--registry <file>] [--max-schritte <n>]
   proxy-goose profil pruefen --profile <file> [--profil <name>]
   proxy-goose profil befehl --profile <file> --profil <name>
   proxy-goose plan vorlegen --db <file> --task <id> --plan <file>
   proxy-goose plan freigeben --db <file> --task <id> --sha256 <hash> [--von <name>]
   proxy-goose plan ablehnen --db <file> --task <id> --sha256 <hash> [--von <name>]
+  proxy-goose aufgabe anlegen --db <file> --task <id> --titel <text> --auftrag-datei <file>
+                              [--von <name>]
+  proxy-goose aufgabe zeigen --db <file> --task <id>
+  proxy-goose arbeitsplan zeigen --db <file> --task <id>
+  proxy-goose arbeitsplan vorlegen --db <file> --task <id> --datei <file> --profile <file>
+                                   [--von <name>]
+  proxy-goose arbeitsplan freigeben --db <file> --task <id> --sha256 <hash> --von <name>
+  proxy-goose arbeitsplan ablehnen --db <file> --task <id> --sha256 <hash> --von <name>
+                                   [--grund <text>]
+  proxy-goose arbeitsplan zurueckziehen --db <file> --task <id> --sha256 <hash> --von <name>
+                                        [--grund <text>]
   proxy-goose --version | --help
 
 exit codes: 0 ok, 1 error, 4 store or links inconsistent
@@ -271,6 +304,17 @@ pub fn run_mit(
         ["plan", "vorlegen", ..] => plan_vorlegen(&args[2..], out),
         ["plan", "freigeben", ..] => plan_entscheiden(&args[2..], true, out),
         ["plan", "ablehnen", ..] => plan_entscheiden(&args[2..], false, out),
+        ["aufgabe", "anlegen", ..] => aufgaben::aufgabe_anlegen(&args[2..], out),
+        ["aufgabe", "zeigen", ..] => aufgaben::aufgabe_zeigen(&args[2..], out),
+        ["arbeitsplan", "zeigen", ..] => aufgaben::arbeitsplan_zeigen(&args[2..], out),
+        ["arbeitsplan", "vorlegen", ..] => aufgaben::arbeitsplan_vorlegen(&args[2..], out),
+        ["arbeitsplan", "freigeben", ..] => aufgaben::arbeitsplan_freigeben(&args[2..], out),
+        ["arbeitsplan", "ablehnen", ..] => {
+            aufgaben::arbeitsplan_zuruecknehmen(&args[2..], Art::Abgelehnt, out)
+        }
+        ["arbeitsplan", "zurueckziehen", ..] => {
+            aufgaben::arbeitsplan_zuruecknehmen(&args[2..], Art::Zurueckgezogen, out)
+        }
         _ => Err(format!("unknown command\n{USAGE}")),
     };
     match ergebnis {
@@ -569,7 +613,12 @@ fn max_schritte(o: &[(&str, &str)]) -> Result<Option<u32>, String> {
 }
 
 /// Regeln (geschützt gelesen), Profile und Angaben eines Zuges aus den Optionen.
-fn zug_vorbereiten(o: &[(&str, &str)]) -> Result<(PathBuf, Policy, Profile, Zugangaben), String> {
+/// `auftrag_pflicht`: `--auftrag` muss angegeben sein (`zug`); sonst (`planen`) bleibt der Auftrag
+/// ohne die Option leer, und der PLAN-Zug nimmt ihn aus dem Event Store.
+fn zug_vorbereiten(
+    o: &[(&str, &str)],
+    auftrag_pflicht: bool,
+) -> Result<(PathBuf, Policy, Profile, Zugangaben), String> {
     let db = vorhandene_db(o)?;
     let regeln =
         proxy_sandbox::ablage::geschuetzt_lesen(Path::new(noetig(o, "regeln")?), MAX_REGELN_BYTES)
@@ -580,7 +629,12 @@ fn zug_vorbereiten(o: &[(&str, &str)]) -> Result<(PathBuf, Policy, Profile, Zuga
         task_id: noetig(o, "task")?.to_owned(),
         session_id: noetig(o, "session")?.to_owned(),
         arbeitsordner: PathBuf::from(noetig(o, "arbeitsordner")?),
-        auftrag: noetig(o, "auftrag")?.to_owned(),
+        auftrag: match wert(o, "auftrag") {
+            None if !auftrag_pflicht => String::new(),
+            None => return Err("--auftrag is required".into()),
+            Some(a) if a.trim().is_empty() => return Err("--auftrag must not be empty".into()),
+            Some(a) => a.to_owned(),
+        },
         max_schritte: max_schritte(o)?,
         registry: wert(o, "registry").map(str::to_owned),
         goose_wurzel: umgebung::goose_wurzel(&db)?,
@@ -591,7 +645,7 @@ fn zug_vorbereiten(o: &[(&str, &str)]) -> Result<(PathBuf, Policy, Profile, Zuga
 /// AP 4.I, I-V4: PLAN-Zug am Workflow-Task (ohne Broker: im PLAN-Zug wird nichts gebaut).
 fn planen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
     let o = optionen(args, PLANEN)?;
-    let (db, policy, profile, angaben) = zug_vorbereiten(&o)?;
+    let (db, policy, profile, angaben) = zug_vorbereiten(&o, false)?;
     let ablage = proxy_sandbox::ablage::oeffnen(&db).map_err(|e| e.to_string())?;
     let bridge = Bridge::new(policy, RealFs, ablage).map_err(|e| e.to_string())?;
     let laufzeit = tokio::runtime::Builder::new_multi_thread()
@@ -619,7 +673,7 @@ fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Resul
             )
         }
     };
-    let (db, policy, profile, angaben) = zug_vorbereiten(&o)?;
+    let (db, policy, profile, angaben) = zug_vorbereiten(&o, true)?;
     let task_id = angaben.task_id.as_str();
 
     let ablage = proxy_sandbox::ablage::oeffnen(&db).map_err(|e| e.to_string())?;

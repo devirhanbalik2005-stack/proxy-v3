@@ -54,13 +54,24 @@ proxy-goose zug --db <events.db> --task <id> --session <id> --arbeitsordner <ord
                 [--registry <datei>] [--max-schritte <n>]
                 [--broker <exe> --broker-konfig <datei> [--pruefling <exe>]]
 proxy-goose planen --db <events.db> --task <id> --session <id> --arbeitsordner <ordner>
-                   --regeln <datei> --profile <datei> --auftrag <text>
+                   --regeln <datei> --profile <datei> [--auftrag <text>]
                    [--registry <datei>] [--max-schritte <n>]
 proxy-goose profil pruefen --profile <datei> [--profil <name>]
 proxy-goose profil befehl --profile <datei> --profil <name>
 proxy-goose plan vorlegen --db <events.db> --task <id> --plan <datei>
 proxy-goose plan freigeben --db <events.db> --task <id> --sha256 <hash> [--von <name>]
 proxy-goose plan ablehnen --db <events.db> --task <id> --sha256 <hash> [--von <name>]
+proxy-goose aufgabe anlegen --db <events.db> --task <id> --titel <text>
+                            --auftrag-datei <datei> [--von <name>]
+proxy-goose aufgabe zeigen --db <events.db> --task <id>
+proxy-goose arbeitsplan zeigen --db <events.db> --task <id>
+proxy-goose arbeitsplan vorlegen --db <events.db> --task <id> --datei <datei>
+                                 --profile <datei> [--von <name>]
+proxy-goose arbeitsplan freigeben --db <events.db> --task <id> --sha256 <hash> --von <name>
+proxy-goose arbeitsplan ablehnen --db <events.db> --task <id> --sha256 <hash> --von <name>
+                                 [--grund <text>]
+proxy-goose arbeitsplan zurueckziehen --db <events.db> --task <id> --sha256 <hash>
+                                      --von <name> [--grund <text>]
 ```
 
 `starten` legt eine Goose-Sitzung im Goose-Ordner `<Ordner von events.db>/goose`
@@ -140,7 +151,10 @@ mit `!` beginnt, wäre in Goose ein direkter `shell`-Aufruf; er wird abgelehnt
    Regel, in `AWAITING_APPROVAL` und `NEEDS_REVIEW` jedes
    (`docs/POLICY.md`, „Werkzeuge je Phase“).
 3. Die Nachricht an das Modell nennt die Phase, die Rollen der Profildatei,
-   eine Vorversion (falls vorhanden) und den Auftrag.
+   eine Vorversion (falls vorhanden), eine Ablehnung oder Rücknahme der
+   Vorversion mit dem Grund des Menschen (als Daten, jede Zeile mit `| `) und
+   den Auftrag. Der Auftrag kommt aus dem Event Store (`aufgabe anlegen`) oder
+   aus `--auftrag`, nie aus beiden (I-V5).
 4. `proxy_plan__submit_plan` prüft den Plan (`proxy_plan::pruefen`; bei einer
    Vorversion `fortschreiben` mit dem Stand der Schritt-Tasks) und legt ihn als
    System vor (`present_work_plan`: Ereignis `arbeitsplan.vorgelegt`, Freigabe
@@ -156,6 +170,61 @@ mit `!` beginnt, wäre in Goose ein direkter `shell`-Aufruf; er wird abgelehnt
 Ein Workflow-Task mit Arbeitsplan bekommt keinen Ausführungszug (`zug` lehnt
 ab, auch in `RUNNING`); er läuft Schritt für Schritt (I-V6). Tests:
 `tests/planung.rs` (KI-4.1 bis KI-4.9, Skript-Server, kein Modell).
+
+## Aufgaben und Arbeitspläne für den Menschen (AP 4.I, I-V5, ADR-024)
+
+Ein Workflow ohne Bibliothek (`src/arbeitsplan.rs`, Befehle in
+`src/cli/aufgaben.rs`). Alle Befehle lesen und schreiben nur den Event Store;
+das Modell erreicht die Befehlszeile nicht (`shell` ist gesperrt).
+
+```
+proxy-goose aufgabe anlegen --db events.db --task wf --titel "Add c" --auftrag-datei auftrag.txt --von alice
+proxy-goose starten --db events.db --task wf --rolle coder --arbeitsordner C:\proj
+proxy-goose planen --db events.db --task wf --session <id> --arbeitsordner C:\proj --regeln regeln.toml --profile profile.toml
+proxy-goose arbeitsplan zeigen --db events.db --task wf
+proxy-goose arbeitsplan freigeben --db events.db --task wf --sha256 <hash> --von alice
+proxy-goose aufgabe zeigen --db events.db --task wf
+```
+
+- **`aufgabe anlegen`** legt einen Workflow-Task an (`Principal::User`) und
+  hält den Auftrag in derselben Transaktion als `goose.auftrag` fest (Text,
+  SHA-256, Zeichen, Name). Die Auftragsdatei liest
+  `proxy_sandbox::ablage::geschuetzt_lesen` (kein Link oder Reparse Point, nur
+  für den eigenen Benutzer beschreibbar, höchstens 16 KiB, UTF-8). Ein
+  Byte-Order-Mark am Anfang entfällt, `\r\n` wird `\n`, Leerraum am Ende
+  entfällt; danach gelten die Regeln für mehrzeilige Plantexte (keine
+  Steuerzeichen außer `\n` und `\t`, kein einzelnes `\r`, keine Bidi-Steuerung
+  oder Null-Breite, nicht leer). Titel höchstens 120 Zeichen in einer Zeile;
+  die Task-Id muss Platz für die Schritt-Tasks lassen (`<task>.schritt-<id>`
+  höchstens 128 Zeichen).
+- **`aufgabe zeigen`** und **`arbeitsplan zeigen`** lesen nur (ohne Sperre).
+  `aufgabe zeigen`: Zustand, Auftrag, Planversion und Freigabe, Fortschritt
+  („step k of n (j done)“), nächster Schritt (`beginnen`, `fortsetzen`,
+  `blockiert`, `fertig`), Schritte mit Zustand ihres Schritt-Tasks, Prüfplan
+  mit verbrauchten Läufen. `arbeitsplan zeigen`: der zuletzt vorgelegte Plan
+  vollständig und kanonisch (der Hash lässt sich nachrechnen), Freigabe,
+  Unterschied zur Vorversion.
+- **`arbeitsplan vorlegen`**: ein Plan, den ein Mensch als Datei geschrieben
+  hat (D-I8), mit denselben Prüfungen wie im PLAN-Zug (Rollen aus
+  `--profile`); ein Plan kommt nur aus einer Datei, nie aus einem Argument.
+  Ein ungültiger Plan ändert nichts, die Ausgabe nennt jeden Fehler.
+- **`arbeitsplan freigeben`**: nur mit `--von` und dem Hash des zuletzt
+  vorgelegten Plans, nur solange die Freigabe `PENDING` ist und der Workflow
+  in `AWAITING_APPROVAL` wartet, nur einmal.
+- **`arbeitsplan ablehnen`** (nur `PENDING`) und **`arbeitsplan
+  zurueckziehen`** (`PENDING` oder `GRANTED`): mit `--von`, Hash und
+  optional `--grund` (höchstens 2.000 Zeichen). Danach führt das System einen
+  wartenden Workflow nach `PLANNING` zurück und hält Art und Grund als
+  `goose.arbeitsplan_ruecknahme` fest (eine Transaktion); der nächste
+  PLAN-Zug zeigt den Grund als Daten. Bricht der Befehl zwischen Entscheidung
+  und Rückführung ab, holt ihn derselbe Befehl nach (`"nachgeholt": true`),
+  ohne zweite Entscheidung. Ein laufender Workflow behält seinen Zustand und
+  zieht ohne erteilte Freigabe keinen Schritt mehr (Planänderung mit
+  `arbeitsplan neu`: I-V7).
+
+Tests: `tests/cli_arbeitsplan.rs` (KI-5.1 bis KI-5.6, Skript-Server, kein
+Modell; Schritte für KI-5.3 über die Bibliothek simuliert, bis I-V6 die
+Ausführung bringt).
 
 ## Context Engine (AP 4.H, ADR-023)
 

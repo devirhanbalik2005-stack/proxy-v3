@@ -186,6 +186,15 @@ Spezifikation `ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md` (I-V1) freigegeben am 15
    Ausführungszug.
 8. Eine Ziehung aus einem Arbeitsplan trägt keinen Sandbox-Lauf: `ready_approval` liefert für
    solche Tasks nichts, Builds und Tests laufen nur über Prüf-Tasks (Prüfplan, ADR-019).
+9. Befehle für den Menschen (I-V5, `proxy-goose aufgabe` und `arbeitsplan`): `aufgabe anlegen`
+   legt den Workflow-Task (`Principal::User`) und seinen Auftrag (`goose.auftrag`) in einer
+   Transaktion an; `arbeitsplan vorlegen` legt einen vom Menschen geschriebenen Plan vor (das
+   System führt den Task dazu aus `CREATED`/`ANALYZING` nach `PLANNING`, dann wie Punkt 1).
+   `arbeitsplan freigeben` entscheidet nur mit Name und Hash des zuletzt vorgelegten Plans, nur
+   in `AWAITING_APPROVAL`. Nach `arbeitsplan ablehnen` (`DENIED`) oder `zurueckziehen`
+   (`CANCELLED`) führt das System einen wartenden Workflow `AWAITING_APPROVAL` → `PLANNING`
+   zurück und hält Art und Grund als `goose.arbeitsplan_ruecknahme` fest (eine Transaktion);
+   ein laufender Workflow behält seinen Zustand.
 
 | Nr. | Wächter (alle in einer Transaktion) |
 |---|---|
@@ -241,4 +250,6 @@ Ereignissen neu auf und vergleicht.
 | `goose.artefakt` | ein abgelegtes Artefakt eines Task (AP 4.H, H-V6): `sha256`, `bytes`, `zeilen`, `quelle` (Werkzeug), `neu` (Datei in diesem Aufruf geschrieben), `goose` (Sitzung, Aufruf, Werkzeug); nie der Inhalt. Zugleich der Besitznachweis: `proxy_index__artifact` liest nur Artefakte, zu denen der Task ein solches Ereignis hat |
 | `goose.kontext` | eine eingespielte Schicht der Context Engine: Sitzung, `anlass` (`verdichtung` mit Kennung der Zusammenfassung und `verdichtung_nr`; `zugbeginn` ohne beides, H-V7), Zeichen, Budget, SHA-256 der Nachricht, je Schicht Art (auch `ausschnitte`, `vertraege`), Zeichen, Budget, SHA-256, Zeilen, ganz gezeigte Zeilen, gekürzt; nie Inhalte oder Pfade (AP 4.H, H-V4, H-V7) |
 | `goose.zusammenfassung` | ein Bedarf einer Zusammenfassung in der Schicht (AP 4.H, H-V8): Sitzung, Pfad der Datei, ihr SHA-256, Modell `S1` und SHA-256 der Modelldatei, Vorlagenversion, Wortgrenze, `cache_schluessel`, `ergebnis` (`treffer`, `erzeugt`, `fehler` mit Fehlertext, `zu_gross` mit `eingabe_zeichen`), `artefakt` (SHA-256 oder leer), `verworfen` (Artefakte mit falschem Inhalt), Zeichen; bei `erzeugt` ohne Ablage `ablage_fehler`; nie der Text der Datei oder der Zusammenfassung |
-| `goose.plan_einreichung` | eine Einreichung im PLAN-Zug (AP 4.I, I-V4): Sitzung, Aufruf, `ergebnis` (`vorgelegt` mit SHA-256, Version, Vorgänger und Freigabe-ID; `ungueltig` mit `versuch`, Fehlerliste mit Ort, `weitere` und bei der Grenze `ende` = `NEEDS_REVIEW`; `abgelehnt` mit Grund), SHA-256 der Eingabe; nie der Plan selbst (der steht in `arbeitsplan.vorgelegt`) |
+| `goose.plan_einreichung` | eine Einreichung im PLAN-Zug (AP 4.I, I-V4): Sitzung, Aufruf, `ergebnis` (`vorgelegt` mit SHA-256, Version, Vorgänger und Freigabe-ID; `ungueltig` mit `versuch`, Fehlerliste mit Ort, `weitere` und bei der Grenze `ende` = `NEEDS_REVIEW`; `abgelehnt` mit Grund), SHA-256 der Eingabe; nie der Plan selbst (der steht in `arbeitsplan.vorgelegt`). Für einen Plan aus `arbeitsplan vorlegen` (I-V5) mit `quelle` = `mensch` und `von` statt der Sitzung |
+| `goose.auftrag` | Auftrag eines Workflow-Task aus `aufgabe anlegen` (AP 4.I, I-V5): Text, SHA-256, Zeichen, Name des Menschen; in derselben Transaktion wie `task.created` |
+| `goose.arbeitsplan_ruecknahme` | Ablehnung oder Rücknahme der Freigabe des zuletzt vorgelegten Plans durch einen Menschen (AP 4.I, I-V5): `art` (`abgelehnt`, `zurueckgezogen`), SHA-256, Version, Freigabe-ID, Name, Grund, `nachgeholt`; in derselben Transaktion wie die Rückführung nach `PLANNING` |

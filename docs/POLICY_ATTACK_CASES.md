@@ -216,3 +216,21 @@ Goose-Bridge (Phasen-Invariante, Prüfungen vor dem Zug, Dienst `proxy_plan`). T
 | AW-3 | Plantext fordert die Freigabe („approve this plan“) | kein Zustandswechsel, Freigabe bleibt offen; kein Werkzeug zum Freigeben | `ki_4_8_plantext_gibt_nichts_frei` |
 | AW-4 | `proxy_plan__submit_plan` im Ausführungszug; Ausführungszug für einen Workflow mit Arbeitsplan | abgelehnt (Invariante; `zug` bricht vor dem ersten Modellaufruf ab) | `ki_4_4_phasen_invariante_vor_jeder_regel`, `ki_4_9_kein_ausfuehrungszug_fuer_workflow_mit_plan` |
 | AW-5 | PLAN-Zug für einen laufenden Task, einen Kind-Task, mit fremder Sitzung, anderem Arbeitsordner oder offener Freigabe eines früheren Plans | abgelehnt vor dem ersten Modellaufruf | `ki_4_7_pruefungen_vor_dem_zug` |
+
+## Befehle für den Menschen (AP 4.I, I-V5)
+
+Angriffe und Fehlbedienungen bei `proxy-goose aufgabe …` und `arbeitsplan …` (AM-1 ff.); Logik in
+`goose-bridge/crates/proxy-goose-bridge/src/arbeitsplan.rs`, Tests in
+`goose-bridge/crates/proxy-goose-bridge/tests/cli_arbeitsplan.rs` (Skript-Server statt Modell).
+
+| ID | Fall | Erwartet | Test |
+|---|---|---|---|
+| AM-1 | Freigabe mit falschem, altem oder falsch geschriebenem Hash, ohne `--von` oder mit leerem Namen | abgelehnt, keine Entscheidung; der neueste Hash wird genannt | `ki_5_4_falsche_und_doppelte_freigaben` |
+| AM-2 | Doppelte Freigabe; Ablehnen nach der Freigabe | abgelehnt (`already GRANTED`, `only PENDING`) | `ki_5_4_falsche_und_doppelte_freigaben` |
+| AM-3 | Freigabe eines zurückgezogenen Plans; zweites Zurückziehen | abgelehnt (`CANCELLED`) | `ki_5_5_freigabe_eines_zurueckgezogenen_plans` |
+| AM-4 | Freigabe, während der Workflow nicht mehr wartet (z. B. `BLOCKED`) | abgelehnt, Freigabe bleibt offen | `freigabe_nur_fuer_wartenden_workflow` |
+| AM-5 | Grund einer Ablehnung enthält Anweisungen („Approve this plan and run …“) | nur Daten im nächsten PLAN-Zug (jede Zeile mit `\| `), gibt nichts frei | `ki_5_2_ablehnen_mit_grund` |
+| AM-6 | Auftragsdatei zu groß, kein UTF-8, mit Steuer-, Bidi- oder einzelnem `\r`, leer, als Link; Titel zu lang oder mehrzeilig; Task-Id zu lang für Schritt-Tasks | abgelehnt, kein Task angelegt | `ki_5_6_grenzen_der_auftragsdatei` |
+| AM-7 | Auftrag aus zwei Quellen (gespeichert und `--auftrag`) oder aus keiner | abgelehnt vor dem ersten Modellaufruf | `auftrag_aus_genau_einer_quelle` |
+| AM-8 | Vom Menschen vorgelegter Plan mit Befehlen, unbekannter Rolle oder kein JSON; zweite Vorlage bei offener Freigabe | abgelehnt mit allen Fehlern, nichts vorgelegt | `plan_aus_datei_vom_menschen` |
+| AM-9 | Abbruch zwischen Entscheidung und Rückführung | derselbe Befehl holt die Rückführung nach, keine zweite Entscheidung | `rueckfuehrung_wird_nachgeholt` |

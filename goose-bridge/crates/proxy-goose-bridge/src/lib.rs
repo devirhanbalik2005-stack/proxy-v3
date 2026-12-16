@@ -58,9 +58,14 @@
 //! Werkzeugen und `proxy_plan__submit_plan` (Einreichung, Prüfung, Vorlage zur Freigabe);
 //! Phasen-Invariante in [`abbildung::phasenregel`].
 //!
+//! AP 4.I, I-V5: Aufgaben und Arbeitspläne für den Menschen ([`arbeitsplan`]): Auftrag im Event
+//! Store, Vorlage eines eigenen Plans, Freigeben, Ablehnen und Zurückziehen mit Hash und Namen,
+//! Anzeige von Plan und Fortschritt (Befehle `aufgabe` und `arbeitsplan` in [`cli`]).
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
+pub mod arbeitsplan;
 pub mod artefakte;
 pub mod cli;
 pub mod hinweis;

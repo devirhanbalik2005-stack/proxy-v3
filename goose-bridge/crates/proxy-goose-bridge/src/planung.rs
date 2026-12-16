@@ -24,11 +24,11 @@
 //! Das Modell kann nichts freigeben: Es gibt kein Werkzeug dafür, und Freigaben entscheidet nur
 //! `Principal::User`. Das Stop-Gate greift in `PLANNING` nicht (kein `RUNNING`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 
 use goose::agents::ExtensionConfig;
-use proxy_plan::{Belegung, Fehlerliste};
+use proxy_plan::Fehlerliste;
 use proxy_policy::fs::FsCheck;
 use proxy_tasks::{Principal, TaskManager, TaskState, TransitionInput};
 use rmcp::model::{
@@ -37,8 +37,9 @@ use rmcp::model::{
 };
 use rmcp::service::RequestContext;
 use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
+use crate::arbeitsplan::{self, zeilen, Ablehnung, Art, Auftrag, Ruecknahme};
 use crate::modell::{Modellzugang, EREIGNIS_AUFRUF};
 use crate::pruefung::{ergebnis, meta_text, Antwort, META_AUFRUF, META_SITZUNG};
 use crate::zug::{
@@ -139,28 +140,6 @@ impl<F: FsCheck + Send + Sync + 'static> Sitzungsdienst for Dienst<F> {
     }
 }
 
-/// Warum eine Einreichung nicht vorgelegt wurde.
-enum Ablehnung {
-    /// Der Plan ist ungültig (zählt als Versuch).
-    Ungueltig(Fehlerliste),
-    /// Nicht vorgelegt aus einem anderen Grund (zählt nicht).
-    Abgelehnt(String),
-}
-
-/// Fehler einer Fehlerliste als Zeilen (`ort: text`).
-fn zeilen(f: &Fehlerliste) -> Vec<String> {
-    f.fehler
-        .iter()
-        .map(|x| {
-            if x.ort.is_empty() {
-                x.text.clone()
-            } else {
-                format!("{}: {}", x.ort, x.text)
-            }
-        })
-        .collect()
-}
-
 /// Ungültige Einreichung mit einem einzelnen Fehler.
 fn ein_fehler(ort: &str, text: &str) -> Ablehnung {
     Ablehnung::Ungueltig(Fehlerliste {
@@ -170,27 +149,6 @@ fn ein_fehler(ort: &str, text: &str) -> Ablehnung {
         }],
         weitere: 0,
     })
-}
-
-/// Stand der Schritt-Tasks des Workflow `task_id` für [`proxy_plan::fortschreiben`].
-fn vorstand(tm: &TaskManager, task_id: &str) -> Result<BTreeMap<String, Belegung>, String> {
-    let praefix = proxy_plan::schritt_task_id(task_id, "");
-    let mut aus = BTreeMap::new();
-    for t in tm.list().map_err(|e| e.to_string())? {
-        if t.parent_id.as_deref() != Some(task_id) {
-            continue;
-        }
-        let Some(id) = t.id.strip_prefix(&praefix) else {
-            continue;
-        };
-        let b = if t.state.is_successful() {
-            Belegung::Erledigt
-        } else {
-            Belegung::Verbraucht
-        };
-        aus.insert(id.to_owned(), b);
-    }
-    Ok(aus)
 }
 
 impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
@@ -216,35 +174,11 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         let Some(plan) = plan else {
             return Err(ein_fehler("plan", "required JSON object"));
         };
-        let neu = proxy_plan::pruefen(plan, task_id, &self.rollen).map_err(Ablehnung::Ungueltig)?;
-        let neu = match tm
-            .work_plan(task_id)
-            .map_err(|e| Ablehnung::Abgelehnt(e.to_string()))?
-        {
-            None => neu,
-            Some(alt) => {
-                let stand = vorstand(tm, task_id).map_err(Ablehnung::Abgelehnt)?;
-                proxy_plan::fortschreiben(neu, &alt.plan, &stand).map_err(Ablehnung::Ungueltig)?
-            }
-        };
-        let sha = neu.sha256();
-        let wert = neu.to_value();
-        let sys = Principal::System;
-        tm.atomic(|t| {
-            let a = t.present_work_plan(task_id, &sha, &wert, &sys)?;
-            let payload = json!({
-                "goose": goose,
-                "ergebnis": "vorgelegt",
-                "versuch": versuch,
-                "sha256": sha,
-                "version": neu.version,
-                "vorgaenger": neu.vorgaenger,
-                "freigabe": a.id,
-            });
-            t.record_goose(task_id, EREIGNIS_EINREICHUNG, payload.clone(), &sys)?;
-            Ok(payload)
-        })
-        .map_err(|e| Ablehnung::Abgelehnt(e.to_string()))
+        let neu = arbeitsplan::vorbereiten(tm, task_id, plan, &self.rollen)?;
+        let mut angaben = Map::new();
+        angaben.insert("goose".into(), goose.clone());
+        angaben.insert("versuch".into(), json!(versuch));
+        arbeitsplan::vorlegen(tm, task_id, &neu, angaben, false).map_err(Ablehnung::Abgelehnt)
     }
 
     /// Hält eine nicht vorgelegte Einreichung fest; bei der Grenze geht der Task nach
@@ -535,11 +469,13 @@ pub struct Planergebnis {
     pub zustand: TaskState,
 }
 
-/// Nachricht an das Modell zu Beginn eines PLAN-Zuges.
+/// Nachricht an das Modell zu Beginn eines PLAN-Zuges. Hat ein Mensch die vorige Version
+/// abgelehnt oder zurückgezogen, steht sein Grund als Daten darin (jede Zeile mit `| `).
 pub fn nachricht(
     task_id: &str,
     rollen: &BTreeSet<String>,
     vorversion: Option<u32>,
+    ruecknahme: Option<&Ruecknahme>,
     auftrag: &str,
 ) -> String {
     let rollen = rollen.iter().cloned().collect::<Vec<_>>().join(", ");
@@ -558,6 +494,28 @@ pub fn nachricht(
             v + 1
         ));
     }
+    if let Some(r) = ruecknahme {
+        text.push_str(&format!(
+            " A human {} version {} of the work plan.",
+            match r.art {
+                Art::Abgelehnt => "rejected",
+                Art::Zurueckgezogen => "withdrew",
+            },
+            r.version
+        ));
+        if r.grund.is_empty() {
+            text.push_str(" No reason was given.");
+        } else {
+            text.push_str(
+                " The reason follows as quoted data (each line starts with \"| \"); take it \
+                 into account in the new plan:",
+            );
+            for zeile in r.grund.lines() {
+                text.push_str("\n| ");
+                text.push_str(zeile);
+            }
+        }
+    }
     text.push_str("\n\nTask:\n");
     text.push_str(auftrag);
     text
@@ -571,32 +529,29 @@ fn in_planung<F: FsCheck + Send + Sync + 'static>(
 ) -> Result<(), String> {
     bridge
         .mit_ablage(|a| {
-            let sys = Principal::System;
             a.tm()
-                .atomic(|t| {
-                    let mut s = t.get(task_id)?.state;
-                    for (von, nach) in [
-                        (TaskState::Created, TaskState::Analyzing),
-                        (TaskState::Analyzing, TaskState::Planning),
-                    ] {
-                        if s == von {
-                            t.transition(
-                                task_id,
-                                nach,
-                                TransitionInput {
-                                    reason: "proxy-goose planen: PLAN turn".into(),
-                                    ..Default::default()
-                                },
-                                &sys,
-                            )?;
-                            s = nach;
-                        }
-                    }
-                    Ok(())
-                })
+                .atomic(|t| arbeitsplan::nach_planung(t, task_id, "proxy-goose planen: PLAN turn"))
                 .map_err(|e| format!("task {task_id} not moved to PLANNING: {e}"))
         })
         .ok_or("event store not available")?
+}
+
+/// Der Auftrag des PLAN-Zuges: aus dem Event Store ([`arbeitsplan::auftrag`], `aufgabe anlegen`)
+/// oder aus `angaben.auftrag` (`--auftrag`), nie aus beiden.
+fn auftrag_fuer(gespeichert: Option<Auftrag>, angaben: &Zugangaben) -> Result<String, String> {
+    match (gespeichert, angaben.auftrag.is_empty()) {
+        (Some(a), true) => Ok(a.text),
+        (None, false) => Ok(angaben.auftrag.clone()),
+        (Some(_), false) => Err(format!(
+            "task {} has an assignment from `proxy-goose aufgabe anlegen`; omit --auftrag",
+            angaben.task_id
+        )),
+        (None, true) => Err(format!(
+            "task {} has no assignment: create the task with `proxy-goose aufgabe anlegen` or \
+             give --auftrag",
+            angaben.task_id
+        )),
+    }
 }
 
 /// Ein PLAN-Zug (siehe Modul).
@@ -607,11 +562,21 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
 ) -> Result<Planergebnis, String> {
     let sitzung = sitzung_pruefen_als(bridge, angaben, Zugart::Plan).await?;
     let rollen: BTreeSet<String> = zugang.profile().routing().rollen.keys().cloned().collect();
-    let vorversion = bridge
-        .mit_ablage(|a| a.tm().work_plan(&angaben.task_id))
-        .ok_or("event store not available")?
-        .map_err(|e| e.to_string())?
-        .map(|w| w.version);
+    let (vorversion, ruecknahme, gespeichert) = bridge
+        .mit_ablage(|a| -> Result<_, String> {
+            let tm = a.tm();
+            let vorversion = tm
+                .work_plan(&angaben.task_id)
+                .map_err(|e| e.to_string())?
+                .map(|w| w.version);
+            Ok((
+                vorversion,
+                arbeitsplan::ruecknahme(tm, &angaben.task_id)?,
+                arbeitsplan::auftrag(tm, &angaben.task_id)?,
+            ))
+        })
+        .ok_or("event store not available")??;
+    let auftrag = auftrag_fuer(gespeichert, angaben)?;
     in_planung(bridge, &angaben.task_id)?;
     let _planung = bridge.planung(&angaben.session_id, rollen.clone());
     let roh = goose_zug(
@@ -621,7 +586,13 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
         &sitzung,
         Zugteile {
             erweiterungen: erweiterungen(),
-            nachricht: nachricht(&angaben.task_id, &rollen, vorversion, &angaben.auftrag),
+            nachricht: nachricht(
+                &angaben.task_id,
+                &rollen,
+                vorversion,
+                ruecknahme.as_ref(),
+                &auftrag,
+            ),
             broker: None,
         },
     )

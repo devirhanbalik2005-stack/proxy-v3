@@ -115,7 +115,7 @@ pub fn zug_pruefen<F: FsCheck + Send + Sync + 'static>(
 }
 
 /// Zustand des Task für die Zugart `art` (RM-7; AP 4.I, I-V4).
-fn zustand_pruefen(
+pub(crate) fn zustand_pruefen(
     tm: &mut proxy_tasks::TaskManager,
     task_id: &str,
     art: Zugart,

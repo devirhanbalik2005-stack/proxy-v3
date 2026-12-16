@@ -672,7 +672,12 @@ fn verboten(c: char) -> bool {
             | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
 }
 
-fn text_fehler(t: &str, max: usize, mehrzeilig: bool) -> Option<String> {
+/// Prüft einen Text nach den Regeln für Plantexte: nicht leer, höchstens `max` Zeichen, keine
+/// Steuerzeichen außer `\n` und `\t` (nur `mehrzeilig`), kein `\r`, keine Bidi-Steuerung,
+/// Null-Breite, Zeilen- oder Absatztrenner. `None`, wenn der Text gilt, sonst der Grund (englisch).
+/// Auch für Texte, die ein Mensch neben dem Plan angibt (Auftrag, Grund einer Ablehnung, AP 4.I,
+/// I-V5).
+pub fn text_fehler(t: &str, max: usize, mehrzeilig: bool) -> Option<String> {
     if t.trim().is_empty() {
         return Some("must not be empty".into());
     }

@@ -956,7 +956,7 @@ nicht anders angegeben.
   „Wie empfohlen freigeben“). Zuschnitt (D-I1): 4.I-a (I-V1 bis I-V9: Planformat, Freigabe,
   PLAN-Zug, Befehle, Schritt-Tasks nacheinander, Planänderung, keine doppelte Ausführung) jetzt;
   4.I-b (Koordinator mit parallelen Strängen, Workspace Manager) mit eigener Spezifikation nach der
-  Abnahme von 4.I-a. Umgesetzt: I-V2, I-V3, I-V4. Spezifikation I-V1
+  Abnahme von 4.I-a. Umgesetzt: I-V2, I-V3, I-V4, I-V5. Spezifikation I-V1
   (`ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md`, Arbeitsplan-Freigabe in `proxy-tasks`, D-I2
   Variante B) freigegeben am 15.12.2026, 23:46 (Karte „Wie empfohlen freigeben“, F-I1 bis F-I6).
   IK-7 bleibt bis zur Messung außerhalb von 4.I (D-I10); Abnahme ohne Messung (D-I11).
@@ -1087,7 +1087,54 @@ nicht anders angegeben.
   `AWAITING_APPROVAL` jeden Aufruf schon im Inspector ab) und M-148 (Zustandsprüfung `PLANNING`
   im Dienst; dahinter Phasen-Invariante und V-2 in `present_work_plan`). Beide bleiben als
   zusätzliche Absicherung.
+- **Entscheidung (I-V5, D-I8):** Befehle für den Menschen in `proxy-goose`; die Logik steht in
+  `src/arbeitsplan.rs` und wird vom PLAN-Zug mitbenutzt (Prüfen und Fortschreiben, Vorlage, Stand
+  der Schritt-Tasks), die Befehle in `src/cli/aufgaben.rs`.
+  - `aufgabe anlegen`: Workflow-Task (`Principal::User`) und Auftrag als `goose.auftrag` (Text,
+    SHA-256, Zeichen, Name) in **einer** Transaktion. Der PLAN-Zug nimmt den Auftrag aus dem Event
+    Store; `--auftrag` gilt nur für Tasks ohne gespeicherten Auftrag (nie beide Quellen).
+  - Dateien (Auftrag, Plan) liest `proxy_sandbox::ablage::geschuetzt_lesen` wie Regeln und Profile:
+    kein Link oder Reparse Point, nur für den eigenen Benutzer beschreibbar, Größe begrenzt
+    (Auftrag 16 KiB, Plandatei 256 KiB, kanonisch weiter 64 KiB), UTF-8. Ein Plan kommt nie aus
+    einem Argument.
+  - `arbeitsplan freigeben`, `ablehnen`, `zurueckziehen`: nur mit `--von` (Pflicht) und dem Hash
+    des zuletzt vorgelegten Plans; freigeben nur `PENDING` in `AWAITING_APPROVAL`, nur einmal;
+    ablehnen nur `PENDING`; zurückziehen `PENDING` oder `GRANTED`. Danach führt das System einen
+    wartenden Workflow nach `PLANNING` zurück und hält Art, Name und Grund als
+    `goose.arbeitsplan_ruecknahme` fest (eine Transaktion). Der nächste PLAN-Zug nennt die
+    Rücknahme und den Grund als Daten (jede Zeile mit `| `).
+  - `aufgabe zeigen` und `arbeitsplan zeigen` lesen nur aus dem Event Store (Fortschritt und
+    nächster Schritt mit `proxy_plan::fortschritt`/`naechster`; Unterschied mit
+    `proxy_plan::unterschied`; kanonische Form zum Nachrechnen des Hash).
+  - `arbeitsplan vorlegen` (D-I8): ein Plan des Menschen durchläuft dieselben Prüfungen wie im
+    PLAN-Zug (`zug::Zugart::Plan`, `proxy_plan::pruefen` mit den Rollen der Profildatei,
+    Fortschreiben); `goose.plan_einreichung` mit `quelle` = `mensch` und `von`.
+- **Abweichungen vom Plan (I-V5):**
+  - `--von` ist für alle drei Entscheidungen Pflicht (Plan: KI-5.4 „Freigabe ohne `--von`“);
+    anders als beim Prüfplan (`plan freigeben`) gibt es keinen Rückgriff auf `USERNAME`/`USER`.
+    `aufgabe anlegen` und `arbeitsplan vorlegen` behalten den Rückgriff.
+  - Auftrag nach den Regeln für mehrzeilige Plantexte (`proxy_plan::text_fehler`, dafür öffentlich
+    gemacht): `\t` ist erlaubt (Plan: „keine Steuerzeichen außer Zeilenumbruch“), dafür auch
+    Bidi-Steuerung und Null-Breite verboten; `\r\n` wird `\n`, ein Byte-Order-Mark am Anfang
+    entfällt (Windows), Leerraum am Ende entfällt.
+  - Der Grund einer Rücknahme steht in einem eigenen Ereignis der Bridge, nicht in `decide`
+    (`proxy-tasks` unverändert). Entscheidung und Rückführung sind zwei Transaktionen; bricht der
+    Befehl dazwischen ab, holt derselbe Befehl die Rückführung nach (`"nachgeholt": true`), ohne
+    zweite Entscheidung.
+  - Zurückziehen bei laufendem Workflow ändert dessen Zustand nicht (ohne erteilte Freigabe zieht er
+    keinen Schritt mehr); ebenso hat ein Workflow in `NEEDS_REVIEW` nach zu vielen ungültigen
+    Plänen noch keinen Befehl zurück nach `PLANNING`. Beides kommt mit `arbeitsplan neu` (I-V7).
+  - KI-5.3 simuliert die Schritte über die Bibliothek; die Ausführung bringt I-V6.
+- **Tests (I-V5):** `goose-bridge/crates/proxy-goose-bridge/tests/cli_arbeitsplan.rs` mit
+  Skript-Server, kein Modell: KI-5.1 bis KI-5.6 (davon KI-5.3 zweifach mit gescheitertem Schritt),
+  Auftrag aus genau einer Quelle, Zurückziehen nach `PLANNING`, Plan aus Datei vom Menschen,
+  nachgeholte Rückführung, Freigabe nur für wartenden Workflow. Angriffsfälle AM-1 bis AM-9 in
+  `docs/POLICY_ATTACK_CASES.md`. Gegenproben M-151 bis M-168: 17 von 18 erkannt. Nicht erkannt:
+  M-164 (Prüfungen `zug::Zugart::Plan` vor einer Vorlage durch den Menschen), weil V-2 und V-5 in
+  `present_work_plan` dieselben Fälle abweisen; die Prüfung bleibt, damit der Weg des Menschen
+  dieselben Fehler früher und gleich meldet wie der PLAN-Zug.
 - **Folgen:** Keine neue externe Abhängigkeit (`proxy-tasks` hängt neu von `proxy-plan` ab, die
-  Bridge mit I-V4 ebenso). `proxy-policy`, `proxy-store` und Broker durch I-V2 bis I-V4
-  unverändert, Goose-Patches unverändert; bestehende Freigaben, Prüfpläne, Ziehungen und
-  Ausführungszüge ohne Arbeitsplan verhalten sich wie bisher.
+  Bridge mit I-V4 ebenso). `proxy-policy`, `proxy-store` und Broker durch I-V2 bis I-V5
+  unverändert, `proxy-tasks` durch I-V4 und I-V5 unverändert (I-V5 macht nur
+  `proxy_plan::text_fehler` öffentlich), Goose-Patches unverändert; bestehende Freigaben,
+  Prüfpläne, Ziehungen und Ausführungszüge ohne Arbeitsplan verhalten sich wie bisher.

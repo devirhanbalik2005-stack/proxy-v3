@@ -508,6 +508,19 @@
   und `planen` in `zug::goose_zug` (Zugarten `Ausfuehrung`, `Plan`). Tests `tests/planung.rs`
   (KI-4.1 bis KI-4.9, neue Version nach Ablehnung); `docs/POLICY.md`, `goose-bridge/README.md`,
   `docs/TASK_STATES.md`, `docs/POLICY_ATTACK_CASES.md` (AW-1 bis AW-5), ADR-024.
+- AP 4.I, I-V5 (D-I8): Befehle für den Menschen in `proxy-goose` (`src/arbeitsplan.rs`,
+  `src/cli/aufgaben.rs`): `aufgabe anlegen` (Workflow-Task und Auftrag aus einer geschützt
+  gelesenen Datei, Ereignis `goose.auftrag` in derselben Transaktion), `aufgabe zeigen`
+  (Zustand, Planversion, „step k of n“, nächster Schritt, Schritte mit Zustand, verbrauchte
+  Prüfläufe), `arbeitsplan zeigen` (Plan vollständig und kanonisch, Freigabe, Unterschied zur
+  Vorversion), `arbeitsplan vorlegen` (Plan eines Menschen als Datei), `arbeitsplan freigeben`
+  (nur mit `--von` und Hash des zuletzt vorgelegten Plans, nur `PENDING`, nur einmal),
+  `arbeitsplan ablehnen` und `zurueckziehen` (Rückführung nach `PLANNING`, Grund als Ereignis
+  `goose.arbeitsplan_ruecknahme`, im nächsten PLAN-Zug als Daten; Rückführung nach Abbruch
+  nachholbar). `planen` nimmt den Auftrag aus dem Event Store (`--auftrag` optional, nie beide).
+  `proxy_plan::text_fehler` öffentlich (Regeln für Plantexte auch für Auftrag und Grund). Tests
+  `tests/cli_arbeitsplan.rs` (KI-5.1 bis KI-5.6 und weitere); `goose-bridge/README.md`,
+  `README.md`, `docs/TASK_STATES.md`, `docs/POLICY_ATTACK_CASES.md` (AM-1 bis AM-9), ADR-024.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
