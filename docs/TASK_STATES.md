@@ -213,6 +213,13 @@ Spezifikation `ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md` (I-V1) freigegeben am 15
     `PLANNING` (aus `BLOCKED` und `NEEDS_REVIEW` direkt → `PLANNING`) und Ereignis
     `goose.planaenderung`. Danach wie Punkt 6 und 7: neue Version mit Vorgänger, erledigte Schritte
     vermerkt, neue Freigabe, neue Start-Ziehung.
+12. Abbruch und Fortsetzen (I-V8): `schritt` prüft zuerst, dass die Projektion der Tasks und
+    Freigaben den Ereignissen entspricht (sonst kein Zug, keine Änderung). Ein abgebrochener
+    Aufruf hinterlässt einen der Zustände aus Punkt 10, die der nächste Aufruf fortsetzt: einen
+    angelegten Schritt-Task (wird gezogen), einen Schritt in `RUNNING` (Zug ohne Ziehung, auch nach
+    einem bestandenen Gate; abgeschlossen wird nur nach dem Gate des eigenen Zuges) oder
+    erledigte Schritte bei offenem Workflow (Abschluss ohne Zug). Kein Schritt wird zweimal
+    gezogen oder abgeschlossen.
 
 | Nr. | Wächter (alle in einer Transaktion) |
 |---|---|

@@ -72,6 +72,10 @@
 //! zurückgezogen, offene Schritt-Tasks abgebrochen, Workflow zurück nach `PLANNING`; die neue
 //! Version braucht eine neue Freigabe.
 //!
+//! AP 4.I, I-V8: keine doppelte Ausführung: ein abgebrochener Aufruf von `schritt` wird
+//! fortgesetzt, ohne zweite Ziehung und ohne zweiten Abschluss; passt die Projektion der Tasks
+//! nicht zu den Ereignissen, läuft nichts ([`ablauf::lage`]).
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;

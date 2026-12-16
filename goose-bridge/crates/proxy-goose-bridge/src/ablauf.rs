@@ -4,7 +4,9 @@
 //! (`proxy-goose schritt`, beliebig oft wiederholbar). Alles, was der Aufruf entscheidet, liest er
 //! aus dem Event Store ([`lage`]); im Gespräch steht kein Zustand.
 //!
-//! 1. **Prüfung vor jeder Änderung** ([`lage`]): Workflow-Task ohne Eltern-Task mit Arbeitsplan,
+//! 1. **Prüfung vor jeder Änderung** ([`lage`]): Projektion der Tasks und Freigaben gleich dem,
+//!    was die Ereignisse ergeben (sonst [`PROJEKTION_ABWEICHEND`], I-V8); Workflow-Task ohne
+//!    Eltern-Task mit Arbeitsplan,
 //!    dessen Freigabe erteilt ist; Workflow in `AWAITING_APPROVAL`, `READY` oder `RUNNING`; der
 //!    nächste Schritt nach [`proxy_plan::naechster`]; für einen Zug ein gültiger Prüfplan des
 //!    Workflow-Task (erteilt, nicht verbraucht, nicht abgelaufen) für genau diesen Arbeitsordner.
@@ -37,9 +39,15 @@
 //! neue Version freigegeben ist.
 //!
 //! Absturzfenster (I-V8): Jeder Aufruf beginnt mit [`lage`] und setzt fort, was ein abgebrochener
-//! Aufruf hinterließ: einen angelegten, noch nicht gezogenen Schritt-Task; einen laufenden
-//! Schritt ohne Sitzung; erledigte Schritte ohne Abschluss des Workflow; einen gescheiterten
-//! Schritt ohne angehaltenen Workflow.
+//! Aufruf hinterließ; nichts wird zweimal gezogen oder abgeschlossen. Ziehung 0 und `RUNNING` des
+//! Workflow sowie Ziehung und `RUNNING` eines Schritts sind je eine Transaktion. Danach bleiben:
+//! ein angelegter, noch nicht gezogener Schritt-Task (wird gezogen); ein laufender Schritt mit
+//! oder ohne Sitzung, auch mit begonnener Arbeit (neuer Zug in derselben Sitzung, keine
+//! Ziehung); ein bestandenes Stop-Gate ohne Abschluss (abgeschlossen wird nur nach dem Gate des
+//! eigenen Zuges, ein bestandener Lauf zum selben Dateistand gilt dort ohne neue Ziehung);
+//! erledigte Schritte ohne Abschluss des Workflow (Abschluss ohne Zug); ein gescheiterter Schritt
+//! ohne angehaltenen Workflow (wird angehalten). Wie unterbrochene Arbeit zu bewerten ist, bleibt
+//! 4.J (D-I9).
 
 use std::collections::BTreeSet;
 use std::path::PathBuf;
@@ -72,6 +80,10 @@ use crate::Bridge;
 pub const EREIGNIS_ABWEICHUNG: &str = "goose.schritt_abweichung";
 /// Anfang der Nachricht eines Schritt-Zuges an das Modell.
 pub const PRAEFIX: &str = "[proxy step]";
+/// Meldung, wenn die Projektion der Tasks und Freigaben nicht zu den Ereignissen passt (I-V8).
+pub const PROJEKTION_ABWEICHEND: &str = "the tasks and approvals of the event store do not match \
+     its events (changed or damaged outside the proxy); no step runs and nothing changes: check \
+     the store with `proxy-goose pruefen --db <file>`";
 
 fn fehler(e: impl std::fmt::Display) -> String {
     e.to_string()
@@ -157,6 +169,10 @@ fn staende(tm: &TaskManager, wf: &str) -> Result<std::collections::BTreeMap<Stri
 /// Prüft, was der nächste Aufruf für `angaben.workflow` tut, ohne etwas zu ändern (siehe Modul).
 pub fn lage(tm: &TaskManager, angaben: &Schrittangaben) -> Result<Lage, String> {
     let wf = angaben.workflow.as_str();
+    // I-V8 (AW-15, KI-8.3): die Ereignisse sind die Quelle; weicht die Projektion ab, läuft nichts
+    if !tm.projection_matches_events().map_err(fehler)? {
+        return Err(PROJEKTION_ABWEICHEND.to_owned());
+    }
     let task = tm.get(wf).map_err(fehler)?;
     if let Some(eltern) = &task.parent_id {
         return Err(format!(

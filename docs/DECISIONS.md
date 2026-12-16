@@ -965,7 +965,7 @@ nicht anders angegeben.
   „Wie empfohlen freigeben“). Zuschnitt (D-I1): 4.I-a (I-V1 bis I-V9: Planformat, Freigabe,
   PLAN-Zug, Befehle, Schritt-Tasks nacheinander, Planänderung, keine doppelte Ausführung) jetzt;
   4.I-b (Koordinator mit parallelen Strängen, Workspace Manager) mit eigener Spezifikation nach der
-  Abnahme von 4.I-a. Umgesetzt: I-V2, I-V3, I-V4, I-V5, I-V6, I-V7. Spezifikation I-V1
+  Abnahme von 4.I-a. Umgesetzt: I-V2, I-V3, I-V4, I-V5, I-V6, I-V7, I-V8. Spezifikation I-V1
   (`ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md`, Arbeitsplan-Freigabe in `proxy-tasks`, D-I2
   Variante B) freigegeben am 15.12.2026, 23:46 (Karte „Wie empfohlen freigeben“, F-I1 bis F-I6).
   IK-7 bleibt bis zur Messung außerhalb von 4.I (D-I10); Abnahme ohne Messung (D-I11).
@@ -1289,10 +1289,60 @@ nicht anders angegeben.
   als Nachricht und beendet den Zug (`error_outcome` in `oi-kit-agent/src/inference.rs`), ein
   Fehler im Ereignisstrom selbst entsteht im Test nicht; derselbe Zweig ist auch in `zug.rs` und
   `planung.rs` ohne Test.
+- **Entscheidung (I-V8, D-I9):** Keine doppelte Ausführung, ohne Testhaken im Produktionscode
+  (ADR-014):
+  - `schritt` entscheidet nur aus dem Event Store (`ablauf::lage`), neu als Erstes: Die Projektion
+    der Tasks, Abhängigkeiten und Freigaben muss dem entsprechen, was die Ereignisse ergeben
+    (`TaskManager::projection_matches_events`, dieselbe Prüfung wie `proxy-goose pruefen`). Sonst
+    endet der Aufruf ohne Zug, Ereignis und Zustandswechsel mit `ablauf::PROJEKTION_ABWEICHEND`
+    (AW-15, KI-8.3). Die Hash-Kette prüft `lage` nicht (weiter `proxy-goose pruefen`): Wer die
+    Datei schreiben kann, kann auch eine gültige Kette schreiben; davor schützt R-2.
+  - Absturzfenster: Ziehung 0 und `RUNNING` des Workflow sowie Ziehung und `RUNNING` eines
+    Schritts sind je eine Transaktion (seit I-V6). Nach einem Abbruch setzt der nächste Aufruf
+    fort: Schritt-Task angelegt, nicht gezogen → genau eine Ziehung; Schritt `RUNNING` mit oder
+    ohne Sitzung, auch mit begonnener Arbeit → Zug in der verknüpften Sitzung, keine Ziehung;
+    Stop-Gate bestanden, Schritt nicht abgeschlossen → abgeschlossen wird nur nach dem Gate des
+    eigenen Zuges, ein bestandener Lauf zum selben Dateistand gilt dort ohne neue Ziehung aus dem
+    Prüfplan; alle Schritte erledigt, Workflow offen → Abschluss ohne Zug und ohne Broker;
+    Workflow abgeschlossen → Meldung, nichts geschieht (KI-8.2). Zwischen dem Anlegen der
+    Goose-Sitzung und ihrer Verknüpfung bleibt bei einem Abbruch höchstens eine nicht verknüpfte
+    Goose-Sitzung (alle ihre Werkzeugaufrufe werden abgelehnt); der nächste Aufruf legt eine neue
+    an.
+  - Wie unterbrochene Arbeit zu bewerten ist (die Datei eines abgebrochenen Zuges bleibt und gilt
+    im nächsten Zug als vorhanden), die Wiederaufnahme der Goose-Sitzung über ihren Verlauf
+    hinaus, Memory und die Gruppe-E-Messung bleiben in 4.J (D-I9).
+- **Abweichungen vom Plan (I-V8):**
+  - Der externe Killer trifft nur von außen sichtbare Stellen: Das Programm `proxy-goose` läuft
+    als eigener Prozess ohne Broker und wird hart beendet (`Child::kill`), während der
+    Skript-Server eine Antwort zurückhält: im ersten Modellaufruf eines Schritts (nach Ziehung,
+    `RUNNING` und Sitzung) und mitten im Zug nach einer geschriebenen Datei. Die übrigen Fenster
+    (zwischen Anlegen und Ziehung, zwischen Gate-PASS und Abschluss, zwischen letztem Schritt und
+    Workflow-Abschluss) bildet der Test mit denselben Aufrufen der Task Engine nach wie das
+    Programm, so wie ADR-014 exakte Stellen im Modell nachweist. Das Fenster „zwischen Ziehung
+    und `RUNNING`“ gibt es nicht (eine Transaktion).
+  - Der Abgleich vergleicht die ganze Projektion (alle Tasks und Freigaben), nicht nur die des
+    Workflow: Eine Abweichung irgendwo hält jeden Schritt-Zug im Event Store an (fail closed).
+    [Annahme] Der Aufwand (alle Ereignisse je Aufruf neu abspielen) ist gegenüber einem Modellzug
+    klein; nicht gemessen.
+  - Ein Abbruch zwischen den beiden Transaktionen von `planaenderung::aendern` ist seit I-V7
+    abgedeckt (`neu_nach_zurueckziehen_holt_die_rueckfuehrung_nach`).
+- **Tests (I-V8):** `goose-bridge/crates/proxy-goose-bridge/tests/ablauf_abbruch.rs` (Skript-Server,
+  kein Modell; fortgesetzt wird im Prozess mit dem Testbroker): `ki_8_1_und_8_2_abbruch_des_prozesses`
+  (externer Killer zweimal, danach KI-8.2 im Prozess und als eigener Prozess),
+  `ki_8_1_schritt_angelegt_nicht_gezogen`, `ki_8_1_gate_bestanden_nicht_abgeschlossen` (auch: ein
+  Zug ohne eigenes Gate schließt trotz des alten PASS nicht ab),
+  `ki_8_1_schritte_erledigt_workflow_offen` (Abschluss durch den eigenen Prozess ohne Broker),
+  `ki_8_3_manipulierte_projektion` (Schritt in der Projektion wieder `RUNNING`: kein Zug, kein
+  Ereignis, kein Modellaufruf, auch nicht als eigener Prozess, `pruefen` mit Exit 4; mit
+  richtiger Projektion läuft Schritt 2). Nach jedem Fall Hash-Kette und Projektion geprüft. Der
+  Killer nutzt `Child::kill` wie der bestehende Absturztest des Event Store und läuft auf Linux,
+  macOS und Windows. Angriffsfälle AD-1 bis AD-6 in `docs/POLICY_ATTACK_CASES.md`. Gegenproben
+  M-222 bis M-228 (Abgleich, altes Gate-PASS, Abschluss ohne Zug, Anlegen, Sitzung, Ziehung,
+  Fortsetzen eines angelegten Schritts): 7 von 7 erkannt.
 - **Folgen:** Keine neue externe Abhängigkeit (`proxy-tasks` hängt neu von `proxy-plan` ab, die
-  Bridge mit I-V4 ebenso). `proxy-policy`, `proxy-store` und Broker durch I-V2 bis I-V7
-  unverändert, `proxy-tasks` durch I-V4 bis I-V7 unverändert (I-V5 macht nur
+  Bridge mit I-V4 ebenso). `proxy-policy`, `proxy-store` und Broker durch I-V2 bis I-V8
+  unverändert, `proxy-tasks` durch I-V4 bis I-V8 unverändert (I-V5 macht nur
   `proxy_plan::text_fehler` öffentlich, I-V6 ergänzt `proxy_plan::schicht_mit`),
-  `proxy-sandbox` und `proxy-context` durch I-V6 und I-V7 unverändert, die Kern-Crates durch I-V7
-  gar nicht, Goose-Patches unverändert; bestehende Freigaben,
+  `proxy-sandbox` und `proxy-context` durch I-V6 bis I-V8 unverändert, die Kern-Crates durch I-V7
+  und I-V8 gar nicht, Goose-Patches unverändert; bestehende Freigaben,
   Prüfpläne, Ziehungen und Ausführungszüge ohne Arbeitsplan verhalten sich wie bisher.

@@ -36,7 +36,7 @@ Laufwerk E:) und Ausnahmen stehen in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 - [docs/POLICY_ATTACK_CASES.md](docs/POLICY_ATTACK_CASES.md) – Angriffsfälle
 - [docs/STATUS.md](docs/STATUS.md) – Umsetzungsstand, bekannte Grenzen und offene Punkte
 - [broker/README.md](broker/README.md), [broker/protocol/PROTOCOL.md](broker/protocol/PROTOCOL.md) – Sandbox-Broker und Protokoll psb/2
-- [goose-bridge/README.md](goose-bridge/README.md) – Goose-Bridge und Befehlszeile `proxy-goose` (Züge, PLAN-Zug, Aufgaben und Arbeitspläne für den Menschen, schrittweise Ausführung, Planänderung)
+- [goose-bridge/README.md](goose-bridge/README.md) – Goose-Bridge und Befehlszeile `proxy-goose` (Züge, PLAN-Zug, Aufgaben und Arbeitspläne für den Menschen, schrittweise Ausführung, Planänderung, Abbruch und Fortsetzen)
 - [docs/JOURNAL_MIGRATION.md](docs/JOURNAL_MIGRATION.md) – Migration eines psb/1-Journals (nur mit Freigabe)
 - [docs/ABNAHME_T0_T11.md](docs/ABNAHME_T0_T11.md) – vorbereitete Abnahme auf dem Zielrechner (nicht ausgeführt)
 - [CHANGELOG.md](CHANGELOG.md), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)

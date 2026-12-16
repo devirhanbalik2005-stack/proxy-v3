@@ -138,3 +138,9 @@ Ausführung an: Freigabe zurückgezogen, offene Schritt-Tasks abgebrochen,
 Workflow zurück nach `PLANNING`. Die neue Version schreibt
 `proxy_plan::fortschreiben` fort (erledigte Schritte bleiben erledigt) und
 braucht eine neue Freigabe.
+
+Abbruch und Fortsetzen (I-V8): `schritt` entscheidet nur aus dem Event Store
+und prüft vorher, dass die Projektion der Tasks den Ereignissen entspricht.
+Ein abgebrochener Aufruf wird fortgesetzt, ohne einen Schritt zweimal zu
+ziehen oder abzuschließen; abgeschlossen wird nur nach dem Stop-Gate des
+eigenen Zuges.

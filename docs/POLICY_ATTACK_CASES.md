@@ -270,3 +270,19 @@ Angriffe und Fehlbedienungen bei `proxy-goose arbeitsplan neu` und `proxy_plan__
 | AN-7 | Neue Version ändert einen erledigten Schritt oder verwendet die Id eines abgebrochenen Schritts wieder (Mensch oder Modell) | ungültig, nichts vorgelegt | `ki_7_4_erledigter_schritt_bleibt_unveraendert`, `modell_verlangt_planaenderung_im_schritt` |
 | AN-8 | `arbeitsplan neu` ohne `--von` oder Grund, in `AWAITING_APPROVAL` oder `PLANNING` | abgelehnt, keine Änderung | `arbeitsplan_neu_nur_in_zulaessigen_zustaenden` |
 | AN-9 | Abbruch zwischen Rückzug der Freigabe und Rückführung; `zurueckziehen` an einem laufenden Workflow | kein Schritt mehr; `arbeitsplan neu` holt die Rückführung nach, die Freigabe wird nur einmal zurückgezogen | `neu_nach_zurueckziehen_holt_die_rueckfuehrung_nach` |
+
+## Doppelte Ausführung und Abbruch (AP 4.I, I-V8)
+
+Abbrüche von `proxy-goose schritt` und eine manipulierte Projektion (AD-1 ff.); Logik in
+`goose-bridge/crates/proxy-goose-bridge/src/ablauf.rs` (`lage`), Tests in
+`goose-bridge/crates/proxy-goose-bridge/tests/ablauf_abbruch.rs` (Skript-Server statt Modell;
+externer Killer am eigenen Prozess, sonst nachgebildete Absturzfenster, ADR-014).
+
+| ID | Fall | Erwartet | Test |
+|---|---|---|---|
+| AD-1 | Prozess im ersten Modellaufruf eines Schritts hart beendet | nächster Aufruf: dieselbe Sitzung, keine zweite Ziehung, ein Abschluss | `ki_8_1_und_8_2_abbruch_des_prozesses` |
+| AD-2 | Prozess mitten im Zug nach einer geschriebenen Datei hart beendet | Datei bleibt; nächster Aufruf ohne Ziehung, Gate mit dem aktuellen Stand, ein Abschluss | `ki_8_1_und_8_2_abbruch_des_prozesses` |
+| AD-3 | Abbruch zwischen Anlegen des Schritt-Task und seiner Ziehung | genau eine Ziehung, kein zweiter Start des Workflow | `ki_8_1_schritt_angelegt_nicht_gezogen` |
+| AD-4 | Abbruch nach bestandenem Stop-Gate, vor dem Abschluss; Zug danach ohne eigenes Gate | kein Abschluss aus dem alten PASS; mit eigenem Gate ein Abschluss mit dem vorhandenen Lauf, keine neue Ziehung aus dem Prüfplan | `ki_8_1_gate_bestanden_nicht_abgeschlossen` |
+| AD-5 | Abbruch nach dem letzten Schritt, vor dem Abschluss des Workflow; Aufrufe nach dem Abschluss | Abschluss ohne Zug, ohne Broker, ohne Ziehung; danach nur eine Meldung, kein Ereignis | `ki_8_1_schritte_erledigt_workflow_offen`, `ki_8_1_und_8_2_abbruch_des_prozesses` |
+| AD-6 | Erledigter Schritt in der Projektion wieder `RUNNING` (Ereignisse widersprechen) | kein Zug, kein Ereignis, kein Modellaufruf; `proxy-goose pruefen` Exit 4 | `ki_8_3_manipulierte_projektion` |

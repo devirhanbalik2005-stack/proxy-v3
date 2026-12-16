@@ -290,6 +290,18 @@ Schritt-Tasks eines Arbeitsplans ab.
 Tests: `tests/ablauf.rs` (KI-6.1 bis KI-6.10, Skript-Server und Testbroker,
 kein Modell).
 
+Abbruch (I-V8): Wird `schritt` abgebrochen (Prozess beendet, Rechner aus),
+setzt der nächste Aufruf fort: Ein angelegter Schritt wird gezogen, ein
+laufender Schritt bekommt einen Zug in seiner Sitzung (ohne neue Ziehung),
+erledigte Schritte schließen den Workflow ohne Zug ab. Abgeschlossen wird ein
+Schritt nur nach dem Stop-Gate des eigenen Zuges; ein bestandener Lauf zum
+selben Dateistand zählt dort ohne neue Ziehung. Dateien eines abgebrochenen
+Zuges bleiben liegen; ihre Bewertung folgt mit 4.J. Passt die Projektion der
+Tasks nicht zu den Ereignissen (Datenbank außerhalb des Proxy geändert),
+läuft kein Schritt: `proxy-goose pruefen --db <datei>` zeigt die Abweichung.
+Tests: `tests/ablauf_abbruch.rs` (KI-8.1 bis KI-8.3; externer Killer am
+eigenen Prozess `proxy-goose`, Skript-Server, kein Modell).
+
 ## Planänderung (AP 4.I, I-V7, ADR-024)
 
 Jede Änderung des Plans braucht eine neue Version und eine neue Freigabe

@@ -544,7 +544,16 @@
   `aufgabe zeigen` nennt den Grund. Neue Version nur mit neuer Freigabe, danach neue
   Start-Ziehung. Tests `tests/planaenderung.rs` (KI-7.1 bis KI-7.6), Hilfen der Schritt-Tests in
   `tests/gemeinsam/ablaufhilfe.rs`; `goose-bridge/README.md`, `docs/POLICY.md`,
-  `docs/TASK_STATES.md`, `docs/POLICY_ATTACK_CASES.md` (AN-1 bis AN-9), ADR-024. Gegenproben M-196 bis M-221: 21 von 26 erkannt.
+  `docs/TASK_STATES.md`, `docs/POLICY_ATTACK_CASES.md` (AN-1 bis AN-9), ADR-024. Gegenproben
+  M-196 bis M-221: 21 von 26 erkannt.
+- AP 4.I, I-V8 (D-I9): keine doppelte Ausführung. `schritt` prüft vor jeder Entscheidung, dass die
+  Projektion der Tasks und Freigaben den Ereignissen entspricht (sonst kein Zug, keine Änderung).
+  Tests `tests/ablauf_abbruch.rs`: externer Killer am eigenen Prozess `proxy-goose` (im ersten
+  Modellaufruf und mitten im Zug), nachgebildete Absturzfenster (angelegt nicht gezogen, Gate
+  bestanden nicht abgeschlossen, Schritte erledigt Workflow offen), wiederholte Aufrufe nach dem
+  Abschluss, manipulierte Projektion (KI-8.1 bis KI-8.3); `docs/TASK_STATES.md`,
+  `docs/POLICY_ATTACK_CASES.md` (AD-1 bis AD-6), ADR-024. Gegenproben M-222 bis M-228: 7 von 7
+  erkannt.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
