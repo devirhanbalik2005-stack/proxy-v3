@@ -557,6 +557,9 @@
 - AP 4.I, I-V8 (Behebung): Das Programm `proxy-goose` führt seine Befehle in einem Arbeitsthread
   mit 8 MiB Stapel aus; unter Windows lief der Hauptthread (1 MiB) im ersten Goose-Zug über
   (Befund der Windows-CI, ADR-024).
+- AP 4.I-a abgenommen am 16.12.2026, 12:58 (CI-Lauf 49729619172 zu `41cab0f` 12/12 PASS);
+  `docs/STATUS.md` und ADR-024 nachgetragen. Gruppe-E-Nachweis mit Modell bleibt bis zur Messung
+  offen; 4.J beginnt erst nach 4.I-b.
 - AP 4.I, I-V9: End-to-End-Test des Arbeitsplans mit echtem Broker und GCC (`tests/e2e_arbeitsplan.rs`,
   Windows-CI, Job `gcc einzelschritte`): PLAN-Zug mit abgewiesenem Schreibversuch, Freigabe durch
   einen Menschen, Schritt 1 mit Bau-FAIL und Korrektur, Planänderung ohne Freigabe ohne Zug,

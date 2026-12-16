@@ -965,7 +965,9 @@ nicht anders angegeben.
   „Wie empfohlen freigeben“). Zuschnitt (D-I1): 4.I-a (I-V1 bis I-V9: Planformat, Freigabe,
   PLAN-Zug, Befehle, Schritt-Tasks nacheinander, Planänderung, keine doppelte Ausführung) jetzt;
   4.I-b (Koordinator mit parallelen Strängen, Workspace Manager) mit eigener Spezifikation nach der
-  Abnahme von 4.I-a. Umgesetzt: I-V2 bis I-V9 (4.I-a vollständig, Abnahme ausstehend). Spezifikation I-V1
+  Abnahme von 4.I-a. Umgesetzt: I-V2 bis I-V9. **4.I-a abgenommen am 16.12.2026, 12:58** (Karte
+  „Abnehmen, zuerst 4.I-b“; CI-Lauf 49729619172 zu `41cab0f` 12/12 PASS); 4.J beginnt erst nach
+  4.I-b. Spezifikation I-V1
   (`ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md`, Arbeitsplan-Freigabe in `proxy-tasks`, D-I2
   Variante B) freigegeben am 15.12.2026, 23:46 (Karte „Wie empfohlen freigeben“, F-I1 bis F-I6).
   IK-7 bleibt bis zur Messung außerhalb von 4.I (D-I10); Abnahme ohne Messung (D-I11).
