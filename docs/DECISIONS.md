@@ -1629,7 +1629,7 @@ nicht anders angegeben.
 - **Status:** Plan `ap4/AP4_4J_PLAN.md` mit D-J1 bis D-J10 freigegeben am 21.12.2026, 23:22 (Karte
   „Wie empfohlen freigeben“). 4.J ist geteilt (D-J1): 4.J-a Recovery (J-V1 bis J-V5) mit eigener
   Abnahme; 4.J-b Memory erst nach einer eigenen Spezifikation mit Freigabe (J-V6). Umgesetzt: J-V1,
-  J-V2.
+  J-V2, J-V3.
 - **Kontext:** Belegte Schritte werden seit 4.I-a übersprungen (Auswahl nur aus dem Event Store,
   Abschluss nur mit Nachweis, Absturzfenster I-V8, ADR-024). Offen blieb nach D-I9, wie
   unterbrochene Arbeit fortgesetzt und bewertet wird. Ein unterbrochener Zug war im Event Store
@@ -1653,6 +1653,14 @@ nicht anders angegeben.
   Kontext-Lesungen aus 4.H unverändert bleibt); eine verbotene Datei oder ein Link wird nie genannt,
   eine Abweichung daran steht nur im Ereignis. Nichts wird zurückgesetzt (D-J3), nichts gesperrt und
   kein Prüflauf wiederholt (D-J10).
+- **Entscheidung (J-V3):** Die Fortsetzung bekommt den Befund als Daten in derselben Sitzung
+  (`Befund::hinweis`, angehängt von `ablauf::nachricht` nach dem Auftrag): fester englischer Text
+  und Datenzeilen (`| `, höchstens `MAX_HINWEIS_ZEILEN` = 40, je Zeile `proxy_index::text::sichtbar`
+  mit `MAX_ZEILE`). Nach einem Abbruch: „interrupted“, Aufrufe ohne Ergebnis mit Entscheidung der
+  Richtlinie und die geschriebenen Dateien; nach einem regulären Ende ohne PASS nur dieses mit Grund.
+  Abweichungen ohne SHA-256 (das Modell braucht nur Pfad, Herkunft und ob es die Datei gibt). Ohne
+  Hinweis bleibt die Nachricht bitgleich (Anfang des Prompts stabil, H-V9). Der Block ist kein
+  Abschlussweg: abgeschlossen wird nur nach bestandenem Stop-Gate des eigenen Zuges.
 - **Begründung:** Ein Ende ist nur dann im Event Store, wenn der Prozess den Zug regulär beendet
   hat; ein fehlendes Ende ist deshalb ein sicheres Zeichen für einen Abbruch. Gehen Goose-Datenbank
   und Event Store auseinander (kein gemeinsames Commit), gilt der Zug als unterbrochen; das führt
@@ -1661,7 +1669,9 @@ nicht anders angegeben.
   ADR-014), KJ-1.5 in KI-12.7. Gegenproben M-262 bis M-268. Nicht getestet: Ausgang `fehler`
   (Skript-Server kann keinen Fehler im Strom auslösen). J-V2: KJ-2.1 bis KJ-2.6 in
   `tests/wiederaufnahme.rs` (offene Aufrufe nachgebildet in der Goose-Sitzung, KJ-2.5 nur Unix),
-  KJ-2.7 in `tests/koordinator.rs` (Strang, externer Killer), Gegenproben M-269 bis M-277.
+  KJ-2.7 in `tests/koordinator.rs` (Strang, externer Killer), Gegenproben M-269 bis M-277. J-V3:
+  KJ-3.1 bis KJ-3.3 und KJ-3.5 in `tests/wiederaufnahme.rs`, KJ-3.4 in `tests/koordinator.rs`,
+  Gegenproben M-278 bis M-286.
 - **Folgen:** Eine Ereignisart mehr je Zug (zwei Ereignisse). KF-5.1 erwartet nach dem Ende des Task
   zusätzlich das Ende des Zuges. J-V2: Am Ende jedes Zuges liest die Bridge die geschriebenen
   Dateien des Task (mit Prüfung der Richtlinie je Datei); bei einer Fortsetzung zusätzlich einmal

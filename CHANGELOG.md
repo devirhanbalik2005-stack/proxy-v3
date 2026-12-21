@@ -677,6 +677,18 @@
   (`tests/wiederaufnahme.rs`; KJ-2.5 Link nur unter Unix) und KJ-2.7 (`tests/koordinator.rs`,
   externer Killer); KI-12.8 prüft zusätzlich den Befund beider Stränge. Gegenproben M-269 bis
   M-277: 9 von 9 erkannt.
+- AP 4.J-a, J-V3 (ADR-026): Fortsetzung mit Wiederaufnahme-Hinweis. Hat der Befund dem Modell
+  etwas zu sagen (`Befund::hinweis`), hängt `ablauf::nachricht` nach dem Auftrag einen Block an:
+  fester englischer Text (`[proxy resume]`; nach einem Abbruch „interrupted … may or may not have
+  been applied … do not repeat work that is already done“, nach einem regulären Ende ohne PASS nur
+  dieses mit Grund) und Datenzeilen (`| `): letzter Zug, Stop-Gate, Aufrufe ohne Ergebnis,
+  Abweichungen ohne SHA-256 und, nur nach einem Abbruch, die geschriebenen Dateien. Höchstens 40
+  Datenzeilen, jede sichtbar gemacht und auf `MAX_ZEILE` gekürzt; eine verbotene Datei wird nie
+  genannt. Ohne Hinweis ist die Nachricht bitgleich zur bisherigen (Vorlage
+  `tests/daten/nachricht_schritt.txt`). Der Block ändert keinen Zustand; abgeschlossen wird weiter
+  nur nach bestandenem Stop-Gate. Tests KJ-3.1 bis KJ-3.3 und KJ-3.5 (`tests/wiederaufnahme.rs`),
+  KJ-3.4 (`tests/koordinator.rs`, Runde: nur der unterbrochene Strang bekommt den Block).
+  Gegenproben M-278 bis M-286: 9 von 9 erkannt.
 
 ### Sicherheit
 - P-1: `cc1`/`cc1plus` luden DLLs aus dem Kettenordner (aktuelles Verzeichnis vor `PATH`). Eingaben

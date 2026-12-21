@@ -767,6 +767,10 @@ Befund (`wiederaufnahme`, J-V2): unterbrochen oder Ausgang des letzten Zuges, of
 Werkzeugaufrufe der Goose-Sitzung, Dateien und Abweichungen gegen das letzte Ende (Herkunft
 `unterbrochener_zug` oder `aussen`), letzte Entscheidung des Stop-Gate. Gibt es etwas zu melden,
 steht er im Ereignis `goose.wiederaufnahme` und in der Ausgabe (Feld `wiederaufnahme`). Verbotene
-Dateien werden nie genannt. Nichts wird zurückgesetzt. Tests: `tests/wiederaufnahme.rs` (J-V1,
-J-V2), KJ-2.7 in `tests/koordinator.rs`.
+Dateien werden nie genannt. Nichts wird zurückgesetzt.
+
+Hat der Befund dem Modell etwas zu sagen, hängt die Bridge an die Nachricht des Zuges einen Block
+`[proxy resume]` mit festem Text und Datenzeilen (`| `, höchstens 40, sichtbar gemacht und gekürzt;
+J-V3). Ohne Hinweis ist die Nachricht unverändert. Tests: `tests/wiederaufnahme.rs` (J-V1 bis
+J-V3), KJ-2.7 und KJ-3.4 in `tests/koordinator.rs`.
 

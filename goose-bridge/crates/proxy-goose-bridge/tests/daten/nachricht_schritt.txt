@@ -1,0 +1,4 @@
+[proxy step] Step 2 of 4 of the approved work plan for task wf (step task wf.schritt-s2). The proxy context below shows this step as data: title, description, criteria and expected files, and the steps that are already done. Work only on this step; do not repeat completed steps and do not start later ones. Before you finish, build with the approved check plan (proxy_verify__build): the proxy completes the step only after a passing build of the current files. Writing that the step is done changes nothing. If the approved plan cannot work, do not improvise: call proxy_plan__request_replan with the reason; a human approves a new plan.
+
+Task:
+Add the functions c() and d() to the library.

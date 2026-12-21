@@ -21,6 +21,7 @@
 //!   bei K = 2): nichts läuft.
 //!
 //! - AP 4.J-a, KJ-2.7: Befund eines unterbrochenen Strangs aus seiner Kopie (externer Killer).
+//! - AP 4.J-a, KJ-3.4: nur der unterbrochene Strang bekommt den Hinweis (externer Killer).
 //! - KI-12.8b (UW-8, Befund I-V12): solange eine begonnene Übernahme nicht beendet ist, kein Zug
 //!   und keine andere Übernahme.
 //! - I-V13, KI-13.1 bis KI-13.3 (AK-7, AK-8, AK-13): parallele Stränge ohne Kollision, genau ein
@@ -37,18 +38,21 @@ use std::process::{Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
+use gemeinsam::abbruchhilfe::ohne_broker;
 use gemeinsam::ablaufhilfe::{plan_mit, schritt_json, Ablauf, KAPUTT};
 use gemeinsam::skriptserver::{props_json, Chat, Props, Skriptserver};
 use gemeinsam::strangdateien::{lies, relativ, stand_von};
 use gemeinsam::zugaufbau::nacheinander;
 use gemeinsam::zughilfe::{
-    chat_anfragen, json_von, laufzeit, profiltext, rufen_mit, skript, text, ALIAS, KONTEXT, MODELL,
+    chat_anfragen, json_von, laufzeit, profiltext, rufen_mit, skript, text, texte, ALIAS, KONTEXT,
+    MODELL,
 };
 use proxy_goose_bridge::ablauf::PROJEKTION_ABWEICHEND;
 use proxy_goose_bridge::cli::{BrokerAngaben, BrokerQuelle};
 use proxy_goose_bridge::planung::WERKZEUG_NEU_VOLL;
 use proxy_goose_bridge::pruefung::{BrokerZugang, Verbindung};
 use proxy_goose_bridge::strang;
+use proxy_goose_bridge::wiederaufnahme::HINWEIS_PRAEFIX;
 use proxy_tasks::{TaskManager, TaskState};
 use serde_json::{json, Value};
 
@@ -805,17 +809,8 @@ fn kj_2_7_befund_eines_strangs_aus_der_kopie() {
     );
     f.je("s1", vec![relativ("include/c.h", C_H), haengt()]);
     f.je("s2", vec![haengt()]);
-    let mut args = Vec::new();
-    let mut it = f.args("10", &[]).into_iter();
-    while let Some(a) = it.next() {
-        if a == "--broker" || a == "--broker-konfig" {
-            it.next();
-        } else {
-            args.push(a);
-        }
-    }
     let mut k = Command::new(PROGRAMM)
-        .args(&args)
+        .args(ohne_broker(f.args("10", &[])))
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -855,6 +850,79 @@ fn kj_2_7_befund_eines_strangs_aus_der_kopie() {
     let b2 = &strang_von(&e, "s2")["schritt"]["wiederaufnahme"];
     assert_eq!(b2["unterbrochen"], true, "{e}");
     assert_eq!(b2["dateien"], json!([]), "{e}");
+    f.x.kette_ok();
+}
+
+/// AP 4.J-a, KJ-3.4: Nur der unterbrochene Strang bekommt den Hinweis. Der erste Aufruf läuft als
+/// eigener Prozess mit `--straenge 1`: nur `s1` wird gezogen, schreibt `include/c.h` und wartet
+/// dann im Modellaufruf; der Prozess wird hart beendet. Die nächste Runde (zwei Stränge) setzt `s1`
+/// fort und zieht `s2` neu: die Anfrage von `s1` enthält den Block, die von `s2` nicht.
+#[test]
+fn kj_3_4_nur_der_unterbrochene_strang_bekommt_den_hinweis() {
+    let f = Fall::neu(
+        plan_k(
+            2,
+            vec![
+                schritt_json("s1", "Declare c", "include/c.h", &[]),
+                schritt_json("s2", "Implement d", "src/d.c", &[]),
+            ],
+        ),
+        2,
+        8,
+    );
+    f.je("s1", vec![relativ("include/c.h", C_H), haengt()]);
+    f.je("s2", vec![haengt()]);
+    let mut k = Command::new(PROGRAMM)
+        .args(ohne_broker(f.args("10", &["--straenge", "1"])))
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("proxy-goose starten");
+    let bis = Instant::now() + Duration::from_secs(180);
+    while chat_anfragen(&f.server).len() < 2 {
+        if let Some(st) = k.try_wait().expect("try_wait") {
+            let mut t = String::new();
+            if let Some(mut e) = k.stderr.take() {
+                let _ = e.read_to_string(&mut t);
+            }
+            panic!("proxy-goose endete vor dem Abbruch ({st}): {t}");
+        }
+        assert!(Instant::now() < bis, "s1 im Modellaufruf");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    k.kill().expect("kill");
+    assert!(!k.wait().expect("wait").success());
+    assert_eq!(f.ziehungen(Some("s1")), 1);
+    assert_eq!(f.ziehungen(Some("s2")), 0, "nur ein Strang");
+    let n = chat_anfragen(&f.server).len();
+
+    f.je("s1", vec![text("Done.")]);
+    f.je("s2", vec![relativ("src/d.c", D_C), text("Done.")]);
+    let e = f.runde();
+    let nach = &chat_anfragen(&f.server)[n..];
+    let erste_von = |id: &str| {
+        nach.iter()
+            .map(|a| texte(a).join("\n"))
+            .find(|t| t.contains(&marke(id)))
+            .unwrap_or_else(|| panic!("Anfrage von {id}: {e}"))
+    };
+    let t1 = erste_von("s1");
+    assert_eq!(t1.matches(HINWEIS_PRAEFIX).count(), 1, "{t1}");
+    assert!(
+        t1.contains("\n| previous turn: interrupted\n| file written by this step: include/c.h"),
+        "aus der Kopie: {t1}"
+    );
+    let t2 = erste_von("s2");
+    assert!(
+        !t2.contains(HINWEIS_PRAEFIX),
+        "neuer Strang ohne Block: {t2}"
+    );
+    assert!(
+        strang_von(&e, "s2")["schritt"]["wiederaufnahme"].is_null(),
+        "{e}"
+    );
+    assert_eq!(strang_von(&e, "s2")["schritt"]["sitzung_neu"], true, "{e}");
     f.x.kette_ok();
 }
 

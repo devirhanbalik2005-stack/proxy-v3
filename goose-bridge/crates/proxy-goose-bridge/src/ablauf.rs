@@ -565,13 +565,19 @@ fn plan_schicht(
 
 /// Nachricht an das Modell für einen Schritt-Zug: was zu tun ist; der Schritt selbst steht als
 /// Daten in der Plan-Schicht, der Auftrag des Menschen am Ende.
+///
+/// AP 4.J-a, J-V3 (ADR-026): Bei einer Fortsetzung mit Befund, der dem Modell etwas zu sagen hat
+/// ([`crate::wiederaufnahme::Befund::hinweis`]), folgt nach dem Auftrag ein Block mit festem Text
+/// und Datenzeilen. Ohne Befund oder ohne Hinweis ist die Nachricht bitgleich zu der ohne J-V3
+/// (Anfang des Prompts stabil).
 pub fn nachricht(
     wf: &str,
     task_id: &str,
     schritt: &proxy_context::PlanSchritt,
     auftrag: &str,
+    befund: Option<&crate::wiederaufnahme::Befund>,
 ) -> String {
-    format!(
+    let mut text = format!(
         "{PRAEFIX} Step {k} of {n} of the approved work plan for task {wf} (step task {task_id}). \
          The proxy context below shows this step as data: title, description, criteria and \
          expected files, and the steps that are already done. Work only on this step; do not \
@@ -583,7 +589,12 @@ pub fn nachricht(
          Task:\n{auftrag}",
         k = schritt.nummer,
         n = schritt.gesamt
-    )
+    );
+    if let Some(h) = befund.and_then(crate::wiederaufnahme::Befund::hinweis) {
+        text.push_str("\n\n");
+        text.push_str(&h);
+    }
+    text
 }
 
 /// D-I6: Pfade (relativ zum Arbeitsordner), die der Schritt-Task geschrieben hat und die nicht in
@@ -1014,26 +1025,33 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
     } else {
         sitzung_fuer(bridge, angaben, &task_id, &s.rolle).await?
     };
-    let text = nachricht(wf, &task_id, &plan_schicht, &auftrag);
-    let zangaben = Zugangaben {
+    let mut zangaben = Zugangaben {
         task_id: task_id.clone(),
         session_id: session_id.clone(),
         arbeitsordner: angaben.arbeitsordner.clone(),
-        auftrag: text.clone(),
+        // J-V3: die Nachricht folgt nach dem Befund (die Prüfung der Sitzung liest sie nicht)
+        auftrag: String::new(),
         max_schritte: angaben.max_schritte,
         registry: angaben.registry.clone(),
         goose_wurzel: angaben.goose_wurzel.clone(),
     };
     let sitzung = sitzung_pruefen_als(bridge, &zangaben, Zugart::Schritt).await?;
     // J-V2: Befund der Fortsetzung (eine neue Sitzung hat keinen früheren Zug)
-    let wiederaufnahme = if sitzung_neu {
+    let befund = if sitzung_neu {
         None
     } else {
-        let b =
+        Some(
             crate::wiederaufnahme::festhalten(bridge, &angaben.goose_wurzel, &session_id, &sitzung)
-                .await?;
-        b.zu_melden().then(|| b.als_json(&session_id))
+                .await?,
+        )
     };
+    let wiederaufnahme = befund
+        .as_ref()
+        .filter(|b| b.zu_melden())
+        .map(|b| b.als_json(&session_id));
+    // J-V3: Nachricht mit Hinweis aus dem Befund
+    let text = nachricht(wf, &task_id, &plan_schicht, &auftrag, befund.as_ref());
+    zangaben.auftrag = text.clone();
     let (nummer, gesamt) = (plan_schicht.nummer, plan_schicht.gesamt);
     // I-V7: `proxy_plan__request_replan` nur für diese Sitzung und diesen Schritt
     let _planaenderung = bridge.planaenderung(&session_id, wf, &s.id);
@@ -1871,34 +1889,39 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
             }
         };
         allein = hauptordner;
-        let (schicht, text) = mit_tm(bridge, |tm| {
-            let schicht = plan_schicht(tm, wf, &wp.plan, &s.id)?;
-            let text = nachricht(wf, &task_id, &schicht, &auftrag);
-            Ok((schicht, text))
-        })?;
-        let zangaben = Zugangaben {
+        let schicht = mit_tm(bridge, |tm| plan_schicht(tm, wf, &wp.plan, &s.id))?;
+        let mut zangaben = Zugangaben {
             task_id: task_id.clone(),
             session_id: session_id.clone(),
             arbeitsordner: angaben.arbeitsordner.clone(),
-            auftrag: text.clone(),
+            // J-V3: die Nachricht folgt nach dem Befund
+            auftrag: String::new(),
             max_schritte: angaben.max_schritte,
             registry: angaben.registry.clone(),
             goose_wurzel: angaben.goose_wurzel.clone(),
         };
         let sitzung = sitzung_pruefen_als(bridge, &zangaben, Zugart::Schritt).await?;
         // J-V2: Befund der Fortsetzung eines Strangs
-        let wiederaufnahme = if sitzung_neu {
+        let befund = if sitzung_neu {
             None
         } else {
-            let b = crate::wiederaufnahme::festhalten(
-                bridge,
-                &angaben.goose_wurzel,
-                &session_id,
-                &sitzung,
+            Some(
+                crate::wiederaufnahme::festhalten(
+                    bridge,
+                    &angaben.goose_wurzel,
+                    &session_id,
+                    &sitzung,
+                )
+                .await?,
             )
-            .await?;
-            b.zu_melden().then(|| b.als_json(&session_id))
         };
+        let wiederaufnahme = befund
+            .as_ref()
+            .filter(|b| b.zu_melden())
+            .map(|b| b.als_json(&session_id));
+        // J-V3: Nachricht mit Hinweis aus dem Befund
+        let text = nachricht(wf, &task_id, &schicht, &auftrag, befund.as_ref());
+        zangaben.auftrag = text.clone();
         zuege.push(Strangzug {
             wiederaufnahme,
             s,
