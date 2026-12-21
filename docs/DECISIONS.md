@@ -1408,7 +1408,7 @@ nicht anders angegeben.
 - **Status:** Spezifikation `ap4/AP4_4I_B_SPEZIFIKATION.md` mit F-P1 bis F-P10 (darin die Änderungen
   am Sicherheits- und Freigabemodell S-A, S-B, S-C) freigegeben am 16.12.2026, 16:49 (Karte „Wie
   empfohlen freigeben“). Reihenfolge (F-P1): I-V10 Nebenläufigkeit in einem Prozess, I-V11
-  Workspace Manager, I-V12 Koordinator, I-V13 Nachweis. Umgesetzt: I-V10, I-V11, I-V12, I-V13. Kein
+  Workspace Manager, I-V12 Koordinator, I-V13 Nachweis. Umgesetzt: I-V10, I-V11, I-V12, I-V13. **4.I-b abgenommen am 21.12.2026, 17:56** (Karte „Abnehmen wie vorgelegt“, einschließlich der Stufe der Rolle ohne Entscheider in Runden; CI-Lauf 50837392643 zu `eb5449a` 12/12 PASS). Kein
   Goose-Patch (F-P9).
 - **Kontext:** 4.I-a führt die Schritte eines Arbeitsplans nacheinander aus (ADR-024, Z-8). 4.I-b
   soll unabhängige Schritte gleichzeitig ausführen, jeden in einer eigenen Goose-Sitzung und einer

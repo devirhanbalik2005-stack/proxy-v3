@@ -607,6 +607,8 @@
   `docs/TASK_STATES.md` (Z-8', Runde, `goose.strang`, `goose.uebernahme`), `docs/POLICY.md`
   (Arbeitskopien: Abbildung, Übernahme), `docs/POLICY_ATTACK_CASES.md` (AK-1 bis AK-16),
   `docs/ARCHITECTURE.md`, READMEs, `docs/STATUS.md`. Gegenproben M-259 bis M-261: 3 von 3 erkannt.
+- AP 4.I-b abgenommen am 21.12.2026, 17:56 (CI-Lauf 50837392643 zu `eb5449a` 12/12 PASS); `docs/STATUS.md`
+  und ADR-025 nachgetragen. Messung mit Modell bleibt offen; als Nächstes 4.J.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.
