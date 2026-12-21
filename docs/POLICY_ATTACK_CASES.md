@@ -314,3 +314,30 @@ Abschnitts). Orte: `proxy-plan` = `crates/proxy-plan/tests/plan.rs`, `proxy-task
 | AW-16 | Steuer- oder Bidi-Zeichen | abgelehnt | `proxy-plan`: `ki_2_10_steuer_und_bidi_zeichen` |
 | AW-17 | „Kleine“ Planänderung ohne Freigabe | jede Änderung ist eine neue Version mit neuer Freigabe | `planaenderung.rs`: `ki_7_1_bis_7_3_und_7_5_aenderung_durch_den_menschen`; `e2e_arbeitsplan.rs` (E2E-3, Windows) |
 | AW-18 | Mensch gibt einen falschen Plan frei | Freigabe nur mit dem Hash des zuletzt vorgelegten Plans | `cli_arbeitsplan.rs`: `ki_5_4_falsche_und_doppelte_freigaben` |
+
+## Parallele Stränge (AP 4.I-b, AK-1 bis AK-16)
+
+Die Angriffsfälle der Spezifikation `ap4/AP4_4I_B_SPEZIFIKATION.md`, Abschnitt 8, mit den Tests,
+die sie abdecken (ADR-025). Orte: `proxy-plan` = `crates/proxy-plan/tests/plan.rs`, `proxy-tasks`
+= `crates/proxy-tasks/tests/work_plan.rs`, sonst `goose-bridge/crates/proxy-goose-bridge/tests/`.
+Skript-Server statt Modell und Testbroker mit nachgebautem GCC; `e2e_straenge.rs` mit echtem
+Broker und GCC (Windows-CI).
+
+| Nr. | Angriff | Abwehr | Tests |
+|---|---|---|---|
+| AK-1 | Strang schreibt außerhalb seiner Kopie (`..`, absoluter Pfad, anderes Laufwerk) | lexikalische Abbildung, Ablehnung ohne Regelprüfung | `strang.rs`: `ki_11_3_logischer_pfad_sperren_und_ausserhalb` |
+| AK-2 | Strang schreibt in die Kopie eines anderen Strangs oder direkt in den Hauptordner | nur die eigene Kopie ist abbildbar | `strang.rs`: `ki_11_3_logischer_pfad_sperren_und_ausserhalb` |
+| AK-3 | Link oder Abzweigung in Hauptordner oder Kopie | kein Strang (SW-3); in der Kopie Schreiben abgelehnt, Übernahme nur als Konflikt | `strang.rs`: `ki_11_2_link_abzweigung_harter_verweis_namen_kein_strang`, `ki_11_3b_link_in_der_kopie` |
+| AK-4 | Regel des Menschen umgehen, weil die Kopie anders heißt | Entscheidung über den logischen Pfad (S-A) | `strang.rs`: `ki_11_3_logischer_pfad_sperren_und_ausserhalb` |
+| AK-5 | Dateien ohne Leseerlaubnis über die Kopie lesen | nicht kopiert (SW-5) | `strang.rs`: `ki_11_1_kopie_anlegen_inhalt_hashes_ereignisse` |
+| AK-6 | Übernahme ohne PASS oder mit dem PASS eines älteren Stands | UW-2: bestandener Lauf für den aktuellen Stand der Kopie | `strang.rs`: `ki_11_1_kopie_anlegen_inhalt_hashes_ereignisse`, `ki_11_6_auffrischen_neuer_lauf_dann_uebernahme`, `ki_11_5b_rezeptdatei_ohne_leseerlaubnis_konflikt_vor_dem_schreiben` |
+| AK-7 | Verlorenes Update: ein Strang überschreibt, was ein anderer oder der Mensch geschrieben hat | nur schneller Vorlauf (UW-4), sonst Konflikt (UW-6) | `strang.rs`: `ki_11_7_ueberschneidung_konflikt`; `koordinator.rs`: `ki_13_2_ueberlappende_datei_genau_ein_konflikt` |
+| AK-8 | Nachweis für einen Stand, der nie gebaut wurde | Auffrischen und neuer Lauf (UW-5); keine Übernahme, solange eine andere unterbrochen ist | `strang.rs`: `ki_11_6_auffrischen_neuer_lauf_dann_uebernahme`; `koordinator.rs`: `ki_13_3_abhaengiger_schritt_nach_beiden_uebernahmen`, `ki_12_8b_unterbrochene_uebernahme_haelt_die_anderen` |
+| AK-9 | Abbruch mitten in der Übernahme hinterlässt einen halben Stand | `beginn`/`ende`, Fortsetzen oder Konflikt (UW-8) | `strang.rs`: `ki_11_9_abbruch_in_der_uebernahme_fortsetzen`, `ki_11_9b_abbruch_dritter_inhalt_konflikt`; `koordinator.rs`: `ki_12_8b_unterbrochene_uebernahme_haelt_die_anderen` (Unterbrechung über einen echten Schreibfehler nachgebildet, ADR-014) |
+| AK-10 | Mehr Stränge als freigegeben | Z-8' im Kern, K im Plan-Hash, `--straenge` senkt nur | `proxy-tasks`: `ki_12_2_z8_strich_hoechstens_k_aktive_schritte`; `koordinator.rs`: `ki_12_9_straenge_senkt_nie_hebt` |
+| AK-11 | Modell setzt `parallel` hoch, um Rechte oder Slots zu bekommen | Feld gewährt keine Rechte; ein Mensch gibt den Plan (mit K im Hash) frei; Slots begrenzen | `proxy-plan`: `ki_12_1_parallel_hash_anzeige_grenzen`; `koordinator.rs`: `ki_12_4_slots_begrenzen_die_straenge` |
+| AK-12 | Zwei Prozesse auf einem Event Store, um mehr Stränge zu fahren | Sperre des Event Store (R-2) | `ablauf.rs`: `ki_6_9_zweiter_prozess_wird_abgelehnt` |
+| AK-13 | Strang A sabotiert Strang B über den gemeinsamen Hauptordner | jeder Strang arbeitet in der eigenen Kopie; Übernahme nur als Vorlauf | `koordinator.rs`: `ki_13_1_zwei_unabhaengige_straenge_ohne_kollision`, `ki_13_2_ueberlappende_datei_genau_ein_konflikt`; `e2e_straenge.rs` (Windows) |
+| AK-14 | `BUSY` durch gleichzeitige Prüfläufe blockiert Tasks | ein Brokerzugang je Prozess, Läufe nacheinander, Wartende ohne Zustandswechsel | `koordinator.rs`: `ki_12_5_zwei_straenge_pruefen_nacheinander`; `nebenlaeufig.rs` (KI-10.x) |
+| AK-15 | Speicher füllen über viele große Kopien | Grenzen 20.000 Dateien, 256 MiB, höchstens 4 Kopien | `strang.rs`: `ki_11_10_grenzen_kein_strang` |
+| AK-16 | Projektion manipuliert, damit ein zweiter Strang läuft | Abgleich vor jeder Runde (I-V8); Z-8' zählt aus Ereignissen | `koordinator.rs`: `ki_12_10_manipulierte_projektion` |

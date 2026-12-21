@@ -1,8 +1,8 @@
 //! AP 4.I-b, I-V11 (Spezifikation `ap4/AP4_4I_B_SPEZIFIKATION.md`, Abschnitt 4, SW-1 bis SW-8,
-//! UW-1 bis UW-9, S-A, S-B): Workspace Manager mit genau einem Strang. Die Kopie gibt es bis I-V12
-//! (Planfeld `parallel`) nur im Test: `cli::run_mit_schrittoptionen` mit
-//! `Schrittoptionen { kopie: true }`. Skript-Server (**kein Modell**, keine Leistungsaussage),
-//! Testbroker mit nachgebautem GCC.
+//! UW-1 bis UW-9, S-A, S-B): Workspace Manager mit genau einem Strang, über
+//! `cli::run_mit_schrittoptionen` mit `Schrittoptionen { kopie: true }` (seit I-V12 legt
+//! `proxy-goose schritt` bei `parallel` > 1 selbst Kopien an, `tests/koordinator.rs`).
+//! Skript-Server (**kein Modell**, keine Leistungsaussage), Testbroker mit nachgebautem GCC.
 //!
 //! - KI-11.1 (AK-5): Kopie anlegen, Inhalt und Hashes gleich, Dateien ohne Leseerlaubnis und
 //!   Ordner der Versionsverwaltung nicht kopiert, Ereignis `goose.strang`, Basis als Artefakt;
@@ -26,7 +26,7 @@
 //! - KI-11.9 (AK-9): Abbruch zwischen `beginn` und `ende` der Übernahme, **nachgebildet** über ein
 //!   echtes Scheitern des Schreibens (ADR-014); der nächste Aufruf setzt ohne Zug fort, oder
 //!   Konflikt, wenn eine Datei weder den alten noch den neuen Inhalt hat (UW-8). Den externen
-//!   Killer kann es erst mit I-V12 geben (das Programm legt bis dahin keine Kopien an).
+//!   Killer mit Strängen zeigt KI-12.8 (`tests/koordinator.rs`), dort im Modellaufruf.
 //! - KI-11.10 (AK-15): Grenzen (Dateien, Bytes, Zahl der Kopien): kein Strang, Meldung, der
 //!   Schritt arbeitet im Hauptordner.
 
@@ -37,6 +37,7 @@ use std::path::{Path, PathBuf};
 use gemeinsam::ablaufhilfe::{plan_mit, schritt_json, Ablauf};
 use gemeinsam::pruefaufbau::schreiben;
 use gemeinsam::skriptserver::{Chat, Skriptserver};
+use gemeinsam::strangdateien::{lies, relativ, stand_von, unter};
 use gemeinsam::zugaufbau::nacheinander;
 use gemeinsam::zughilfe::{
     chat_anfragen, json_von, laufzeit, pfad, schreibaufruf, skript, text, ALIAS,
@@ -53,7 +54,6 @@ use proxy_policy::fs::RealFs;
 use proxy_policy::path::PathFlavor;
 use proxy_policy::Policy;
 use proxy_sandbox::protokoll::Sha256Hex;
-use proxy_sandbox::pruefplan::dateistand;
 use proxy_tasks::{TaskState, CHECK_PLAN_EVIDENCE, STEP_EVIDENCE};
 use serde_json::{json, Value};
 
@@ -169,53 +169,8 @@ impl Fall {
     }
 }
 
-/// `write` mit einem Pfad relativ zum Arbeitsverzeichnis der Goose-Sitzung (in einem Strang: die
-/// Kopie).
-fn relativ(rel: &str, inhalt: &str) -> Chat {
-    Chat {
-        werkzeug: Some((
-            "write".to_owned(),
-            json!({ "path": rel, "content": inhalt }),
-        )),
-        ..Chat::default()
-    }
-}
-
-fn unter(wurzel: &Path, rel: &str) -> PathBuf {
-    rel.split('/').fold(wurzel.to_path_buf(), |p, t| p.join(t))
-}
-
-fn lies(wurzel: &Path, rel: &str) -> Option<String> {
-    std::fs::read_to_string(unter(wurzel, rel)).ok()
-}
-
 fn sha(inhalt: &str) -> String {
     Sha256Hex::von_bytes(inhalt.as_bytes()).as_str().to_owned()
-}
-
-/// Dateistand des Rezepts `lib` (`src/*.c`, `include/*.h`) unabhängig von der Bridge berechnet.
-fn stand_von(wurzel: &Path) -> String {
-    let mut d = Vec::new();
-    for (ordner, endung) in [("include", ".h"), ("src", ".c")] {
-        let mut namen: Vec<String> = std::fs::read_dir(wurzel.join(ordner))
-            .expect("ordner")
-            .map(|e| {
-                e.expect("eintrag")
-                    .file_name()
-                    .to_string_lossy()
-                    .into_owned()
-            })
-            .filter(|n| n.ends_with(endung) && !n.starts_with('.'))
-            .collect();
-        namen.sort();
-        for n in namen {
-            let rel = format!("{ordner}/{n}");
-            let b = std::fs::read(unter(wurzel, &rel)).expect("lesen");
-            d.push((rel, b));
-        }
-    }
-    d.sort();
-    dateistand(&d).as_str().to_owned()
 }
 
 #[cfg(unix)]

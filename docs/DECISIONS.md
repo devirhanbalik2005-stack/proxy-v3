@@ -521,6 +521,14 @@ nicht anders angegeben.
   des Schritt-Task nach `RUNNING` liegt (wie AB-1 für den Abschluss); ein früherer Lauf mit
   demselben Dateistand belegt den Schritt nicht. `proxy-tasks` und `proxy-sandbox` bleiben dafür
   unverändert; Tasks ohne Arbeitsplan bauen wie bisher mit ihrem eigenen Prüfplan.
+- **Nachtrag (AP 4.I-b, I-V11 bis I-V13, ADR-025):** Parallele Stränge teilen den Prüfplan des
+  Workflow und sein Kontingent (NB-9; Auffrischen und Neuprüfen verbrauchen Läufe daraus, R-B2).
+  Eine Strang-Sitzung baut die Dateien ihrer Arbeitskopie; der Prüfplan nennt weiter den
+  Hauptordner (Vergleich mit dem logischen Ordner). Alle Züge eines Prozesses teilen einen
+  Brokerzugang, Läufe nacheinander; wer wartet, ändert keinen Zustand und zieht nach einem Abbruch
+  keinen Lauf (I-V10). Die Nachweise einer Übernahme lesen den Prüfplan auch mit verbrauchter
+  Freigabe, ohne einen Lauf zu ziehen (Befund I-V12, `pruefung::plan_der_nachweise`); W-1 bis W-8,
+  F-E1 und F-E4 unverändert, `proxy-tasks` und `proxy-sandbox` dafür unverändert.
 
 ## ADR-020: Schreibweise auf der Platte in der Dateisystemprüfung der Richtlinie (AP 4.F, Befund I-6)
 
@@ -1386,13 +1394,21 @@ nicht anders angegeben.
   `proxy-sandbox` und `proxy-context` durch I-V6 bis I-V9 unverändert, die Kern-Crates durch I-V7
   bis I-V9 gar nicht, `.github` nur mit dem neuen Testaufruf aus I-V9, Goose-Patches unverändert; bestehende Freigaben,
   Prüfpläne, Ziehungen und Ausführungszüge ohne Arbeitsplan verhalten sich wie bisher.
+- **Nachtrag (AP 4.I-b, ADR-025):** Optionales Planfeld `parallel` (K, 1 bis 4) in Format 1; es
+  steht nur in der vollständigen Form, wenn es angegeben ist, Pläne ohne das Feld behalten ihren
+  Hash. Z-8 wird zu Z-8' (höchstens K gezogene, nicht finale Schritt-Tasks; bei K = 1 wörtlich
+  Z-8, Meldung unverändert); alle anderen Wächter (V-1 bis V-6, S-1 bis S-4, Z-1 bis Z-7, Z-9,
+  Z-10, AB-1, AB-2) bleiben. `proxy_plan::bereite` ergänzt `naechster`. `proxy-goose schritt`
+  arbeitet bei K > 1 als Koordinator (Runden, Arbeitskopien, Übernahme); bei K = 1 verhalten sich
+  Ablauf, Ausgabe und Tests wie in 4.I-a (F-P8). Planänderung (I-V7) und Fortsetzen (I-V8) gelten
+  je Strang; eine Planänderung aus einem Strang bricht zusätzlich die anderen Züge der Runde ab.
 
 ## ADR-025: Parallele Stränge, Workspace Manager und Koordinator (AP 4.I-b)
 
 - **Status:** Spezifikation `ap4/AP4_4I_B_SPEZIFIKATION.md` mit F-P1 bis F-P10 (darin die Änderungen
   am Sicherheits- und Freigabemodell S-A, S-B, S-C) freigegeben am 16.12.2026, 16:49 (Karte „Wie
   empfohlen freigeben“). Reihenfolge (F-P1): I-V10 Nebenläufigkeit in einem Prozess, I-V11
-  Workspace Manager, I-V12 Koordinator, I-V13 Nachweis. Umgesetzt: I-V10, I-V11, I-V12. Kein
+  Workspace Manager, I-V12 Koordinator, I-V13 Nachweis. Umgesetzt: I-V10, I-V11, I-V12, I-V13. Kein
   Goose-Patch (F-P9).
 - **Kontext:** 4.I-a führt die Schritte eines Arbeitsplans nacheinander aus (ADR-024, Z-8). 4.I-b
   soll unabhängige Schritte gleichzeitig ausführen, jeden in einer eigenen Goose-Sitzung und einer
@@ -1588,3 +1604,22 @@ nicht anders angegeben.
   `proxy-goose-bridge` geändert; `tokio-util` ist jetzt eine normale Abhängigkeit der Bridge (schon
   im Lock über Goose, keine neue externe Abhängigkeit). Workflows ohne `parallel` > 1 laufen wie in
   4.I-a ohne Kopie (F-P8); die Ausgabe von `schritt` bleibt dort gleich.
+- **Nachweis (I-V13):** „Parallele Stränge ohne Kollision“ mit Skript-Server (kein Modell):
+  KI-13.1 (zwei unabhängige Stränge, beide übernommen, der Endstand des Hauptordners ist genau der
+  Stand des letzten bestandenen Laufs, kein Konflikt, Kopien entfernt, Hash-Kette und Projektion
+  gültig), KI-13.2 (überlappende Datei: genau ein Konflikt, der zuerst übernommene Strang bleibt,
+  nichts vom zweiten geschrieben, Schritt und Workflow `BLOCKED`, der nächste Aufruf tut nichts),
+  KI-13.3 (abhängiger Schritt erst nach beiden Übernahmen gezogen, Ereignisfolge; seine Kopie
+  enthält beider Dateien, sein Lauf baut den gemeinsamen Stand), alle in `tests/koordinator.rs`;
+  KI-13.4 `tests/e2e_straenge.rs` (Windows-CI, Job `gcc einzelschritte`, `--ignored`, echter
+  Broker über den Launcher und GCC 15.2.0): PLAN-Zug mit `parallel` 2, Freigaben durch einen
+  Menschen, Runde 1 mit zwei gleichzeitigen Strängen, Bau-FAIL in einem und Korrektur, Übernahme
+  und Auffrischen, Runde 2 mit Neubau und Übernahme, Workflow `COMPLETED`, Kennungen `STRANG-00`
+  bis `STRANG-ENDE`. Die CI legt dafür eine eigene Broker-Konfiguration mit frischem Journal an
+  (`PSB_STRANG_KONFIG`) und ruft den Test in einem neuen Schritt auf; sonst ist `.github`
+  unverändert. Die gemeinsamen Hilfen der Windows-E2E stehen jetzt in
+  `tests/gemeinsam/e2ehilfe.rs` (aus `e2e_arbeitsplan.rs` verschoben, unverändert), die der
+  Strang-Tests in `tests/gemeinsam/strangdateien.rs`. Angriffsfälle AK-1 bis AK-16 mit ihren
+  Tests in `docs/POLICY_ATTACK_CASES.md`. Gegenproben M-259 (Vorlauf trotz geändertem Hauptordner,
+  erkannt von KI-13.1 bis KI-13.3), M-260 (Überschneidung nicht erkannt, KI-13.2), M-261 (Auswahl
+  ohne Abhängigkeiten, KI-13.3): 3 von 3 erkannt. Das Windows-E2E läuft nur in der CI.

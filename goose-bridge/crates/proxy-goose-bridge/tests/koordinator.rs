@@ -19,6 +19,12 @@
 //! - KI-12.10 (AK-16): manipulierte Projektion (zweiter aktiver Schritt bei K = 1, freier Platz
 //!   bei K = 2): nichts läuft.
 //!
+//! - KI-12.8b (UW-8, Befund I-V12): solange eine begonnene Übernahme nicht beendet ist, kein Zug
+//!   und keine andere Übernahme.
+//! - I-V13, KI-13.1 bis KI-13.3 (AK-7, AK-8, AK-13): parallele Stränge ohne Kollision, genau ein
+//!   Konflikt bei überlappender Datei, abhängiger Schritt erst nach beiden Übernahmen. KI-13.4
+//!   (Windows, echter Broker und GCC) steht in `e2e_straenge.rs`.
+//!
 //! KI-12.1 bis KI-12.3 stehen in `proxy-plan` und `proxy-tasks`.
 
 mod gemeinsam;
@@ -31,6 +37,7 @@ use std::time::{Duration, Instant};
 
 use gemeinsam::ablaufhilfe::{plan_mit, schritt_json, Ablauf, KAPUTT};
 use gemeinsam::skriptserver::{props_json, Chat, Props, Skriptserver};
+use gemeinsam::strangdateien::{lies, relativ, stand_von};
 use gemeinsam::zugaufbau::nacheinander;
 use gemeinsam::zughilfe::{
     chat_anfragen, json_von, laufzeit, profiltext, rufen_mit, skript, text, ALIAS, KONTEXT, MODELL,
@@ -100,17 +107,6 @@ fn marke(id: &str) -> String {
     format!("(step task wf.schritt-{id})")
 }
 
-/// `write` mit einem Pfad relativ zum Arbeitsverzeichnis der Sitzung (im Strang: die Kopie).
-fn relativ(rel: &str, inhalt: &str) -> Chat {
-    Chat {
-        werkzeug: Some((
-            "write".to_owned(),
-            json!({ "path": rel, "content": inhalt }),
-        )),
-        ..Chat::default()
-    }
-}
-
 fn verzoegert(mut c: Chat, ms: u64) -> Chat {
     c.verzoegerung = Duration::from_millis(ms);
     c
@@ -119,14 +115,6 @@ fn verzoegert(mut c: Chat, ms: u64) -> Chat {
 /// Eine Antwort, die erst nach Ende des Tests käme: der Zug wartet im Modellaufruf.
 fn haengt() -> Chat {
     verzoegert(text("Thinking."), 600_000)
-}
-
-fn unter(wurzel: &Path, rel: &str) -> PathBuf {
-    rel.split('/').fold(wurzel.to_path_buf(), |p, t| p.join(t))
-}
-
-fn lies(wurzel: &Path, rel: &str) -> Option<String> {
-    std::fs::read_to_string(unter(wurzel, rel)).ok()
 }
 
 /// Broker, der vor jeder Verbindung `pause` wartet (ein langer Prüflauf, NB-2).
@@ -317,6 +305,19 @@ impl Fall {
                 e.first().expect("ereignis").seq,
                 e.last().expect("ereignis").seq,
             )
+        })
+    }
+
+    /// Folgenummern der Ereignisse `kind`, deren Nutzlast `passt`.
+    fn folgenummern(&self, kind: &str, passt: impl Fn(&Value) -> bool) -> Vec<i64> {
+        self.x.a.tm(|tm| {
+            tm.store()
+                .events()
+                .expect("events")
+                .into_iter()
+                .filter(|e| e.kind == kind && passt(&e.payload_value().expect("payload")))
+                .map(|e| e.seq)
+                .collect()
         })
     }
 
@@ -981,4 +982,192 @@ fn ki_12_10_manipulierte_projektion() {
         1,
         "kein Broker ohne Zug"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// I-V13: Nachweis „parallele Stränge ohne Kollision“ (Skript-Server, kein Modell)
+
+const X_A: &str = "int x(void){return 1;}\n";
+const X_B: &str = "int x(void){return 2;}\n";
+
+/// KI-13.1 (AK-13): Zwei unabhängige Stränge mit getrennten Dateien. Beide werden übernommen
+/// (der zweite nach Auffrischen und Neubau); der Endstand des Hauptordners ist genau der Stand,
+/// den der letzte bestandene Prüflauf gebaut hat. Kein Konflikt, nichts anderes geändert, Kopien
+/// entfernt, Hash-Kette und Projektion gültig.
+#[test]
+fn ki_13_1_zwei_unabhaengige_straenge_ohne_kollision() {
+    let f = Fall::neu(
+        plan_k(
+            2,
+            vec![
+                schritt_json("s1", "Declare c", "include/c.h", &[]),
+                schritt_json("s2", "Implement d", "src/d.c", &[]),
+            ],
+        ),
+        2,
+        8,
+    );
+    let a_vorher = lies(f.proj(), "src/a.c").expect("a.c");
+    f.je("s1", vec![relativ("include/c.h", C_H), text("Done.")]);
+    f.je("s2", vec![relativ("src/d.c", D_C), text("Done.")]);
+    let e = f.runde();
+    assert_eq!(ids(&e, "runde"), ["s1", "s2"], "{e}");
+    assert_eq!(strang_von(&e, "s1")["strang"]["ergebnis"], "uebernommen");
+    assert_eq!(strang_von(&e, "s2")["strang"]["ergebnis"], "aufgefrischt");
+    f.je("s2", vec![text("Done.")]);
+    let e = f.runde();
+    assert_eq!(strang_von(&e, "s2")["strang"]["ergebnis"], "uebernommen");
+    assert_eq!(e["zustand"], "COMPLETED", "{e}");
+
+    assert_eq!(lies(f.proj(), "include/c.h").as_deref(), Some(C_H));
+    assert_eq!(lies(f.proj(), "src/d.c").as_deref(), Some(D_C));
+    assert_eq!(
+        lies(f.proj(), "src/a.c").as_deref(),
+        Some(a_vorher.as_str())
+    );
+    let ende = f.x.a.ereignisse(strang::EREIGNIS_UEBERNAHME);
+    let ende: Vec<&Value> = ende.iter().filter(|p| p["art"] == "ende").collect();
+    assert_eq!(ende.len(), 2, "{ende:?}");
+    assert_eq!(
+        ende[1]["dateistand"],
+        json!([{ "rezept": "lib", "dateistand": stand_von(f.proj()) }]),
+        "Endstand gebaut"
+    );
+    assert!(f
+        .x
+        .a
+        .ereignisse(strang::EREIGNIS_UEBERNAHME)
+        .iter()
+        .all(|p| p["art"] != "konflikt"));
+    for s in ["s1", "s2"] {
+        assert_eq!(f.ziehungen(Some(s)), 1, "{s}");
+        assert!(!f.kopie(s).exists(), "Kopie von {s} entfernt");
+    }
+    f.x.kette_ok();
+}
+
+/// KI-13.2 (AK-7, AK-13): Zwei Stränge ändern dieselbe Datei verschieden. Der zuerst übernommene
+/// Strang (`s1`, Planreihenfolge) gewinnt; `s2` endet in genau einem Konflikt, nichts von `s2`
+/// wird geschrieben (kein verlorenes Update), Schritt und Workflow `BLOCKED`, die Kopie bleibt.
+/// Der nächste Aufruf tut nichts.
+#[test]
+fn ki_13_2_ueberlappende_datei_genau_ein_konflikt() {
+    let f = Fall::neu(
+        plan_k(
+            2,
+            vec![
+                schritt_json("s1", "Implement x", "src/x.c", &[]),
+                schritt_json("s2", "Implement x differently", "src/x.c", &[]),
+            ],
+        ),
+        2,
+        8,
+    );
+    f.je("s1", vec![relativ("src/x.c", X_A), text("Done.")]);
+    f.je("s2", vec![relativ("src/x.c", X_B), text("Done.")]);
+    let (_, out, err) = f.rufen("10", &[]);
+    let e = json_von(&out);
+    assert_eq!(ids(&e, "runde"), ["s1", "s2"], "{err}\n{e}");
+    assert_eq!(strang_von(&e, "s1")["strang"]["ergebnis"], "uebernommen");
+    let s2 = strang_von(&e, "s2");
+    assert_eq!(s2["strang"]["ergebnis"], "konflikt", "{s2}");
+    assert_eq!(s2["strang"]["dateien"], json!(["src/x.c"]), "{s2}");
+    assert_eq!(
+        lies(f.proj(), "src/x.c").as_deref(),
+        Some(X_A),
+        "kein verlorenes Update"
+    );
+    assert_eq!(lies(&f.kopie("s2"), "src/x.c").as_deref(), Some(X_B));
+    let konflikte = f.folgenummern(strang::EREIGNIS_UEBERNAHME, |p| p["art"] == "konflikt");
+    assert_eq!(konflikte.len(), 1, "genau ein Konflikt");
+    assert_eq!(f.x.zustand("wf.schritt-s1"), TaskState::Completed);
+    assert_eq!(f.x.zustand("wf.schritt-s2"), TaskState::Blocked);
+    assert_eq!(f.x.zustand("wf"), TaskState::Blocked);
+
+    let (anfragen, ziehungen) = (chat_anfragen(&f.server).len(), f.ziehungen(None));
+    let _ = f.rufen("10", &[]);
+    assert_eq!(chat_anfragen(&f.server).len(), anfragen, "kein Zug");
+    assert_eq!(f.ziehungen(None), ziehungen);
+    assert_eq!(lies(f.proj(), "src/x.c").as_deref(), Some(X_A));
+    assert_eq!(
+        f.folgenummern(strang::EREIGNIS_UEBERNAHME, |p| p["art"] == "konflikt")
+            .len(),
+        1
+    );
+    f.x.kette_ok();
+}
+
+/// KI-13.3 (AK-8): `s3` hängt von `s1` und `s2` ab, die parallel laufen. `s3` wird erst nach
+/// beiden Übernahmen gezogen (Ereignisfolge), seine Kopie enthält beider Dateien, und sein
+/// bestandener Lauf baut genau den gemeinsamen Stand, der danach im Hauptordner steht.
+#[test]
+fn ki_13_3_abhaengiger_schritt_nach_beiden_uebernahmen() {
+    let f = Fall::neu(
+        plan_k(
+            2,
+            vec![
+                schritt_json("s1", "Declare c", "include/c.h", &[]),
+                schritt_json("s2", "Implement d", "src/d.c", &[]),
+                schritt_json("s3", "Implement c", "src/c.c", &["s1", "s2"]),
+            ],
+        ),
+        2,
+        8,
+    );
+    f.je("s1", vec![relativ("include/c.h", C_H), text("Done.")]);
+    f.je("s2", vec![relativ("src/d.c", D_C), text("Done.")]);
+    let e = f.runde();
+    assert_eq!(ids(&e, "runde"), ["s1", "s2"], "{e}");
+    assert!(!f.x.existiert("wf.schritt-s3"));
+    // s2 aufgefrischt: s3 ist noch nicht bereit, auch wenn ein Platz frei ist
+    f.je("s2", vec![text("Done.")]);
+    let e = f.runde();
+    assert_eq!(ids(&e, "runde"), ["s2"], "{e}");
+    assert_eq!(strang_von(&e, "s2")["strang"]["ergebnis"], "uebernommen");
+    assert!(
+        !f.x.existiert("wf.schritt-s3"),
+        "Ziehungen nur zu Beginn einer Runde"
+    );
+
+    f.je("s3", vec![relativ("src/c.c", C_C), text("Done.")]);
+    let e = f.runde();
+    assert_eq!(ids(&e, "runde"), ["s3"], "{e}");
+    assert_eq!(e["zustand"], "COMPLETED", "{e}");
+    let ende = f.folgenummern(strang::EREIGNIS_UEBERNAHME, |p| p["art"] == "ende");
+    let gezogen = f.folgenummern(proxy_tasks::PLAN_DRAWN, |p| p["schritt"] == "s3");
+    assert_eq!((ende.len(), gezogen.len()), (3, 1), "{ende:?} {gezogen:?}");
+    assert!(
+        ende[0] < gezogen[0] && ende[1] < gezogen[0],
+        "s3 erst nach beiden Übernahmen"
+    );
+    // Die Kopie von s3 hat beider Dateien: zwei mehr als die von s1
+    let anlegen: Vec<Value> =
+        f.x.a
+            .ereignisse(strang::EREIGNIS_STRANG)
+            .into_iter()
+            .filter(|p| p["art"] == "anlegen")
+            .collect();
+    let dateien_von = |t: &str| {
+        anlegen
+            .iter()
+            .find(|p| p["ordner"].as_str().is_some_and(|o| o.ends_with(t)))
+            .and_then(|p| p["dateien"].as_u64())
+            .unwrap_or_else(|| panic!("Kopie von {t}: {anlegen:?}"))
+    };
+    assert_eq!(
+        dateien_von("wf.schritt-s3"),
+        dateien_von("wf.schritt-s1") + 2,
+        "{anlegen:?}"
+    );
+    let ende = f.x.a.ereignisse(strang::EREIGNIS_UEBERNAHME);
+    let letzte = ende.iter().rfind(|p| p["art"] == "ende").expect("ende");
+    assert_eq!(
+        letzte["dateistand"],
+        json!([{ "rezept": "lib", "dateistand": stand_von(f.proj()) }]),
+        "gemeinsamer Stand gebaut"
+    );
+    for (rel, inhalt) in [("include/c.h", C_H), ("src/d.c", D_C), ("src/c.c", C_C)] {
+        assert_eq!(lies(f.proj(), rel).as_deref(), Some(inhalt), "{rel}");
+    }
+    f.x.kette_ok();
 }

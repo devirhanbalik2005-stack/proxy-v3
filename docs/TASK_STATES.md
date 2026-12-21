@@ -220,6 +220,21 @@ Spezifikation `ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md` (I-V1) freigegeben am 15
     einem bestandenen Gate; abgeschlossen wird nur nach dem Gate des eigenen Zuges) oder
     erledigte Schritte bei offenem Workflow (Abschluss ohne Zug). Kein Schritt wird zweimal
     gezogen oder abgeschlossen.
+13. Parallele Stränge (AP 4.I-b, I-V11 bis I-V13, ADR-025): Ein Plan mit `parallel` = K (1 bis
+    4, im Hash des Plans, den der Mensch freigibt) lässt bis zu K gezogene, nicht finale
+    Schritt-Tasks zugleich zu (Z-8'); ohne das Feld gilt K = 1 und alles wie in Punkt 10 bis 12.
+    Mit K > 1 führt `proxy-goose schritt` je Aufruf eine Runde aus: laufende Schritt-Tasks
+    (`READY`, `RUNNING`) bekommen ihren Zug ohne neue Ziehung, freie Plätze werden mit Schritten
+    gefüllt, deren Abhängigkeiten erledigt sind (Planreihenfolge, Slots und Kontextgröße der
+    Modellserver). Jeder Strang arbeitet in einer Arbeitskopie im Ordner des Event Store; nach
+    seinem eigenen `PASS` übernimmt das System die Änderungen in den Hauptordner (nur als schneller
+    Vorlauf, sonst Auffrischen der Kopie und ein neuer Prüflauf), danach schließt der Schritt wie
+    in Punkt 10 ab. Überschneiden sich Änderungen: Konflikt, Schritt-Task `RUNNING` → `BLOCKED`
+    und Workflow `RUNNING` → `BLOCKED`, ein Mensch entscheidet. Endet ein Strang `NOT_VERIFIED`,
+    `FAILED` oder im Konflikt, wird nichts mehr gezogen; die anderen Stränge der Runde enden
+    regulär, danach geht der Workflow `RUNNING` → `BLOCKED`. Eine Planänderung aus einem Strang
+    bricht die anderen Züge der Runde ab (Punkt 11). Solange eine begonnene Übernahme nicht beendet
+    ist, beginnt kein Zug und wird kein anderer Strang übernommen.
 
 | Nr. | Wächter (alle in einer Transaktion) |
 |---|---|
@@ -238,7 +253,7 @@ Spezifikation `ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md` (I-V1) freigegeben am 15
 | Z-5 | Name `<workflow>.schritt-<id>`, der Schritt steht im Plan und ist nicht als erledigt vermerkt |
 | Z-6 | Abhängigkeiten des Task = Abhängigkeiten des Schritts im Plan |
 | Z-7 | Workflow in `RUNNING` |
-| Z-8 | Kein anderer gezogener Schritt-Task des Workflow ist noch nicht abgeschlossen |
+| Z-8' | Weniger als K andere gezogene Schritt-Tasks des Workflow sind noch nicht abgeschlossen (K = `parallel` des zuletzt vorgelegten Plans, ohne Feld 1; bei K = 1 wörtlich Z-8: kein anderer gezogener Schritt-Task ist noch nicht abgeschlossen; AP 4.I-b, I-V12) |
 | Z-9 | Derselbe Schritt wurde aus dieser Freigabe noch nicht gezogen (aus den Ereignissen) |
 | Z-10 | Eine Arbeitsplan-Freigabe geht nie über `transition` nach `READY` oder über `consume_approval`; ein Workflow mit Arbeitsplan und ein Schritt-Task gehen nie mit einer gewöhnlichen Freigabe nach `READY` |
 | AB-1 | Schritt-Task → `COMPLETED*` nur mit Nachweis `schritt`: Prüf-Task des Workflow, `COMPLETED*`, gezogen nach dem Beginn des Schritts |
@@ -280,3 +295,5 @@ Ereignissen neu auf und vergleicht.
 | `goose.planaenderung` | Planänderung (AP 4.I, I-V7): `quelle` (`mensch` mit `von`, `modell` mit `session_id`, `tool_request_id`, `schritt`), `grund`, `version`, `sha256`, `freigabe`, `freigabe_vorher`, `abgebrochen` (Schritt-Tasks), `vorher` (Zustand des Workflow), `nachgeholt`; in derselben Transaktion wie die Abbrüche und die Rückführung nach `PLANNING` |
 | `goose.schritt_abweichung` | Ein Schritt-Task hat beim Abschluss Dateien außerhalb der `dateien` seines Schritts geschrieben (AP 4.I, I-V6, D-I6): `schritt`, `dateien` (relativ zum Arbeitsordner), `erwartet`, `session_id`; in derselben Transaktion wie der Abschluss mit Warnung |
 | `goose.arbeitsplan_ruecknahme` | Ablehnung oder Rücknahme der Freigabe des zuletzt vorgelegten Plans durch einen Menschen (AP 4.I, I-V5): `art` (`abgelehnt`, `zurueckgezogen`), SHA-256, Version, Freigabe-ID, Name, Grund, `nachgeholt`; in derselben Transaktion wie die Rückführung nach `PLANNING` |
+| `goose.strang` | Arbeitskopie eines Schritt-Task (AP 4.I-b, I-V11): `art` `anlegen` (Ordner der Kopie, logischer Ordner, SHA-256 der Basis als Artefakt, Dateien, Bytes, ausgelassene Dateien ohne Leseerlaubnis, Sitzung; in derselben Transaktion wie die Verknüpfung der Sitzung), `auffrischung` (neue Basis, Nummer, Dateien, Sitzung) oder `entfernt` (Ordner) |
+| `goose.uebernahme` | Übernahme einer Arbeitskopie in den Hauptordner (AP 4.I-b, I-V11): `art` `beginn` (je Datei Pfad und SHA-256 vorher und nachher, Nachweise, Basis, Sitzung; vor dem ersten Schreiben), `ende` (Zahl der Dateien, Dateistand je Rezept, Sitzung) oder `konflikt` (Dateien, Grund, Sitzung; mit `BLOCKED` von Schritt und Workflow) |

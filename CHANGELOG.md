@@ -598,6 +598,15 @@
   KI-12.1, KI-12.3 (`proxy-plan`), KI-12.2 (`proxy-tasks`), Skript-Server, kein Modell;
   `goose-bridge/README.md`, ADR-025, `docs/STATUS.md`. Gegenproben M-248 bis M-258: 11 von 11
   erkannt.
+- AP 4.I-b, I-V13: Nachweis „parallele Stränge ohne Kollision“. KI-13.1 bis KI-13.3 in
+  `tests/koordinator.rs` (Skript-Server, kein Modell), Windows-E2E KI-13.4 `tests/e2e_straenge.rs`
+  mit echtem Broker und GCC (Job `gcc einzelschritte`, neuer Testaufruf, eigene
+  Broker-Konfiguration `PSB_STRANG_KONFIG`). Gemeinsame Hilfen der Windows-E2E nach
+  `tests/gemeinsam/e2ehilfe.rs`, der Strang-Tests nach `tests/gemeinsam/strangdateien.rs`
+  verschoben (unverändert). Doku: ADR-025 (I-V13), Nachträge ADR-019 und ADR-024,
+  `docs/TASK_STATES.md` (Z-8', Runde, `goose.strang`, `goose.uebernahme`), `docs/POLICY.md`
+  (Arbeitskopien: Abbildung, Übernahme), `docs/POLICY_ATTACK_CASES.md` (AK-1 bis AK-16),
+  `docs/ARCHITECTURE.md`, READMEs, `docs/STATUS.md`. Gegenproben M-259 bis M-261: 3 von 3 erkannt.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

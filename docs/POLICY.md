@@ -153,6 +153,36 @@ gewährt ebenfalls keine Rechte: Es hält die Ausführung an (Schritt
 `CANCELLED`, Freigabe zurückgezogen, Workflow `PLANNING`); die neue Version
 gibt nur ein Mensch frei. Fälle: AN-1 bis AN-9.
 
+## Arbeitskopien paralleler Stränge (AP 4.I-b, ADR-025)
+
+Mit `parallel` > 1 im freigegebenen Arbeitsplan arbeitet jeder Schritt in einer
+eigenen Arbeitskopie im Ordner des Event Store (`straenge/<schritt-task>/`).
+Die Regeln des Menschen gelten dort unverändert:
+
+- **Kopieren:** nur Dateien, deren `read` die Richtlinie erlaubt (Werkzeug
+  `proxy_strang`, je Datei eine Entscheidung im Event Store); ohne `.git`,
+  `.svn`, `.hg`. Links, Abzweigungen, mehrere harte Verweise oder Namen, die
+  unter Windows nicht gingen: keine Kopie, der Schritt arbeitet im Hauptordner.
+- **Abbildung (S-A):** Jeder Pfad in der Kopie wird lexikalisch auf den
+  Hauptordner abgebildet; die Richtlinie entscheidet über diesen logischen Pfad
+  (`policy.decision` nennt ihn, der physische steht in `goose.strang_pfad`).
+  Der physische Pfad wird zusätzlich geprüft (Links, Abzweigungen, harte
+  Verweise, Schreibweise). Ein Pfad außerhalb der eigenen Kopie (Hauptordner,
+  andere Kopie, anderes Laufwerk) wird ohne Regelprüfung abgelehnt
+  (`invariant: a strand works only inside its own working copy`). Für die
+  Kopien braucht es keine eigene Regel.
+- **Übernahme (S-B):** Das System schreibt die Änderungen eines Strangs nach
+  dessen eigenem bestandenen Prüflauf in den Hauptordner, je Datei nach einer
+  Entscheidung `write` (Werkzeug `proxy_uebernahme`; eine Regel mit
+  `task_states = ["RUNNING"]` greift, weil der Schritt-Task dann `RUNNING` ist).
+  Nur als schneller Vorlauf (der Hauptordner hat noch den Stand der Kopie bei
+  ihrer Anlage), kein Löschen, keine Links; jede Ablehnung oder Überschneidung
+  ist ein Konflikt: nichts wird geschrieben, ein Mensch entscheidet.
+- **Grenzen:** höchstens 4 Kopien, je Kopie 20.000 Dateien und 256 MiB. Das
+  Planfeld `parallel` gewährt keine Rechte.
+
+Fälle: AK-1 bis AK-16 in `docs/POLICY_ATTACK_CASES.md`.
+
 ## Netzwerk
 
 Ziele haben die Form `host:port`. Hostnamen werden klein geschrieben, ein Punkt

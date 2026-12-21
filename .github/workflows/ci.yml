@@ -465,6 +465,16 @@ jobs:
           [IO.File]::WriteAllText($planKonfig, $planText + "`n", [Text.UTF8Encoding]::new($false))
           "PSB_PLAN_KONFIG=$planKonfig" >> $env:GITHUB_ENV
           "PSB_PLAN_ARBEIT=$planArbeit" >> $env:GITHUB_ENV
+          # I-V13 (AP 4.I-b): E2E paralleler Straenge (zwei Straenge, Broker ueber den Launcher)
+          # mit eigenem Arbeits-/Zustandsverzeichnis (frisches Journal); Ordner im Schritt angelegt.
+          $strangArbeit = Join-Path $ac "Temp\psb-strang"
+          $strangZustand = Join-Path $env:RUNNER_TEMP "psb-strang-zustand"
+          New-Item -ItemType Directory -Force $strangZustand | Out-Null
+          $strangText = $text.Replace("arbeit_basis = $arbeit", "arbeit_basis = $strangArbeit").Replace("zustand_basis = $zustand", "zustand_basis = $strangZustand")
+          $strangKonfig = Join-Path $env:RUNNER_TEMP "psb-strang.conf"
+          [IO.File]::WriteAllText($strangKonfig, $strangText + "`n", [Text.UTF8Encoding]::new($false))
+          "PSB_STRANG_KONFIG=$strangKonfig" >> $env:GITHUB_ENV
+          "PSB_STRANG_ARBEIT=$strangArbeit" >> $env:GITHUB_ENV
       - name: GCC-Einzelschritte E2E (G-00 bis G-08)
         run: |
           cargo test -p proxy-sandbox --test e2e_gcc --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
@@ -524,10 +534,22 @@ jobs:
           foreach ($k in @('PLAN-00 ok', 'PLAN-01 ok', 'PLAN-02 ok', 'PLAN-03 ok', 'PLAN-04 ok', 'PLAN-05 ok', 'PLAN-06 ok', 'PLAN-ENDE ok')) {
             if (-not ($aus | Select-String $k)) { throw "I-V9: $k fehlt" }
           }
+      - name: Parallele Straenge E2E (4.I-b I-V13 KI-13.4, zwei Straenge mit Broker ueber den Launcher, Skript-Server statt Modell)
+        working-directory: goose-bridge
+        env:
+          RUST_MIN_STACK: "8388608"
+          GOOSE_DISABLE_KEYRING: "1"
+        run: |
+          New-Item -ItemType Directory -Force $env:PSB_STRANG_ARBEIT | Out-Null
+          cargo test -p proxy-goose-bridge --test e2e_straenge --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($k in @('STRANG-00 ok', 'STRANG-01 ok', 'STRANG-02 ok', 'STRANG-03 ok', 'STRANG-04 ok', 'STRANG-ENDE ok')) {
+            if (-not ($aus | Select-String $k)) { throw "I-V13: $k fehlt" }
+          }
       - name: Journal anzeigen
         if: always()
         run: |
-          foreach ($n in @("psb-gcc-zustand", "psb-verify-zustand", "psb-zug-zustand", "psb-plan-zustand")) {
+          foreach ($n in @("psb-gcc-zustand", "psb-verify-zustand", "psb-zug-zustand", "psb-plan-zustand", "psb-strang-zustand")) {
             $z = Join-Path $env:RUNNER_TEMP $n
             Get-ChildItem $z -ErrorAction SilentlyContinue | Format-Table Name, Length
             Get-Content (Join-Path $z "jobs.log") -ErrorAction SilentlyContinue

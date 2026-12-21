@@ -144,3 +144,18 @@ und prüft vorher, dass die Projektion der Tasks den Ereignissen entspricht.
 Ein abgebrochener Aufruf wird fortgesetzt, ohne einen Schritt zweimal zu
 ziehen oder abzuschließen; abgeschlossen wird nur nach dem Stop-Gate des
 eigenen Zuges.
+
+Parallele Stränge (AP 4.I-b, ADR-025): Das Planfeld `parallel` (K, 1 bis 4)
+gehört zum Hash des Plans; `proxy_plan::bereite` liefert die Schritte, die
+beginnen können, und `proxy-tasks` begrenzt die aktiven Schritt-Tasks auf K
+(Z-8'). In der Goose-Bridge legt der Workspace Manager (`src/strang.rs`) je
+Strang eine Arbeitskopie im Ordner des Event Store an, bildet Pfade der Kopie
+für die Richtlinie auf den Hauptordner ab (S-A) und übernimmt nach dem eigenen
+Prüflauf als schneller Vorlauf (S-B), sonst Auffrischen oder Konflikt. Der
+Koordinator (`ablauf::runde`, `proxy-goose schritt` bei K > 1) führt eine
+Runde mit bis zu K gleichzeitigen Zügen in einer Laufzeit aus; Prüf- und
+Lesedienst sind je Sitzung angemeldet, alle Züge teilen einen Brokerzugang
+(Prüfläufe nacheinander). Kern, Richtlinie, Event Store, Sandbox, Broker und
+Goose-Patches bleiben unverändert; der Abbruch der übrigen Züge bei einer
+Planänderung geht über das Abbruchsignal von Goose (`reply` mit
+`CancellationToken`).

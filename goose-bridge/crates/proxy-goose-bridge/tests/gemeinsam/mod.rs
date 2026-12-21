@@ -2,9 +2,12 @@
 #![allow(dead_code)]
 
 pub mod ablaufhilfe;
+#[cfg(windows)]
+pub mod e2ehilfe;
 pub mod pruefaufbau;
 pub mod schichthilfe;
 pub mod skriptserver;
+pub mod strangdateien;
 pub mod torlauf;
 pub mod zugaufbau;
 pub mod zughilfe;

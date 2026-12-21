@@ -445,6 +445,14 @@ Tests: `tests/koordinator.rs` (KI-12.4 bis KI-12.10 und KI-12.8b, Skript-Server 
 Testbroker, kein Modell), KI-12.1 und KI-12.3 in `proxy-plan`, KI-12.2 in
 `proxy-tasks`. Bericht: `ap4/AP4_4I_B_KOORDINATOR.md` (Projektdatei).
 
+Nachweis „parallele Stränge ohne Kollision“ (I-V13): KI-13.1 bis KI-13.3 in
+`tests/koordinator.rs` (getrennte Dateien, überlappende Datei mit genau einem
+Konflikt, abhängiger Schritt nach beiden Übernahmen). Ganzer Ablauf mit echtem
+Broker und GCC (KI-13.4): `tests/e2e_straenge.rs` läuft nur in der
+Windows-CI (Job `gcc einzelschritte`, `--ignored`, eigene Broker-Konfiguration
+`PSB_STRANG_KONFIG`): PLAN-Zug mit `parallel` 2, zwei gleichzeitige Stränge,
+Bau-FAIL in einem und Korrektur, Übernahme, Auffrischen und Neubau, Abschluss.
+
 ## Context Engine (AP 4.H, ADR-023)
 
 Plan `ap4/AP4_4H_PLAN.md` (Projektdatei), freigegeben am 15.12.2026, 14:58
