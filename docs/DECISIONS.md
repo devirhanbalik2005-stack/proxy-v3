@@ -1628,7 +1628,8 @@ nicht anders angegeben.
 
 - **Status:** Plan `ap4/AP4_4J_PLAN.md` mit D-J1 bis D-J10 freigegeben am 21.12.2026, 23:22 (Karte
   „Wie empfohlen freigeben“). 4.J ist geteilt (D-J1): 4.J-a Recovery (J-V1 bis J-V5) mit eigener
-  Abnahme; 4.J-b Memory erst nach einer eigenen Spezifikation mit Freigabe (J-V6). Umgesetzt: J-V1.
+  Abnahme; 4.J-b Memory erst nach einer eigenen Spezifikation mit Freigabe (J-V6). Umgesetzt: J-V1,
+  J-V2.
 - **Kontext:** Belegte Schritte werden seit 4.I-a übersprungen (Auswahl nur aus dem Event Store,
   Abschluss nur mit Nachweis, Absturzfenster I-V8, ADR-024). Offen blieb nach D-I9, wie
   unterbrochene Arbeit fortgesetzt und bewertet wird. Ein unterbrochener Zug war im Event Store
@@ -1641,14 +1642,29 @@ nicht anders angegeben.
   Task `CANCELLED`, Fehler im Strom, letzte Entscheidung des Stop-Gate im Zug (`PASS` →
   `gate_pass`, sonst `gate_fail`), Grenze (`ResourceExhausted` von Goose, etwa `--max-schritte`),
   sonst `ohne_gate`. `zug::letzter_zug` ordnet ein Ende dem letzten Beginn derselben Sitzung zu.
+- **Entscheidung (J-V2, D-J3, D-J10):** Vor der Fortsetzung einer Sitzung (`proxy-goose schritt`,
+  Strang einer Runde) stellt `wiederaufnahme::befund` fest: letzter Zug, offene Werkzeugaufrufe der
+  Goose-Sitzung (nur nach einer Unterbrechung; Werkzeug, Pfad aus der Entscheidung der Richtlinie,
+  Entscheidung), Dateien des Task mit SHA-256 und Abweichungen gegen den Dateistand im letzten
+  `goose.zug`-Ende (Herkunft `unterbrochener_zug`, wenn der unterbrochene Zug die Datei nach diesem
+  Ende schreiben durfte, sonst `aussen`), letzte Entscheidung des Stop-Gate. Ereignis
+  `goose.wiederaufnahme` nur, wenn es etwas zu melden gibt. Jede gelesene Datei wird vorher mit der
+  Richtlinie geprüft (Werkzeug `proxy_wiederaufnahme`, eigener Name, damit die Zählung der
+  Kontext-Lesungen aus 4.H unverändert bleibt); eine verbotene Datei oder ein Link wird nie genannt,
+  eine Abweichung daran steht nur im Ereignis. Nichts wird zurückgesetzt (D-J3), nichts gesperrt und
+  kein Prüflauf wiederholt (D-J10).
 - **Begründung:** Ein Ende ist nur dann im Event Store, wenn der Prozess den Zug regulär beendet
   hat; ein fehlendes Ende ist deshalb ein sicheres Zeichen für einen Abbruch. Gehen Goose-Datenbank
   und Event Store auseinander (kein gemeinsames Commit), gilt der Zug als unterbrochen; das führt
   nur zu einem zusätzlichen Hinweis, nie zu einem Zustandswechsel (R-J2).
 - **Nachweis:** KJ-1.1 bis KJ-1.4 in `tests/wiederaufnahme.rs` (KJ-1.3 mit externem Killer,
   ADR-014), KJ-1.5 in KI-12.7. Gegenproben M-262 bis M-268. Nicht getestet: Ausgang `fehler`
-  (Skript-Server kann keinen Fehler im Strom auslösen).
+  (Skript-Server kann keinen Fehler im Strom auslösen). J-V2: KJ-2.1 bis KJ-2.6 in
+  `tests/wiederaufnahme.rs` (offene Aufrufe nachgebildet in der Goose-Sitzung, KJ-2.5 nur Unix),
+  KJ-2.7 in `tests/koordinator.rs` (Strang, externer Killer), Gegenproben M-269 bis M-277.
 - **Folgen:** Eine Ereignisart mehr je Zug (zwei Ereignisse). KF-5.1 erwartet nach dem Ende des Task
-  zusätzlich das Ende des Zuges. Keine Änderung an Richtlinie, Freigaben, Task-Zuständen,
+  zusätzlich das Ende des Zuges. J-V2: Am Ende jedes Zuges liest die Bridge die geschriebenen
+  Dateien des Task (mit Prüfung der Richtlinie je Datei); bei einer Fortsetzung zusätzlich einmal
+  vor dem Zug. Keine Änderung an Richtlinie, Freigaben, Task-Zuständen,
   Broker oder Journal.
 

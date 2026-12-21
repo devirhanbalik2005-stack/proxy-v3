@@ -759,5 +759,14 @@ dem Stop-Gate ab (ZUG-00 bis ZUG-03, `ZUG-ENDE ok`).
 Jeder Zug schreibt am Task `goose.zug` mit `phase: beginn` (bevor das Modell handeln kann) und,
 wenn er regulär endet, `phase: ende` mit dem Ausgang (`gate_pass`, `gate_fail`, `ohne_gate`,
 `grenze`, `fehler`, `planaenderung`, `abgebrochen`). Ein Beginn ohne Ende derselben Sitzung heißt:
-der Zug wurde unterbrochen (`zug::letzter_zug`). Tests: `tests/wiederaufnahme.rs` (J-V1).
+der Zug wurde unterbrochen (`zug::letzter_zug`). Das Ende enthält auch den Stand der geschriebenen
+Dateien (Pfad und SHA-256).
+
+Setzt `proxy-goose schritt` oder ein Strang einer Runde eine Sitzung fort, steht vor dem Zug ein
+Befund (`wiederaufnahme`, J-V2): unterbrochen oder Ausgang des letzten Zuges, offene
+Werkzeugaufrufe der Goose-Sitzung, Dateien und Abweichungen gegen das letzte Ende (Herkunft
+`unterbrochener_zug` oder `aussen`), letzte Entscheidung des Stop-Gate. Gibt es etwas zu melden,
+steht er im Ereignis `goose.wiederaufnahme` und in der Ausgabe (Feld `wiederaufnahme`). Verbotene
+Dateien werden nie genannt. Nichts wird zurückgesetzt. Tests: `tests/wiederaufnahme.rs` (J-V1,
+J-V2), KJ-2.7 in `tests/koordinator.rs`.
 

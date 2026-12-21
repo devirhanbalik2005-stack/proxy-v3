@@ -817,6 +817,8 @@ pub struct Schrittzug {
     /// I-V7: Planänderung des Modells in diesem Zug (Schritt, Grund, abgebrochene Tasks,
     /// Freigabe).
     pub planaenderung: Option<Value>,
+    /// AP 4.J-a, J-V2: Wiederaufnahme-Befund vor dem Zug (nur wenn es etwas zu melden gab).
+    pub wiederaufnahme: Option<Value>,
 }
 
 /// Ergebnis von [`schritt`].
@@ -1023,6 +1025,15 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         goose_wurzel: angaben.goose_wurzel.clone(),
     };
     let sitzung = sitzung_pruefen_als(bridge, &zangaben, Zugart::Schritt).await?;
+    // J-V2: Befund der Fortsetzung (eine neue Sitzung hat keinen früheren Zug)
+    let wiederaufnahme = if sitzung_neu {
+        None
+    } else {
+        let b =
+            crate::wiederaufnahme::festhalten(bridge, &angaben.goose_wurzel, &session_id, &sitzung)
+                .await?;
+        b.zu_melden().then(|| b.als_json(&session_id))
+    };
     let (nummer, gesamt) = (plan_schicht.nummer, plan_schicht.gesamt);
     // I-V7: `proxy_plan__request_replan` nur für diese Sitzung und diesen Schritt
     let _planaenderung = bridge.planaenderung(&session_id, wf, &s.id);
@@ -1151,6 +1162,7 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         abgeschlossen,
         abweichung: abw,
         planaenderung,
+        wiederaufnahme,
     };
     let mut e = ergebnis(
         bridge,
@@ -1300,6 +1312,7 @@ fn zug_json(z: &Schrittzug) -> Value {
         "abgeschlossen": z.abgeschlossen,
         "abweichung": z.abweichung,
         "planaenderung": z.planaenderung,
+        "wiederaufnahme": z.wiederaufnahme,
     })
 }
 
@@ -1553,6 +1566,8 @@ impl Rundenergebnis {
 
 /// Ein vorbereiteter Zug eines Strangs.
 struct Strangzug {
+    /// J-V2: Wiederaufnahme-Befund vor dem Zug.
+    wiederaufnahme: Option<Value>,
     s: Schritt,
     task_id: String,
     session_id: String,
@@ -1871,7 +1886,21 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
             goose_wurzel: angaben.goose_wurzel.clone(),
         };
         let sitzung = sitzung_pruefen_als(bridge, &zangaben, Zugart::Schritt).await?;
+        // J-V2: Befund der Fortsetzung eines Strangs
+        let wiederaufnahme = if sitzung_neu {
+            None
+        } else {
+            let b = crate::wiederaufnahme::festhalten(
+                bridge,
+                &angaben.goose_wurzel,
+                &session_id,
+                &sitzung,
+            )
+            .await?;
+            b.zu_melden().then(|| b.als_json(&session_id))
+        };
         zuege.push(Strangzug {
+            wiederaufnahme,
             s,
             task_id,
             session_id,
@@ -2078,6 +2107,7 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
                 abgeschlossen,
                 abweichung: abw,
                 planaenderung,
+                wiederaufnahme: z.wiederaufnahme,
             }),
             strang: strang_json,
             meldung,

@@ -103,6 +103,7 @@ pub mod strang;
 pub mod umgebung;
 pub mod verdichtung;
 pub mod verknuepfung;
+pub mod wiederaufnahme;
 pub mod zug;
 pub mod zusammenfassung;
 

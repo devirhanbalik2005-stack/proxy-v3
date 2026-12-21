@@ -661,6 +661,22 @@
   schreibt Fehlerantworten des Servers ins Gespräch), nur aus dem Code gefolgert. Die Hilfen des
   externen Killers stehen jetzt in `tests/gemeinsam/abbruchhilfe.rs` (aus `ablauf_abbruch.rs`
   verschoben, unverändert). Gegenproben M-262 bis M-268: 7 von 7 erkannt.
+- AP 4.J-a, J-V2 (D-J3, D-J10, ADR-026): Wiederaufnahme-Befund (Modul `wiederaufnahme`). Setzt
+  `proxy-goose schritt` oder ein Strang einer Runde eine bestehende Sitzung fort, stellt die Bridge
+  vor dem Zug fest, was der letzte Zug hinterlassen hat: unterbrochen oder Ausgang, offene
+  Werkzeugaufrufe aus der Goose-Sitzung (Werkzeug, Pfad aus der Entscheidung der Richtlinie, nie
+  Argumente; `erlaubt`, `abgelehnt` oder `keine`), die geschriebenen Dateien mit SHA-256 und
+  Abweichungen gegen den Stand am Ende des letzten regulär beendeten Zuges (`unterbrochener_zug`
+  oder `aussen`), dazu die letzte Entscheidung des Stop-Gate. Gibt es etwas zu melden, steht der
+  Befund im Ereignis `goose.wiederaufnahme` am Task und in der Ausgabe (`wiederaufnahme`). Dafür
+  schreibt `goose.zug` mit `phase: ende` jetzt auch den Dateistand (`dateien`, `dateistand`,
+  `weitere_dateien`). Jede gelesene Datei wird vorher mit der Richtlinie geprüft (Werkzeug
+  `proxy_wiederaufnahme` in der Entscheidung, keine Links); eine verbotene Datei wird nie genannt,
+  ihre Abweichung steht nur im Ereignis. Nichts wird zurückgesetzt oder gesperrt; der Befund ändert
+  keinen Zustand. Ein Strang liest aus seiner Arbeitskopie. Tests KJ-2.1 bis KJ-2.6
+  (`tests/wiederaufnahme.rs`; KJ-2.5 Link nur unter Unix) und KJ-2.7 (`tests/koordinator.rs`,
+  externer Killer); KI-12.8 prüft zusätzlich den Befund beider Stränge. Gegenproben M-269 bis
+  M-277: 9 von 9 erkannt.
 
 ### Sicherheit
 - P-1: `cc1`/`cc1plus` luden DLLs aus dem Kettenordner (aktuelles Verzeichnis vor `PATH`). Eingaben

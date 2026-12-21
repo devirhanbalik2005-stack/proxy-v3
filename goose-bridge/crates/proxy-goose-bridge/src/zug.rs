@@ -796,6 +796,14 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
     } else {
         Ausgang::OhneGate
     };
+    // J-V2: Stand der geschriebenen Dateien am Ende (Pfad und SHA-256, jede Datei mit der
+    // Richtlinie geprüft); Grundlage für den Vergleich bei der Wiederaufnahme
+    let dateien = crate::kontext::geaenderte_dateien_als(
+        bridge,
+        &angaben.session_id,
+        sitzung,
+        crate::wiederaufnahme::WERKZEUG,
+    )?;
     protokoll(
         EREIGNIS_ZUG,
         json!({
@@ -804,6 +812,9 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
             "zugart": teile.art.als_str(),
             "ausgang": ausgang.als_str(),
             "tor": tor,
+            "dateien": dateien.als_json(),
+            "weitere_dateien": dateien.weitere,
+            "dateistand": dateien.dateistand(),
         }),
     )?;
     Ok(Rohzug {

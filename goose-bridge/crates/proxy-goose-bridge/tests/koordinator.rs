@@ -20,6 +20,7 @@
 //! - KI-12.10 (AK-16): manipulierte Projektion (zweiter aktiver Schritt bei K = 1, freier Platz
 //!   bei K = 2): nichts läuft.
 //!
+//! - AP 4.J-a, KJ-2.7: Befund eines unterbrochenen Strangs aus seiner Kopie (externer Killer).
 //! - KI-12.8b (UW-8, Befund I-V12): solange eine begonnene Übernahme nicht beendet ist, kein Zug
 //!   und keine andere Übernahme.
 //! - I-V13, KI-13.1 bis KI-13.3 (AK-7, AK-8, AK-13): parallele Stränge ohne Kollision, genau ein
@@ -764,6 +765,8 @@ fn ki_12_8_abbruch_mit_zwei_laufenden_straengen() {
         let g = strang_von(&e, s);
         assert_eq!(g["schritt"]["gezogen"], false, "keine zweite Ziehung: {g}");
         assert_eq!(g["schritt"]["sitzung_neu"], false, "dieselbe Sitzung: {g}");
+        // AP 4.J, J-V2: jeder Strang meldet seinen unterbrochenen Zug
+        assert_eq!(g["schritt"]["wiederaufnahme"]["unterbrochen"], true, "{g}");
     }
     if f.x.zustand("wf") != TaskState::Completed {
         f.je("s2", vec![text("Done.")]);
@@ -780,6 +783,78 @@ fn ki_12_8_abbruch_mit_zwei_laufenden_straengen() {
             .count();
         assert_eq!(abschluesse, 1, "{s}");
     }
+    f.x.kette_ok();
+}
+
+/// AP 4.J-a, KJ-2.7: Befund eines Strangs aus seiner Arbeitskopie. `s1` schreibt `include/c.h` in
+/// seiner Kopie und wartet dann im Modellaufruf, `s2` wartet von Anfang an; der Prozess wird hart
+/// beendet (externer Killer). Die Fortsetzung meldet für `s1` den unterbrochenen Zug und die Datei
+/// mit dem SHA-256 aus der Kopie (im Hauptordner fehlt sie noch), für `s2` keine Datei.
+#[test]
+fn kj_2_7_befund_eines_strangs_aus_der_kopie() {
+    let f = Fall::neu(
+        plan_k(
+            2,
+            vec![
+                schritt_json("s1", "Declare c", "include/c.h", &[]),
+                schritt_json("s2", "Implement d", "src/d.c", &[]),
+            ],
+        ),
+        2,
+        8,
+    );
+    f.je("s1", vec![relativ("include/c.h", C_H), haengt()]);
+    f.je("s2", vec![haengt()]);
+    let mut args = Vec::new();
+    let mut it = f.args("10", &[]).into_iter();
+    while let Some(a) = it.next() {
+        if a == "--broker" || a == "--broker-konfig" {
+            it.next();
+        } else {
+            args.push(a);
+        }
+    }
+    let mut k = Command::new(PROGRAMM)
+        .args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .expect("proxy-goose starten");
+    let bis = Instant::now() + Duration::from_secs(180);
+    while chat_anfragen(&f.server).len() < 3 {
+        if let Some(st) = k.try_wait().expect("try_wait") {
+            let mut t = String::new();
+            if let Some(mut e) = k.stderr.take() {
+                let _ = e.read_to_string(&mut t);
+            }
+            panic!("proxy-goose endete vor dem Abbruch ({st}): {t}");
+        }
+        assert!(Instant::now() < bis, "beide Stränge im Modellaufruf");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    k.kill().expect("kill");
+    assert!(!k.wait().expect("wait").success());
+    assert!(
+        !f.x.a.proj.join("include").join("c.h").exists(),
+        "nur in der Kopie geschrieben"
+    );
+    assert_eq!(lies(&f.kopie("s1"), "include/c.h").as_deref(), Some(C_H));
+
+    f.je("s1", vec![text("Done.")]);
+    f.je("s2", vec![relativ("src/d.c", D_C), text("Done.")]);
+    let e = f.runde();
+    let b1 = &strang_von(&e, "s1")["schritt"]["wiederaufnahme"];
+    assert_eq!(b1["unterbrochen"], true, "{e}");
+    let sha_c_h = proxy_sandbox::protokoll::Sha256Hex::von_bytes(C_H.as_bytes());
+    assert_eq!(
+        b1["dateien"],
+        json!([{ "pfad": "include/c.h", "zustand": sha_c_h.as_str() }]),
+        "aus der Kopie gelesen: {e}"
+    );
+    let b2 = &strang_von(&e, "s2")["schritt"]["wiederaufnahme"];
+    assert_eq!(b2["unterbrochen"], true, "{e}");
+    assert_eq!(b2["dateien"], json!([]), "{e}");
     f.x.kette_ok();
 }
 

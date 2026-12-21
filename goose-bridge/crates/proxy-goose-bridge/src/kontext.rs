@@ -309,7 +309,7 @@ impl Dateien {
         Sha256Hex::von_bytes(text.as_bytes()).as_str().to_owned()
     }
 
-    fn als_json(&self) -> Value {
+    pub(crate) fn als_json(&self) -> Value {
         Value::Array(
             self.liste
                 .iter()
@@ -360,7 +360,7 @@ fn store_fehler(e: impl std::fmt::Display) -> String {
 }
 
 /// Ereignisse `art` des Task als (Folge, Inhalt).
-fn ereignisse<F: FsCheck + Send + Sync + 'static>(
+pub(crate) fn ereignisse<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     task_id: &str,
     art: &str,
@@ -466,6 +466,17 @@ pub fn geaenderte_dateien<F: FsCheck + Send + Sync + 'static>(
     session_id: &str,
     sitzung: &Sitzung,
 ) -> Result<Dateien, String> {
+    geaenderte_dateien_als(bridge, session_id, sitzung, NAME)
+}
+
+/// AP 4.J-a, J-V2: wie [`geaenderte_dateien`]; die Leseentscheidungen stehen unter dem Werkzeug
+/// `werkzeug` im Event Store (etwa `proxy_wiederaufnahme` für den Stand am Ende eines Zuges).
+pub(crate) fn geaenderte_dateien_als<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    sitzung: &Sitzung,
+    werkzeug: &str,
+) -> Result<Dateien, String> {
     let pfade = geschriebene_pfade(bridge, &sitzung.task_id)?;
     // AP 4.I-b, I-V11: Entscheidungen nennen den Pfad im Hauptordner; eine Strang-Sitzung liest
     // die Datei in ihrer Kopie
@@ -480,7 +491,7 @@ pub fn geaenderte_dateien<F: FsCheck + Send + Sync + 'static>(
         .collect();
     let ao = arbeitsordner(sitzung)?;
     let zustand = task_zustand(bridge, &sitzung.task_id)?;
-    let goose = json!({ "session_id": session_id, "werkzeug": NAME });
+    let goose = json!({ "session_id": session_id, "werkzeug": werkzeug });
     let mut dateien = Dateien::default();
     for pfad in pfade {
         if dateien.liste.len() >= MAX_DATEIEN {
@@ -494,7 +505,7 @@ pub fn geaenderte_dateien<F: FsCheck + Send + Sync + 'static>(
             });
             continue;
         };
-        let (erlaubt, _) = bridge.lesen_pruefen(sitzung, &zustand, NAME, &goose, &p)?;
+        let (erlaubt, _) = bridge.lesen_pruefen(sitzung, &zustand, werkzeug, &goose, &p)?;
         let z = if erlaubt {
             hash_von(&ao, &p)
         } else {
