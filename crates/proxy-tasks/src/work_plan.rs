@@ -692,17 +692,33 @@ impl TaskTx<'_, '_> {
                 format!("workflow {workflow} is {}, not RUNNING", parent.state),
             ));
         }
-        // Z-8
+        // Z-8' (AP 4.I-b, S-C): weniger als K gezogene, nicht finale Schritt-Tasks; K aus dem
+        // zuletzt vorgelegten Plan (Feld `parallel`, ohne Feld 1: dann gilt Z-8 wörtlich)
+        let k = usize::try_from(wp.plan.k()).unwrap_or(1).max(1);
+        let mut aktiv = Vec::new();
         for t in step_tasks(self.sql(), &workflow)? {
             if t.id != child_id && !t.state.is_final() && has_plan_draw(self.sql(), &t.id)? {
-                return Err(guard(
-                    to,
-                    format!(
-                        "step task {} is still active ({}): one step at a time",
-                        t.id, t.state
-                    ),
-                ));
+                aktiv.push(t);
             }
+        }
+        if aktiv.len() >= k {
+            let text = if k == 1 {
+                format!(
+                    "step task {} is still active ({}): one step at a time",
+                    aktiv[0].id, aktiv[0].state
+                )
+            } else {
+                let liste: Vec<String> = aktiv
+                    .iter()
+                    .map(|t| format!("{} ({})", t.id, t.state))
+                    .collect();
+                format!(
+                    "{} step tasks are still active ({}): at most {k} at a time (parallel)",
+                    aktiv.len(),
+                    liste.join(", ")
+                )
+            };
+            return Err(guard(to, text));
         }
         // Z-9
         let draws = plan_draws(self.sql(), approval_id)?;

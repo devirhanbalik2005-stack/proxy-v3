@@ -115,6 +115,23 @@ pub fn naechster<'a>(plan: &'a Plan, stand: impl Fn(&Schritt) -> Stand) -> Auswa
     }
 }
 
+/// AP 4.I-b (I-V12): alle Schritte, die jetzt beginnen können, in Planreihenfolge: Stand `Offen`
+/// und alle Abhängigkeiten `Erledigt`. Leer, sobald ein Schritt `Gescheitert` ist (ein Mensch
+/// entscheidet). Laufende Schritte gehören nicht dazu; wie viele gleichzeitig laufen, begrenzt
+/// der Aufrufer (Grenze K des Plans, Slots).
+pub fn bereite(plan: &Plan, stand: impl Fn(&Schritt) -> Stand) -> Vec<&Schritt> {
+    let st = staende(plan, &stand);
+    if st.values().any(|s| *s == Stand::Gescheitert) {
+        return Vec::new();
+    }
+    let erledigt = |id: &str| st.get(id).copied() == Some(Stand::Erledigt);
+    plan.schritte
+        .iter()
+        .filter(|s| st.get(s.id.as_str()).copied() == Some(Stand::Offen))
+        .filter(|s| s.abhaengig_von.iter().all(|d| erledigt(d)))
+        .collect()
+}
+
 /// Fortschritt: erledigte Schritte, Gesamtzahl, aktueller Schritt.
 pub fn fortschritt(plan: &Plan, stand: impl Fn(&Schritt) -> Stand) -> Fortschritt {
     let st = staende(plan, &stand);

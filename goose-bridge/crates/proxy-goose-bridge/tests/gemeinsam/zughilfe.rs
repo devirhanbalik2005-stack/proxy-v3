@@ -125,6 +125,7 @@ pub fn skript(alias: &str, folge: Vec<Chat>) -> Skript {
         },
         folge: folge.into(),
         schluessel: None,
+        je: Vec::new(),
     }
 }
 

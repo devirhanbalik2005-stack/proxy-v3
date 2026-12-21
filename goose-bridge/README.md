@@ -362,10 +362,11 @@ Modell). Bericht: `ap4/AP4_4I_B_NEBENLAEUFIGKEIT.md` (Projektdatei).
 
 ## Arbeitskopien (Workspace Manager, AP 4.I-b, I-V11, ADR-025)
 
-Ein Schritt kann in einer eigenen Arbeitskopie arbeiten (Strang). Bis I-V12
-(Planfeld `parallel`) legt nur ein Aufrufer der Bibliothek Kopien an
-(`ablauf::Schrittoptionen { kopie: true }`, `cli::run_mit_schrittoptionen`);
-`proxy-goose schritt` arbeitet unverändert im Hauptordner.
+Ein Schritt kann in einer eigenen Arbeitskopie arbeiten (Strang). Mit
+`parallel` = 1 (ohne Planfeld) arbeitet `proxy-goose schritt` unverändert im
+Hauptordner; Kopien legt dann nur ein Aufrufer der Bibliothek an
+(`ablauf::Schrittoptionen { kopie: true }`, `cli::run_mit_schrittoptionen`).
+Mit `parallel` > 1 legt der Koordinator sie an (nächster Abschnitt).
 
 - **Ort und Inhalt:** `<Ordner des Event Store>/straenge/<schritt-task>/`, nur
   Dateien, die die Richtlinie dem Schritt zu lesen erlaubt (je Datei eine
@@ -391,6 +392,58 @@ Ein Schritt kann in einer eigenen Arbeitskopie arbeiten (Strang). Bis I-V12
   vorhandene Kopie (`kopie`, etwa nach einem Konflikt).
 
 Tests: `tests/strang.rs` (KI-11.1 bis KI-11.10, Skript-Server, kein Modell).
+
+## Koordinator (AP 4.I-b, I-V12, ADR-025)
+
+Ein Arbeitsplan kann bis zu 4 unabhängige Schritte gleichzeitig zulassen:
+
+```json
+{ "titel": "…", "parallel": 2, "schritte": [ … ] }
+```
+
+- **Planfeld `parallel`:** ganze Zahl von 1 bis 4 (`proxy_plan::MAX_PARALLEL`),
+  ohne Feld 1. Es zählt zum Hash des Plans nur, wenn es angegeben ist; Pläne
+  ohne Feld behalten ihren Hash. `arbeitsplan zeigen` nennt `parallel` immer,
+  bei einem vorgelegten Plan mit `parallel` > 1 zusätzlich `parallel_hinweis`
+  für die Freigabe, und im `unterschied` zur vorigen Fassung eine Änderung
+  („parallel geändert: 1 -> 2“).
+- **Ziehung (Z-8'):** Höchstens K Schritt-Tasks sind zugleich aktiv;
+  `proxy-tasks` prüft das bei jeder Ziehung. Mit K = 1 bleiben Verhalten und
+  Meldung wie bisher.
+- **Runde:** Mit K > 1 führt `schritt` eine Runde aus: laufende Stränge
+  arbeiten weiter, freie Plätze werden mit Schritten gefüllt, deren
+  Abhängigkeiten erledigt sind (Planreihenfolge). Jeder Strang arbeitet in
+  seiner Arbeitskopie; die Züge laufen gleichzeitig, die Prüfläufe über einen
+  Brokerzugang nacheinander. Die Runde endet, wenn alle Züge geendet haben;
+  bestandene Stränge werden danach übernommen (Abschnitt Arbeitskopien).
+  `--straenge <n>` senkt K für diesen Aufruf, hebt es nie.
+- **Modellserver:** Jeder Strang nutzt die Stufe seiner Rolle (Regel des
+  Profils, sonst die Standardstufe; der Entscheider wird in einer Runde nicht
+  gefragt). Ein Strang wartet, wenn alle Slots seines Servers schon von
+  Strängen der Runde belegt sind oder seine Kontextgröße von der der Runde
+  abweicht (Vorlagen der Verdichtung, I-V10).
+- **Frist von `build`:** In einer Runde gilt eine ausdrückliche Frist
+  (Kette 20 min × K + 60 s), damit ein Aufruf, der auf andere Prüfläufe
+  wartet, nicht nach 300 s abbricht.
+- **Fehler:** Scheitert ein Strang (Stop-Gate endgültig oder nicht
+  überprüft), werden keine weiteren Schritte gezogen; die anderen Stränge
+  der Runde enden regulär und werden übernommen, danach ist der Workflow
+  `BLOCKED`. Verlangt das Modell in einem Strang eine Planänderung, bricht der
+  Koordinator die anderen Züge der Runde ab (Goose bricht die laufende
+  Inferenz ab); die offenen Schritte werden wie bisher abgebrochen, die
+  Kopien bleiben. Bricht der Prozess ab, setzt der nächste `schritt` fort
+  (laufende Stränge weiter, unterbrochene Übernahmen ohne Zug). Solange eine
+  begonnene Übernahme nicht beendet ist, wird kein anderer Strang übernommen
+  und beginnt kein Zug (`wartend` mit Grund); danach wird der andere Strang
+  aufgefrischt und baut den gemeinsamen Stand.
+- **Ausgabe:** `task_id`, `parallel` (`k`, `wirksam`), `runde` (je Strang
+  `id`, `task_id`, `schritt` wie bei K = 1, `strang`, `meldung`, `fehler`),
+  `wartend` (je Schritt `id` und `grund`), `zustand`, `abgeschlossen`,
+  `fortschritt`, `meldung`. Exit-Code 1, wenn ein Strang einen Fehler meldet.
+
+Tests: `tests/koordinator.rs` (KI-12.4 bis KI-12.10 und KI-12.8b, Skript-Server und
+Testbroker, kein Modell), KI-12.1 und KI-12.3 in `proxy-plan`, KI-12.2 in
+`proxy-tasks`. Bericht: `ap4/AP4_4I_B_KOORDINATOR.md` (Projektdatei).
 
 ## Context Engine (AP 4.H, ADR-023)
 

@@ -438,6 +438,12 @@ pub(crate) fn zustand<F: FsCheck + Send + Sync + 'static>(
 
 /// Die Erweiterungen einer Proxy-Sitzung.
 pub fn erweiterungen() -> Vec<ExtensionConfig> {
+    erweiterungen_mit_frist(None)
+}
+
+/// AP 4.I-b, I-V12 (R-B6): wie [`erweiterungen`], mit einer Frist in Sekunden für `proxy_verify`
+/// (ohne: die Frist von Goose für eingebaute Erweiterungen).
+pub fn erweiterungen_mit_frist(build_frist: Option<u64>) -> Vec<ExtensionConfig> {
     vec![
         ExtensionConfig::Platform {
             name: DEVELOPER.to_owned(),
@@ -446,7 +452,7 @@ pub fn erweiterungen() -> Vec<ExtensionConfig> {
             bundled: None,
             available_tools: Vec::new(),
         },
-        crate::pruefung::erweiterung(),
+        crate::pruefung::erweiterung_mit_frist(build_frist),
         crate::lesewerkzeuge::erweiterung_index(),
         crate::lesewerkzeuge::erweiterung_wissen(),
     ]
@@ -462,6 +468,11 @@ pub(crate) struct Zugteile {
     pub(crate) pruefung: Pruefquelle,
     /// AP 4.I, I-V6: Schritt des Arbeitsplans für die Plan-Schicht (nur im Schritt-Zug).
     pub(crate) plan: Option<proxy_context::PlanSchritt>,
+    /// AP 4.I-b, I-V12: Stufe, die der Koordinator vor der Runde gewählt hat (Slots und
+    /// Kontextgröße, F-P7); ohne: Routing wie bisher ([`stufe_waehlen`]).
+    pub(crate) wahl: Option<Wahl>,
+    /// AP 4.I-b, I-V12: Abbruch des Zuges an Goose (Planänderung in einem anderen Strang).
+    pub(crate) abbruch: Option<tokio_util::sync::CancellationToken>,
 }
 
 /// Woher der Prüfdienst eines Zuges kommt (AP 4.I-b, I-V10).
@@ -503,14 +514,23 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
     let sm = Arc::new(SessionManager::new(angaben.goose_wurzel.join("data")));
 
     let protokoll = bridge.protokoll(&angaben.task_id);
-    let wahl = stufe_waehlen(
-        zugang,
-        &sitzung.rolle,
-        &angaben.auftrag,
-        &angaben.task_id,
-        &protokoll,
-    )
-    .await?;
+    let wahl = match teile.wahl {
+        // I-V12: die Stufe der Runde (festgehalten wie jede Wahl)
+        Some(w) => {
+            routing_festhalten(&protokoll, &sitzung.rolle, &w)?;
+            w
+        }
+        None => {
+            stufe_waehlen(
+                zugang,
+                &sitzung.rolle,
+                &angaben.auftrag,
+                &angaben.task_id,
+                &protokoll,
+            )
+            .await?
+        }
+    };
     let server = zugang.server(&wahl)?.clone();
     server_pruefen(&server, zugang.umgebung(), PROPS_FRIST).await?;
     let provider = zugang.provider(&wahl, &angaben.task_id, Arc::clone(&protokoll))?;
@@ -581,7 +601,7 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
                     schedule_id: None,
                     max_turns: angaben.max_schritte,
                 },
-                None,
+                teile.abbruch,
             )
             .await
             .map_err(|e| format!("turn not started: {e}"))?;
@@ -654,6 +674,8 @@ async fn zug_mit<F: FsCheck + Send + Sync + 'static>(
             nachricht: angaben.auftrag.clone(),
             pruefung,
             plan: None,
+            wahl: None,
+            abbruch: None,
         },
     )
     .await?;

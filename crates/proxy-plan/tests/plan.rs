@@ -1,11 +1,13 @@
 //! Prüffälle KI-2.1 bis KI-2.14 (Plan `ap4/AP4_4I_PLAN.md`, I-V2) und Fortschreiben, Auswahl,
-//! Unterschied und Plan-Schicht. Reine Logik, kein Modell, kein Event Store.
+//! Unterschied und Plan-Schicht; AP 4.I-b, I-V12: KI-12.1 (Feld `parallel`) und KI-12.3
+//! (`bereite`). Reine Logik, kein Modell, kein Event Store.
 
 use std::collections::{BTreeMap, BTreeSet};
 
 use proxy_plan::{
-    fortschreiben, fortschritt, lesen, naechster, pruefen, schicht, schicht_mit, schritt_task_id,
-    unterschied, Aenderung, Auswahl, Belegung, Blockade, Fehlerliste, Plan, Stand, MAX_PLAN_BYTES,
+    bereite, fortschreiben, fortschritt, lesen, naechster, pruefen, schicht, schicht_mit,
+    schritt_task_id, unterschied, Aenderung, Auswahl, Belegung, Blockade, Fehlerliste, Plan, Stand,
+    MAX_PARALLEL, MAX_PLAN_BYTES,
 };
 use serde_json::{json, Value};
 
@@ -613,4 +615,110 @@ fn plan_schicht_mit_nachweis_der_erledigten_schritte() {
     );
     let ohne = schicht_mit(&p, "s3", stand_aus(&st), |_| None).expect("schritt");
     assert_eq!(ohne, schicht(&p, "s3", stand_aus(&st)).expect("schritt"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// AP 4.I-b, I-V12: Feld `parallel` (Grenze K) und Auswahl bereiter Schritte
+
+/// SHA-256 des Plans E01 ohne Feld `parallel`, berechnet mit dem Stand vor I-V12 (Commit
+/// `07f1d6b`): Pläne ohne das Feld behalten ihren Hash (KI-12.1).
+const E01_SHA256: &str = "5a8e3867d875cce918fca7bd62b64d484c4c5a4380b9289fbe33b0089f050b89";
+
+/// KI-12.1: `parallel` 2 gehört zur kanonischen Form und damit zum Hash, `k()` ist 2, Lesen der
+/// gespeicherten Form ergibt denselben Plan; ohne Feld bleibt der Hash wie vor I-V12 und `k()` ist
+/// 1; `parallel` 1 ist angegeben (eigener Hash). 0, 5, Text, Bruch und `null` werden abgelehnt.
+#[test]
+fn ki_12_1_parallel_hash_anzeige_grenzen() {
+    let ohne = ok(&e01());
+    assert_eq!(ohne.parallel, None);
+    assert_eq!(ohne.k(), 1);
+    assert!(ohne.to_value().get("parallel").is_none());
+    assert_eq!(ohne.sha256(), E01_SHA256, "Hash ohne Feld unverändert");
+
+    let mut v = e01();
+    v["parallel"] = json!(2);
+    let p = ok(&v);
+    assert_eq!((p.parallel, p.k()), (Some(2), 2));
+    assert_eq!(p.to_value()["parallel"], 2);
+    assert_ne!(p.sha256(), ohne.sha256(), "K gehört zum freigegebenen Hash");
+    let gelesen = lesen(&p.to_value(), WF).expect("lesen");
+    assert_eq!(gelesen, p);
+    assert_eq!(gelesen.sha256(), p.sha256());
+
+    v["parallel"] = json!(1);
+    let eins = ok(&v);
+    assert_eq!((eins.parallel, eins.k()), (Some(1), 1));
+    assert_ne!(eins.sha256(), ohne.sha256(), "angegeben ist angegeben");
+    v["parallel"] = json!(MAX_PARALLEL);
+    assert_eq!(ok(&v).k(), MAX_PARALLEL);
+
+    for schlecht in [
+        json!(0),
+        json!(5),
+        json!("2"),
+        json!(2.5),
+        json!(-1),
+        Value::Null,
+    ] {
+        v["parallel"] = schlecht.clone();
+        let e = fehler(&v);
+        assert!(
+            e.hat("parallel", "whole number from 1 to 4"),
+            "{schlecht}: {e}"
+        );
+    }
+
+    // Unterschied zwischen Versionen nennt die Änderung von K
+    let d = unterschied(&ohne, &p);
+    assert_eq!(d, vec![Aenderung::Parallel(1, 2)]);
+    assert_eq!(d[0].to_string(), "~ parallel geändert: 1 -> 2");
+    // Fortschreiben übernimmt K der neuen Einreichung
+    let neu = fortschreiben(p.clone(), &ohne, &BTreeMap::new()).expect("fortschreiben");
+    assert_eq!(neu.parallel, Some(2));
+}
+
+/// KI-12.3: `bereite` liefert alle offenen Schritte mit erledigten Abhängigkeiten in
+/// Planreihenfolge, keine laufenden oder erledigten, und keine, sobald ein Schritt gescheitert ist.
+#[test]
+fn ki_12_3_bereite_schritte() {
+    let v = json!({
+        "format": 1, "task": WF, "ziel": "Zweige", "parallel": 3,
+        "schritte": [
+            { "id": "a", "titel": "A", "beschreibung": "a", "rolle": "entwickler" },
+            { "id": "b", "titel": "B", "beschreibung": "b", "rolle": "entwickler" },
+            { "id": "c", "titel": "C", "beschreibung": "c", "abhaengig_von": ["a", "b"], "rolle": "entwickler" },
+            { "id": "d", "titel": "D", "beschreibung": "d", "rolle": "entwickler" },
+            { "id": "e", "titel": "E", "beschreibung": "e", "abhaengig_von": ["a"], "rolle": "entwickler" }
+        ]
+    });
+    let p = ok(&v);
+    let ids = |m: &[(&str, Stand)]| -> Vec<String> {
+        bereite(&p, stand_aus(m))
+            .into_iter()
+            .map(|s| s.id.clone())
+            .collect()
+    };
+    assert_eq!(ids(&[]), ["a", "b", "d"]);
+    assert_eq!(ids(&[("a", Stand::Aktiv)]), ["b", "d"]);
+    assert_eq!(
+        ids(&[("a", Stand::Erledigt), ("b", Stand::Aktiv)]),
+        ["d", "e"]
+    );
+    assert_eq!(
+        ids(&[
+            ("a", Stand::Erledigt),
+            ("b", Stand::Erledigt),
+            ("d", Stand::Erledigt)
+        ]),
+        ["c", "e"]
+    );
+    assert!(
+        ids(&[("d", Stand::Gescheitert)]).is_empty(),
+        "nach einem gescheiterten keiner"
+    );
+    let alle: Vec<(&str, Stand)> = ["a", "b", "c", "d", "e"]
+        .into_iter()
+        .map(|i| (i, Stand::Erledigt))
+        .collect();
+    assert!(ids(&alle).is_empty());
 }

@@ -3,7 +3,8 @@
 //! Ein Arbeitsplan zerlegt den Auftrag eines Workflow-Task in Schritte mit Abhängigkeiten. Das
 //! Modell (im PLAN-Zug) oder ein Mensch schreibt ihn als JSON im Format 1; dieses Crate prüft
 //! ihn ([`pruefen`]), bildet die kanonische Form und ihren SHA-256 ([`Plan::sha256`]), schreibt
-//! eine neue Version fort ([`fortschreiben`]), wählt den nächsten Schritt ([`naechster`]),
+//! eine neue Version fort ([`fortschreiben`]), wählt den nächsten Schritt ([`naechster`]) oder
+//! alle bereiten Schritte ([`bereite`], AP 4.I-b),
 //! vergleicht zwei Versionen ([`unterschied()`]) und baut den Text der Plan-Schicht ([`schicht`]).
 //!
 //! **Der Plan gewährt keine Rechte.** Er hat keine Felder für Befehle, Werkzeuge, Rechte, Modelle
@@ -25,8 +26,8 @@ pub mod pruefung;
 pub mod unterschied;
 
 pub use auswahl::{
-    fortschritt, naechster, schicht, schicht_mit, Auswahl, Blockade, Fortschritt, Schrittanzeige,
-    Stand,
+    bereite, fortschritt, naechster, schicht, schicht_mit, Auswahl, Blockade, Fortschritt,
+    Schrittanzeige, Stand,
 };
 pub use format::{schritt_task_id, Erledigt, Plan, Schritt};
 pub use pruefung::{fortschreiben, lesen, pruefen, text_fehler, Belegung, Fehler, Fehlerliste};
@@ -62,3 +63,5 @@ pub const MAX_TASK_ID: usize = 128;
 pub const MAX_FEHLER: usize = 32;
 /// Präfix der Schritt-Tasks: `<workflow>.schritt-<id>`.
 pub const SCHRITT_PRAEFIX: &str = "schritt-";
+/// AP 4.I-b: höchster Wert des Planfelds `parallel` (Grenze K).
+pub const MAX_PARALLEL: u32 = 4;

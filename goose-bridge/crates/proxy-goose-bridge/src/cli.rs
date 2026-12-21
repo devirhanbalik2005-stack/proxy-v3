@@ -119,6 +119,7 @@ usage:
   proxy-goose schritt --db <file> --task <workflow> --arbeitsordner <dir>
                       --regeln <file> --profile <file> [--auftrag <text>]
                       [--projekt <name>] [--registry <file>] [--max-schritte <n>]
+                      [--straenge <n>]
                       [--broker <exe> --broker-konfig <file> [--pruefling <exe>]]
   proxy-goose profil pruefen --profile <file> [--profil <name>]
   proxy-goose profil befehl --profile <file> --profil <name>
@@ -171,7 +172,8 @@ const PLANEN: &[&str] = &[
     "registry",
     "max-schritte",
 ];
-/// AP 4.I, I-V6: Optionen von `schritt` (Sitzungen legt der Ablauf je Schritt selbst an).
+/// AP 4.I, I-V6: Optionen von `schritt` (Sitzungen legt der Ablauf je Schritt selbst an);
+/// AP 4.I-b, I-V12: `straenge`.
 const SCHRITT: &[&str] = &[
     "db",
     "task",
@@ -182,6 +184,7 @@ const SCHRITT: &[&str] = &[
     "projekt",
     "registry",
     "max-schritte",
+    "straenge",
     "broker",
     "broker-konfig",
     "pruefling",
@@ -332,9 +335,10 @@ pub fn run_mit(
     )
 }
 
-/// Wie [`run_mit`], mit Optionen für `schritt` (AP 4.I-b, I-V11: Arbeitskopie). Das Programm
-/// `proxy-goose` ruft [`run_mit`], also ohne Kopie, bis I-V12 das Planfeld `parallel` einführt;
-/// diese Fassung ist für Tests.
+/// Wie [`run_mit`], mit Optionen für `schritt` (AP 4.I-b, I-V11: Arbeitskopie auch bei K = 1).
+/// Das Programm `proxy-goose` ruft [`run_mit`]: Kopien gibt es dort nur in einer Runde (Planfeld
+/// `parallel` > 1, I-V12); diese Fassung ist für Tests. `--straenge` setzt
+/// [`crate::ablauf::Schrittoptionen::straenge`].
 pub fn run_mit_schrittoptionen(
     args: &[String],
     out: &mut dyn Write,
@@ -764,17 +768,40 @@ fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Resul
     Ok(0)
 }
 
+/// AP 4.I-b, I-V12: `--straenge` (1 bis [`proxy_plan::MAX_PARALLEL`]).
+fn straenge(o: &[(&str, &str)]) -> Result<Option<u32>, String> {
+    wert(o, "straenge")
+        .map(|n| {
+            n.parse::<u32>()
+                .ok()
+                .filter(|n| (1..=proxy_plan::MAX_PARALLEL).contains(n))
+                .ok_or_else(|| {
+                    format!(
+                        "--straenge {n:?}: 1 to {} (it only lowers the limit of the work plan)",
+                        proxy_plan::MAX_PARALLEL
+                    )
+                })
+        })
+        .transpose()
+}
+
 /// AP 4.I, I-V6: ein Zug des nächsten Schritts (siehe [`crate::ablauf`]). Erst prüfen (ohne
 /// Änderung), dann den Broker starten, dann der Aufruf; ohne Zug (Workflow fertig oder gerade
-/// fertig geworden) startet kein Broker.
+/// fertig geworden) startet kein Broker. AP 4.I-b, I-V12: mit `parallel` > 1 im freigegebenen Plan
+/// eine Runde des Koordinators ([`crate::ablauf::runde`]); Exit-Code 1, wenn ein Strang einen
+/// Fehler hatte (die Ausgabe nennt ihn).
 fn schritt(
     args: &[String],
     out: &mut dyn Write,
     quelle: &dyn BrokerQuelle,
     schrittoptionen: crate::ablauf::Schrittoptionen,
 ) -> Result<i32, String> {
-    use crate::ablauf::{self, Lage, Schrittangaben};
+    use crate::ablauf::{self, Lage, Rundenlage, Schrittangaben};
     let o = optionen(args, SCHRITT)?;
+    let schrittoptionen = crate::ablauf::Schrittoptionen {
+        straenge: straenge(&o)?.or(schrittoptionen.straenge),
+        ..schrittoptionen
+    };
     let broker_angaben = broker_angaben(&o)?;
     let db = vorhandene_db(&o)?;
     let regeln =
@@ -807,6 +834,42 @@ fn schritt(
     };
     let ablage = proxy_sandbox::ablage::oeffnen(&db).map_err(|e| e.to_string())?;
     let bridge = Bridge::new(policy, RealFs, ablage).map_err(|e| e.to_string())?;
+    let k = bridge
+        .mit_ablage(|a| ablauf::k_des_plans(a.tm(), &angaben.workflow))
+        .ok_or("event store not available")?;
+    if k > 1 {
+        let lage = bridge
+            .mit_ablage(|a| ablauf::runde_lage(a.tm(), &angaben))
+            .ok_or("event store not available")?;
+        let zugang_broker: Box<dyn BrokerZugang> = match lage {
+            Ok(Rundenlage::Runde { .. }) => {
+                u.ordner_anlegen()?;
+                broker_fuer(&bridge, broker_angaben.as_ref(), quelle)?
+            }
+            Ok(_) => Box::new(KeinBroker::plattform()),
+            Err(e) => return Err(e),
+        };
+        // NB-11: mindestens K + 1 Threads (blockierende Aufrufe belegen Threads)
+        let k_runde = k.min(schrittoptionen.straenge.unwrap_or(k)) as usize;
+        let threads = std::thread::available_parallelism()
+            .map_or(2, std::num::NonZeroUsize::get)
+            .max(k_runde + 1);
+        let laufzeit = tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(threads)
+            .enable_all()
+            .build()
+            .map_err(|e| e.to_string())?;
+        let zugang = Modellzugang::neu(profile, prozessumgebung());
+        let e = laufzeit.block_on(ablauf::runde(
+            &bridge,
+            &zugang,
+            zugang_broker,
+            &angaben,
+            schrittoptionen,
+        ))?;
+        ausgeben(out, &ablauf::runde_als_json(&e))?;
+        return Ok(i32::from(e.mit_fehler()));
+    }
     let lage = bridge
         .mit_ablage(|a| ablauf::lage(a.tm(), &angaben))
         .ok_or("event store not available")?;

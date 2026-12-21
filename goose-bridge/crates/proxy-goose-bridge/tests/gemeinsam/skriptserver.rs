@@ -61,6 +61,10 @@ pub struct Skript {
     pub chat: Chat,
     /// Antworten der nächsten Chat-Anfragen, der Reihe nach (danach wieder `chat`).
     pub folge: VecDeque<Chat>,
+    /// AP 4.I-b, I-V12: Antworten je Strang: enthält die Anfrage die Marke (etwa
+    /// `(step task wf.schritt-s1)`), kommt die Antwort aus dieser Folge (leer: `chat`), nie aus
+    /// `folge`. So bekommen gleichzeitige Züge ihre Antworten in fester Reihenfolge.
+    pub je: Vec<(String, VecDeque<Chat>)>,
     /// Nur Anfragen mit `Authorization: Bearer <schluessel>`, sonst 401 (wie `--api-key`).
     pub schluessel: Option<String>,
 }
@@ -240,7 +244,15 @@ async fn bedienen(
     let (s, chat) = {
         let mut s = skript.lock().expect("skript");
         let chat = if a.pfad == "/v1/chat/completions" {
-            s.folge.pop_front().unwrap_or_else(|| s.chat.clone())
+            let standard = s.chat.clone();
+            match s
+                .je
+                .iter_mut()
+                .find(|(marke, _)| a.koerper.contains(marke.as_str()))
+            {
+                Some((_, f)) => f.pop_front().unwrap_or(standard),
+                None => s.folge.pop_front().unwrap_or(standard),
+            }
         } else {
             s.chat.clone()
         };

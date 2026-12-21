@@ -584,6 +584,20 @@
   `ablauf::Schrittoptionen` und `cli::run_mit_schrittoptionen`; `proxy-goose` unverändert. Tests
   `tests/strang.rs` (KI-11.1 bis KI-11.10 und Zusatzfälle, Skript-Server, kein Modell);
   `goose-bridge/README.md`, ADR-025, `docs/STATUS.md`.
+- AP 4.I-b, I-V12: Koordinator mit bis zu K Strängen. Planfeld `parallel` (1 bis 4,
+  `proxy_plan::MAX_PARALLEL`, im Hash nur wenn angegeben, Anzeige und Unterschied),
+  `proxy_plan::bereite`, Z-8' in `proxy-tasks` (höchstens K aktive Schritt-Tasks, Meldung bei K = 1
+  unverändert). `proxy-goose schritt` führt mit K > 1 eine Runde aus (`ablauf::runde`): laufende
+  Stränge weiter, freie Plätze nach Abhängigkeiten, Slots und Kontextgröße gefüllt, Stufe der Rolle
+  ohne Entscheider, gleichzeitige Züge mit einem Brokerzugang, ausdrückliche Frist für `build`
+  (`ablauf::build_frist`), Übernahme nach der Runde; gescheiterter Strang: keine Ziehung mehr,
+  Workflow danach `BLOCKED`; Planänderung bricht die anderen Züge ab (Abbruch an Goose, Kopien
+  bleiben); `--straenge <n>` senkt K. Befunde: Übernahme nach verbrauchtem Prüfplan
+  (`pruefung::plan_der_nachweise`); solange eine begonnene Übernahme nicht beendet ist, keine
+  andere Übernahme und kein Zug. Tests `tests/koordinator.rs` (KI-12.4 bis KI-12.10, KI-12.8b),
+  KI-12.1, KI-12.3 (`proxy-plan`), KI-12.2 (`proxy-tasks`), Skript-Server, kein Modell;
+  `goose-bridge/README.md`, ADR-025, `docs/STATUS.md`. Gegenproben M-248 bis M-258: 11 von 11
+  erkannt.
 - AP 4.D Messbasis: Crate `proxy-bench` (Aufgabenpaket prüfen, mit SHA-256-Manifest einfrieren,
   Läufe aus JSON Lines auswerten, Nachweisregel) und Befehle `proxy bench pruefen`, `einfrieren`,
   `auswerten` (Exit 5 bei ungültigem Paket oder Protokoll); `docs/MESSBASIS.md`.

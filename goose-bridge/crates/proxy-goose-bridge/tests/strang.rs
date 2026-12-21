@@ -102,7 +102,10 @@ impl Fall {
             &mut out,
             &mut err,
             &self.x.quelle,
-            Schrittoptionen { kopie: true },
+            Schrittoptionen {
+                kopie: true,
+                ..Default::default()
+            },
         );
         (
             code,

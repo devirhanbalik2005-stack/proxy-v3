@@ -585,6 +585,8 @@ pub fn anzeige(tm: &TaskManager, wf: &str) -> Result<Value, String> {
         "vorgaenger": wp.plan.vorgaenger,
         "freigabe": freigabe_json(&a),
         "unterschied": unterschied,
+        // AP 4.I-b, I-V12: Grenze K (Feld `parallel`, ohne Feld 1), Teil des freigegebenen Hash
+        "parallel": wp.plan.k(),
         "plan": wp.plan.to_value(),
         "kanonisch": wp.plan.kanonisch(),
     });
@@ -593,6 +595,14 @@ pub fn anzeige(tm: &TaskManager, wf: &str) -> Result<Value, String> {
             "a human reviews the whole plan and runs `proxy-goose arbeitsplan freigeben` or \
              `arbeitsplan ablehnen` with this sha256 and --von"
         );
+        if wp.plan.k() > 1 {
+            aus["parallel_hinweis"] = json!(format!(
+                "this plan lets up to {} independent steps run at the same time, each in its own \
+                 working copy; the system takes a copy over into the main folder after its own \
+                 passing build",
+                wp.plan.k()
+            ));
+        }
     }
     Ok(aus)
 }

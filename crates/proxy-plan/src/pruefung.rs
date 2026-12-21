@@ -5,8 +5,9 @@
 //!
 //! - Format 1, `task` = Workflow-Task, 1 bis [`MAX_SCHRITTE`] Schritte, kanonisch höchstens
 //!   [`MAX_PLAN_BYTES`] Byte; unbekannte Felder werden abgelehnt.
-//! - Einreichungen (Modell oder Mensch) enthalten nur `format`, `task`, `ziel`, `schritte`; die
-//!   Felder `version`, `vorgaenger` und `erledigt` setzt nur der Proxy.
+//! - Einreichungen (Modell oder Mensch) enthalten nur `format`, `task`, `ziel`, `schritte` und
+//!   optional `parallel` (AP 4.I-b: ganze Zahl 1 bis [`MAX_PARALLEL`]); die Felder `version`,
+//!   `vorgaenger` und `erledigt` setzt nur der Proxy.
 //! - Schritt-Id `[a-z0-9][a-z0-9-]{0,15}`, eindeutig; die Task-Id `<task>.schritt-<id>` höchstens
 //!   [`MAX_TASK_ID`] Zeichen.
 //! - Abhängigkeiten nur auf frühere Schritte (damit gibt es keinen Zyklus), keine doppelten, keine
@@ -26,7 +27,8 @@ use serde_json::{Map, Value};
 use crate::format::{ist_sha256, schritt_task_id, Erledigt, Plan, Schritt};
 use crate::{
     FORMAT, MAX_BESCHREIBUNG, MAX_DATEIEN, MAX_FEHLER, MAX_ID, MAX_KRITERIEN, MAX_KRITERIUM,
-    MAX_PFAD, MAX_PLAN_BYTES, MAX_ROLLE, MAX_SCHRITTE, MAX_TASK_ID, MAX_TITEL, MAX_ZIEL,
+    MAX_PARALLEL, MAX_PFAD, MAX_PLAN_BYTES, MAX_ROLLE, MAX_SCHRITTE, MAX_TASK_ID, MAX_TITEL,
+    MAX_ZIEL,
 };
 
 /// Ein Fehler mit Ort (etwa `schritte[1].abhaengig_von[0]`).
@@ -235,6 +237,7 @@ pub fn fortschreiben(
         vorgaenger: Some(alt.sha256()),
         ziel: neu.ziel,
         schritte,
+        parallel: neu.parallel,
     })
 }
 
@@ -258,7 +261,7 @@ fn pruefe(
         return s.ergebnis(leer(task));
     };
     let felder: &[&str] = match herkunft {
-        Herkunft::Einreichung => &["format", "task", "ziel", "schritte"],
+        Herkunft::Einreichung => &["format", "task", "ziel", "schritte", "parallel"],
         Herkunft::Gespeichert => &[
             "format",
             "task",
@@ -266,6 +269,7 @@ fn pruefe(
             "vorgaenger",
             "ziel",
             "schritte",
+            "parallel",
         ],
     };
     unbekannte(&mut s, "", o, felder, herkunft);
@@ -282,6 +286,7 @@ fn pruefe(
         None => s.melde("task", "required string"),
     }
     let ziel = text(&mut s, o, "", "ziel", MAX_ZIEL, false);
+    let parallel = parallel_lesen(&mut s, o);
 
     let (version, vorgaenger) = match herkunft {
         Herkunft::Einreichung => (1, None),
@@ -328,7 +333,23 @@ fn pruefe(
         vorgaenger,
         ziel: ziel.unwrap_or_default(),
         schritte,
+        parallel,
     })
+}
+
+/// AP 4.I-b: `parallel` fehlt (`None`) oder ist eine ganze Zahl von 1 bis [`MAX_PARALLEL`].
+fn parallel_lesen(s: &mut Sammler, o: &Map<String, Value>) -> Option<u32> {
+    let x = o.get("parallel")?;
+    match x.as_u64().and_then(|k| u32::try_from(k).ok()) {
+        Some(k) if (1..=MAX_PARALLEL).contains(&k) => Some(k),
+        _ => {
+            s.melde(
+                "parallel",
+                format!("must be a whole number from 1 to {MAX_PARALLEL}"),
+            );
+            None
+        }
+    }
 }
 
 fn leer(task: &str) -> Plan {
@@ -338,6 +359,7 @@ fn leer(task: &str) -> Plan {
         vorgaenger: None,
         ziel: String::new(),
         schritte: Vec::new(),
+        parallel: None,
     }
 }
 

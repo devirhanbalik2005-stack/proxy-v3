@@ -1392,8 +1392,8 @@ nicht anders angegeben.
 - **Status:** Spezifikation `ap4/AP4_4I_B_SPEZIFIKATION.md` mit F-P1 bis F-P10 (darin die Änderungen
   am Sicherheits- und Freigabemodell S-A, S-B, S-C) freigegeben am 16.12.2026, 16:49 (Karte „Wie
   empfohlen freigeben“). Reihenfolge (F-P1): I-V10 Nebenläufigkeit in einem Prozess, I-V11
-  Workspace Manager, I-V12 Koordinator, I-V13 Nachweis. Umgesetzt: I-V10, I-V11. Kein Goose-Patch
-  (F-P9).
+  Workspace Manager, I-V12 Koordinator, I-V13 Nachweis. Umgesetzt: I-V10, I-V11, I-V12. Kein
+  Goose-Patch (F-P9).
 - **Kontext:** 4.I-a führt die Schritte eines Arbeitsplans nacheinander aus (ADR-024, Z-8). 4.I-b
   soll unabhängige Schritte gleichzeitig ausführen, jeden in einer eigenen Goose-Sitzung und einer
   eigenen Arbeitskopie. Die Bestandsaufnahme der Spezifikation (Abschnitt 2, NB-1 bis NB-12) zeigte,
@@ -1524,3 +1524,67 @@ nicht anders angegeben.
   `proxy-policy` (Engine), `proxy-sandbox`, Broker und Goose-Patches unverändert. Ohne
   `Schrittoptionen::kopie` (also im Programm bis I-V12) verhalten sich `schritt` und alle Züge wie
   in 4.I-a; die Ausgabe von `schritt` hat nur mit Strang das Feld `strang`.
+- **Entscheidung (I-V12, Koordinator):** Grenze K als optionales Planfeld `parallel` (ganze Zahl 1
+  bis 4, `proxy_plan::MAX_PARALLEL`); es steht nur in der vollständigen Form, wenn es angegeben ist,
+  gehört dann zum Hash, den der Mensch freigibt, und gewährt keine Rechte (S-C). Pläne ohne Feld
+  behalten ihren Hash; `arbeitsplan zeigen` nennt `parallel` (ohne Feld 1), der Unterschied
+  zweier Versionen `~ parallel geändert`. `proxy_plan::bereite`: alle offenen Schritte mit
+  erledigten Abhängigkeiten in Planreihenfolge, leer nach einem gescheiterten. Kernwächter Z-8'
+  (`proxy-tasks`, statt Z-8): eine Schritt-Ziehung nur, wenn weniger als K gezogene, nicht finale
+  Schritt-Tasks des Workflow da sind, K aus dem zuletzt vorgelegten Plan; bei K = 1 wörtlich Z-8
+  (gleiche Meldung). Koordinator in `ablauf.rs` (`runde`, `runde_lage`): `proxy-goose schritt`
+  bleibt der Befehl und arbeitet bei K > 1 im freigegebenen Plan als Koordinator, je Aufruf eine
+  Runde. Lage wie I-V8 (Projektion gleich den Ereignissen, Workflow, Freigaben, Prüfplan), dann
+  begonnene Übernahmen laufender Stränge ohne Zug zu Ende (UW-8, UW-9). Kandidaten: laufende
+  Stränge (keine neue Ziehung), dann angelegte und bereite Schritte. Je Runde höchstens K Züge
+  (`--straenge <n>` senkt K, hebt es nie; 1 bis 4), eine neue Ziehung nur bei weniger als K
+  gezogenen Strängen, je Server höchstens seine Slots, nur Stränge mit der Kontextgröße des ersten
+  (F-P7, NB-4); wer nicht dran ist, steht mit Grund unter `wartend` und wird nicht gezogen.
+  [Entscheidung in I-V12] Die Stufe eines Strangs ist in einer Runde die seiner Rolle ohne
+  Entscheider (Regel, sonst Standardstufe; `goose.routing` nennt den Grund), weil Slots und
+  Kontextgröße vor der Ziehung feststehen müssen und der Entscheider erst nach einem Modellaufruf
+  antwortet; der Zug nutzt genau diese Stufe. Je Strang eine Arbeitskopie (I-V11); lässt sich
+  keine anlegen, arbeitet der Schritt im Hauptordner und läuft dann allein. Alle Züge einer Runde
+  laufen gleichzeitig in einer Laufzeit mit mindestens K + 1 Threads (NB-11), mit einem
+  Prüfdienst und einem Brokerzugang für alle Sitzungen (NB-1, NB-3); `build` hat in einer Runde die
+  Frist K × Kettenfrist + 60 s (R-B6). Nach den Zügen übernimmt das System nacheinander in
+  Planreihenfolge jeden Strang mit eigenem PASS; ein später übernommener wird aufgefrischt und baut
+  im nächsten Aufruf neu. Ein Fehler eines Zuges oder einer Übernahme betrifft nur diesen Strang
+  (`fehler` in der Ausgabe, Exit-Code 1). Ist ein Strang gescheitert, enden die übrigen regulär,
+  danach geht der Workflow nach `BLOCKED`; Ziehungen gibt es nur zu Beginn einer Runde.
+  Planänderung in einem Strang (`request_replan`): der Plandienst meldet sie dem Koordinator, der
+  die übrigen Züge über ein Abbruchsignal an Goose beendet (`reply` mit `CancellationToken`, kein
+  Patch); die Kopien bleiben. Ausgabe einer Runde: `parallel` (K, wirksam), `runde` (je Strang wie
+  `schritt`), `wartend`, Zustand und Fortschritt des Workflow.
+- **Befund (I-V12):** Verbraucht ein scheiternder Strang den letzten Lauf des geteilten Prüfplans
+  (NB-9), lehnte die Übernahme eines anderen, schon bestandenen Strangs ab, weil sie den Prüfplan
+  nur „freigegeben, nicht verbraucht“ las. Die Nachweise einer Übernahme lesen den Prüfplan jetzt
+  auch mit verbrauchter Freigabe (es wird kein Lauf gezogen; wartend, abgelehnt, zurückgezogen oder
+  abgelaufen bleibt ein Fehler), wie beim Abschluss im Hauptordner (KI-12.6, Gegenprobe M-255).
+- **Befund 2 (I-V12):** Bricht die Übernahme eines Strangs nach `beginn` ab (UW-8), hätte die Runde
+  einen anderen bestandenen Strang trotzdem übernommen; die spätere Fortsetzung der ersten
+  Übernahme hätte dann einen Stand im Hauptordner hinterlassen, den kein Prüflauf gebaut hat (die
+  Fortsetzung prüft nur die eigenen Dateien). Jetzt gilt: Solange eine begonnene Übernahme nicht
+  beendet ist, übernimmt die Runde keinen anderen Strang (er bleibt `RUNNING` mit Kopie und
+  Meldung), und der nächste Aufruf beginnt keinen Zug, bis sie beendet ist (`wartend` mit Grund);
+  danach wird der andere Strang aufgefrischt und baut den gemeinsamen Stand (KI-12.8b, Gegenproben
+  M-257, M-258).
+- **Tests (I-V12):** `proxy-plan` KI-12.1 (Hash mit und ohne Feld, Hash ohne Feld wie vor I-V12,
+  Grenzen 0, 5, Text, Bruch, `null`, Unterschied, Fortschreiben) und KI-12.3 (`bereite`);
+  `proxy-tasks` KI-12.2 (dritte Ziehung bei K = 2 abgelehnt, K = 3 erlaubt; die Z-8-Tests gelten für
+  K = 1 unverändert); Bridge `tests/koordinator.rs` (Skript-Server mit Antworten je Strang, kein
+  Modell): KI-12.4 (Slots; Kontextgrößen), KI-12.5 (zwei Stränge gleichzeitig, Prüfläufe
+  nacheinander ohne `BUSY`, Wartende ohne Zustandswechsel, Auffrischen und Neubau, abhängiger
+  Schritt danach), KI-12.6, KI-12.7, KI-12.8 (externer Killer mit zwei laufenden Strängen im
+  Modellaufruf: Fortsetzen in Sitzung und Kopie ohne zweite Ziehung; die Unterbrechung der
+  Übernahme selbst ist weiter mit einem echten Schreibfehler nachgebildet, KI-11.9 und KI-12.8b,
+  nicht mit externem Killer), KI-12.8b, KI-12.9, KI-12.10; Einheitentests der Auswahl und der
+  Frist. Gegenproben M-248 bis M-258 (Z-8' ohne K, Z-8' ohne Grenze, Auswahl ohne Abhängigkeiten,
+  Grenze der Slots entfernt, Kontextgröße nicht verglichen, `--straenge` hebt K, kein Abbruch bei
+  Planänderung, Übernahme verlangt unverbrauchten Prüfplan, gescheiterter Strang hält den Workflow
+  nicht an, Übernahme trotz unterbrochener Übernahme, Züge trotz unterbrochener Übernahme): 11 von
+  11 erkannt.
+- **Folgen (I-V12):** `proxy-plan` (Feld, `bereite`, Unterschied), `proxy-tasks` (nur Z-8') und
+  `proxy-goose-bridge` geändert; `tokio-util` ist jetzt eine normale Abhängigkeit der Bridge (schon
+  im Lock über Goose, keine neue externe Abhängigkeit). Workflows ohne `parallel` > 1 laufen wie in
+  4.I-a ohne Kopie (F-P8); die Ausgabe von `schritt` bleibt dort gleich.

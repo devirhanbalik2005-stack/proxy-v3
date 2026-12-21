@@ -925,3 +925,43 @@ fn z7_schritt_nur_bei_laufendem_workflow() {
         "not RUNNING",
     );
 }
+
+/// AP 4.I-b, I-V12, KI-12.2 (Z-8', S-C): Mit `parallel` 2 laufen zwei gezogene Schritte
+/// gleichzeitig, die dritte Ziehung wird abgelehnt, bis einer abgeschlossen ist. K kommt aus dem
+/// zuletzt vorgelegten Plan; ohne Feld gilt Z-8 wörtlich (`a_i10_nur_ein_aktiver_schritt`).
+#[test]
+fn ki_12_2_z8_strich_hoechstens_k_aktive_schritte() {
+    let mut u = umgebung();
+    let m = &mut u.m;
+    workflow(m, "wf");
+    let pa = pruefplan(m, "wf");
+    let p = proxy_plan::pruefen(
+        &json!({ "format": 1, "task": "wf", "ziel": "Ziel", "parallel": 2,
+                 "schritte": [schritt("a", &[]), schritt("b", &[]), schritt("c", &[])] }),
+        "wf",
+        &rollen(),
+    )
+    .expect("plan");
+    assert_eq!(p.k(), 2);
+    let aid = gestartet(m, "wf", &p);
+    let a = schritt_ziehen(m, "wf", "a", &[], aid);
+    let b = schritt_ziehen(m, "wf", "b", &[], aid);
+    kind(m, "wf", "wf.schritt-c", &[], &sys());
+    guard(
+        m.draw_step("wf.schritt-c", aid, "x", &sys()),
+        "at most 2 at a time",
+    );
+    // Laufend zählt genauso wie gezogen
+    m.transition(&b, TaskState::Running, ein("zug"), &sys())
+        .expect("running");
+    guard(
+        m.draw_step("wf.schritt-c", aid, "x", &sys()),
+        "2 step tasks are still active",
+    );
+    schritt_erledigen(m, "wf", &a, 1, pa);
+    let (t, d) = m
+        .draw_step("wf.schritt-c", aid, "x", &sys())
+        .expect("nach a");
+    assert_eq!((t.state, d.k), (TaskState::Ready, 3));
+    assert!(m.projection_matches_events().expect("projektion"));
+}

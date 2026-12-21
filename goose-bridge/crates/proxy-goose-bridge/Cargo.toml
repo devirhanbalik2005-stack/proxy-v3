@@ -30,13 +30,13 @@ rusqlite.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
+tokio-util.workspace = true
 
 [dev-dependencies]
 # Modell des Brokers nur in Tests (Feature testbroker, nie unter [dependencies])
 proxy-sandbox = { workspace = true, features = ["testbroker"] }
 rmcp = { workspace = true, features = ["client"] }
 tempfile.workspace = true
-tokio-util.workspace = true
 # Skript-Server der Modelltests (AP 4.G): nur Loopback, kein Modell
 tokio = { workspace = true, features = ["net"] }
 

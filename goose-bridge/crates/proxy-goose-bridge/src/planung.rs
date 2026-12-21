@@ -376,6 +376,8 @@ struct Schrittdienst<F: FsCheck> {
     schritt: String,
     /// Die Planänderung dieses Zuges ist festgehalten.
     ende: Mutex<bool>,
+    /// AP 4.I-b, I-V12: nach festgehaltener Planänderung (bricht die Züge der anderen Stränge ab).
+    danach: Option<Box<dyn Fn() + Send + Sync>>,
 }
 
 impl<F: FsCheck + Send + Sync + 'static> Sitzungsdienst for Schrittdienst<F> {
@@ -432,6 +434,9 @@ impl<F: FsCheck + Send + Sync + 'static> Plandienst for Schrittdienst<F> {
             Some(Err(e)) => fehler_antwort(format!("Plan change not requested: {e}.")),
             Some(Ok(_)) => {
                 *ende = true;
+                if let Some(f) = &self.danach {
+                    f();
+                }
                 Antwort {
                     text: format!(
                         "Plan change recorded. Step {} is cancelled, the approval of the work \
@@ -474,6 +479,18 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
     /// Schritt-Zug der Sitzung `session_id` (Schritt `schritt` des Workflow `workflow`): nur
     /// `request_replan`.
     pub fn planaenderung(&self, session_id: &str, workflow: &str, schritt: &str) -> Planung {
+        self.planaenderung_mit(session_id, workflow, schritt, None)
+    }
+
+    /// AP 4.I-b, I-V12: wie [`Self::planaenderung`]; `danach` läuft, sobald die Planänderung
+    /// festgehalten ist (der Koordinator bricht damit die Züge der übrigen Stränge ab).
+    pub(crate) fn planaenderung_mit(
+        &self,
+        session_id: &str,
+        workflow: &str,
+        schritt: &str,
+        danach: Option<Box<dyn Fn() + Send + Sync>>,
+    ) -> Planung {
         goose::builtin_extension::register_builtin_extension(ERWEITERUNG, server_starten);
         let dienst: Arc<dyn Plandienst> = Arc::new(Schrittdienst {
             bridge: self.clone(),
@@ -481,6 +498,7 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
             workflow: workflow.to_owned(),
             schritt: schritt.to_owned(),
             ende: Mutex::new(false),
+            danach,
         });
         DIENSTE.anmelden(&dienst);
         Planung { _dienst: dienst }
@@ -818,6 +836,8 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
             ),
             pruefung: crate::zug::Pruefquelle::Keine,
             plan: None,
+            wahl: None,
+            abbruch: None,
         },
     )
     .await?;

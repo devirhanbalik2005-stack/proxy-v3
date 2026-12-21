@@ -23,6 +23,12 @@ pub struct Plan {
     pub ziel: String,
     /// Schritte in Planreihenfolge; Abhängigkeiten zeigen nur auf frühere Schritte.
     pub schritte: Vec<Schritt>,
+    /// AP 4.I-b (Grenze K, S-C): höchstens so viele Schritte laufen gleichzeitig, 1 bis
+    /// [`crate::MAX_PARALLEL`]; `None`: das Feld fehlt, K = 1 ([`Self::k`]). Es steht nur dann in
+    /// der vollständigen Form, wenn es angegeben ist; Pläne ohne das Feld behalten so ihren Hash.
+    /// Das Feld gewährt keine Rechte: der Mensch gibt den Plan mit K frei, die Slots des Profils
+    /// begrenzen zusätzlich.
+    pub parallel: Option<u32>,
 }
 
 /// Ein Schritt des Plans.
@@ -110,16 +116,26 @@ impl Schritt {
 }
 
 impl Plan {
-    /// Vollständige Form (alle Felder); so wird der Plan gespeichert und gehasht.
+    /// Vollständige Form (alle Felder; `parallel` nur, wenn angegeben); so wird der Plan
+    /// gespeichert und gehasht.
     pub fn to_value(&self) -> Value {
-        json!({
+        let mut v = json!({
             "format": FORMAT,
             "task": self.task,
             "version": self.version,
             "vorgaenger": self.vorgaenger,
             "ziel": self.ziel,
             "schritte": self.schritte.iter().map(Schritt::to_value).collect::<Vec<_>>(),
-        })
+        });
+        if let Some(k) = self.parallel {
+            v["parallel"] = json!(k);
+        }
+        v
+    }
+
+    /// Grenze K: höchstens so viele Schritte gleichzeitig (ohne Feld `parallel` 1, wie in 4.I-a).
+    pub fn k(&self) -> u32 {
+        self.parallel.unwrap_or(1)
     }
 
     /// Kanonisches JSON von [`Self::to_value`].

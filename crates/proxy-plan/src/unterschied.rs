@@ -9,6 +9,8 @@ use crate::format::{Plan, Schritt};
 pub enum Aenderung {
     /// `ziel` geändert.
     Ziel,
+    /// AP 4.I-b: Grenze K (`parallel`) geändert: alt, neu (ohne Feld 1).
+    Parallel(u32, u32),
     /// Schritt neu.
     Hinzugefuegt(String),
     /// Schritt entfernt.
@@ -23,6 +25,7 @@ impl fmt::Display for Aenderung {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Aenderung::Ziel => f.write_str("~ Ziel geändert"),
+            Aenderung::Parallel(a, b) => write!(f, "~ parallel geändert: {a} -> {b}"),
             Aenderung::Hinzugefuegt(id) => write!(f, "+ {id} hinzugefügt"),
             Aenderung::Entfernt(id) => write!(f, "- {id} entfernt"),
             Aenderung::Geaendert(id, felder) => write!(f, "~ {id} geändert: {}", felder.join(", ")),
@@ -57,13 +60,16 @@ fn felder(a: &Schritt, b: &Schritt, pa: usize, pb: usize) -> Vec<&'static str> {
     f
 }
 
-/// Änderungen von `alt` nach `neu`: Ziel, dann die Schritte von `neu` in Planreihenfolge
+/// Änderungen von `alt` nach `neu`: Ziel, Grenze K, dann die Schritte von `neu` in Planreihenfolge
 /// (übernommen, geändert, hinzugefügt), dann die entfernten Schritte von `alt`. Unveränderte,
 /// nicht erledigte Schritte erscheinen nicht.
 pub fn unterschied(alt: &Plan, neu: &Plan) -> Vec<Aenderung> {
     let mut aus = Vec::new();
     if alt.ziel != neu.ziel {
         aus.push(Aenderung::Ziel);
+    }
+    if alt.k() != neu.k() {
+        aus.push(Aenderung::Parallel(alt.k(), neu.k()));
     }
     for (pb, b) in neu.schritte.iter().enumerate() {
         match alt.schritte.iter().position(|a| a.id == b.id) {

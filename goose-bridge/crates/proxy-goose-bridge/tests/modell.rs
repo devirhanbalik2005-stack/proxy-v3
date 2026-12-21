@@ -59,6 +59,7 @@ fn skript(alias: &str, slots: u64) -> Skript {
         chat: Chat::default(),
         folge: Default::default(),
         schluessel: None,
+        je: Vec::new(),
     }
 }
 

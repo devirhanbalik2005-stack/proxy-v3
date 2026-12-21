@@ -115,7 +115,21 @@ pub struct Ablauf {
 
 impl Ablauf {
     pub fn neu(port: u16, plan: Value, pruefplan: Option<(u32, i64)>) -> Ablauf {
+        Self::neu_mit_profil(port, plan, pruefplan, None)
+    }
+
+    /// Wie [`Ablauf::neu`]; `profil`: eigene Profildatei (Text), vor dem Vorlegen des Plans
+    /// geschrieben (AP 4.I-b, I-V12: Slots und Server für Runden).
+    pub fn neu_mit_profil(
+        port: u16,
+        plan: Value,
+        pruefplan: Option<(u32, i64)>,
+        profil: Option<String>,
+    ) -> Ablauf {
         let a = Zugaufbau::neu(port, true);
+        if let Some(text) = profil {
+            std::fs::write(&a.profile, text).expect("profile");
+        }
         a.schreiben_erlauben();
         let broker = a.quelle.broker.lock().expect("broker").take();
         let auftrag = a.wurzel.join("auftrag.txt");

@@ -46,7 +46,22 @@
 //! aufgefrischt und der nächste Aufruf baut neu; bei einem Konflikt gehen Schritt und Workflow nach
 //! `BLOCKED`. Eine unterbrochene Übernahme setzt der nächste Aufruf ohne Zug fort. Lässt sich keine
 //! Kopie anlegen (Grenzen, Links, Namen), arbeitet der Schritt mit einer Meldung im Hauptordner.
-//! Ohne die Option (bis I-V12 immer im Programm) bleibt alles wie in 4.I-a.
+//! Ohne die Option bleibt bei K = 1 alles wie in 4.I-a (im Programm gibt es sie nicht).
+//!
+//! AP 4.I-b, I-V12 (Koordinator, [`runde`]): Nennt der freigegebene Plan `parallel` > 1 (K, Teil
+//! des Hash), arbeitet `proxy-goose schritt` als Koordinator: je Aufruf eine Runde mit bis zu K
+//! Strängen (`--straenge` senkt K, hebt es nie), je Strang eine Arbeitskopie und eine eigene
+//! Goose-Sitzung. Laufende Stränge setzen fort (keine neue Ziehung), freie Plätze füllen Schritte,
+//! die beginnen können ([`proxy_plan::bereite`]); höchstens so viele wie der Server der Stufe ihrer
+//! Rolle Slots hat, und nur Stränge mit gleicher Kontextgröße (F-P7). Die Stufe eines Strangs ist
+//! in einer Runde die seiner Rolle ohne Entscheider (Regel, sonst Standardstufe), damit Slots und
+//! Kontextgröße vor der Ziehung feststehen. Die Züge laufen gleichzeitig mit einem Brokerzugang
+//! (Prüfläufe nacheinander); `build` hat eine Frist, die das Warten auf die Läufe der anderen
+//! abdeckt ([`build_frist`], R-B6). Danach übernimmt das System nacheinander jeden Strang mit
+//! eigenem PASS. Scheitert ein Strang, gibt es keine neue Ziehung, die anderen enden regulär, dann
+//! geht der Workflow nach `BLOCKED`. Verlangt ein Strang eine Planänderung, bricht der Koordinator
+//! die übrigen Züge an Goose ab; die Kopien bleiben. Kernwächter Z-8' (`proxy-tasks`) begrenzt die
+//! gezogenen, nicht finalen Schritte auf K.
 //!
 //! Absturzfenster (I-V8): Jeder Aufruf beginnt mit [`lage`] und setzt fort, was ein abgebrochener
 //! Aufruf hinterließ; nichts wird zweimal gezogen oder abgeschlossen. Ziehung 0 und `RUNNING` des
@@ -65,6 +80,7 @@ use std::path::{Path, PathBuf};
 use goose::config::GooseMode;
 use goose::session::session_manager::SessionType;
 use goose::session::SessionManager;
+use proxy_models::{Antwort, Herkunft, Wahl};
 use proxy_plan::{Auswahl, Blockade, Plan, Schritt};
 use proxy_policy::fs::FsCheck;
 use proxy_policy::path::PathFlavor;
@@ -125,12 +141,15 @@ pub struct Schrittangaben {
     pub goose_wurzel: PathBuf,
 }
 
-/// AP 4.I-b, I-V11: Optionen eines Aufrufs von [`schritt_mit`].
+/// AP 4.I-b, I-V11: Optionen eines Aufrufs von [`schritt_mit`] und [`runde`].
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Schrittoptionen {
-    /// Der Schritt arbeitet in einer Arbeitskopie ([`crate::strang`]). Bis I-V12 (Planfeld
-    /// `parallel`) nur in Tests; ohne: wie in 4.I-a im Hauptordner.
+    /// Der Schritt arbeitet in einer Arbeitskopie ([`crate::strang`]), auch bei K = 1 (nur für
+    /// Tests); ohne: bei K = 1 wie in 4.I-a im Hauptordner. In einer Runde (K > 1) arbeitet jeder
+    /// Strang in einer Kopie.
     pub kopie: bool,
+    /// I-V12: `--straenge <n>`: höchstens so viele Stränge (senkt K des Plans, hebt es nie).
+    pub straenge: Option<u32>,
 }
 
 /// Was der nächste Aufruf tut, nur aus dem Event Store gelesen ([`lage`]).
@@ -184,9 +203,10 @@ fn staende(tm: &TaskManager, wf: &str) -> Result<std::collections::BTreeMap<Stri
     arbeitsplan::schritt_tasks(tm, wf)
 }
 
-/// Prüft, was der nächste Aufruf für `angaben.workflow` tut, ohne etwas zu ändern (siehe Modul).
-pub fn lage(tm: &TaskManager, angaben: &Schrittangaben) -> Result<Lage, String> {
-    let wf = angaben.workflow.as_str();
+/// Gemeinsamer Anfang von [`lage`] und [`runde_lage`]: Projektion gleich den Ereignissen (I-V8),
+/// Workflow-Task ohne Eltern-Task, in einem Zustand, in dem Schritte laufen. `Ok(Err(st))`: der
+/// Workflow ist schon erfolgreich abgeschlossen.
+fn workflow_pruefen(tm: &TaskManager, wf: &str) -> Result<Result<Task, TaskState>, String> {
     // I-V8 (Plan AW-15, KI-8.3): Ereignisse sind die Quelle; weicht die Projektion ab, läuft nichts
     if !tm.projection_matches_events().map_err(fehler)? {
         return Err(PROJEKTION_ABWEICHEND.to_owned());
@@ -198,7 +218,7 @@ pub fn lage(tm: &TaskManager, angaben: &Schrittangaben) -> Result<Lage, String> 
         ));
     }
     if task.state.is_successful() {
-        return Ok(Lage::Abgeschlossen(task.state));
+        return Ok(Err(task.state));
     }
     match task.state {
         TaskState::AwaitingApproval | TaskState::Ready | TaskState::Running => {}
@@ -223,6 +243,34 @@ pub fn lage(tm: &TaskManager, angaben: &Schrittangaben) -> Result<Lage, String> 
             ))
         }
     }
+    Ok(Ok(task))
+}
+
+/// Kein Zug ohne gültigen Prüfplan des Workflow für genau diesen Arbeitsordner.
+fn pruefplan_pruefen(tm: &TaskManager, angaben: &Schrittangaben) -> Result<(), String> {
+    let wf = angaben.workflow.as_str();
+    let frei = prueflauf::freigegebener_plan(tm, wf).map_err(|g| {
+        format!(
+            "no usable check plan for workflow {wf} ({g}): a human presents and approves one \
+             (`proxy-goose plan vorlegen` and `plan freigeben` with --task {wf})"
+        )
+    })?;
+    if std::path::Path::new(&frei.plan.arbeitsordner) != angaben.arbeitsordner.as_path() {
+        return Err(format!(
+            "the check plan of workflow {wf} builds in {:?}, not in {:?}",
+            frei.plan.arbeitsordner, angaben.arbeitsordner
+        ));
+    }
+    Ok(())
+}
+
+/// Prüft, was der nächste Aufruf für `angaben.workflow` tut, ohne etwas zu ändern (siehe Modul).
+pub fn lage(tm: &TaskManager, angaben: &Schrittangaben) -> Result<Lage, String> {
+    let wf = angaben.workflow.as_str();
+    let task = match workflow_pruefen(tm, wf)? {
+        Ok(t) => t,
+        Err(st) => return Ok(Lage::Abgeschlossen(st)),
+    };
     let wp = freigegebener_arbeitsplan(tm, wf)?;
     let tasks = staende(tm, wf)?;
     let auswahl = proxy_plan::naechster(&wp.plan, |s| arbeitsplan::stand(tasks.get(&s.id)));
@@ -280,19 +328,7 @@ pub fn lage(tm: &TaskManager, angaben: &Schrittangaben) -> Result<Lage, String> 
             }
         }
     };
-    // Kein Zug ohne gültigen Prüfplan des Workflow für genau diesen Arbeitsordner
-    let frei = prueflauf::freigegebener_plan(tm, wf).map_err(|g| {
-        format!(
-            "no usable check plan for workflow {wf} ({g}): a human presents and approves one \
-             (`proxy-goose plan vorlegen` and `plan freigeben` with --task {wf})"
-        )
-    })?;
-    if std::path::Path::new(&frei.plan.arbeitsordner) != angaben.arbeitsordner.as_path() {
-        return Err(format!(
-            "the check plan of workflow {wf} builds in {:?}, not in {:?}",
-            frei.plan.arbeitsordner, angaben.arbeitsordner
-        ));
-    }
+    pruefplan_pruefen(tm, angaben)?;
     Ok(lage)
 }
 
@@ -1002,6 +1038,8 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
             nachricht: text,
             pruefung: crate::zug::Pruefquelle::Eigen(broker),
             plan: Some(plan_schicht),
+            wahl: None,
+            abbruch: None,
         },
     )
     .await?;
@@ -1242,29 +1280,34 @@ fn strang_anzeige<F: FsCheck + Send + Sync + 'static>(
     }))
 }
 
+/// Ein Schritt-Zug als JSON (Ausgabe von `schritt`, je Strang auch in einer Runde).
+fn zug_json(z: &Schrittzug) -> Value {
+    json!({
+        "id": z.schritt,
+        "nummer": z.nummer,
+        "gesamt": z.gesamt,
+        "task_id": z.task_id,
+        "session_id": z.session_id,
+        "gezogen": z.gezogen,
+        "sitzung_neu": z.sitzung_neu,
+        "wahl": wahl_json(&z.wahl),
+        "antworten": z.antworten,
+        "notizen": z.notizen,
+        "stop_gate": z.tor,
+        "modell_aufrufe": z.modell_aufrufe,
+        "zustand": z.zustand.as_str(),
+        "abgeschlossen": z.abgeschlossen,
+        "abweichung": z.abweichung,
+        "planaenderung": z.planaenderung,
+    })
+}
+
 /// Ergebnis als JSON für die Befehlszeile.
 pub fn als_json(e: &Schrittergebnis) -> Value {
     let mut aus = json!({
         "task_id": e.workflow,
         "workflow_gestartet": e.workflow_gestartet,
-        "schritt": e.zug.as_ref().map(|z| json!({
-            "id": z.schritt,
-            "nummer": z.nummer,
-            "gesamt": z.gesamt,
-            "task_id": z.task_id,
-            "session_id": z.session_id,
-            "gezogen": z.gezogen,
-            "sitzung_neu": z.sitzung_neu,
-            "wahl": wahl_json(&z.wahl),
-            "antworten": z.antworten,
-            "notizen": z.notizen,
-            "stop_gate": z.tor,
-            "modell_aufrufe": z.modell_aufrufe,
-            "zustand": z.zustand.as_str(),
-            "abgeschlossen": z.abgeschlossen,
-            "abweichung": z.abweichung,
-            "planaenderung": z.planaenderung,
-        })),
+        "schritt": e.zug.as_ref().map(zug_json),
         "zustand": e.workflow_zustand.as_str(),
         "abgeschlossen": e.workflow_abgeschlossen,
         "fortschritt": { "erledigt": e.erledigt, "gesamt": e.gesamt },
@@ -1275,4 +1318,933 @@ pub fn als_json(e: &Schrittergebnis) -> Value {
         aus["strang"] = st.clone();
     }
     aus
+}
+
+// ---------------------------------------------------------------------------------------------
+// AP 4.I-b, I-V12: Koordinator (Runde mit bis zu K Strängen)
+
+/// Was die nächste Runde tut, nur aus dem Event Store gelesen ([`runde_lage`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Rundenlage {
+    /// Der Workflow ist schon erfolgreich abgeschlossen: nichts zu tun.
+    Abgeschlossen(TaskState),
+    /// Alle Schritte sind erledigt; der Workflow schließt ohne Zug ab.
+    Fertig,
+    /// Ein Schritt ist gescheitert; der Workflow wird (oder ist) angehalten.
+    Gescheitert {
+        /// Id des Schritts.
+        schritt: String,
+    },
+    /// Eine Runde, je in Planreihenfolge.
+    Runde {
+        /// Gezogene, laufende Schritte (Stränge; keine neue Ziehung).
+        laufend: Vec<String>,
+        /// Schritte, die beginnen können: angelegt und noch nicht gezogen (I-V8), oder bereit
+        /// ([`proxy_plan::bereite`]).
+        neu: Vec<String>,
+    },
+}
+
+/// K des freigegebenen Arbeitsplans von `wf`: Feld `parallel`, ohne Feld oder ohne freigegebenen
+/// Plan 1 (dann gilt [`lage`] mit seinen Meldungen).
+pub fn k_des_plans(tm: &TaskManager, wf: &str) -> u32 {
+    freigegebener_arbeitsplan(tm, wf).map_or(1, |wp| wp.plan.k())
+}
+
+/// Wie [`lage`], für eine Runde (K > 1): alle laufenden Stränge und alle Schritte, die beginnen
+/// können; ohne Änderung.
+pub fn runde_lage(tm: &TaskManager, angaben: &Schrittangaben) -> Result<Rundenlage, String> {
+    let wf = angaben.workflow.as_str();
+    let task = match workflow_pruefen(tm, wf)? {
+        Ok(t) => t,
+        Err(st) => return Ok(Rundenlage::Abgeschlossen(st)),
+    };
+    let wp = freigegebener_arbeitsplan(tm, wf)?;
+    let tasks = staende(tm, wf)?;
+    let stand = |s: &Schritt| arbeitsplan::stand(tasks.get(&s.id));
+    if let Some(s) = wp
+        .plan
+        .schritte
+        .iter()
+        .find(|s| stand(s) == proxy_plan::Stand::Gescheitert)
+    {
+        return Ok(Rundenlage::Gescheitert {
+            schritt: s.id.clone(),
+        });
+    }
+    if wp
+        .plan
+        .schritte
+        .iter()
+        .all(|s| stand(s) == proxy_plan::Stand::Erledigt)
+    {
+        if task.state != TaskState::Running {
+            return Err(format!(
+                "all steps of {wf} are done, but the workflow is {}",
+                task.state.as_str()
+            ));
+        }
+        return Ok(Rundenlage::Fertig);
+    }
+    let bereit: BTreeSet<&str> = proxy_plan::bereite(&wp.plan, stand)
+        .into_iter()
+        .map(|s| s.id.as_str())
+        .collect();
+    let (mut laufend, mut neu) = (Vec::new(), Vec::new());
+    for s in &wp.plan.schritte {
+        match tasks.get(&s.id).map(|t| t.state) {
+            None if bereit.contains(s.id.as_str()) => neu.push(s.id.clone()),
+            None => {}
+            Some(TaskState::Ready | TaskState::Running) => laufend.push(s.id.clone()),
+            Some(
+                TaskState::Created
+                | TaskState::Analyzing
+                | TaskState::Planning
+                | TaskState::AwaitingApproval,
+            ) => neu.push(s.id.clone()),
+            Some(st) if st.is_successful() => {}
+            Some(st) => {
+                return Err(format!(
+                    "step task {} is {}; a human decides",
+                    s.task_id(wf),
+                    st.as_str()
+                ))
+            }
+        }
+    }
+    if laufend.is_empty() && neu.is_empty() {
+        return Err(format!(
+            "no step of {wf} can begin: every open step depends on steps that are not done"
+        ));
+    }
+    pruefplan_pruefen(tm, angaben)?;
+    Ok(Rundenlage::Runde { laufend, neu })
+}
+
+/// Stufe eines Strangs in einer Runde: die Stufe seiner Rolle ohne Entscheider (Regel, sonst die
+/// Standardstufe). So stehen Server, Slots und Kontextgröße vor der Ziehung fest (F-P7, NB-4).
+/// Ergebnis: Wahl, Kontext je Slot, Slots des Servers.
+fn stufe_der_rolle(zugang: &Modellzugang, rolle: &str) -> Result<(Wahl, u32, u32), String> {
+    let mut w = zugang.profile().waehlen(rolle, Antwort::Keine)?;
+    if let Herkunft::Standard(_) = w.herkunft {
+        w.herkunft = Herkunft::Standard(
+            "parallel strands: no rule for the role; the default stage applies without asking \
+             the decider (slots and context size are fixed before the round)"
+                .to_owned(),
+        );
+    }
+    let server = zugang.server(&w)?;
+    Ok((w, server.kontext, server.slots))
+}
+
+/// Ein Strang, der in einer Runde einen Zug bekommen könnte.
+#[derive(Debug, Clone)]
+struct Kandidat {
+    schritt: String,
+    /// Schon gezogen (läuft).
+    gezogen: bool,
+    /// Profil und Server der Stufe seiner Rolle.
+    server: (String, String),
+    kontext: u32,
+    slots: u32,
+}
+
+/// Wählt die Stränge einer Runde: Kandidaten in ihrer Reihenfolge (laufende zuerst), höchstens `k`
+/// Züge; eine neue Ziehung nur, solange weniger als `k` Stränge gezogen sind (`gezogen`); je
+/// Server höchstens seine Slots; nur Stränge mit der Kontextgröße des ersten (F-P7). Je Kandidat
+/// `Ok` (Zug) oder `Err` mit dem Grund, warum er wartet.
+fn runde_waehlen(kandidaten: &[Kandidat], k: u32, gezogen: u32) -> Vec<Result<(), String>> {
+    let mut aus = Vec::with_capacity(kandidaten.len());
+    let (mut zuege, mut gezogen) = (0u32, gezogen);
+    let mut kontext: Option<u32> = None;
+    let mut belegt: std::collections::BTreeMap<&(String, String), u32> =
+        std::collections::BTreeMap::new();
+    for c in kandidaten {
+        let n = belegt.get(&c.server).copied().unwrap_or(0);
+        let r = if zuege >= k {
+            Err(format!("at most {k} strands at a time"))
+        } else if !c.gezogen && gezogen >= k {
+            Err(format!(
+                "{gezogen} strands are active, at most {k} at a time (parallel)"
+            ))
+        } else if kontext.is_some_and(|x| x != c.kontext) {
+            Err(format!(
+                "its model server {} has a context of {} tokens per slot, the strands of this \
+                 round {}; strands with different context sizes run one after another (F-P7)",
+                c.server.1,
+                c.kontext,
+                kontext.unwrap_or_default()
+            ))
+        } else if n >= c.slots {
+            Err(format!(
+                "all {} slots of model server {} are taken by strands of this round",
+                c.slots, c.server.1
+            ))
+        } else {
+            Ok(())
+        };
+        if r.is_ok() {
+            zuege += 1;
+            if !c.gezogen {
+                gezogen += 1;
+            }
+            kontext.get_or_insert(c.kontext);
+            *belegt.entry(&c.server).or_default() += 1;
+        }
+        aus.push(r);
+    }
+    aus
+}
+
+/// Frist eines Aufrufs von `build` in einer Runde mit `k` Strängen (R-B6): der eigene Prüflauf und
+/// bis zu `k − 1` Läufe anderer Stränge, je höchstens die Frist einer Kette, und eine Minute.
+pub fn build_frist(k: u32) -> u64 {
+    let kette = proxy_sandbox::prueflauf::Fristen::default().kette.as_secs();
+    kette.saturating_mul(u64::from(k.max(1))).saturating_add(60)
+}
+
+/// Ergebnis eines Strangs in einer Runde.
+#[derive(Debug, Clone)]
+pub struct Strangergebnis {
+    /// Id des Schritts im Plan.
+    pub schritt: String,
+    /// Schritt-Task.
+    pub task_id: String,
+    /// Zug des Strangs; ohne: eine unterbrochene Übernahme wurde ohne Zug zu Ende gebracht, oder
+    /// der Zug begann nicht (`fehler`).
+    pub zug: Option<Schrittzug>,
+    /// Kopie und Übernahme, wenn es einen Strang gibt.
+    pub strang: Option<Value>,
+    pub meldung: Option<String>,
+    /// Der Zug begann nicht oder brach ab (die anderen Stränge laufen weiter).
+    pub fehler: Option<String>,
+}
+
+/// Ergebnis von [`runde`].
+#[derive(Debug, Clone)]
+pub struct Rundenergebnis {
+    pub workflow: String,
+    /// Ziehung 0 in diesem Aufruf.
+    pub workflow_gestartet: bool,
+    /// K des freigegebenen Plans.
+    pub k: u32,
+    /// K dieser Runde (`--straenge` senkt es).
+    pub k_wirksam: u32,
+    /// Je Strang der Runde, in Planreihenfolge.
+    pub straenge: Vec<Strangergebnis>,
+    /// Schritte ohne Zug in dieser Runde, mit Grund.
+    pub wartend: Vec<(String, String)>,
+    /// Zustand des Workflow-Task nach dem Aufruf.
+    pub workflow_zustand: TaskState,
+    /// Der Workflow wurde mit diesem Aufruf abgeschlossen.
+    pub workflow_abgeschlossen: bool,
+    pub meldung: Option<String>,
+    pub erledigt: u32,
+    pub gesamt: u32,
+}
+
+impl Rundenergebnis {
+    /// Ein Strang hat einen Fehler (Exit-Code 1 der Befehlszeile).
+    pub fn mit_fehler(&self) -> bool {
+        self.straenge.iter().any(|g| g.fehler.is_some())
+    }
+}
+
+/// Ein vorbereiteter Zug eines Strangs.
+struct Strangzug {
+    s: Schritt,
+    task_id: String,
+    session_id: String,
+    gezogen: bool,
+    sitzung_neu: bool,
+    zangaben: Zugangaben,
+    sitzung: Sitzung,
+    schicht: proxy_context::PlanSchritt,
+    text: String,
+    wahl: Wahl,
+    meldung: Option<String>,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn rundenergebnis<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    wf: &str,
+    workflow_gestartet: bool,
+    k: (u32, u32),
+    straenge: Vec<Strangergebnis>,
+    wartend: Vec<(String, String)>,
+    workflow_abgeschlossen: bool,
+    meldung: Option<String>,
+) -> Result<Rundenergebnis, String> {
+    let (erledigt, gesamt) = mit_tm(bridge, |tm| fortschritt(tm, wf))?;
+    Ok(Rundenergebnis {
+        workflow: wf.to_owned(),
+        workflow_gestartet,
+        k: k.0,
+        k_wirksam: k.1,
+        straenge,
+        wartend,
+        workflow_zustand: zustand(bridge, wf)?,
+        workflow_abgeschlossen,
+        meldung,
+        erledigt,
+        gesamt,
+    })
+}
+
+/// Schritt des Plans, dessen begonnene Übernahme nicht beendet ist (`beginn` ohne `ende` und ohne
+/// Konflikt, Kopie vorhanden), außer dem Schritt-Task `ausser`. Solange es einen gibt, übernimmt
+/// eine Runde keinen anderen Strang und beginnt keinen Zug: sonst stünde im Hauptordner ein Stand,
+/// den kein Prüflauf gebaut hat (Befund I-V12, UW-8).
+fn unterbrochene_uebernahme<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    plan: &Plan,
+    wf: &str,
+    ausser: Option<&str>,
+) -> Result<Option<String>, String> {
+    for s in &plan.schritte {
+        let task_id = s.task_id(wf);
+        if ausser == Some(task_id.as_str()) {
+            continue;
+        }
+        let st = mit_tm(bridge, |tm| crate::strang::stand(tm, &task_id))?;
+        if st.is_some_and(|st| {
+            !st.entfernt && st.beginn.is_some() && st.ende.is_none() && st.konflikt.is_none()
+        }) {
+            return Ok(Some(s.id.clone()));
+        }
+    }
+    Ok(None)
+}
+
+/// AP 4.I-b, I-V12 (Spezifikation Abschnitt 5): eine Runde des Koordinators für einen Workflow mit
+/// `parallel` > 1. Laufende Stränge bekommen ihren Zug in ihrer Sitzung und Kopie (keine neue
+/// Ziehung); freie Plätze werden mit Schritten gefüllt, die beginnen können (`runde_waehlen`).
+/// Alle Züge laufen gleichzeitig mit **einem** Brokerzugang (Prüfläufe nacheinander, NB-3); die
+/// Runde endet, wenn alle Züge geendet haben. Danach übernimmt das System nacheinander jeden
+/// Strang mit eigenem bestandenem Stop-Gate (UW-1 bis UW-9). Ist ein Strang gescheitert, gibt es
+/// keine neue Ziehung; die übrigen Züge enden regulär und der Workflow geht nach `BLOCKED`.
+/// Verlangt ein Strang eine Planänderung, bricht der Koordinator die übrigen Züge an Goose ab;
+/// Kopien bleiben liegen. Ein Strang ohne Kopie (Grenzen, Links, Namen) arbeitet im Hauptordner und
+/// läuft dann allein. Solange eine begonnene Übernahme nicht beendet ist, beginnt kein Zug und wird
+/// kein anderer Strang übernommen (`unterbrochene_uebernahme`).
+pub async fn runde<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    zugang: &Modellzugang,
+    broker: Box<dyn BrokerZugang>,
+    angaben: &Schrittangaben,
+    optionen: Schrittoptionen,
+) -> Result<Rundenergebnis, String> {
+    let wf = angaben.workflow.as_str();
+    let k_plan = mit_tm(bridge, |tm| Ok(k_des_plans(tm, wf)))?;
+    let k = k_plan.min(optionen.straenge.unwrap_or(k_plan)).max(1);
+    let (laufend, neu) = match mit_tm(bridge, |tm| runde_lage(tm, angaben))? {
+        Rundenlage::Abgeschlossen(st) => {
+            return rundenergebnis(
+                bridge,
+                wf,
+                false,
+                (k_plan, k),
+                Vec::new(),
+                Vec::new(),
+                false,
+                Some(format!(
+                    "workflow {wf} is already {}; nothing to do",
+                    st.as_str()
+                )),
+            )
+        }
+        Rundenlage::Fertig => {
+            mit_tm(bridge, |tm| workflow_abschliessen(tm, wf))?;
+            let _ = crate::strang::aufraeumen(bridge, wf);
+            return rundenergebnis(
+                bridge,
+                wf,
+                false,
+                (k_plan, k),
+                Vec::new(),
+                Vec::new(),
+                true,
+                Some(format!(
+                    "all steps of {wf} were done; the workflow is completed"
+                )),
+            );
+        }
+        Rundenlage::Gescheitert { schritt } => {
+            mit_tm(bridge, |tm| workflow_anhalten(tm, wf, &schritt))?;
+            return Err(format!(
+                "step {schritt} of {wf} did not end with a passing build; the workflow is \
+                 BLOCKED and a human decides"
+            ));
+        }
+        Rundenlage::Runde { laufend, neu } => (laufend, neu),
+    };
+    let (gestartet, wp, auftrag) = mit_tm(bridge, |tm| {
+        let gestartet = workflow_starten(tm, wf)?;
+        let wp = freigegebener_arbeitsplan(tm, wf)?;
+        let auftrag =
+            crate::planung::auftrag_fuer(arbeitsplan::auftrag(tm, wf)?, wf, &angaben.auftrag)?;
+        Ok((gestartet, wp, auftrag))
+    })?;
+    let schritt_von = |id: &str| -> Result<Schritt, String> {
+        wp.plan
+            .schritt(id)
+            .cloned()
+            .ok_or_else(|| format!("step {id} is not in the work plan of {wf}"))
+    };
+    let mut ergebnisse: Vec<Strangergebnis> = Vec::new();
+    let mut wartend: Vec<(String, String)> = Vec::new();
+
+    // UW-8, UW-9: begonnene Übernahmen laufender Stränge ohne Zug zu Ende bringen
+    let mut noch_laufend = Vec::new();
+    for id in laufend {
+        let s = schritt_von(&id)?;
+        let task_id = s.task_id(wf);
+        let st = mit_tm(bridge, |tm| crate::strang::stand(tm, &task_id))?
+            .filter(|st| !st.entfernt && st.beginn.is_some() && st.konflikt.is_none());
+        let Some(st) = st else {
+            noch_laufend.push(id);
+            continue;
+        };
+        // Ein Fehler betrifft nur diesen Strang (die anderen bekommen ihren Zug)
+        let (strang, meldung, fehler) =
+            match strang_uebernehmen(bridge, angaben, &s, &task_id, &st.session_id) {
+                Ok(u) => {
+                    let meldung = u.meldung.clone().or_else(|| {
+                        Some(format!(
+                            "the interrupted takeover of step {} was finished without a turn; the \
+                             step is {}",
+                            s.id,
+                            zustand(bridge, &task_id)
+                                .map(|z| z.as_str().to_owned())
+                                .unwrap_or_default()
+                        ))
+                    });
+                    (Some(u.json), meldung, None)
+                }
+                Err(e) => (
+                    strang_anzeige(bridge, &task_id)?,
+                    None,
+                    Some(format!("takeover not finished: {e}")),
+                ),
+            };
+        ergebnisse.push(Strangergebnis {
+            schritt: s.id.clone(),
+            task_id,
+            zug: None,
+            strang,
+            meldung,
+            fehler,
+        });
+    }
+
+    // Befund I-V12: Ist eine begonnene Übernahme nicht beendet, läuft kein anderer Strang
+    let angehalten = unterbrochene_uebernahme(bridge, &wp.plan, wf, None)?;
+    if let Some(x) = &angehalten {
+        let grund = format!(
+            "the takeover of step {x} was interrupted and is not finished; no other strand runs \
+             until it is (the main folder would hold files that no check run built together)"
+        );
+        for id in noch_laufend.iter().chain(neu.iter()) {
+            wartend.push((id.clone(), grund.clone()));
+        }
+    }
+
+    // Kandidaten: laufende Stränge zuerst, dann neue, je in Planreihenfolge
+    let mut kandidaten = Vec::new();
+    if angehalten.is_none() && zustand(bridge, wf)? == TaskState::Running {
+        for (id, gezogen) in noch_laufend
+            .iter()
+            .map(|i| (i, true))
+            .chain(neu.iter().map(|i| (i, false)))
+        {
+            let s = schritt_von(id)?;
+            let (wahl, kontext, slots) = stufe_der_rolle(zugang, &s.rolle)?;
+            kandidaten.push((
+                Kandidat {
+                    schritt: id.clone(),
+                    gezogen,
+                    server: (wahl.profil.clone(), wahl.server.clone()),
+                    kontext,
+                    slots,
+                },
+                wahl,
+            ));
+        }
+    }
+    let liste: Vec<Kandidat> = kandidaten.iter().map(|(c, _)| c.clone()).collect();
+    let gezogen_vorher = u32::try_from(noch_laufend.len()).unwrap_or(u32::MAX);
+    let gewaehlt = runde_waehlen(&liste, k, gezogen_vorher);
+
+    // Ziehen, Kopie und Sitzung je gewähltem Strang
+    let mut zuege: Vec<Strangzug> = Vec::new();
+    let mut allein = false;
+    for ((c, wahl), r) in kandidaten.into_iter().zip(gewaehlt) {
+        if let Err(g) = r {
+            wartend.push((c.schritt, g));
+            continue;
+        }
+        if allein {
+            wartend.push((
+                c.schritt,
+                "a strand of this round works in the main folder and runs alone".to_owned(),
+            ));
+            continue;
+        }
+        let s = schritt_von(&c.schritt)?;
+        let task_id = s.task_id(wf);
+        let gezogen = if c.gezogen {
+            false
+        } else {
+            mit_tm(bridge, |tm| bereitstellen(tm, wf, &wp, &s))?
+        };
+        let strang =
+            mit_tm(bridge, |tm| crate::strang::stand(tm, &task_id))?.filter(|st| !st.entfernt);
+        let verknuepft = bridge
+            .verknuepfungen()
+            .map_err(fehler)?
+            .iter()
+            .any(|v| v.aktiv && v.sitzung.task_id == task_id);
+        let mut meldung = None;
+        let (session_id, sitzung_neu, hauptordner) = if strang.is_some() {
+            let (id, neu) = sitzung_fuer(bridge, angaben, &task_id, &s.rolle).await?;
+            (id, neu, false)
+        } else if verknuepft {
+            // ein Strang ohne Kopie aus einer früheren Runde: läuft allein
+            if !zuege.is_empty() {
+                wartend.push((
+                    s.id.clone(),
+                    "it works in the main folder and runs alone, in a later round".to_owned(),
+                ));
+                continue;
+            }
+            let (id, neu) = sitzung_fuer(bridge, angaben, &task_id, &s.rolle).await?;
+            (id, neu, true)
+        } else {
+            let vorlage = Sitzung {
+                task_id: task_id.clone(),
+                rolle: s.rolle.clone(),
+                projekt: angaben.projekt.clone(),
+                arbeitsordner: angaben.arbeitsordner.clone(),
+            };
+            match crate::strang::anlegen(bridge, &vorlage) {
+                Ok(anlage) => (
+                    strang_sitzung(bridge, angaben, &vorlage, &anlage).await?,
+                    true,
+                    false,
+                ),
+                Err(g) if !zuege.is_empty() => {
+                    wartend.push((
+                        s.id.clone(),
+                        format!(
+                            "no working copy ({g}); in the main folder it runs alone, in a \
+                             later round"
+                        ),
+                    ));
+                    continue;
+                }
+                Err(g) => {
+                    meldung = Some(format!(
+                        "no working copy for step {}: {g}; the step works in the main folder and \
+                         runs alone",
+                        s.id
+                    ));
+                    let (id, neu) = sitzung_fuer(bridge, angaben, &task_id, &s.rolle).await?;
+                    (id, neu, true)
+                }
+            }
+        };
+        allein = hauptordner;
+        let (schicht, text) = mit_tm(bridge, |tm| {
+            let schicht = plan_schicht(tm, wf, &wp.plan, &s.id)?;
+            let text = nachricht(wf, &task_id, &schicht, &auftrag);
+            Ok((schicht, text))
+        })?;
+        let zangaben = Zugangaben {
+            task_id: task_id.clone(),
+            session_id: session_id.clone(),
+            arbeitsordner: angaben.arbeitsordner.clone(),
+            auftrag: text.clone(),
+            max_schritte: angaben.max_schritte,
+            registry: angaben.registry.clone(),
+            goose_wurzel: angaben.goose_wurzel.clone(),
+        };
+        let sitzung = sitzung_pruefen_als(bridge, &zangaben, Zugart::Schritt).await?;
+        zuege.push(Strangzug {
+            s,
+            task_id,
+            session_id,
+            gezogen,
+            sitzung_neu,
+            zangaben,
+            sitzung,
+            schicht,
+            text,
+            wahl,
+            meldung,
+        });
+    }
+    if allein {
+        // der Strang im Hauptordner läuft allein: die übrigen gewählten warten
+        let erster = zuege.first().map(|z| z.s.id.clone()).unwrap_or_default();
+        wartend.retain(|(id, _)| *id != erster);
+    }
+
+    // Züge gleichzeitig: ein Prüfdienst mit einem Broker für alle Sitzungen der Runde (NB-1,
+    // NB-3); Planänderung in einem Strang bricht die übrigen ab
+    let abbruch: Vec<tokio_util::sync::CancellationToken> = zuege
+        .iter()
+        .map(|_| tokio_util::sync::CancellationToken::new())
+        .collect();
+    let sitzungen: Vec<String> = zuege.iter().map(|z| z.session_id.clone()).collect();
+    let _pruefung = (!zuege.is_empty()).then(|| {
+        bridge.pruefung_fuer(
+            broker,
+            proxy_sandbox::prueflauf::Fristen::default(),
+            &sitzungen,
+        )
+    });
+    let _planaenderungen: Vec<_> = zuege
+        .iter()
+        .enumerate()
+        .map(|(i, z)| {
+            let andere: Vec<_> = abbruch
+                .iter()
+                .enumerate()
+                .filter(|(j, _)| *j != i)
+                .map(|(_, t)| t.clone())
+                .collect();
+            let danach: Box<dyn Fn() + Send + Sync> = Box::new(move || {
+                for t in &andere {
+                    t.cancel();
+                }
+            });
+            bridge.planaenderung_mit(&z.session_id, wf, &z.s.id, Some(danach))
+        })
+        .collect();
+    let frist = build_frist(k);
+    let rohe = futures::future::join_all(zuege.iter().zip(&abbruch).map(|(z, token)| {
+        let alle = &abbruch;
+        async move {
+            let mut erweiterungen = crate::zug::erweiterungen_mit_frist(Some(frist));
+            erweiterungen.push(crate::planung::erweiterung_schritt());
+            let r = goose_zug(
+                bridge,
+                zugang,
+                &z.zangaben,
+                &z.sitzung,
+                Zugteile {
+                    erweiterungen,
+                    nachricht: z.text.clone(),
+                    pruefung: crate::zug::Pruefquelle::Gemeinsam,
+                    plan: Some(z.schicht.clone()),
+                    wahl: Some(z.wahl.clone()),
+                    abbruch: Some(token.clone()),
+                },
+            )
+            .await;
+            // Läuft der Workflow nicht mehr (Planänderung), enden die übrigen Züge
+            if zustand(bridge, wf) != Ok(TaskState::Running) {
+                for t in alle {
+                    t.cancel();
+                }
+            }
+            r
+        }
+    }))
+    .await;
+    drop(_planaenderungen);
+    drop(_pruefung);
+
+    // Auswertung je Strang, Übernahmen nacheinander in Planreihenfolge
+    for ((z, roh), token) in zuege.into_iter().zip(rohe).zip(&abbruch) {
+        let roh = match roh {
+            Ok(r) => r,
+            Err(e) => {
+                ergebnisse.push(Strangergebnis {
+                    schritt: z.s.id.clone(),
+                    strang: strang_anzeige(bridge, &z.task_id)?,
+                    task_id: z.task_id,
+                    zug: None,
+                    meldung: z.meldung,
+                    fehler: Some(e),
+                });
+                continue;
+            }
+        };
+        let tor = ereignisse_seit(bridge, &z.task_id, EREIGNIS_TOR, roh.beginn)?
+            .pop()
+            .map(|mut t| {
+                if let Some(o) = t.as_object_mut() {
+                    o.remove("goose");
+                }
+                t
+            });
+        let modell_aufrufe =
+            ereignisse_seit(bridge, &z.task_id, EREIGNIS_AUFRUF, roh.beginn)?.len();
+        let planaenderung = ereignisse_seit(bridge, wf, EREIGNIS_PLANAENDERUNG, roh.beginn)?
+            .into_iter()
+            .rfind(|p| p["schritt"] == z.s.id.as_str())
+            .map(|p| {
+                json!({ "schritt": p["schritt"], "grund": p["grund"],
+                        "abgebrochen": p["abgebrochen"], "freigabe": p["freigabe"] })
+            });
+        let mut abgeschlossen = false;
+        let mut abw = Vec::new();
+        let mut strang_json = None;
+        let mut meldung = z.meldung.clone();
+        let mut uebernahme_fehler = None;
+        if let Some(t) = &tor {
+            if t["ergebnis"] == "PASS" && zustand(bridge, &z.task_id)? == TaskState::Running {
+                if bridge.strangpfade(&z.sitzung).is_some() {
+                    // Befund I-V12: nicht übernehmen, solange eine andere Übernahme unterbrochen ist
+                    let unterbrochen =
+                        unterbrochene_uebernahme(bridge, &wp.plan, wf, Some(&z.task_id))?;
+                    if let Some(x) = unterbrochen {
+                        meldung = Some(format!(
+                            "the takeover of step {x} did not finish, so step {} is not taken over \
+                             in this round; it stays RUNNING with its working copy until that \
+                             takeover is finished",
+                            z.s.id
+                        ));
+                    } else {
+                        // Ein Fehler der Übernahme betrifft nur diesen Strang
+                        match strang_uebernehmen(bridge, angaben, &z.s, &z.task_id, &z.session_id) {
+                            Ok(u) => {
+                                abgeschlossen = u.abgeschlossen;
+                                abw = u.abweichung;
+                                strang_json = Some(u.json);
+                                if u.meldung.is_some() {
+                                    meldung = u.meldung;
+                                }
+                            }
+                            Err(e) => uebernahme_fehler = Some(format!("takeover not done: {e}")),
+                        }
+                    }
+                } else {
+                    let nachweise: Vec<String> = t["nachweise"]
+                        .as_array()
+                        .map(|l| {
+                            l.iter()
+                                .filter_map(Value::as_str)
+                                .map(str::to_owned)
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    abw = abweichung(bridge, &angaben.arbeitsordner, &z.task_id, &z.s)?;
+                    mit_tm(bridge, |tm| {
+                        schritt_abschliessen(tm, &z.task_id, &z.s, &z.session_id, &nachweise, &abw)
+                    })?;
+                    abgeschlossen = true;
+                }
+            }
+        }
+        let schritt_zustand = zustand(bridge, &z.task_id)?;
+        let abgebrochen = token.is_cancelled() && planaenderung.is_none();
+        if abgebrochen && meldung.is_none() {
+            meldung = Some(format!(
+                "the turn of step {} was cancelled: another strand of this round requested a \
+                 plan change; its working copy stays",
+                z.s.id
+            ));
+        }
+        let fehler_text = uebernahme_fehler.or_else(|| {
+            roh.fehler
+                .filter(|_| !abgeschlossen && planaenderung.is_none() && !abgebrochen)
+                .map(|f| format!("turn failed: {f}"))
+        });
+        if strang_json.is_none() {
+            strang_json = strang_anzeige(bridge, &z.task_id)?;
+        }
+        ergebnisse.push(Strangergebnis {
+            schritt: z.s.id.clone(),
+            task_id: z.task_id.clone(),
+            zug: Some(Schrittzug {
+                schritt: z.s.id.clone(),
+                nummer: z.schicht.nummer,
+                gesamt: z.schicht.gesamt,
+                task_id: z.task_id,
+                session_id: z.session_id,
+                gezogen: z.gezogen,
+                sitzung_neu: z.sitzung_neu,
+                wahl: roh.wahl,
+                antworten: roh.antworten,
+                notizen: roh.notizen,
+                tor,
+                modell_aufrufe,
+                zustand: schritt_zustand,
+                abgeschlossen,
+                abweichung: abw,
+                planaenderung,
+            }),
+            strang: strang_json,
+            meldung,
+            fehler: fehler_text,
+        });
+    }
+
+    // Nach der Runde: Planänderung melden, gescheiterte Stränge anhalten, sonst abschließen
+    let mut workflow_abgeschlossen = false;
+    let mut meldung = None;
+    let wf_zustand = zustand(bridge, wf)?;
+    if let Some(p) = ergebnisse
+        .iter()
+        .find_map(|g| g.zug.as_ref().and_then(|z| z.planaenderung.as_ref()))
+    {
+        meldung = Some(format!(
+            "the model requested a plan change during step {}: the open steps are cancelled \
+             (the other turns of this round were stopped, working copies stay), the approval is \
+             withdrawn and workflow {wf} is {}; plan again (`proxy-goose planen --task {wf}`) \
+             and approve the new version",
+            p["schritt"].as_str().unwrap_or_default(),
+            wf_zustand.as_str()
+        ));
+    } else if wf_zustand == TaskState::Running {
+        let gescheitert = mit_tm(bridge, |tm| {
+            let tasks = staende(tm, wf)?;
+            Ok(wp
+                .plan
+                .schritte
+                .iter()
+                .find(|s| arbeitsplan::stand(tasks.get(&s.id)) == proxy_plan::Stand::Gescheitert)
+                .map(|s| (s.id.clone(), tasks.get(&s.id).map(|t| t.state))))
+        })?;
+        if let Some((id, st)) = gescheitert {
+            mit_tm(bridge, |tm| workflow_anhalten(tm, wf, &id))?;
+            meldung = Some(format!(
+                "step {id} ended {}; no further step is drawn, the other strands of this round \
+                 ended regularly, the workflow is BLOCKED and a human decides",
+                st.map(|s| s.as_str()).unwrap_or_default()
+            ));
+        } else if mit_tm(bridge, |tm| {
+            runde_lage(tm, angaben).map(|l| l == Rundenlage::Fertig)
+        })
+        .unwrap_or(false)
+        {
+            mit_tm(bridge, |tm| workflow_abschliessen(tm, wf))?;
+            let _ = crate::strang::aufraeumen(bridge, wf);
+            workflow_abgeschlossen = true;
+        }
+    } else if wf_zustand == TaskState::Blocked {
+        meldung = Some(format!(
+            "workflow {wf} is BLOCKED (see the strands of this round); a human decides"
+        ));
+    }
+    rundenergebnis(
+        bridge,
+        wf,
+        gestartet,
+        (k_plan, k),
+        ergebnisse,
+        wartend,
+        workflow_abgeschlossen,
+        meldung,
+    )
+}
+
+/// Ergebnis einer Runde als JSON für die Befehlszeile: je Strang wie `schritt` (Zug, Strang,
+/// Meldung), dazu die wartenden Schritte.
+pub fn runde_als_json(e: &Rundenergebnis) -> Value {
+    json!({
+        "task_id": e.workflow,
+        "workflow_gestartet": e.workflow_gestartet,
+        "parallel": { "k": e.k, "wirksam": e.k_wirksam },
+        "runde": e.straenge.iter().map(|g| json!({
+            "id": g.schritt,
+            "task_id": g.task_id,
+            "schritt": g.zug.as_ref().map(zug_json),
+            "strang": g.strang,
+            "meldung": g.meldung,
+            "fehler": g.fehler,
+        })).collect::<Vec<_>>(),
+        "wartend": e.wartend.iter().map(|(id, grund)| json!({
+            "id": id, "grund": grund,
+        })).collect::<Vec<_>>(),
+        "zustand": e.workflow_zustand.as_str(),
+        "abgeschlossen": e.workflow_abgeschlossen,
+        "fortschritt": { "erledigt": e.erledigt, "gesamt": e.gesamt },
+        "meldung": e.meldung,
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn c(id: &str, gezogen: bool, server: &str, kontext: u32, slots: u32) -> Kandidat {
+        Kandidat {
+            schritt: id.to_owned(),
+            gezogen,
+            server: ("p".to_owned(), server.to_owned()),
+            kontext,
+            slots,
+        }
+    }
+
+    fn ok(r: &[Result<(), String>]) -> Vec<bool> {
+        r.iter().map(Result::is_ok).collect()
+    }
+
+    /// KI-12.4 (Teil, reine Auswahl): Slots, Kontextgröße, K und Ziehungen.
+    #[test]
+    fn auswahl_der_runde() {
+        // K = 3, ein Server mit 2 Slots: zwei Stränge
+        let r = runde_waehlen(
+            &[
+                c("a", false, "k1", 100, 2),
+                c("b", false, "k1", 100, 2),
+                c("c", false, "k1", 100, 2),
+            ],
+            3,
+            0,
+        );
+        assert_eq!(ok(&r), [true, true, false]);
+        assert!(r[2].as_ref().expect_err("wartet").contains("all 2 slots"));
+        // verschiedene Kontextgrößen nacheinander
+        let r = runde_waehlen(
+            &[c("a", true, "k1", 100, 4), c("b", false, "k2", 50, 4)],
+            2,
+            1,
+        );
+        assert_eq!(ok(&r), [true, false]);
+        assert!(r[1].as_ref().expect_err("wartet").contains("F-P7"));
+        // gleiche Kontextgröße auf zwei Servern: gleichzeitig
+        let r = runde_waehlen(
+            &[c("a", false, "k1", 100, 1), c("b", false, "k2", 100, 1)],
+            2,
+            0,
+        );
+        assert_eq!(ok(&r), [true, true]);
+        // K = 2: laufende zuerst; keine dritte Ziehung
+        let r = runde_waehlen(
+            &[
+                c("a", true, "k1", 100, 4),
+                c("b", true, "k1", 100, 4),
+                c("c", false, "k1", 100, 4),
+            ],
+            2,
+            2,
+        );
+        assert_eq!(ok(&r), [true, true, false]);
+        assert!(r[2].as_ref().expect_err("wartet").contains("at most 2"));
+        // --straenge 1 bei zwei laufenden: einer wartet, keiner wird gezogen
+        let r = runde_waehlen(
+            &[
+                c("a", true, "k1", 100, 4),
+                c("b", true, "k1", 100, 4),
+                c("c", false, "k1", 100, 4),
+            ],
+            1,
+            2,
+        );
+        assert_eq!(ok(&r), [true, false, false]);
+    }
+
+    #[test]
+    fn frist_deckt_das_warten() {
+        let kette = proxy_sandbox::prueflauf::Fristen::default().kette.as_secs();
+        assert_eq!(build_frist(1), kette + 60);
+        assert_eq!(build_frist(4), 4 * kette + 60);
+        assert!(build_frist(2) > goose::config::extensions::DEFAULT_EXTENSION_TIMEOUT);
+    }
 }

@@ -431,6 +431,26 @@ pub fn inhaber(tm: &TaskManager, task_id: &str) -> Result<Inhaber, String> {
     })
 }
 
+/// AP 4.I-b, I-V12: der Prüfplan von `haupt` für die Nachweise einer Übernahme (es wird kein Lauf
+/// gezogen): wie [`prueflauf::freigegebener_plan`], aber auch, wenn alle Läufe verbraucht sind.
+/// Eine verbrauchte Freigabe sagt nur, dass kein weiterer Lauf gezogen wird; ein bestandener Lauf
+/// gilt weiter, wie beim Abschluss eines Schritts im Hauptordner. Wartend, abgelehnt,
+/// zurückgezogen oder abgelaufen: der Fehler von dort.
+fn plan_der_nachweise(tm: &TaskManager, haupt: &str) -> Result<Freigegeben, String> {
+    let g = match prueflauf::freigegebener_plan(tm, haupt) {
+        Ok(f) => return Ok(f),
+        Err(g) => g,
+    };
+    let (plan, approval_id) = prueflauf::vorgelegter_plan(tm, haupt)?;
+    let a = tm.approval(approval_id).map_err(|e| e.to_string())?;
+    if a.status == proxy_tasks::ApprovalStatus::Consumed
+        && tm.store().now_ms() < plan.gueltig_bis_ms
+    {
+        return Ok(Freigegeben { plan, approval_id });
+    }
+    Err(g)
+}
+
 /// AP 4.I-b, I-V11 (UW-2, UW-9): Dateistand je Rezept des freigegebenen Prüfplans von `task` für
 /// die Dateien in `ordner`. Ohne Entscheidungen der Richtlinie: nur zum Vergleich mit Läufen, die
 /// Inhalte gehen an niemanden.
@@ -440,7 +460,7 @@ pub(crate) fn staende(
     ordner: &Path,
 ) -> Result<Vec<(String, Sha256Hex)>, String> {
     let inh = inhaber(tm, task)?;
-    let frei = prueflauf::freigegebener_plan(tm, &inh.haupt)?;
+    let frei = plan_der_nachweise(tm, &inh.haupt)?;
     let mut aus = Vec::new();
     for r in &frei.plan.rezepte {
         let d = dateien_sammeln(ordner, r, |_, _| Ok(()))
@@ -463,7 +483,7 @@ pub(crate) fn staende_nach(
     dateien: &BTreeSet<String>,
 ) -> Result<Vec<(String, Sha256Hex)>, String> {
     let inh = inhaber(tm, task)?;
-    let frei = prueflauf::freigegebener_plan(tm, &inh.haupt)?;
+    let frei = plan_der_nachweise(tm, &inh.haupt)?;
     let mut aus = Vec::new();
     for r in &frei.plan.rezepte {
         let mut alle: std::collections::BTreeMap<String, Vec<u8>> =
@@ -495,7 +515,7 @@ pub(crate) fn nachweise_fuer(
     staende: &[(String, Sha256Hex)],
 ) -> Result<Option<Vec<String>>, String> {
     let inh = inhaber(tm, task)?;
-    let frei = prueflauf::freigegebener_plan(tm, &inh.haupt)?;
+    let frei = plan_der_nachweise(tm, &inh.haupt)?;
     let mut aus = Vec::new();
     for (rezept, stand) in staende {
         match bestandener_lauf(tm, &inh, &frei, rezept, stand)? {
@@ -1408,11 +1428,18 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
 
 /// Konfiguration der Erweiterung für eine Goose-Sitzung.
 pub fn erweiterung() -> ExtensionConfig {
+    erweiterung_mit_frist(None)
+}
+
+/// AP 4.I-b, I-V12 (R-B6): wie [`erweiterung`], mit einer Frist in Sekunden für jeden Aufruf von
+/// `build` (sie muss das Warten auf die Prüfläufe anderer Stränge abdecken); ohne: die Frist von
+/// Goose für eingebaute Erweiterungen.
+pub fn erweiterung_mit_frist(frist: Option<u64>) -> ExtensionConfig {
     ExtensionConfig::Builtin {
         name: ERWEITERUNG.to_owned(),
         display_name: Some("Proxy verification".to_owned()),
         description: "Build the project with the approved check plan".to_owned(),
-        timeout: None,
+        timeout: frist,
         bundled: None,
         available_tools: vec![WERKZEUG.to_owned()],
     }

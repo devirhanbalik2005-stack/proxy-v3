@@ -83,6 +83,7 @@ fn skript_mit(alias: &str, kontext: u64, folge: Vec<Chat>) -> Skript {
         chat: text("Done."),
         folge: folge.into(),
         schluessel: None,
+        je: Vec::new(),
     }
 }
 
