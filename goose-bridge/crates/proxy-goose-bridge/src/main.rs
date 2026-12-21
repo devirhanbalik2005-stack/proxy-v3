@@ -43,7 +43,15 @@ fn main() {
             };
             #[cfg(not(windows))]
             let quelle = proxy_goose_bridge::cli::OhneBroker;
-            proxy_goose_bridge::cli::run_mit(&args, &mut out, &mut err, &quelle)
+            // AP 4.J-a, J-V4: Standardeingabe für die Bestätigung von `broker recover`
+            let mut eingabe = std::io::stdin().lock();
+            proxy_goose_bridge::cli::run_mit_eingabe(
+                &args,
+                &mut eingabe,
+                &mut out,
+                &mut err,
+                &quelle,
+            )
         });
     let code = match arbeit.map(|t| t.join()) {
         Ok(Ok(code)) => code,

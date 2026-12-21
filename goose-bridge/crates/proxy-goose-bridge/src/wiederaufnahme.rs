@@ -35,6 +35,13 @@
 //! und Datenzeilen (`| `), höchstens [`MAX_HINWEIS_ZEILEN`], jede sichtbar gemacht und gekürzt
 //! ([`proxy_index::text::sichtbar`], [`proxy_index::text::MAX_ZEILE`]). Ohne Hinweis bleibt die
 //! Nachricht unverändert.
+//!
+//! J-V4 (D-J4): [`broker_recover`] ist der Bedienweg zur vorhandenen Recovery des Brokers
+//! (`proxy_sandbox::abgleich::recover`, Freigabe an den Befund gebunden, nur einmal, nur vor
+//! Ablauf): danach geht der Prüf-Task des verlorenen Auftrags in einer Transaktion von
+//! `RECOVERY_REQUIRED` nach `FAILED` (Grund [`recovery_grund`]). Der Auftrag wird nie wiederholt;
+//! der Schritt läuft in seiner Sitzung weiter und braucht für einen neuen Prüflauf eine neue
+//! Ziehung. Den Broker startet die Bibliothek nicht (G-4): `proxy-goose broker` im Programm.
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::Path;
@@ -42,6 +49,9 @@ use std::path::Path;
 use goose::conversation::message::MessageContent;
 use goose::session::SessionManager;
 use proxy_policy::fs::FsCheck;
+use proxy_sandbox::abgleich::{self, Lage};
+use proxy_sandbox::harness::SandboxDienst;
+use proxy_tasks::{Principal, TaskManager, TaskState, TransitionInput};
 use rmcp::model::Role;
 use serde_json::{json, Value};
 
@@ -495,4 +505,145 @@ pub async fn festhalten<F: FsCheck + Send + Sync + 'static>(
         bridge.protokoll(&sitzung.task_id)(EREIGNIS, b.als_json(session_id)).map_err(fehler)?;
     }
     Ok(b)
+}
+
+// ---------------------------------------------------------------------------------------------
+// J-V4: Recovery des Brokers
+
+/// Grund am Prüf-Task nach der Recovery seines Auftrags (D-J5).
+pub fn recovery_grund(approval_id: i64) -> String {
+    format!("broker run lost; recovered with approval {approval_id}; not repeated")
+}
+
+/// Ein Auftrag des Brokers mit dem Task, der ihn angefordert hat (`sandbox.angefordert`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pruefauftrag {
+    pub job_id: String,
+    /// Prüf-Task des Auftrags.
+    pub pruef_task: String,
+    /// Eltern-Task des Prüf-Task (der Schritt oder der Task des Zuges).
+    pub eltern: Option<String>,
+    /// Zustand des Prüf-Task.
+    pub zustand: TaskState,
+}
+
+impl Pruefauftrag {
+    pub fn als_json(&self) -> Value {
+        json!({
+            "job_id": self.job_id,
+            "pruef_task": self.pruef_task,
+            "eltern": self.eltern,
+            "zustand": self.zustand.as_str(),
+        })
+    }
+}
+
+/// Alle Ereignisse der Art `art` (mit Task oder ohne) in ihrer Folge: Task und Nutzdaten.
+fn ereignisse_der_art(tm: &TaskManager, art: &str) -> Result<Vec<(Option<String>, Value)>, String> {
+    let conn = tm.store().conn();
+    let mut stmt = conn
+        .prepare("SELECT task_id, payload FROM events WHERE kind = ?1 ORDER BY seq")
+        .map_err(fehler)?;
+    let zeilen = stmt
+        .query_map([art], |r| {
+            Ok((r.get::<_, Option<String>>(0)?, r.get::<_, String>(1)?))
+        })
+        .map_err(fehler)?;
+    let mut aus = Vec::new();
+    for z in zeilen {
+        let (task, payload) = z.map_err(fehler)?;
+        aus.push((task, serde_json::from_str(&payload).unwrap_or(Value::Null)));
+    }
+    Ok(aus)
+}
+
+/// J-V4: Der Task, der den Auftrag `job_id` angefordert hat, mit Eltern-Task und Zustand.
+pub fn pruefauftrag(tm: &TaskManager, job_id: &str) -> Result<Option<Pruefauftrag>, String> {
+    let Some(task) = ereignisse_der_art(tm, "sandbox.angefordert")?
+        .into_iter()
+        .rev()
+        .find(|(_, p)| p["job_id"].as_str() == Some(job_id))
+        .and_then(|(t, _)| t)
+    else {
+        return Ok(None);
+    };
+    let t = tm.get(&task).map_err(fehler)?;
+    Ok(Some(Pruefauftrag {
+        job_id: job_id.to_owned(),
+        pruef_task: t.id,
+        eltern: t.parent_id,
+        zustand: t.state,
+    }))
+}
+
+/// J-V4: Auftrag der Recovery mit der Freigabe `approval_id` (Ereignis `sandbox.recover`), falls
+/// sie schon stattgefunden hat.
+pub fn recovery_mit(tm: &TaskManager, approval_id: i64) -> Result<Option<String>, String> {
+    Ok(ereignisse_der_art(tm, "sandbox.recover")?
+        .into_iter()
+        .rev()
+        .find(|(_, p)| p["approval_id"].as_i64() == Some(approval_id))
+        .and_then(|(_, p)| p["job_id"].as_str().map(str::to_owned)))
+}
+
+/// J-V4: Freigaben aller Recoveries (Ereignisse `sandbox.recover`), in ihrer Folge.
+pub fn recovery_freigaben(tm: &TaskManager) -> Result<Vec<i64>, String> {
+    Ok(ereignisse_der_art(tm, "sandbox.recover")?
+        .into_iter()
+        .filter_map(|(_, p)| p["approval_id"].as_i64())
+        .collect())
+}
+
+/// J-V4: Schließt nach der Recovery mit `approval_id` den Prüf-Task ihres Auftrags, wenn er noch
+/// auf `RECOVERY_REQUIRED` steht (eine Transaktion, Grund [`recovery_grund`]). Ohne Recovery mit
+/// dieser Freigabe ein Fehler. Gibt den Auftrag danach zurück und ob der Prüf-Task geschlossen
+/// wurde.
+pub fn pruef_task_schliessen(
+    tm: &mut TaskManager,
+    approval_id: i64,
+) -> Result<(Pruefauftrag, bool), String> {
+    let job = recovery_mit(tm, approval_id)?
+        .ok_or_else(|| format!("approval {approval_id} was not used for a broker recovery"))?;
+    let vorher =
+        pruefauftrag(tm, &job)?.ok_or_else(|| format!("no task requested the broker job {job}"))?;
+    let grund = recovery_grund(approval_id);
+    let geschlossen = tm
+        .atomic(|t| {
+            let task = t.get(&vorher.pruef_task)?;
+            if task.state != TaskState::RecoveryRequired {
+                return Ok(false);
+            }
+            t.transition(
+                &vorher.pruef_task,
+                TaskState::Failed,
+                TransitionInput {
+                    reason: grund.clone(),
+                    ..Default::default()
+                },
+                &Principal::System,
+            )?;
+            Ok(true)
+        })
+        .map_err(fehler)?;
+    let nachher =
+        pruefauftrag(tm, &job)?.ok_or_else(|| format!("no task requested the broker job {job}"))?;
+    Ok((nachher, geschlossen))
+}
+
+/// J-V4: Recovery des offenen Auftrags mit der erteilten Freigabe `approval_id`
+/// (`proxy_sandbox::abgleich::recover`: Bindung an den Befund, Ablauf und einmalige Verwendung
+/// prüft die Bibliothek; der Broker markiert den Auftrag als erledigt, er wird nie wiederholt),
+/// danach [`pruef_task_schliessen`]. `dienst` ist ein abgeglichener Broker in der Lage Recovery.
+pub fn broker_recover(
+    tm: &mut TaskManager,
+    dienst: &mut dyn SandboxDienst,
+    approval_id: i64,
+    grund: &str,
+) -> Result<Pruefauftrag, String> {
+    match abgleich::recover(tm, dienst, approval_id, grund) {
+        Ok(Lage::Bereit) => {}
+        Ok(andere) => return Err(format!("broker not ready after the recovery: {andere:?}")),
+        Err(e) => return Err(format!("recovery refused: {e}")),
+    }
+    pruef_task_schliessen(tm, approval_id).map(|(a, _)| a)
 }

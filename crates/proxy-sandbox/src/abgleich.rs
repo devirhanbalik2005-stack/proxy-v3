@@ -141,7 +141,9 @@ impl FreigabeInhalt {
         proxy_store::canonical_json(&v)
     }
 
-    fn lesen(subject: &str) -> Option<Self> {
+    /// Liest den Inhalt einer Broker-Freigabe (`subject`); `None`, wenn er nicht dieser Form
+    /// entspricht. Nur lesend (AP 4.J-a, J-V4: Anzeige und Prüfung vor der Entscheidung).
+    pub fn lesen(subject: &str) -> Option<Self> {
         let v: Value = serde_json::from_str(subject).ok()?;
         let s = |k: &str| v.get(k).and_then(Value::as_str);
         Some(Self {

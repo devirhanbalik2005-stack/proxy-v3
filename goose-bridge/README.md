@@ -77,6 +77,9 @@ proxy-goose arbeitsplan ablehnen --db <events.db> --task <id> --sha256 <hash> --
 proxy-goose arbeitsplan zurueckziehen --db <events.db> --task <id> --sha256 <hash>
                                       --von <name> [--grund <text>]
 proxy-goose arbeitsplan neu --db <events.db> --task <id> --von <name> --grund <text>
+proxy-goose broker zeigen --db <events.db> --broker <exe> --broker-konfig <datei>
+proxy-goose broker recover --db <events.db> --von <name> --grund <text> --broker <exe>
+                           --broker-konfig <datei> [--frist-s <n>]
 ```
 
 `starten` legt eine Goose-Sitzung im Goose-Ordner `<Ordner von events.db>/goose`
@@ -773,4 +776,14 @@ Hat der Befund dem Modell etwas zu sagen, hängt die Bridge an die Nachricht des
 `[proxy resume]` mit festem Text und Datenzeilen (`| `, höchstens 40, sichtbar gemacht und gekürzt;
 J-V3). Ohne Hinweis ist die Nachricht unverändert. Tests: `tests/wiederaufnahme.rs` (J-V1 bis
 J-V3), KJ-2.7 und KJ-3.4 in `tests/koordinator.rs`.
+
+Bricht ein Prozess während eines Prüflaufs ab, hat der Broker einen offenen Auftrag und der
+Prüf-Task steht beim nächsten Abgleich auf `RECOVERY_REQUIRED` (J-V4). `proxy-goose broker zeigen`
+nennt Auftrag, Prüf-Task, laufende Schritte und den SHA-256 des Befunds. `proxy-goose broker recover
+--von <name> --grund <text>` fragt auf der Fehlerausgabe und wartet auf die Bestätigung des
+Menschen auf der Standardeingabe (die ersten 16 Zeichen des SHA-256); erst dann schließt der Broker
+den Auftrag (er läuft nie wieder) und der Prüf-Task wird `FAILED`. Alles in einem Prozess, weil sich
+der Befund mit jedem Start des Brokers ändert. Danach setzt `proxy-goose schritt` den Schritt in
+seiner Sitzung fort und zieht einen neuen Prüflauf. Tests: `tests/broker_recovery.rs`,
+`tests/e2e_wiederaufnahme.rs` (nur Windows-CI).
 

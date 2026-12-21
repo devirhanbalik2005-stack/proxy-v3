@@ -1629,7 +1629,8 @@ nicht anders angegeben.
 - **Status:** Plan `ap4/AP4_4J_PLAN.md` mit D-J1 bis D-J10 freigegeben am 21.12.2026, 23:22 (Karte
   „Wie empfohlen freigeben“). 4.J ist geteilt (D-J1): 4.J-a Recovery (J-V1 bis J-V5) mit eigener
   Abnahme; 4.J-b Memory erst nach einer eigenen Spezifikation mit Freigabe (J-V6). Umgesetzt: J-V1,
-  J-V2, J-V3.
+  J-V2, J-V3, J-V4 (Bedienweg abweichend vom Plan: ein Befehl mit Bestätigung statt drei getrennter
+  Befehle, freigegeben am 22.12.2026, 00:45 mit der Karte „Ein Befehl mit Bestätigung“).
 - **Kontext:** Belegte Schritte werden seit 4.I-a übersprungen (Auswahl nur aus dem Event Store,
   Abschluss nur mit Nachweis, Absturzfenster I-V8, ADR-024). Offen blieb nach D-I9, wie
   unterbrochene Arbeit fortgesetzt und bewertet wird. Ein unterbrochener Zug war im Event Store
@@ -1661,6 +1662,20 @@ nicht anders angegeben.
   Abweichungen ohne SHA-256 (das Modell braucht nur Pfad, Herkunft und ob es die Datei gibt). Ohne
   Hinweis bleibt die Nachricht bitgleich (Anfang des Prompts stabil, H-V9). Der Block ist kein
   Abschlussweg: abgeschlossen wird nur nach bestandenem Stop-Gate des eigenen Zuges.
+- **Entscheidung (J-V4, D-J4, D-J5):** Recovery des Brokers per Befehl in einem Prozess:
+  `proxy-goose broker zeigen` (Lage, Befund-SHA-256, Prüfauftrag) und `proxy-goose broker recover
+  --von <name> --grund <text>`. `recover` startet den Broker einmal, gleicht ab, legt die
+  Broker-Freigabe für den Befund dieses Abgleichs an, fragt auf der Fehlerausgabe und erteilt sie
+  nur mit der getippten Bestätigung des Menschen auf der Standardeingabe (erste 16 Zeichen des
+  SHA-256 oder der ganze, innerhalb der Frist); dann `abgleich::recover` und Prüf-Task
+  `RECOVERY_REQUIRED` → `FAILED` mit Grund (D-J5, `Principal::System`, atomar). Sonst wird die
+  Freigabe zurückgezogen. Der Plan sah drei getrennte Befehle (anfordern, freigeben, ausführen) vor.
+  Das geht nicht ohne Änderung am Sicherheitsmodell: Der Broker schreibt bei jedem Abgleich
+  (`abgleich_ende`) eine Zeile `oeffnen` ins Journal, Befund und SHA-256 ändern sich also mit jedem
+  Prozess, und `BindungPruefen` verlangt die Gleichheit; `harness.lock` (R-2) lässt keinen zweiten
+  Prozess an den Event Store. Die Bestätigung ersetzt den getrennten Befehl `freigeben`; der Mensch
+  sieht Auftrag, Prüf-Task und Befund, bevor er bestätigt. Genesis und Aufheben der Integrität
+  bleiben ohne Befehl (E-6).
 - **Begründung:** Ein Ende ist nur dann im Event Store, wenn der Prozess den Zug regulär beendet
   hat; ein fehlendes Ende ist deshalb ein sicheres Zeichen für einen Abbruch. Gehen Goose-Datenbank
   und Event Store auseinander (kein gemeinsames Commit), gilt der Zug als unterbrochen; das führt
@@ -1671,10 +1686,17 @@ nicht anders angegeben.
   `tests/wiederaufnahme.rs` (offene Aufrufe nachgebildet in der Goose-Sitzung, KJ-2.5 nur Unix),
   KJ-2.7 in `tests/koordinator.rs` (Strang, externer Killer), Gegenproben M-269 bis M-277. J-V3:
   KJ-3.1 bis KJ-3.3 und KJ-3.5 in `tests/wiederaufnahme.rs`, KJ-3.4 in `tests/koordinator.rs`,
-  Gegenproben M-278 bis M-286.
+  Gegenproben M-278 bis M-286. J-V4: KJ-4.1 bis KJ-4.4 in `tests/broker_recovery.rs` (Testbroker,
+  der bei jedem Start wie der echte eine Zeile `oeffnen` schreibt), KJ-4.5 in
+  `tests/e2e_wiederaufnahme.rs` (nur Windows-CI: Abbruch des Prozesses während `cc1` im Container,
+  externer Killer, Recovery, Fortsetzung bis `COMPLETED`), KJ-4.6 im Architekturtest, Gegenproben
+  M-287 bis M-296.
 - **Folgen:** Eine Ereignisart mehr je Zug (zwei Ereignisse). KF-5.1 erwartet nach dem Ende des Task
   zusätzlich das Ende des Zuges. J-V2: Am Ende jedes Zuges liest die Bridge die geschriebenen
   Dateien des Task (mit Prüfung der Richtlinie je Datei); bei einer Fortsetzung zusätzlich einmal
   vor dem Zug. Keine Änderung an Richtlinie, Freigaben, Task-Zuständen,
-  Broker oder Journal.
+  Broker oder Journal. J-V4: zwei Befehle mehr; `proxy-sandbox` macht nur
+  `FreigabeInhalt::lesen` öffentlich (lesend); Freigaberegeln, Task-Zustände, Broker und Journal
+  unverändert (vorhandene Übergänge und `abgleich::recover`). Die CI hat einen Schritt mehr im Job
+  `gcc einzelschritte` (eigene Broker-Konfiguration mit frischem Journal).
 

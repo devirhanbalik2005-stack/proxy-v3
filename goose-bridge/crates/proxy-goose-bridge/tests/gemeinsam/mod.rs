@@ -3,6 +3,7 @@
 
 pub mod abbruchhilfe;
 pub mod ablaufhilfe;
+pub mod bestaetigung;
 #[cfg(windows)]
 pub mod e2ehilfe;
 pub mod pruefaufbau;

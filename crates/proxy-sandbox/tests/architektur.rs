@@ -15,6 +15,8 @@
 //! * AP 4.H (H-V3, D-H2): Die Context Engine `proxy-context` ist reine Logik: im Produktionscode
 //!   weder Datei- noch Netz-, Prozess- oder Umgebungszugriff, kein Event Store; ihre
 //!   Abhaengigkeiten sind nur `proxy-index` (Darstellung als Daten), `sha2` und `thiserror`.
+//! * AP 4.J-a (J-V4, KJ-4.6): Die Recovery per Befehl startet den Broker nur ueber den einen Weg
+//!   in `broker_start.rs`; entscheiden darf in `cli/broker.rs` nur ein Mensch.
 //! * AP 4.I (I-V2, D-I4): Das Planformat `proxy-plan` ist reine Logik: kein Datei-, Netz-,
 //!   Prozess- oder Umgebungszugriff; aus `proxy-store` nur `canonical_json` (kein Event Store);
 //!   Abhaengigkeiten nur `proxy-store`, `serde_json`, `sha2` und `thiserror`.
@@ -252,6 +254,49 @@ fn bridge_startet_den_broker_nur_im_programm() {
         1,
         "broker_start nur in main.rs eingebunden"
     );
+}
+
+/// AP 4.J-a, J-V4, KJ-4.6: Die Recovery per Befehl (`proxy-goose broker`) startet den Broker auf
+/// demselben einzigen Weg wie `zug` und `schritt` (`LauncherQuelle::broker_starten`, genau ein
+/// `Broker::starten`), die Befehle selbst starten nichts, und nur ein Mensch entscheidet: in
+/// `cli/broker.rs` jede Entscheidung mit `Principal::User`, die Bibliothek
+/// (`wiederaufnahme.rs`) entscheidet nie.
+#[test]
+fn bridge_recovery_ueber_einen_start_und_nur_mit_menschen() {
+    let alle = quellen();
+    let text_von = |n: &str| {
+        code(
+            &alle
+                .iter()
+                .find(|(name, _)| name == n)
+                .unwrap_or_else(|| panic!("{n} fehlt"))
+                .1,
+        )
+    };
+    let start = text_von("goose-bridge/proxy-goose-bridge/src/broker_start.rs");
+    assert_eq!(start.matches("Broker::starten(").count(), 1, "{start}");
+    assert_eq!(start.matches("self.broker_starten(").count(), 2, "{start}");
+    let befehle = text_von("goose-bridge/proxy-goose-bridge/src/cli/broker.rs");
+    for verboten in ["launcher", "Command", "Broker::starten", "erhoeht"] {
+        assert!(!befehle.contains(verboten), "cli/broker.rs: {verboten}");
+    }
+    let entscheidungen: Vec<&str> = befehle
+        .match_indices(".decide(")
+        .map(|(i, _)| &befehle[i..(i + 80).min(befehle.len())])
+        .collect();
+    assert!(!entscheidungen.is_empty());
+    for e in entscheidungen {
+        assert!(
+            e.contains("&Principal::User("),
+            "Entscheidung ohne Menschen: {e}"
+        );
+    }
+    let bibliothek = text_von("goose-bridge/proxy-goose-bridge/src/wiederaufnahme.rs");
+    assert!(
+        !bibliothek.contains(".decide("),
+        "die Bibliothek entscheidet nie"
+    );
+    assert!(!bibliothek.contains("Broker::starten") && !bibliothek.contains("launcher"));
 }
 
 #[test]

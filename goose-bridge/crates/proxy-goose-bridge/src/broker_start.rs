@@ -9,15 +9,20 @@
 //! Der Broker muss mit dem Event Store abgeglichen sein (`Lage::Bereit`). Fehlt das Journal oder
 //! ist ein Auftrag offen, braucht es die Entscheidung eines Menschen (`proxy_sandbox::abgleich`);
 //! `zug` bricht dann ab, ohne etwas zu ändern.
+//!
+//! AP 4.J-a, J-V4: [`LauncherQuelle`] startet den Broker auch für `proxy-goose broker`
+//! ([`BrokerQuelle::abgleichen`]): derselbe Start (eine Stelle, [`LauncherQuelle::broker_starten`]),
+//! Abgleich ohne die Lage `Bereit` zu verlangen. Einen offenen Auftrag nennt der Fehler von `zug`
+//! mit diesen Befehlen.
 
 use std::path::Path;
 use std::time::Duration;
 
-use proxy_goose_bridge::cli::{BrokerAngaben, BrokerQuelle};
+use proxy_goose_bridge::cli::{AbgeglichenerBroker, BrokerAngaben, BrokerQuelle};
 use proxy_goose_bridge::pruefung::{BrokerZugang, Verbindung};
 use proxy_sandbox::abgleich::{anker_lesen, verbinden, Lage};
 use proxy_sandbox::client::Client;
-use proxy_sandbox::harness::BrokerInfo;
+use proxy_sandbox::harness::{BrokerInfo, SandboxDienst};
 use proxy_sandbox::launcher::{Broker, BrokerStart, PipeTransport};
 use proxy_sandbox::protokoll::Programmname;
 use proxy_sandbox::pruefling::{DateiAblage, PrueflingAblage};
@@ -53,11 +58,44 @@ impl BrokerZugang for Zugang {
     }
 }
 
+/// J-V4: Ein gestarteter Broker nach dem Abgleich, in seiner Lage. Erst endet die Verbindung,
+/// dann der Broker (Reihenfolge der Felder).
+struct Abgeglichen {
+    lage: Lage,
+    client: Client<PipeTransport>,
+    _broker: Broker,
+}
+
+impl AbgeglichenerBroker for Abgeglichen {
+    fn lage(&self) -> &Lage {
+        &self.lage
+    }
+
+    fn dienst(&mut self) -> &mut dyn SandboxDienst {
+        &mut self.client
+    }
+}
+
 fn absolut(p: &Path, was: &str) -> Result<(), String> {
     if p.is_absolute() {
         Ok(())
     } else {
         Err(format!("{was} {p:?} must be an absolute path"))
+    }
+}
+
+impl LauncherQuelle {
+    /// Die einzige Stelle, an der das Programm den Broker startet (`zug`, `schritt`, `broker`).
+    fn broker_starten(&self, a: &BrokerAngaben) -> Result<Broker, String> {
+        absolut(&a.exe, "--broker")?;
+        absolut(&a.konfig, "--broker-konfig")?;
+        Broker::starten(&BrokerStart {
+            exe: a.exe.clone(),
+            konfig: a.konfig.clone(),
+            erhoeht_erlaubt_ci: self.erhoeht_erlaubt_ci,
+            start_frist: START_FRIST,
+        })
+        .map_err(|e| format!("sandbox broker not started: {e}"))
     }
 }
 
@@ -67,21 +105,13 @@ impl BrokerQuelle for LauncherQuelle {
         a: &BrokerAngaben,
         tm: &mut TaskManager,
     ) -> Result<Box<dyn BrokerZugang>, String> {
-        absolut(&a.exe, "--broker")?;
-        absolut(&a.konfig, "--broker-konfig")?;
         let ablage = a
             .pruefling
             .as_ref()
             .map(DateiAblage::neu)
             .transpose()
             .map_err(|e| format!("--pruefling: {e}"))?;
-        let broker = Broker::starten(&BrokerStart {
-            exe: a.exe.clone(),
-            konfig: a.konfig.clone(),
-            erhoeht_erlaubt_ci: self.erhoeht_erlaubt_ci,
-            start_frist: START_FRIST,
-        })
-        .map_err(|e| format!("sandbox broker not started: {e}"))?;
+        let broker = self.broker_starten(a)?;
         {
             let mut c0 = broker
                 .verbinden_ohne_hello()
@@ -100,7 +130,8 @@ impl BrokerQuelle for LauncherQuelle {
                 Lage::Recovery { job_id, .. } => {
                     return Err(format!(
                         "the sandbox broker has an open job {job_id:?}; recovering it needs a \
-                         human approval, not part of proxy-goose zug"
+                         human approval: proxy-goose broker zeigen, then proxy-goose broker \
+                         recover --von <name> --grund <text>"
                     ))
                 }
                 andere => {
@@ -124,6 +155,24 @@ impl BrokerQuelle for LauncherQuelle {
             programme: hello.programme,
             client,
             ablage,
+            _broker: broker,
+        }))
+    }
+
+    fn abgleichen(
+        &self,
+        a: &BrokerAngaben,
+        tm: &mut TaskManager,
+    ) -> Result<Box<dyn AbgeglichenerBroker>, String> {
+        let broker = self.broker_starten(a)?;
+        let mut client = broker
+            .verbinden_ohne_hello()
+            .map_err(|e| format!("sandbox broker not reachable: {e}"))?;
+        let lage = verbinden(tm, &mut client, broker.token())
+            .map_err(|e| format!("sandbox broker not reconciled: {e}"))?;
+        Ok(Box::new(Abgeglichen {
+            lage,
+            client,
             _broker: broker,
         }))
     }

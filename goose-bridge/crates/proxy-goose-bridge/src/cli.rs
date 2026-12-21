@@ -36,6 +36,9 @@
 //! proxy-goose arbeitsplan zurueckziehen --db <datei> --task <id> --sha256 <hash> --von <name>
 //!                                       [--grund <text>]
 //! proxy-goose arbeitsplan neu --db <datei> --task <id> --von <name> --grund <text>
+//! proxy-goose broker zeigen --db <datei> --broker <exe> --broker-konfig <datei>
+//! proxy-goose broker recover --db <datei> --von <name> --grund <text> --broker <exe>
+//!                            --broker-konfig <datei> [--frist-s <n>]
 //! proxy-goose --version | --help
 //! ```
 //!
@@ -71,6 +74,10 @@
 //! AP 4.I, I-V7 ([`crate::planaenderung`]): `arbeitsplan neu` verlangt eine neue Version: Freigabe
 //! zurückgezogen, offene Schritt-Tasks abgebrochen, Workflow zurück nach `PLANNING`.
 //!
+//! AP 4.J-a, J-V4: `broker zeigen` und `broker recover` (Modul `cli/broker.rs`,
+//! [`BrokerQuelle::abgleichen`]): Recovery eines im Prüflauf verlorenen Auftrags mit der Freigabe
+//! eines Menschen, bestätigt über die Standardeingabe ([`run_mit_eingabe`]).
+//!
 //! Exit-Codes: 0 in Ordnung, 1 Fehler, 4 Event Store oder Verknüpfung inkonsistent.
 
 use std::io::Write;
@@ -91,6 +98,7 @@ use proxy_tasks::{ApprovalStatus, Principal, TaskManager};
 use serde_json::{json, Value};
 
 mod aufgaben;
+mod broker;
 
 use crate::abbildung::Sitzung;
 use crate::arbeitsplan::Art;
@@ -138,6 +146,10 @@ usage:
   proxy-goose arbeitsplan zurueckziehen --db <file> --task <id> --sha256 <hash> --von <name>
                                         [--grund <text>]
   proxy-goose arbeitsplan neu --db <file> --task <id> --von <name> --grund <text>
+  proxy-goose broker zeigen --db <file> --broker <exe> --broker-konfig <file>
+  proxy-goose broker recover --db <file> --von <name> --grund <text>
+                             --broker <exe> --broker-konfig <file> [--frist-s <n>]
+                             (asks for a typed confirmation on standard input)
   proxy-goose --version | --help
 
 exit codes: 0 ok, 1 error, 4 store or links inconsistent
@@ -210,6 +222,27 @@ pub trait BrokerQuelle {
         angaben: &BrokerAngaben,
         tm: &mut TaskManager,
     ) -> Result<Box<dyn BrokerZugang>, String>;
+
+    /// AP 4.J-a, J-V4: Startet den Broker und gleicht ihn mit dem Event Store ab
+    /// (`proxy_sandbox::abgleich::verbinden`), ohne die Lage `Bereit` zu verlangen; nur für
+    /// `proxy-goose broker`. Ohne eigene Umsetzung: nicht möglich.
+    fn abgleichen(
+        &self,
+        angaben: &BrokerAngaben,
+        tm: &mut TaskManager,
+    ) -> Result<Box<dyn AbgeglichenerBroker>, String> {
+        let _ = (angaben, tm);
+        Err("this program cannot start the sandbox broker (only proxy-goose on Windows)".into())
+    }
+}
+
+/// AP 4.J-a, J-V4: Ein gestarteter, abgeglichener Broker in seiner Lage (auch Recovery, ohne
+/// Journal oder Integrität). Endet der Wert, endet der Broker.
+pub trait AbgeglichenerBroker {
+    /// Lage nach dem Abgleich.
+    fn lage(&self) -> &proxy_sandbox::abgleich::Lage;
+    /// Verbindung für eine Aktion mit Freigabe (`recover`).
+    fn dienst(&mut self) -> &mut dyn proxy_sandbox::harness::SandboxDienst;
 }
 
 /// Ohne Broker: `--broker` wird abgelehnt.
@@ -346,6 +379,36 @@ pub fn run_mit_schrittoptionen(
     broker: &dyn BrokerQuelle,
     schrittoptionen: crate::ablauf::Schrittoptionen,
 ) -> i32 {
+    ausfuehren(args, None, out, err, broker, schrittoptionen)
+}
+
+/// AP 4.J-a, J-V4: Wie [`run_mit`], mit der Standardeingabe für die Bestätigung von
+/// `broker recover`. Das Programm `proxy-goose` ruft diese Fassung.
+pub fn run_mit_eingabe(
+    args: &[String],
+    eingabe: &mut dyn std::io::BufRead,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    broker: &dyn BrokerQuelle,
+) -> i32 {
+    ausfuehren(
+        args,
+        Some(eingabe),
+        out,
+        err,
+        broker,
+        crate::ablauf::Schrittoptionen::default(),
+    )
+}
+
+fn ausfuehren(
+    args: &[String],
+    eingabe: Option<&mut dyn std::io::BufRead>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    broker: &dyn BrokerQuelle,
+    schrittoptionen: crate::ablauf::Schrittoptionen,
+) -> i32 {
     let woerter: Vec<&str> = args.iter().map(String::as_str).collect();
     let ergebnis = match woerter.as_slice() {
         ["--version"] => writeln!(out, "proxy-goose {}", env!("CARGO_PKG_VERSION"))
@@ -377,6 +440,8 @@ pub fn run_mit_schrittoptionen(
             aufgaben::arbeitsplan_zuruecknehmen(&args[2..], Art::Zurueckgezogen, out)
         }
         ["arbeitsplan", "neu", ..] => aufgaben::arbeitsplan_neu(&args[2..], out),
+        ["broker", "zeigen", ..] => broker::zeigen(&args[2..], out, broker),
+        ["broker", "recover", ..] => broker::recover(&args[2..], eingabe, out, err, broker),
         _ => Err(format!("unknown command\n{USAGE}")),
     };
     match ergebnis {

@@ -6,9 +6,11 @@
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use proxy_goose_bridge::cli::{BrokerAngaben, BrokerQuelle};
+use proxy_goose_bridge::cli::{AbgeglichenerBroker, BrokerAngaben, BrokerQuelle};
 use proxy_goose_bridge::pruefung::{BrokerZugang, Verbindung};
-use proxy_sandbox::testbroker::TestBroker;
+use proxy_sandbox::abgleich::{verbinden, Lage};
+use proxy_sandbox::harness::SandboxDienst;
+use proxy_sandbox::testbroker::{TestBroker, TOKEN};
 use proxy_tasks::{TaskManager, TaskState, PLAN_DRAWN};
 use serde_json::{json, Value};
 
@@ -57,7 +59,58 @@ impl Drop for Leihe {
     }
 }
 
+/// AP 4.J-a, J-V4: der neu gestartete Testbroker nach dem Abgleich (gibt ihn am Ende zurück).
+struct LeiheLage {
+    lage: Lage,
+    broker: Option<TestBroker>,
+    heim: Arc<Mutex<Option<TestBroker>>>,
+}
+
+impl AbgeglichenerBroker for LeiheLage {
+    fn lage(&self) -> &Lage {
+        &self.lage
+    }
+
+    fn dienst(&mut self) -> &mut dyn SandboxDienst {
+        self.broker.as_mut().expect("broker")
+    }
+}
+
+impl Drop for LeiheLage {
+    fn drop(&mut self) {
+        if let Some(b) = self.broker.take() {
+            *self.heim.lock().unwrap_or_else(|e| e.into_inner()) = Some(b);
+        }
+    }
+}
+
 impl BrokerQuelle for Leihquelle {
+    /// J-V4: wie ein neuer Prozess des Brokers: ein neuer Testbroker aus dem Journal des bisherigen
+    /// (mit dem GCC-Modell), dann `abgleich::verbinden`. Der neue bleibt danach verliehen.
+    fn abgleichen(
+        &self,
+        _angaben: &BrokerAngaben,
+        tm: &mut TaskManager,
+    ) -> Result<Box<dyn AbgeglichenerBroker>, String> {
+        self.starts.fetch_add(1, Ordering::SeqCst);
+        let alt = self
+            .heim
+            .lock()
+            .expect("heim")
+            .take()
+            .ok_or("Testbroker noch verliehen")?;
+        let mut neu = TestBroker::neu(Some(alt.zeilen.clone()));
+        neu.mit_gcc();
+        let lage = verbinden(tm, &mut neu, TOKEN);
+        let mut l = LeiheLage {
+            lage: Lage::Bereit,
+            broker: Some(neu),
+            heim: Arc::clone(&self.heim),
+        };
+        l.lage = lage.map_err(|e| format!("sandbox broker not reconciled: {e}"))?;
+        Ok(Box::new(l))
+    }
+
     fn starten(
         &self,
         _angaben: &BrokerAngaben,

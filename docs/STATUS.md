@@ -194,7 +194,7 @@ Bekannte Einschränkungen nach AP 3:
 | E-3 | SB-5 misst nur `<AC>\Temp` und den Arbeitsordner; andere beschreibbare Orte im Profil zählen nicht. Überschreitung bis zu einem Takt (250 ms) Schreibleistung. |
 | E-4 | SB-7 ist Weg A (ein Slot, Aufräumen). Benannte Objekte im Container-Namensraum werden nicht geprüft. |
 | E-5 | IPv6 nach außen ist in der CI nicht aussagekräftig geprüft (Runner ohne IPv6). |
-| E-6 | Kein Bedienweg (CLI) für Befund, Freigabe, Genesis und Recover; nur Bibliothek und Tests. |
+| E-6 | Kein Bedienweg (CLI) für Befund, Freigabe, Genesis und Recover; nur Bibliothek und Tests. **AP 4.J-a (22.12.2026):** Befund und Recover per Befehl (`proxy-goose broker zeigen`, `proxy-goose broker recover` mit Bestätigung eines Menschen, ADR-026). Genesis und Aufheben der Integrität weiter offen. |
 | E-7 | Keine DACL-Prüfung des Event Store, keine Instanzsperre des Harness (R-2). Muss vor dem produktiven Betrieb und spätestens vor parallelen Agentensträngen in AP 4 umgesetzt sein. **AP 4.C (10.12.2026):** umgesetzt in `proxy-sandbox::ablage` (ADR-017, Zeile 4.C oben). |
 | E-8 | T0–T11 auf dem Zielrechner am 09.12.2026 ausgeführt: 34 PASS, 0 FAIL; T0-b/T0-d nur in der CI (PASS); T11 im Lauf NOT_EXECUTED, als eigener Schritt PASS (archivierter Abgleich, 09.12.2026, 22:08). T4-a/T5-a mit `USERPROFILE` = Downloads statt Profilstamm (`docs/ABNAHME_T0_T11.md`). |
 | E-9 | `capabilities` (Integrationskriterium 4, B-2) fehlt. Vorgesehen: Garantietabelle im Harness, gebunden an die Broker-Version, ohne Protokolländerung. Am 09.12.2026 formal nach AP 4 verschoben. **AP 4.C (10.12.2026):** als Garantietabelle umgesetzt (ADR-016, Zeile 4.C oben). |

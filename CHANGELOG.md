@@ -689,6 +689,28 @@
   nur nach bestandenem Stop-Gate. Tests KJ-3.1 bis KJ-3.3 und KJ-3.5 (`tests/wiederaufnahme.rs`),
   KJ-3.4 (`tests/koordinator.rs`, Runde: nur der unterbrochene Strang bekommt den Block).
   Gegenproben M-278 bis M-286: 9 von 9 erkannt.
+- AP 4.J-a, J-V4 (ADR-026, D-J4, D-J5): Recovery des Brokers per Befehl. `proxy-goose broker
+  zeigen` startet den Broker über den Launcher, gleicht ihn ab und zeigt die Lage (`recovery` mit
+  `job_id`, SHA-256 des Befunds und Prüfauftrag: Prüf-Task, Zustand, Workflow, laufende Schritte).
+  `proxy-goose broker recover --von <name> --grund <text>` legt im selben Prozess eine
+  Broker-Freigabe für genau diesen Befund an (Frist `--frist-s`, Standard 600 s), zeigt sie auf der
+  Fehlerausgabe und erteilt sie nur, wenn der Mensch auf der Standardeingabe die ersten 16 Zeichen
+  (oder den ganzen) SHA-256 des Befunds tippt; sonst, ohne Eingabe oder nach der Frist wird sie
+  zurückgezogen und nichts geändert. Danach `abgleich::recover` (der Broker schließt den Auftrag,
+  er läuft nie wieder) und der Prüf-Task geht atomar von `RECOVERY_REQUIRED` nach `FAILED` mit dem
+  Grund `broker run lost; recovered with approval <id>; not repeated` (D-J5). Endet ein Prozess
+  dazwischen, holt der nächste `broker recover` das Schließen ohne neue Frage nach. Der
+  Schritt-Task bleibt `RUNNING`; der nächste `schritt` setzt ihn in seiner Sitzung fort (Hinweis aus
+  J-V3) und zieht einen neuen Prüflauf. Ein Befehl statt der im Plan genannten drei, weil der
+  Broker bei jedem Start eine Zeile `oeffnen` schreibt (der Befund und sein SHA-256 ändern sich je
+  Prozess) und `harness.lock` einen zweiten Prozess am Event Store ausschließt. Genesis und Aufheben
+  der Integrität bleiben ohne Befehl (E-6). `proxy-sandbox`: `FreigabeInhalt::lesen` ist öffentlich
+  (nur lesend). Tests KJ-4.1 bis KJ-4.4 (`tests/broker_recovery.rs`, Testbroker), KJ-4.5
+  (`tests/e2e_wiederaufnahme.rs`, Windows-CI, echter Broker und GCC: Abbruch des Prozesses während
+  `cc1` im Container, Recovery mit Bestätigung, Fortsetzung bis `COMPLETED`; neuer CI-Schritt mit
+  eigener Broker-Konfiguration `PSB_WA_KONFIG`), KJ-4.6 im Architekturtest (ein Start des Brokers
+  im Programm, Entscheidung nur mit `Principal::User`). Gegenproben M-287 bis M-296: 10 von 10
+  erkannt.
 
 ### Sicherheit
 - P-1: `cc1`/`cc1plus` luden DLLs aus dem Kettenordner (aktuelles Verzeichnis vor `PATH`). Eingaben
