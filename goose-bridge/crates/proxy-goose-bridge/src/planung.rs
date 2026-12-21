@@ -825,6 +825,7 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
         angaben,
         &sitzung,
         Zugteile {
+            art: Zugart::Plan,
             erweiterungen: erweiterungen(),
             nachricht: nachricht(
                 &angaben.task_id,

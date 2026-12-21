@@ -26,6 +26,11 @@
 //! Plan-Schicht des Schritts; ein Schritt-Task bekommt keinen Ausführungszug (sein Abschluss braucht
 //! den Nachweis `schritt`). RM-7 prüft den Prüfplan des Inhabers ([`crate::pruefung::inhaber`]).
 //!
+//! AP 4.J-a, J-V1 (Plan `ap4/AP4_4J_PLAN.md`, D-J2, ADR-026): Jeder Zug schreibt
+//! [`EREIGNIS_ZUG`] mit `phase: beginn` unmittelbar vor der ersten Nachricht an Goose und, wenn er
+//! regulär endet, `phase: ende` mit dem [`Ausgang`]. Ein Beginn ohne Ende derselben Sitzung heißt:
+//! unterbrochen ([`letzter_zug`]).
+//!
 //! Den Broker bekommt [`zug`] als [`BrokerZugang`]: gestartet wird er nur im Programm
 //! `proxy-goose` über `proxy_sandbox::launcher` (G-4 präzisiert); die Bibliothek startet keine
 //! Prozesse.
@@ -39,7 +44,7 @@ use goose::agents::{
     StateMachineServicesConfig, TurnSettings,
 };
 use goose::config::PermissionManager;
-use goose::conversation::message::{Message, MessageContent};
+use goose::conversation::message::{Message, MessageContent, MessageErrorKind};
 use goose::session::SessionManager;
 use oi_kit_providers::base::Provider;
 use proxy_models::{Antwort, Herkunft, Wahl};
@@ -59,6 +64,131 @@ use crate::Bridge;
 
 /// Name der Erweiterung mit den Datei-Werkzeugen von Goose.
 pub const DEVELOPER: &str = "developer";
+
+/// AP 4.J, J-V1 (Plan `ap4/AP4_4J_PLAN.md`, D-J2): Beginn und Ende jedes Zuges am Task
+/// (`phase` = `beginn` oder `ende`, `session_id`, `zugart`; zum Beginn `stufe`, zum Ende `ausgang`
+/// und `tor`). Ein Beginn ohne Ende derselben Sitzung heißt: der Zug wurde unterbrochen
+/// ([`letzter_zug`]). Nur Ereignisse, kein Zustandswechsel; keine Inhalte.
+pub const EREIGNIS_ZUG: &str = "goose.zug";
+
+/// Wie ein Zug endete (Feld `ausgang` des Endes von [`EREIGNIS_ZUG`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ausgang {
+    /// Das Stop-Gate hat in diesem Zug zuletzt `PASS` entschieden.
+    GatePass,
+    /// Das Stop-Gate hat in diesem Zug zuletzt anders als `PASS` entschieden.
+    GateFail,
+    /// Der Zug endete ohne Entscheidung des Stop-Gate.
+    OhneGate,
+    /// Goose hat den Zug wegen einer Grenze beendet (`ResourceExhausted`, etwa `--max-schritte`).
+    Grenze,
+    /// Fehler im Strom von Goose.
+    Fehler,
+    /// Diese Sitzung hat im Zug eine Planänderung verlangt, oder der Task wurde im Zug
+    /// abgebrochen (`CANCELLED`).
+    Planaenderung,
+    /// Der Koordinator hat den Zug an Goose abgebrochen (I-V12).
+    Abgebrochen,
+}
+
+impl Ausgang {
+    /// Alle Ausgänge.
+    pub const ALLE: [Ausgang; 7] = [
+        Ausgang::GatePass,
+        Ausgang::GateFail,
+        Ausgang::OhneGate,
+        Ausgang::Grenze,
+        Ausgang::Fehler,
+        Ausgang::Planaenderung,
+        Ausgang::Abgebrochen,
+    ];
+
+    /// Name im Ereignis.
+    pub fn als_str(self) -> &'static str {
+        match self {
+            Ausgang::GatePass => "gate_pass",
+            Ausgang::GateFail => "gate_fail",
+            Ausgang::OhneGate => "ohne_gate",
+            Ausgang::Grenze => "grenze",
+            Ausgang::Fehler => "fehler",
+            Ausgang::Planaenderung => "planaenderung",
+            Ausgang::Abgebrochen => "abgebrochen",
+        }
+    }
+
+    /// Ausgang aus seinem Namen.
+    pub fn aus_str(s: &str) -> Option<Ausgang> {
+        Ausgang::ALLE.into_iter().find(|a| a.als_str() == s)
+    }
+}
+
+impl Zugart {
+    /// Name im Ereignis [`EREIGNIS_ZUG`].
+    pub fn als_str(self) -> &'static str {
+        match self {
+            Zugart::Ausfuehrung => "ausfuehrung",
+            Zugart::Plan => "plan",
+            Zugart::Schritt => "schritt",
+        }
+    }
+}
+
+/// Der letzte Zug einer Sitzung eines Task, wie der Event Store ihn kennt ([`letzter_zug`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Zugstand {
+    /// Folgenummer des Beginns.
+    pub beginn: i64,
+    /// Zugart wie im Ereignis.
+    pub zugart: String,
+    /// Folgenummer des Endes; ohne: unterbrochen.
+    pub ende: Option<i64>,
+    /// Ausgang laut Ende (ohne Ende oder unbekannter Name: keiner).
+    pub ausgang: Option<Ausgang>,
+}
+
+impl Zugstand {
+    /// Der Zug hat begonnen und kein Ende im Event Store.
+    pub fn unterbrochen(&self) -> bool {
+        self.ende.is_none()
+    }
+}
+
+/// J-V1: Der letzte Zug der Sitzung `session_id` am Task `task_id` (ohne Zug: `None`). Ein Ende
+/// gehört zum letzten Beginn davor; ein Beginn ohne folgendes Ende ist ein unterbrochener Zug.
+pub fn letzter_zug(
+    tm: &proxy_tasks::TaskManager,
+    task_id: &str,
+    session_id: &str,
+) -> Result<Option<Zugstand>, String> {
+    let mut stand: Option<Zugstand> = None;
+    for e in tm.store().task_events(task_id).map_err(|e| e.to_string())? {
+        if e.kind != EREIGNIS_ZUG {
+            continue;
+        }
+        let p = e.payload_value().map_err(|e| e.to_string())?;
+        if p["session_id"].as_str() != Some(session_id) {
+            continue;
+        }
+        match p["phase"].as_str() {
+            Some("beginn") => {
+                stand = Some(Zugstand {
+                    beginn: e.seq,
+                    zugart: p["zugart"].as_str().unwrap_or_default().to_owned(),
+                    ende: None,
+                    ausgang: None,
+                });
+            }
+            Some("ende") => {
+                if let Some(s) = stand.as_mut().filter(|s| s.ende.is_none()) {
+                    s.ende = Some(e.seq);
+                    s.ausgang = p["ausgang"].as_str().and_then(Ausgang::aus_str);
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(stand)
+}
 
 /// Was ein Zug braucht.
 #[derive(Debug, Clone)]
@@ -460,6 +590,8 @@ pub fn erweiterungen_mit_frist(build_frist: Option<u64>) -> Vec<ExtensionConfig>
 
 /// Was je Zugart verschieden ist.
 pub(crate) struct Zugteile {
+    /// AP 4.J, J-V1: Art des Zuges (im Ereignis [`EREIGNIS_ZUG`]).
+    pub(crate) art: Zugart,
     /// Erweiterungen der Goose-Sitzung für diesen Zug.
     pub(crate) erweiterungen: Vec<ExtensionConfig>,
     /// Nachricht an das Modell.
@@ -589,9 +721,21 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
         .await
         .map_err(|e| format!("provider of session {}: {e}", angaben.session_id))?;
 
+    // J-V1: Ab hier kann das Modell handeln; ein Beginn ohne Ende heißt unterbrochen
+    let abbruch = teile.abbruch.clone();
+    protokoll(
+        EREIGNIS_ZUG,
+        json!({
+            "phase": "beginn",
+            "session_id": angaben.session_id,
+            "zugart": teile.art.als_str(),
+            "stufe": wahl.stufe.als_str(),
+        }),
+    )?;
     let mut antworten = Vec::new();
     let mut notizen = Vec::new();
     let mut fehler = None;
+    let mut grenze = false;
     {
         let mut strom = services
             .reply(
@@ -608,6 +752,9 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
         while let Some(ereignis) = strom.next().await {
             match ereignis {
                 Ok(AgentEvent::Message(m)) => {
+                    if m.error_kind() == Some(MessageErrorKind::ResourceExhausted) {
+                        grenze = true;
+                    }
                     for c in &m.content {
                         if let MessageContent::SystemNotification(n) = c {
                             notizen.push(n.msg.clone());
@@ -626,6 +773,39 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
             }
         }
     }
+    // J-V1: Ende mit Ausgang (fehlt es, war der Zug unterbrochen)
+    let tor = ereignisse_seit(bridge, &angaben.task_id, EREIGNIS_TOR, beginn)?
+        .pop()
+        .and_then(|t| t["ergebnis"].as_str().map(str::to_owned));
+    let ausgang = if eigene_planaenderung(bridge, angaben, beginn)? {
+        Ausgang::Planaenderung
+    } else if abbruch.is_some_and(|t| t.is_cancelled()) {
+        Ausgang::Abgebrochen
+    } else if zustand(bridge, &angaben.task_id)? == TaskState::Cancelled {
+        Ausgang::Planaenderung
+    } else if fehler.is_some() {
+        Ausgang::Fehler
+    } else if let Some(t) = &tor {
+        if t == "PASS" {
+            Ausgang::GatePass
+        } else {
+            Ausgang::GateFail
+        }
+    } else if grenze {
+        Ausgang::Grenze
+    } else {
+        Ausgang::OhneGate
+    };
+    protokoll(
+        EREIGNIS_ZUG,
+        json!({
+            "phase": "ende",
+            "session_id": angaben.session_id,
+            "zugart": teile.art.als_str(),
+            "ausgang": ausgang.als_str(),
+            "tor": tor,
+        }),
+    )?;
     Ok(Rohzug {
         wahl,
         beginn,
@@ -633,6 +813,31 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
         notizen,
         fehler,
     })
+}
+
+/// J-V1: Diese Sitzung hat seit `beginn` eine Planänderung verlangt (`goose.planaenderung` am
+/// Eltern-Task mit ihrer `session_id`). Der Koordinator bricht danach auch den eigenen Zug ab,
+/// der Ausgang bleibt `planaenderung`.
+fn eigene_planaenderung<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    angaben: &Zugangaben,
+    beginn: i64,
+) -> Result<bool, String> {
+    let eltern = bridge
+        .mit_ablage(|a| a.tm().get(&angaben.task_id).map(|t| t.parent_id))
+        .ok_or("event store not available")?
+        .map_err(|e| e.to_string())?;
+    let Some(wf) = eltern else {
+        return Ok(false);
+    };
+    Ok(ereignisse_seit(
+        bridge,
+        &wf,
+        crate::planaenderung::EREIGNIS_PLANAENDERUNG,
+        beginn,
+    )?
+    .iter()
+    .any(|p| p["session_id"].as_str() == Some(angaben.session_id.as_str())))
 }
 
 /// Ein Zug (siehe Modul). `broker`: Zugang für `proxy_verify` und das Stop-Gate
@@ -670,6 +875,7 @@ async fn zug_mit<F: FsCheck + Send + Sync + 'static>(
         angaben,
         &sitzung,
         Zugteile {
+            art: Zugart::Ausfuehrung,
             erweiterungen: erweiterungen(),
             nachricht: angaben.auftrag.clone(),
             pruefung,

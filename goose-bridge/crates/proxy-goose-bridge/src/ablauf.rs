@@ -1034,6 +1034,7 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         &zangaben,
         &sitzung,
         Zugteile {
+            art: Zugart::Schritt,
             erweiterungen,
             nachricht: text,
             pruefung: crate::zug::Pruefquelle::Eigen(broker),
@@ -1934,6 +1935,7 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
                 &z.zangaben,
                 &z.sitzung,
                 Zugteile {
+                    art: Zugart::Schritt,
                     erweiterungen,
                     nachricht: z.text.clone(),
                     pruefung: crate::zug::Pruefquelle::Gemeinsam,

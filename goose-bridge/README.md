@@ -753,3 +753,11 @@ Gate wird dort als Goose-Operation direkt aufgerufen, noch ohne Modell.
 das Programm, Goose macht einen ganzen Zug gegen einen Skript-Server (kein
 Modell), baut über `proxy_verify` im AppContainer und schließt den Task nach
 dem Stop-Gate ab (ZUG-00 bis ZUG-03, `ZUG-ENDE ok`).
+
+## Wiederaufnahme (AP 4.J-a, ADR-026)
+
+Jeder Zug schreibt am Task `goose.zug` mit `phase: beginn` (bevor das Modell handeln kann) und,
+wenn er regulär endet, `phase: ende` mit dem Ausgang (`gate_pass`, `gate_fail`, `ohne_gate`,
+`grenze`, `fehler`, `planaenderung`, `abgebrochen`). Ein Beginn ohne Ende derselben Sitzung heißt:
+der Zug wurde unterbrochen (`zug::letzter_zug`). Tests: `tests/wiederaufnahme.rs` (J-V1).
+

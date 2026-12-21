@@ -1,6 +1,7 @@
 //! Gemeinsame Hilfen der Bridge-Tests.
 #![allow(dead_code)]
 
+pub mod abbruchhilfe;
 pub mod ablaufhilfe;
 #[cfg(windows)]
 pub mod e2ehilfe;

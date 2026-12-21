@@ -144,21 +144,29 @@ fn kf_5_1_und_5_2_drei_verdichtungen_ohne_nachweis() {
     assert!(n["input"]["reason"]
         .as_str()
         .is_some_and(|r| r.starts_with("Context Engine: kontext_erschoepft")));
-    // Nach der dritten Verdichtung nur noch Ende und Übergänge
+    // Nach der dritten Verdichtung nur noch Ende und Übergänge, danach das Ende des Zuges
+    // (AP 4.J, J-V1: `goose.zug` mit `phase: ende`; kein weiterer Modellaufruf, kein Werkzeug)
     let ab = *v.last().expect("v3");
-    let danach: Vec<String> = a.tm(|tm| {
+    let danach: Vec<(String, Value)> = a.tm(|tm| {
         tm.store()
             .events()
             .expect("events")
             .into_iter()
             .filter(|x| x.seq > ab)
-            .map(|x| x.kind)
+            .map(|x| (x.kind.clone(), x.payload_value().expect("payload")))
             .collect()
     });
+    let arten: Vec<&str> = danach.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
-        danach,
-        ["goose.stop_gate", "task.transition", "task.transition"]
+        arten,
+        [
+            "goose.stop_gate",
+            "task.transition",
+            "task.transition",
+            "goose.zug"
+        ]
     );
+    assert_eq!(danach[3].1["phase"], "ende", "{}", danach[3].1);
 }
 
 /// KF-5.3: zwei Verdichtungen ohne neuen Nachweis: der Task läuft weiter und schließt ab.

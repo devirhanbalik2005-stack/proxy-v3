@@ -648,6 +648,20 @@
   Journal-Manipulation und ohne `PSB_ERHOEHT_ERLAUBT`; Genesis nur mit `PSB_ABN_FREIGABE=ja`;
   Ergebnis je Test als JSON-Zeile (PASS / FAIL / NOT_EXECUTED) (c2d755c).
 
+- AP 4.J-a, J-V1 (Plan `ap4/AP4_4J_PLAN.md`, D-J2, ADR-026): Ende eines Zuges im Event Store.
+  Jeder Zug von Goose (Ausführung, PLAN, Schritt, auch je Strang einer Runde) schreibt am Task das
+  Ereignis `goose.zug` mit `phase` `beginn` (Sitzung, Zugart, Stufe; unmittelbar bevor das Modell
+  handeln kann) und, wenn er regulär endet, `ende` mit `ausgang` (`gate_pass`, `gate_fail`,
+  `ohne_gate`, `grenze`, `fehler`, `planaenderung`, `abgebrochen`) und `tor` (letzte Entscheidung
+  des Stop-Gate im Zug). `zug::letzter_zug` liest daraus den letzten Zug einer Sitzung; ein Beginn
+  ohne Ende heißt unterbrochen. Keine Inhalte, kein Zustandswechsel, keine Änderung an Richtlinie
+  oder Freigaben. Tests KJ-1.1 bis KJ-1.4 (`tests/wiederaufnahme.rs`, KJ-1.3 mit externem Killer)
+  und KJ-1.5 (zusätzliche Prüfungen in KI-12.7); KF-5.1 erwartet nach dem Ende des Task jetzt auch
+  das Ende des Zuges. Ausgang `fehler` lässt sich mit dem Skript-Server nicht auslösen (Goose
+  schreibt Fehlerantworten des Servers ins Gespräch), nur aus dem Code gefolgert. Die Hilfen des
+  externen Killers stehen jetzt in `tests/gemeinsam/abbruchhilfe.rs` (aus `ablauf_abbruch.rs`
+  verschoben, unverändert). Gegenproben M-262 bis M-268: 7 von 7 erkannt.
+
 ### Sicherheit
 - P-1: `cc1`/`cc1plus` luden DLLs aus dem Kettenordner (aktuelles Verzeichnis vor `PATH`). Eingaben
   der Kette nur noch mit Endungen von Quellen und Headern (`E_PATH`); vor jedem Kettenschritt prüft der

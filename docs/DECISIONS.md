@@ -1623,3 +1623,32 @@ nicht anders angegeben.
   Tests in `docs/POLICY_ATTACK_CASES.md`. Gegenproben M-259 (Vorlauf trotz geändertem Hauptordner,
   erkannt von KI-13.1 bis KI-13.3), M-260 (Überschneidung nicht erkannt, KI-13.2), M-261 (Auswahl
   ohne Abhängigkeiten, KI-13.3): 3 von 3 erkannt. Das Windows-E2E läuft nur in der CI.
+
+## ADR-026: Recovery und Wiederaufnahme (AP 4.J-a)
+
+- **Status:** Plan `ap4/AP4_4J_PLAN.md` mit D-J1 bis D-J10 freigegeben am 21.12.2026, 23:22 (Karte
+  „Wie empfohlen freigeben“). 4.J ist geteilt (D-J1): 4.J-a Recovery (J-V1 bis J-V5) mit eigener
+  Abnahme; 4.J-b Memory erst nach einer eigenen Spezifikation mit Freigabe (J-V6). Umgesetzt: J-V1.
+- **Kontext:** Belegte Schritte werden seit 4.I-a übersprungen (Auswahl nur aus dem Event Store,
+  Abschluss nur mit Nachweis, Absturzfenster I-V8, ADR-024). Offen blieb nach D-I9, wie
+  unterbrochene Arbeit fortgesetzt und bewertet wird. Ein unterbrochener Zug war im Event Store
+  nicht erkennbar: Es gab kein Ereignis für das Ende eines Zuges.
+- **Entscheidung (J-V1, D-J2):** Jeder Zug schreibt im gemeinsamen Ablauf (`zug::goose_zug`) das
+  Ereignis `goose.zug`: `beginn` unmittelbar vor der ersten Nachricht an Goose (nach Routing,
+  Prüfung des Servers, Erweiterungen und Provider; was davor scheitert, ist kein Zug), `ende` nach
+  dem Strom mit Ausgang. Reihenfolge des Ausgangs: eigene Planänderung der Sitzung
+  (`goose.planaenderung` am Eltern-Task mit ihrer `session_id`), Abbruch durch den Koordinator,
+  Task `CANCELLED`, Fehler im Strom, letzte Entscheidung des Stop-Gate im Zug (`PASS` →
+  `gate_pass`, sonst `gate_fail`), Grenze (`ResourceExhausted` von Goose, etwa `--max-schritte`),
+  sonst `ohne_gate`. `zug::letzter_zug` ordnet ein Ende dem letzten Beginn derselben Sitzung zu.
+- **Begründung:** Ein Ende ist nur dann im Event Store, wenn der Prozess den Zug regulär beendet
+  hat; ein fehlendes Ende ist deshalb ein sicheres Zeichen für einen Abbruch. Gehen Goose-Datenbank
+  und Event Store auseinander (kein gemeinsames Commit), gilt der Zug als unterbrochen; das führt
+  nur zu einem zusätzlichen Hinweis, nie zu einem Zustandswechsel (R-J2).
+- **Nachweis:** KJ-1.1 bis KJ-1.4 in `tests/wiederaufnahme.rs` (KJ-1.3 mit externem Killer,
+  ADR-014), KJ-1.5 in KI-12.7. Gegenproben M-262 bis M-268. Nicht getestet: Ausgang `fehler`
+  (Skript-Server kann keinen Fehler im Strom auslösen).
+- **Folgen:** Eine Ereignisart mehr je Zug (zwei Ereignisse). KF-5.1 erwartet nach dem Ende des Task
+  zusätzlich das Ende des Zuges. Keine Änderung an Richtlinie, Freigaben, Task-Zuständen,
+  Broker oder Journal.
+

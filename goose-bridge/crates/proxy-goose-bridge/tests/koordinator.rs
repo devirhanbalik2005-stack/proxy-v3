@@ -12,7 +12,8 @@
 //! - KI-12.6: ein Strang scheitert (`NOT_VERIFIED`): der andere endet regulär, keine neue Ziehung,
 //!   Workflow `BLOCKED`.
 //! - KI-12.7: Planänderung aus einem Strang: der Zug des anderen wird an Goose abgebrochen, offene
-//!   Schritte `CANCELLED`, Kopien bleiben.
+//!   Schritte `CANCELLED`, Kopien bleiben. AP 4.J, KJ-1.5: Ende der Züge mit Ausgang
+//!   `planaenderung` und `abgebrochen`.
 //! - KI-12.8: Abbruch des Prozesses mit zwei laufenden Strängen (externer Killer, ADR-014): der
 //!   nächste Aufruf setzt beide in ihren Sitzungen fort, ohne zweite Ziehung.
 //! - KI-12.9 (AK-10): `--straenge` senkt K, hebt es nie; ungültige Werte abgelehnt.
@@ -675,6 +676,23 @@ fn ki_12_7_planaenderung_beendet_alle() {
         err.contains("waits for approval") || err.contains("PLANNING") || err.contains("CANCELLED"),
         "{err}"
     );
+    // AP 4.J, KJ-1.5: das Ende jedes Zuges nennt, warum er endete (`s1` verlangte die Änderung,
+    // der Zug von `s2` wurde abgebrochen)
+    for (s, ausgang) in [("s1", "planaenderung"), ("s2", "abgebrochen")] {
+        let z: Vec<Value> = f.x.a.tm(|tm| {
+            tm.store()
+                .task_events(&format!("wf.schritt-{s}"))
+                .expect("events")
+                .into_iter()
+                .filter(|e| e.kind == proxy_goose_bridge::zug::EREIGNIS_ZUG)
+                .map(|e| e.payload_value().expect("payload"))
+                .collect()
+        });
+        assert_eq!(z.len(), 2, "{s}: {z:?}");
+        assert_eq!(z[0]["phase"], "beginn", "{s}: {z:?}");
+        assert_eq!(z[1]["phase"], "ende", "{s}: {z:?}");
+        assert_eq!(z[1]["ausgang"], ausgang, "{s}: {z:?}");
+    }
     f.x.kette_ok();
 }
 
