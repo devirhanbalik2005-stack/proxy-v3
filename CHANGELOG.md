@@ -782,6 +782,8 @@
 - AP 4.K-a, K-V5 (ADR-028): Anleitung `bench/k2/ANLEITUNG.md` in zwölf Einzelschritten mit Vorlage für die
   Konfiguration des Brokers; Test `K2-20` führt ihre Befehle aus. Gegenproben M-428 bis M-432: 5 von
   5 erkannt.
+- AP 4.K-a abgenommen am 22.12.2026, 16:33 (CI-Lauf 51067307090 zu `575eca1` 15/15 PASS, nach
+  Wiederholung eines macOS-Jobs ohne Runner); `docs/STATUS.md` und ADR-028 nachgetragen.
 
 ### Sicherheit
 - AP 4.J-b, F-M7 (Verschärfung, freigegeben am 22.12.2026, 01:34): Die Werkzeuge der

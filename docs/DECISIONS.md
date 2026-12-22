@@ -1779,7 +1779,9 @@ nicht anders angegeben.
 - **Status:** Plan 4.K freigegeben am 22.12.2026, 11:36 (D-K1 bis D-K9), Spezifikation
   `ap4/AP4_4K_A_SPEZIFIKATION_MESSFAEHIGKEIT.md` freigegeben am 22.12.2026, 11:53 (Karte „Wie empfohlen
   freigeben“, F-K1 bis F-K9, darunter drei Änderungen am Freigabemodell: F-K1, F-K3, F-K5). Umgesetzt:
-  K-V2 bis K-V5. Gemessen ist nichts; die Messung K2 (4.K-b) braucht eine eigene Freigabe.
+  K-V2 bis K-V5. **4.K-a abgenommen am 22.12.2026, 16:33** (Karte „Abnehmen wie vorgelegt“; CI-Lauf
+  51067307090 zu `575eca1` 15/15 PASS). Gemessen ist nichts; die Messung K2 (4.K-b) braucht eine eigene
+  Freigabe.
 - **Kontext:** Das Aufgabenpaket (4.D) prüft Änderungen an `clib` und an `proxy-v3`. Der Proxy baut nur,
   was ein Mensch als Prüfplan freigibt, und eine Kette kennt höchstens 4 Ordnerebenen und nur
   Quellen und Header. `clib` liegt tiefer (`libs/core/include/clib/core/…`), braucht zwei von CMake
