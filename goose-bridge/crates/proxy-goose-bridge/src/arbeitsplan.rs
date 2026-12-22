@@ -743,7 +743,7 @@ pub fn uebersicht(tm: &TaskManager, wf: &str) -> Result<Value, String> {
         json!({ "quelle": quelle, "von": von, "schritt": schritt, "grund": a.grund,
                 "version": a.version })
     });
-    Ok(json!({
+    let mut aus = json!({
         "task_id": wf,
         "titel": task.title,
         "zustand": task.state.as_str(),
@@ -752,5 +752,11 @@ pub fn uebersicht(tm: &TaskManager, wf: &str) -> Result<Value, String> {
         "arbeitsplan": arbeitsplan,
         "planaenderung": planaenderung,
         "pruefplan": pruefplan,
-    }))
+    });
+    // AP 4.K-a (F-K3): nur, wenn ein Mensch die Aufgabe ohne Prüfplan gestartet hat
+    if let Some(s) = tm.unchecked_start(wf).map_err(fehler)? {
+        aus["ohne_pruefplan"] =
+            json!({ "freigabe": s.approval_id, "auftrag_sha256": s.assignment_sha256 });
+    }
+    Ok(aus)
 }

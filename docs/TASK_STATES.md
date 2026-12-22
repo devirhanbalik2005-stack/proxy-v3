@@ -46,6 +46,8 @@ Zusätzlich zur Tabelle prüft `TaskManager::transition`:
 | → `COMPLETED*` eines Task mit vorgelegtem Prüfplan | Für jedes Rezept des zuletzt vorgelegten Plans ein Nachweis `pruefplan` (`PASSED`) mit Referenz `<Prüf-Task>:<Dateistand>`: der Prüf-Task ist ein Kind, `COMPLETED*`, aus diesem Plan gezogen und mit Nachweisen `dateistand` (derselbe Wert) und `rezept` abgeschlossen (F-E4, A-11) |
 | → `READY` eines Workflow mit Arbeitsplan oder eines Schritt-Task | Nur `draw_workflow_start` (S-1 bis S-4) oder `draw_step` (Z-1 bis Z-9), Abschnitt „Freigabe je Arbeitsplan“; gewöhnliche Freigaben und Arbeitsplan-Freigaben über `transition` sind abgelehnt (Z-10) |
 | → `COMPLETED*` eines Schritt-Task oder eines Workflow mit Arbeitsplan | AB-1 (Nachweis `schritt`) und AB-2 (Nachweis `arbeitsplan`, alle Schritte erfolgreich) |
+| → `READY` mit einer Freigabe `ohne-pruefplan:<sha256>` | Nur eine Aufgabe ohne Eltern-Task, Arbeitsplan und Prüfplan, auch noch beim Verbrauch der Freigabe (AK-9), Abschnitt „Aufgabe ohne Prüfplan“ |
+| → `COMPLETED*` einer so gestarteten Aufgabe | Abgelehnt, solange kein später vorgelegter Prüfplan bestanden ist; mit Prüfplan gilt die Zeile zu `pruefplan` (AK-8) |
 
 Nur `VALIDATING` führt in einen abgeschlossenen Zustand. `NOT_VERIFIED`,
 `FAILED`, `BLOCKED` und `NEEDS_REVIEW` erreichen `COMPLETED` nie direkt.
@@ -259,6 +261,23 @@ Spezifikation `ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md` (I-V1) freigegeben am 15
 | Z-10 | Eine Arbeitsplan-Freigabe geht nie über `transition` nach `READY` oder über `consume_approval`; ein Workflow mit Arbeitsplan und ein Schritt-Task gehen nie mit einer gewöhnlichen Freigabe nach `READY` |
 | AB-1 | Schritt-Task → `COMPLETED*` nur mit Nachweis `schritt`: Prüf-Task des Workflow, `COMPLETED*`, gezogen nach dem Beginn des Schritts |
 | AB-2 | Workflow mit Arbeitsplan → `COMPLETED*` nur mit Nachweis `arbeitsplan` (Hash des letzten Plans), Freigabe erteilt, alle Schritte erfolgreich; verbraucht die Freigabe |
+
+## Aufgabe ohne Prüfplan (AP 4.K-a, ADR-028)
+
+Für Aufgaben, deren Dateien kein Prüfplan bauen kann (Dokumente, Skripte, Baudateien). Kern:
+`crates/proxy-tasks/src/unchecked.rs`; Befehle `proxy-goose aufgabe freigeben --ohne-pruefplan` und
+`aufgabe beenden`.
+
+| Nr. | Regel |
+|---|---|
+| U-1 | Gegenstand der Freigabe ist `ohne-pruefplan:<SHA-256 des Auftrags>`. Nur `request_unchecked_start` fordert sie an, nur durch das System und nur in `AWAITING_APPROVAL`; `request_approval` lehnt den Gegenstand ab |
+| U-2 | Nur ein Mensch entscheidet; die Freigabe wird nur durch den Übergang nach `READY` verbraucht, nie als Aktion (`consume_approval`) |
+| U-3 | Die Aufgabe hat keinen Eltern-Task, keinen Arbeitsplan und keinen Prüfplan; geprüft beim Anfordern und noch einmal beim Verbrauch |
+| U-4 | Eine so gestartete Aufgabe wird nicht `COMPLETED` oder `COMPLETED_WITH_WARNINGS`, gleich mit welchem Nachweis. Wird später ein Prüfplan vorgelegt, freigegeben und bestanden, gilt der Wächter des Prüfplans |
+| U-5 | `aufgabe beenden` (ein Mensch) führt über `VALIDATING` nach `NOT_VERIFIED`, mit Nachweis `pruefplan` = `NOT_EXECUTED` und Referenz `ohne-pruefplan:<sha256>` |
+
+Ob eine Aufgabe so gestartet wurde, liest der Kern aus den Ereignissen `approval.requested` und
+`approval.consumed`, nicht aus der Projektion. Ein neues Ereignis gibt es nicht.
 
 ## Wiederaufnahme und Recovery (AP 4.J-a, ADR-026)
 

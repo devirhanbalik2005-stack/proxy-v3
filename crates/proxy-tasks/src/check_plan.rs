@@ -85,7 +85,7 @@ pub(crate) fn is_check_plan_subject(subject: &str) -> bool {
     subject.starts_with(CHECK_PLAN_SUBJECT_PREFIX)
 }
 
-fn sha256_hex(s: &str) -> bool {
+pub(crate) fn sha256_hex(s: &str) -> bool {
     s.len() == 64
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -460,7 +460,8 @@ pub(crate) fn check_plan_completion(
     input: &TransitionInput,
 ) -> Result<()> {
     let Some(plan) = latest_plan(conn, task_id)? else {
-        return Ok(());
+        // AP 4.K-a (F-K3): started without a check plan
+        return unchecked::completion(conn, task_id, to);
     };
     let recipes = recipe_names(&plan.plan)
         .ok_or_else(|| guard(to, "the presented check plan has no valid recipes"))?;

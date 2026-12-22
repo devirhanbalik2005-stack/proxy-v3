@@ -10,9 +10,12 @@
 //!   of check runs that the system draws for child tasks (guards W-1 to W-7, ADR-019).
 //! * AP 4.I: approval per work plan ([`work_plan`]): a granted work-plan approval starts the
 //!   workflow task and its step tasks through draws (guards V, S, Z and AB, ADR-024).
+//! * AP 4.K-a: a human may start a task without a check plan ([`unchecked`]); such a task never
+//!   completes without an approved check plan that passed (ADR-028).
 
 pub mod check_plan;
 mod state;
+pub mod unchecked;
 pub mod work_plan;
 
 use std::collections::BTreeMap;
@@ -28,6 +31,7 @@ pub use check_plan::{
     PROGRAM_STORED_EVENT, RECIPE_EVIDENCE, TEST_EVIDENCE,
 };
 pub use state::{TaskState, ALL_STATES};
+pub use unchecked::{UncheckedStart, UNCHECKED_SUBJECT_PREFIX};
 pub use work_plan::{
     PlanDraw, WorkPlan, PLAN_DRAWN, STEP_EVIDENCE, WORK_PLAN_EVIDENCE, WORK_PLAN_PRESENTED,
     WORK_PLAN_SUBJECT_PREFIX,
@@ -321,32 +325,7 @@ impl TaskManager {
 
     /// Grants or denies a pending approval. Only human users may decide.
     pub fn decide(&mut self, approval_id: i64, granted: bool, by: &Principal) -> Result<Approval> {
-        if !matches!(by, Principal::User(_)) {
-            return Err(TaskError::NotAuthorized(by.label()));
-        }
-        let a = self.approval(approval_id)?;
-        if a.status != ApprovalStatus::Pending {
-            return Err(TaskError::ApprovalState {
-                id: approval_id,
-                status: a.status.as_str().into(),
-                expected: "PENDING".into(),
-            });
-        }
-        let status = if granted {
-            ApprovalStatus::Granted
-        } else {
-            ApprovalStatus::Denied
-        };
-        self.store.transaction(|tx| {
-            tx.append(NewEvent::new(
-                Some(&a.task_id),
-                "approval.decided",
-                json!({ "approval_id": approval_id, "granted": granted, "by": by }),
-            ))?;
-            set_approval(tx, approval_id, status, Some(&by.label()))?;
-            Ok(())
-        })?;
-        self.approval(approval_id)
+        self.atomic(|t| t.decide(approval_id, granted, by))
     }
 
     /// Cancels a pending or granted approval.
@@ -579,6 +558,8 @@ impl TaskTx<'_, '_> {
             // AP 4.I (Z-10, specification 5.2): work-plan approvals are only drawn; tasks with a
             // work plan and step tasks reach READY only through draws
             work_plan::ordinary_ready(self.tx.sql(), &task, &a.subject)?;
+            // AP 4.K-a (F-K3)
+            unchecked::ready(self.tx.sql(), &task, &a.subject)?;
             if a.status != ApprovalStatus::Granted {
                 return Err(TaskError::ApprovalState {
                     id: aid,
@@ -630,6 +611,13 @@ impl TaskTx<'_, '_> {
                 reason: "work-plan approvals are requested with present_work_plan".into(),
             });
         }
+        if unchecked::is_unchecked_subject(subject) {
+            return Err(TaskError::GuardFailed {
+                to: self.get(task_id)?.state,
+                reason: "a start without a check plan is requested with request_unchecked_start"
+                    .into(),
+            });
+        }
         self.insert_approval_request(task_id, subject, by)
     }
 
@@ -659,6 +647,33 @@ impl TaskTx<'_, '_> {
         ))?;
         insert_approval(self.tx, next, task_id, subject)?;
         self.approval(next)
+    }
+
+    /// See [`TaskManager::decide`].
+    pub fn decide(&mut self, approval_id: i64, granted: bool, by: &Principal) -> Result<Approval> {
+        if !matches!(by, Principal::User(_)) {
+            return Err(TaskError::NotAuthorized(by.label()));
+        }
+        let a = self.approval(approval_id)?;
+        if a.status != ApprovalStatus::Pending {
+            return Err(TaskError::ApprovalState {
+                id: approval_id,
+                status: a.status.as_str().into(),
+                expected: "PENDING".into(),
+            });
+        }
+        let status = if granted {
+            ApprovalStatus::Granted
+        } else {
+            ApprovalStatus::Denied
+        };
+        self.tx.append(NewEvent::new(
+            Some(&a.task_id),
+            "approval.decided",
+            json!({ "approval_id": approval_id, "granted": granted, "by": by }),
+        ))?;
+        set_approval(self.tx, approval_id, status, Some(&by.label()))?;
+        self.approval(approval_id)
     }
 
     /// Consumes a granted approval of `task_id` without a state change (approvals that
@@ -692,6 +707,13 @@ impl TaskTx<'_, '_> {
             return Err(TaskError::GuardFailed {
                 to: TaskState::Ready,
                 reason: format!("approval {approval_id} is a work-plan approval"),
+            });
+        }
+        // AP 4.K-a (F-K3): it only moves its own task into READY
+        if unchecked::is_unchecked_subject(&a.subject) {
+            return Err(TaskError::GuardFailed {
+                to: TaskState::Ready,
+                reason: format!("approval {approval_id} starts a task without a check plan"),
             });
         }
         if a.status != ApprovalStatus::Granted {

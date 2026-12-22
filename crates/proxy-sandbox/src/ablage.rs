@@ -33,6 +33,9 @@ pub enum AblageFehler {
     /// Ein anderer Prozess haelt `harness.lock`.
     #[error("Event Store wird bereits von einem Harness-Prozess verwendet ({0})")]
     Gesperrt(String),
+    /// AP 4.K-a (F-K4): [`anlegen`] ersetzt nichts.
+    #[error("{0} gibt es schon; ein neuer Event Store braucht einen neuen Namen")]
+    Vorhanden(String),
     #[error("{was}: {fehler}")]
     Io {
         was: String,
@@ -69,6 +72,17 @@ impl Ablage {
 
 /// Oeffnet den Event Store `datei` fuer ein Harness, das Laeufe steuert (R-2 a und b).
 pub fn oeffnen(datei: &Path) -> Result<Ablage, AblageFehler> {
+    oeffnen_als(datei, false)
+}
+
+/// Legt den Event Store `datei` neu an (AP 4.K-a, F-K4) und oeffnet ihn wie [`oeffnen`]: dieselbe
+/// Sperre, dieselben Pruefungen von Ordner und Datei. Gibt es die Datei oder eine ihrer
+/// Begleitdateien schon (auch als Link, auch als toter Link), wird nichts angelegt oder veraendert.
+pub fn anlegen(datei: &Path) -> Result<Ablage, AblageFehler> {
+    oeffnen_als(datei, true)
+}
+
+fn oeffnen_als(datei: &Path, nur_neu: bool) -> Result<Ablage, AblageFehler> {
     let name = datei
         .file_name()
         .ok_or_else(|| AblageFehler::Rechte(format!("{}: kein Dateiname", datei.display())))?;
@@ -78,7 +92,14 @@ pub fn oeffnen(datei: &Path) -> Result<Ablage, AblageFehler> {
     };
     let datei = ordner.join(name);
     let besitzer = plattform::ordner_pruefen(&ordner)?;
+    if nur_neu {
+        // auch vor der Sperre: sonst laege danach eine Sperrdatei neben einer fremden Datei
+        noch_nicht_da(&datei)?;
+    }
     let sperre = Sperre::nehmen(&ordner, &besitzer)?;
+    if nur_neu {
+        noch_nicht_da(&datei)?;
+    }
     if datei.symlink_metadata().is_ok() {
         plattform::datei_pruefen(&datei, &besitzer)?;
     } else {
@@ -138,6 +159,17 @@ pub fn geschuetzt_lesen(datei: &Path, max_bytes: u64) -> Result<String, AblageFe
             "kein gueltiges UTF-8",
         ))
     })
+}
+
+/// Weder die Datei noch eine Begleitdatei existiert, auch nicht als toter Link.
+fn noch_nicht_da(datei: &Path) -> Result<(), AblageFehler> {
+    match begleitdateien(datei)
+        .into_iter()
+        .find(|d| d.symlink_metadata().is_ok())
+    {
+        Some(d) => Err(AblageFehler::Vorhanden(d.display().to_string())),
+        None => Ok(()),
+    }
 }
 
 /// Datei und die Begleitdateien von SQLite im WAL-Modus.
@@ -660,6 +692,26 @@ mod tests {
             drop(a);
             let mut b = oeffnen(&db).expect("wieder");
             assert_eq!(b.tm().get("t").expect("t").title, "x");
+        }
+
+        /// AP 4.K-a (F-K4, AK-12): `anlegen` nur, wo nichts ist, mit derselben Sperre wie `oeffnen`.
+        /// Eine vorhandene Datei bleibt gleich, und neben ihr entsteht keine Sperrdatei.
+        #[test]
+        fn anlegen_nur_neu_und_mit_sperre() {
+            let d = tempfile::tempdir().expect("tempdir");
+            let db = d.path().join("e.db");
+            let a = anlegen(&db).expect("neu");
+            assert!(matches!(
+                anlegen(&d.path().join("zweite.db")),
+                Err(AblageFehler::Gesperrt(_))
+            ));
+            drop(a);
+            let _ = std::fs::remove_file(d.path().join(SPERRE_NAME));
+            let vorher = std::fs::read(&db).expect("lesen");
+            assert!(matches!(anlegen(&db), Err(AblageFehler::Vorhanden(_))));
+            assert_eq!(std::fs::read(&db).expect("lesen"), vorher);
+            assert!(!d.path().join(SPERRE_NAME).exists());
+            oeffnen(&db).expect("oeffnen wie bisher");
         }
 
         /// R2-3: Schreibrecht fuer Gruppe oder Andere, Symlinks: abgelehnt.

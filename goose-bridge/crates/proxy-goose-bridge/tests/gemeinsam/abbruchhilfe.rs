@@ -40,8 +40,13 @@ pub fn ohne_broker(args: Vec<String>) -> Vec<String> {
 }
 
 pub fn prozess_befehl(x: &Ablauf) -> Command {
+    programm(&ohne_broker(x.schritt_args("10")))
+}
+
+/// Das Programm `proxy-goose` mit `args`, ohne Standardeingabe.
+pub fn programm(args: &[String]) -> Command {
     let mut c = Command::new(PROGRAMM);
-    c.args(ohne_broker(x.schritt_args("10")))
+    c.args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
@@ -62,7 +67,12 @@ pub fn ausgabe(k: &mut Child) -> String {
 /// Startet `proxy-goose schritt` als eigenen Prozess und beendet ihn hart von außen, sobald
 /// `stelle` gilt (ADR-014: externer Killer, kein Testhaken).
 pub fn abbrechen_bei(x: &Ablauf, stelle: impl Fn() -> bool) {
-    let mut k = prozess_befehl(x).spawn().expect("proxy-goose starten");
+    befehl_abbrechen_bei(prozess_befehl(x), stelle);
+}
+
+/// Wie [`abbrechen_bei`] für einen beliebigen Befehl des Programms (AP 4.K-a).
+pub fn befehl_abbrechen_bei(mut befehl: Command, stelle: impl Fn() -> bool) {
+    let mut k = befehl.spawn().expect("proxy-goose starten");
     let bis = Instant::now() + Duration::from_secs(180);
     while !stelle() {
         if let Some(st) = k.try_wait().expect("try_wait") {

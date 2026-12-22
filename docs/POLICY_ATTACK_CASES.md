@@ -382,7 +382,7 @@ ein Modell auf einen Text reagiert.
 **Restrisiko:** Ein Mensch kann einen Text eintragen, den er irgendwo kopiert hat. Geprüft werden Form
 und Herkunft, nicht der Inhalt. Rechte, Freigaben und Stop-Gate bleiben davon unberührt.
 
-## Messfähigkeit (AP 4.K-a, AK-1 bis AK-7)
+## Messfähigkeit (AP 4.K-a, AK-1 bis AK-12 und AK-14)
 
 Die Angriffsfälle aus `ap4/AP4_4K_A_SPEZIFIKATION_MESSFAEHIGKEIT.md`, Abschnitt 6, mit den Tests, die
 sie abdecken (ADR-028). Die Nummern sind die dieser Spezifikation, nicht die aus 4.I-b. Testbroker
@@ -397,4 +397,10 @@ und Skript-Server, kein Modell.
 | AK-5 | Auftrag an den Broker ohne Beigabe oder mit anderem Inhalt | der Kern lehnt vor dem ersten Schritt ab | `gcc::tests::ak_5_beigabe_mit_anderem_inhalt_startet_nichts` |
 | AK-6 | Testausgabe täuscht Pfade oder Anweisungen vor | nur ganze Namen aus der Kette werden ersetzt, jede Zeile bleibt als Daten markiert | `pruefplan::tests::kk_2_3_echte_pfade_nur_fuer_dateien_der_kette`; `pruefplan_v3.rs`: `kk_2_3_diagnosen_und_testausgabe_mit_echten_pfaden`; `testlauf.rs`: `b13_anweisungen_in_der_testausgabe_bleiben_daten` |
 | AK-7 | neue Felder in Version 1 oder 2; Version 3 ohne neue Felder | Plan ungültig; alte Hashes unverändert | `pruefplan::tests::ak_7_version_und_neue_felder_passen_zusammen`, `kk_2_2_feste_hashes_je_version` |
+| AK-8 | ungeprüfte Aufgabe soll mit einem beliebigen Nachweis `COMPLETED` werden | der Kern lehnt ab; erst ein später freigegebener, bestandener Prüfplan erlaubt den Abschluss | `proxy-tasks/tests/unchecked.rs`: `ak_8_ungeprueft_nie_abgeschlossen`, `ak_8_spaeterer_pruefplan_erlaubt_abschluss` |
+| AK-9 | `--ohne-pruefplan` mit anderem Auftrags-Hash, für einen Schritt oder eine Aufgabe mit Plan; Plan erst nach der Freigabe vorgelegt | abgelehnt, Zustand unverändert; Kern prüft auch beim Verbrauch der Freigabe | `unchecked.rs`: `ak_9_nur_fuer_aufgaben_ohne_plan`, `ak_9_plan_nach_der_freigabe`; `ohne_pruefplan.rs`: `ak_9_nur_genau_diese_freigabe`, `ak_9_schritte_und_kennzahlen_mit_prueflauf` |
+| AK-10 | `broker einrichten` bei vorhandenem Journal oder verknüpftem Event Store | abgelehnt; am verknüpften Event Store startet kein Broker, das Journal bleibt Byte für Byte gleich | `messbefehle.rs`: `ak_10_nur_das_erste_journal`; `MB-04` (echter Broker) |
+| AK-11 | falsche, fehlende oder zu späte Bestätigung | Freigabe zurückgezogen, nichts angelegt | `messbefehle.rs`: `ak_11_ohne_gueltige_bestaetigung`; `MB-02` (echter Broker) |
+| AK-12 | `store anlegen` auf vorhandene Datei oder Begleitdatei, Link oder fremd beschreibbaren Ordner | abgelehnt, nichts verändert | `messbefehle.rs`: `ak_12_store_anlegen_ersetzt_nichts`, `ak_12_store_anlegen_links_und_rechte`; `ablage::tests` |
+| AK-14 | Modell will eine der neuen Freigaben selbst erteilen | kein Werkzeug dafür, `shell` gesperrt, der Kern verlangt einen Menschen; die Stellen im Code sind festgelegt | `unchecked.rs`: `ak_14_nur_ueber_system_und_mensch`; `ohne_pruefplan.rs`: `kk_3_2_von_der_freigabe_bis_nicht_verifiziert`; `architektur.rs`: `bridge_neue_freigaben_nur_an_einer_stelle` |
 | – | Gesperrter Ordner wird über eine Abbildung unter anderem Namen gelesen | die Richtlinie sieht den Pfad im Arbeitsordner | `pruefplan_v3.rs`: `richtlinie_gilt_fuer_den_ordner_im_arbeitsordner` |

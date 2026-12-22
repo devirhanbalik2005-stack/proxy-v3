@@ -19,15 +19,24 @@
 //! (R-2: ein Harness-Prozess) bleiben unverändert.
 //!
 //! Wurde die Recovery schon ausgeführt und blieb der Prüf-Task offen (Abbruch dazwischen), schließt
-//! `broker recover` in der Lage `Bereit` nur den Prüf-Task. Genesis des Journals und Aufheben der
-//! Integrität bleiben ohne Befehl (D-J4, E-6). Den Broker startet nur das Programm über
+//! `broker recover` in der Lage `Bereit` nur den Prüf-Task. Aufheben der Integrität bleibt ohne
+//! Befehl (D-J4, E-6). Den Broker startet nur das Programm über
 //! [`super::BrokerQuelle::abgleichen`] (G-4).
+//!
+//! AP 4.K-a, K-V3 (F-K5, ADR-028): `broker einrichten` legt das **erste** Journal an
+//! (`proxy_sandbox::abgleich::journal_anlegen`), mit derselben Bestätigung wie `broker recover`:
+//! nur, wenn der Event Store noch zu keinem Broker gehört (kein Anker; sonst startet gar kein
+//! Broker, sein Journal bleibt Byte für Byte gleich) und der Broker keines hat. Ein vorhandenes
+//! Journal wird nie ersetzt oder archiviert.
 
 use std::io::{BufRead, Write};
 use std::path::Path;
 use std::time::Duration;
 
-use proxy_sandbox::abgleich::{freigabe_anfordern, FreigabeArt, FreigabeInhalt, Lage};
+use proxy_sandbox::abgleich::{
+    anker_lesen, freigabe_anfordern, journal_anlegen, FreigabeArt, FreigabeInhalt, Lage,
+};
+use proxy_sandbox::protokoll::{Befund, Sha256Hex};
 use proxy_tasks::{Principal, TaskManager};
 use serde_json::{json, Value};
 
@@ -128,8 +137,10 @@ pub(super) fn zeigen(
         }
         Lage::OhneJournal { befund_sha256, .. } => {
             v["befund_sha256"] = json!(befund_sha256.as_str());
-            v["naechster_schritt"] =
-                json!("the broker has no journal; journal genesis has no command yet (E-6)");
+            v["naechster_schritt"] = json!(
+                "proxy-goose broker einrichten --von <name> --grund <text> (a human confirms the \
+                 finding it shows; creates the first journal)"
+            );
         }
         Lage::Integritaet {
             grund,
@@ -161,6 +172,177 @@ fn nachholen(tm: &mut TaskManager) -> Result<Vec<Pruefauftrag>, String> {
     Ok(aus)
 }
 
+/// `--frist-s`: Sekunden bis zur Bestätigung.
+fn frist_lesen(o: &[(&str, &str)]) -> Result<u64, String> {
+    match wert(o, "frist-s") {
+        None => Ok(STANDARD_FRIST_S),
+        Some(t) => t
+            .parse::<u64>()
+            .ok()
+            .filter(|s| (1..=MAX_FRIST_S).contains(s))
+            .ok_or_else(|| format!("--frist-s {t:?}: 1 to {MAX_FRIST_S} seconds")),
+    }
+}
+
+/// Was der Mensch vor einer Aktion am Broker bestätigt.
+struct Frage<'a> {
+    befund: &'a Befund,
+    befund_sha256: &'a Sha256Hex,
+    art: FreigabeArt,
+    frist_s: u64,
+    von: &'a str,
+    /// Lage in Worten (vor dem Befund).
+    lage: String,
+    /// Was die Freigabe bewirkt.
+    wirkung: &'a str,
+    /// Ohne gültige Bestätigung: „nothing …“.
+    nichts: &'a str,
+}
+
+/// Fordert die Freigabe für den Befund an (System), zeigt sie, liest die Bestätigung des Menschen
+/// (die ersten [`BESTAETIGUNG_ZEICHEN`] Zeichen oder der ganze SHA-256 des Befunds, innerhalb der
+/// Frist) und erteilt sie in seinem Namen. Jede andere Eingabe zieht die Freigabe zurück.
+fn bestaetigen(
+    tm: &mut TaskManager,
+    eingabe: &mut dyn BufRead,
+    err: &mut dyn Write,
+    f: Frage<'_>,
+) -> Result<i64, String> {
+    let a = freigabe_anfordern(
+        tm,
+        f.befund,
+        f.befund_sha256,
+        f.art,
+        Duration::from_secs(f.frist_s),
+    )
+    .map_err(|e| e.to_string())?;
+    let gueltig_bis = FreigabeInhalt::lesen(&a.subject)
+        .map(|i| i.gueltig_bis_ms)
+        .ok_or("the new approval has no readable content")?;
+    let sha = f.befund_sha256.as_str();
+    writeln!(
+        err,
+        "{}\nfinding sha256: {sha}\napproval {}: {}.\nTo approve as {}, type the first \
+         {BESTAETIGUNG_ZEICHEN} characters of the finding sha256 ({} s); anything else cancels:",
+        f.lage, a.id, f.wirkung, f.von, f.frist_s
+    )
+    .map_err(|e| e.to_string())?;
+    err.flush().map_err(|e| e.to_string())?;
+    let mut zeile = String::new();
+    eingabe
+        .read_line(&mut zeile)
+        .map_err(|e| format!("standard input: {e}"))?;
+    let antwort = zeile.trim();
+    let warum = if antwort != &sha[..BESTAETIGUNG_ZEICHEN] && antwort != sha {
+        Some("the confirmation does not match the finding")
+    } else if tm.store().now_ms() > gueltig_bis {
+        Some("the time for the confirmation has passed")
+    } else {
+        None
+    };
+    if let Some(warum) = warum {
+        tm.cancel_approval(a.id, &Principal::System)
+            .map_err(|e| e.to_string())?;
+        return Err(format!(
+            "{warum}; approval {} withdrawn, nothing {}",
+            a.id, f.nichts
+        ));
+    }
+    tm.decide(a.id, true, &Principal::User(f.von.to_owned()))
+        .map_err(|e| e.to_string())?;
+    Ok(a.id)
+}
+
+/// `broker einrichten --db --von --grund --broker --broker-konfig [--frist-s]` (siehe Modul).
+pub(super) fn einrichten(
+    args: &[String],
+    eingabe: Option<&mut dyn BufRead>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    quelle: &dyn BrokerQuelle,
+) -> Result<i32, String> {
+    let o = optionen(
+        args,
+        &["db", "von", "grund", "broker", "broker-konfig", "frist-s"],
+    )?;
+    let db = vorhandene_db(&o)?;
+    let von = mensch(Some(noetig(&o, "von")?))?;
+    let grund = arbeitsplan::text_lesen(noetig(&o, "grund")?, MAX_GRUND, "--grund")?;
+    let angaben = broker_pflicht(&o)?;
+    let frist = frist_lesen(&o)?;
+    let eingabe =
+        eingabe.ok_or("broker einrichten needs the confirmation of a human on standard input")?;
+    let mut ablage = ablage_oeffnen(&db)?;
+    let tm = ablage.tm();
+    // AK-10: vor dem Start des Brokers, der beim Abgleich eine Zeile ins Journal schriebe
+    if let Some(a) = anker_lesen(tm).map_err(|e| e.to_string())? {
+        return Err(format!(
+            "this event store already belongs to a sandbox broker (journal line {}); broker \
+             einrichten only creates the first journal",
+            a.n
+        ));
+    }
+    let mut broker = quelle.abgleichen(&angaben, tm)?;
+    let (befund, befund_sha256) = match broker.lage().clone() {
+        Lage::OhneJournal {
+            befund,
+            befund_sha256,
+        } => (befund, befund_sha256),
+        andere => {
+            return Err(format!(
+                "the state folder of this sandbox broker already has a journal (state {}) that \
+                 does not belong to this event store; it is never replaced: use a broker \
+                 configuration with a new state folder",
+                lage_name(&andere)
+            ))
+        }
+    };
+    let id = bestaetigen(
+        tm,
+        eingabe,
+        err,
+        Frage {
+            befund: &befund,
+            befund_sha256: &befund_sha256,
+            art: FreigabeArt::JournalGenesis,
+            frist_s: frist,
+            von: &von,
+            lage: format!(
+                "the sandbox broker has no journal and this event store belongs to no broker\n\
+                 reason: {grund}"
+            ),
+            wirkung: "the broker creates its first journal; from then on this event store and \
+                      this broker belong together",
+            nichts: "created",
+        },
+    )?;
+    let lage = journal_anlegen(tm, broker.dienst(), id).map_err(|e| e.to_string())?;
+    drop(broker);
+    if !matches!(lage, Lage::Bereit) {
+        return Err(format!(
+            "journal created, but the sandbox broker is in state {}",
+            lage_name(&lage)
+        ));
+    }
+    let anker = anker_lesen(tm)
+        .map_err(|e| e.to_string())?
+        .ok_or("journal created, but the event store has no anchor")?;
+    ausgeben(
+        out,
+        &json!({
+            "approval_id": id,
+            "von": von,
+            "grund": grund,
+            "befund_sha256": befund_sha256.as_str(),
+            "lage": "bereit",
+            "journal_zeile": anker.n,
+            "naechster_schritt": "proxy-goose plan vorlegen --vorlage <file> --broker <exe> \
+                                  --broker-konfig <file>",
+        }),
+    )?;
+    Ok(0)
+}
+
 /// `broker recover --db --von --grund --broker --broker-konfig [--frist-s]` (siehe Modul).
 pub(super) fn recover(
     args: &[String],
@@ -178,14 +360,7 @@ pub(super) fn recover(
     let von = mensch(Some(noetig(&o, "von")?))?;
     let grund = arbeitsplan::text_lesen(noetig(&o, "grund")?, MAX_GRUND, "--grund")?;
     let angaben = broker_pflicht(&o)?;
-    let frist = match wert(&o, "frist-s") {
-        None => STANDARD_FRIST_S,
-        Some(t) => t
-            .parse::<u64>()
-            .ok()
-            .filter(|s| (1..=MAX_FRIST_S).contains(s))
-            .ok_or_else(|| format!("--frist-s {t:?}: 1 to {MAX_FRIST_S} seconds"))?,
-    };
+    let frist = frist_lesen(&o)?;
     let eingabe =
         eingabe.ok_or("broker recover needs the confirmation of a human on standard input")?;
     let mut ablage = ablage_oeffnen(&db)?;
@@ -221,19 +396,7 @@ pub(super) fn recover(
         }
     };
     let auftrag = wiederaufnahme::pruefauftrag(tm, job_id.as_str())?;
-    let a = freigabe_anfordern(
-        tm,
-        &befund,
-        &befund_sha256,
-        FreigabeArt::Recover(job_id.clone()),
-        Duration::from_secs(frist),
-    )
-    .map_err(|e| e.to_string())?;
-    let gueltig_bis = FreigabeInhalt::lesen(&a.subject)
-        .map(|i| i.gueltig_bis_ms)
-        .ok_or("the new approval has no readable content")?;
     let sha = befund_sha256.as_str();
-    let teil = &sha[..BESTAETIGUNG_ZEICHEN];
     let pruef = auftrag
         .as_ref()
         .map(|p| {
@@ -245,45 +408,32 @@ pub(super) fn recover(
             )
         })
         .unwrap_or_else(|| "no task in the event store requested it".into());
-    writeln!(
+    let id = bestaetigen(
+        tm,
+        eingabe,
         err,
-        "open job of the sandbox broker: {}\n{pruef}\nfinding sha256: {sha}\napproval {}: the \
-         broker marks the job as done, it is never run again; the check task becomes FAILED.\n\
-         To approve as {von}, type the first {BESTAETIGUNG_ZEICHEN} characters of the finding \
-         sha256 ({frist} s); anything else cancels:",
-        job_id.as_str(),
-        a.id
-    )
-    .map_err(|e| e.to_string())?;
-    err.flush().map_err(|e| e.to_string())?;
-    let mut zeile = String::new();
-    eingabe
-        .read_line(&mut zeile)
-        .map_err(|e| format!("standard input: {e}"))?;
-    let abbrechen = |tm: &mut TaskManager, warum: &str| -> Result<i32, String> {
-        tm.cancel_approval(a.id, &Principal::System)
-            .map_err(|e| e.to_string())?;
-        Err(format!(
-            "{warum}; approval {} withdrawn, nothing recovered",
-            a.id
-        ))
-    };
-    let antwort = zeile.trim();
-    if antwort != teil && antwort != sha {
-        return abbrechen(tm, "the confirmation does not match the finding");
-    }
-    if tm.store().now_ms() > gueltig_bis {
-        return abbrechen(tm, "the time for the confirmation has passed");
-    }
-    tm.decide(a.id, true, &Principal::User(von.clone()))
-        .map_err(|e| e.to_string())?;
-    let nachher = wiederaufnahme::broker_recover(tm, broker.dienst(), a.id, &grund)?;
+        Frage {
+            befund: &befund,
+            befund_sha256: &befund_sha256,
+            art: FreigabeArt::Recover(job_id.clone()),
+            frist_s: frist,
+            von: &von,
+            lage: format!(
+                "open job of the sandbox broker: {}\n{pruef}",
+                job_id.as_str()
+            ),
+            wirkung: "the broker marks the job as done, it is never run again; the check task \
+                      becomes FAILED",
+            nichts: "recovered",
+        },
+    )?;
+    let nachher = wiederaufnahme::broker_recover(tm, broker.dienst(), id, &grund)?;
     drop(broker);
     let wf = workflow_von(tm, &nachher);
     ausgeben(
         out,
         &json!({
-            "approval_id": a.id,
+            "approval_id": id,
             "von": von,
             "job_id": job_id.as_str(),
             "befund_sha256": sha,

@@ -12,8 +12,8 @@
 //!
 //! AP 4.J-a, J-V4: [`LauncherQuelle`] startet den Broker auch für `proxy-goose broker`
 //! ([`BrokerQuelle::abgleichen`]): derselbe Start (eine Stelle, [`LauncherQuelle::broker_starten`]),
-//! Abgleich ohne die Lage `Bereit` zu verlangen. Einen offenen Auftrag nennt der Fehler von `zug`
-//! mit diesen Befehlen.
+//! Abgleich ohne die Lage `Bereit` zu verlangen. Einen offenen Auftrag und (AP 4.K-a) ein fehlendes
+//! Journal nennt der Fehler von `zug` mit diesen Befehlen.
 
 use std::path::Path;
 use std::time::Duration;
@@ -122,8 +122,8 @@ impl BrokerQuelle for LauncherQuelle {
                 Lage::Bereit => {}
                 Lage::OhneJournal { .. } => {
                     return Err(
-                        "the sandbox broker has no journal yet; creating it needs a \
-                                human approval (journal genesis), not part of proxy-goose zug"
+                        "the sandbox broker has no journal yet; creating it needs a human \
+                         approval: proxy-goose broker einrichten --von <name> --grund <text>"
                             .into(),
                     )
                 }

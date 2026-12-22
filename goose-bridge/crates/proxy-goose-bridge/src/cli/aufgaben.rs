@@ -57,8 +57,92 @@ pub(super) fn aufgabe_anlegen(args: &[String], out: &mut dyn Write) -> Result<i3
             "auftrag": { "sha256": a.sha256, "zeichen": a.text.chars().count() },
             "naechster_schritt": "link a Goose session with `proxy-goose starten`, then run \
                                   `proxy-goose planen` without --auftrag (PLAN turn), or present \
-                                  your own plan with `proxy-goose arbeitsplan vorlegen`",
+                                  your own plan with `proxy-goose arbeitsplan vorlegen`; a task \
+                                  no check plan can build: `proxy-goose aufgabe freigeben \
+                                  --ohne-pruefplan`",
         }),
+    )?;
+    Ok(0)
+}
+
+/// Schalter ohne Wert (AP 4.K-a, F-K3): der Mensch verzichtet ausdrücklich auf den Prüfplan.
+const OHNE_PRUEFPLAN: &str = "--ohne-pruefplan";
+
+/// `aufgabe freigeben --db --task --sha256 --ohne-pruefplan --von` (AP 4.K-a, F-K3):
+/// [`crate::ohne_pruefplan::freigeben`].
+pub(super) fn aufgabe_freigeben(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let schalter = args.iter().filter(|a| *a == OHNE_PRUEFPLAN).count();
+    let rest: Vec<String> = args
+        .iter()
+        .filter(|a| *a != OHNE_PRUEFPLAN)
+        .cloned()
+        .collect();
+    let o = optionen(&rest, &["db", "task", "sha256", "von"])?;
+    if schalter != 1 {
+        return Err(
+            "--ohne-pruefplan is required (once): this command starts a task without any check; \
+             with a check plan use `plan vorlegen`, with steps `arbeitsplan vorlegen`"
+                .into(),
+        );
+    }
+    let db = vorhandene_db(&o)?;
+    let task_id = noetig(&o, "task")?;
+    let sha = sha_pflicht(&o)?;
+    let von = von_pflicht(&o)?;
+    let mut ablage = ablage_oeffnen(&db)?;
+    let tm = ablage.tm();
+    let id = crate::ohne_pruefplan::freigeben(tm, task_id, sha, &von)?;
+    let task = tm.get(task_id).map_err(|e| e.to_string())?;
+    ausgeben(
+        out,
+        &json!({
+            "task_id": task_id,
+            "auftrag_sha256": sha,
+            "approval_id": id,
+            "zustand": task.state.as_str(),
+            "von": von,
+            "ohne_pruefplan": true,
+            "naechster_schritt": "link a Goose session with `proxy-goose starten`, then run \
+                                  `proxy-goose zug` without --auftrag; end the task with \
+                                  `proxy-goose aufgabe beenden` (it stays unverified)",
+        }),
+    )?;
+    Ok(0)
+}
+
+/// `aufgabe beenden --db --task --von --grund` (AP 4.K-a, F-K3):
+/// [`crate::ohne_pruefplan::beenden`].
+pub(super) fn aufgabe_beenden(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let o = optionen(args, &["db", "task", "von", "grund"])?;
+    let db = vorhandene_db(&o)?;
+    let task_id = noetig(&o, "task")?;
+    let von = von_pflicht(&o)?;
+    let grund = arbeitsplan::text_lesen(noetig(&o, "grund")?, MAX_GRUND, "--grund")?;
+    let mut ablage = ablage_oeffnen(&db)?;
+    let tm = ablage.tm();
+    let start = crate::ohne_pruefplan::beenden(tm, task_id, &von, &grund)?;
+    let task = tm.get(task_id).map_err(|e| e.to_string())?;
+    ausgeben(
+        out,
+        &json!({
+            "task_id": task_id,
+            "auftrag_sha256": start.assignment_sha256,
+            "approval_id": start.approval_id,
+            "zustand": task.state.as_str(),
+            "von": von,
+            "grund": grund,
+        }),
+    )?;
+    Ok(0)
+}
+
+/// `kennzahlen --db --task` (nur lesen, AP 4.K-a)
+pub(super) fn kennzahlen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let o = optionen(args, &["db", "task"])?;
+    let tm = lesend(&vorhandene_db(&o)?)?;
+    ausgeben(
+        out,
+        &crate::kennzahlen::kennzahlen(&tm, noetig(&o, "task")?)?,
     )?;
     Ok(0)
 }

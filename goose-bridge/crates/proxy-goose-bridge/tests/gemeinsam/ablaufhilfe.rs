@@ -100,7 +100,9 @@ impl BrokerQuelle for Leihquelle {
             .expect("heim")
             .take()
             .ok_or("Testbroker noch verliehen")?;
-        let mut neu = TestBroker::neu(Some(alt.zeilen.clone()));
+        // AP 4.K-a: ohne Zeilen hat der Broker noch kein Journal
+        let journal = (!alt.zeilen.is_empty()).then(|| alt.zeilen.clone());
+        let mut neu = TestBroker::neu(journal);
         neu.mit_gcc();
         let lage = verbinden(tm, &mut neu, TOKEN);
         let mut l = LeiheLage {

@@ -197,7 +197,8 @@ pub struct Zugangaben {
     pub session_id: String,
     /// Arbeitsordner, den der Aufrufer erwartet; muss der der Sitzung sein (RM-7).
     pub arbeitsordner: PathBuf,
-    /// Nachricht an das Modell.
+    /// Nachricht an das Modell; leer: der Auftrag aus `proxy-goose aufgabe anlegen` (AP 4.K-a,
+    /// [`zugauftrag`]).
     pub auftrag: String,
     /// Höchstens so viele Schritte ohne Benutzer (Goose `max_turns`); ohne: Goose-Standard.
     pub max_schritte: Option<u32>,
@@ -885,6 +886,57 @@ pub async fn zug_gemeinsam<F: FsCheck + Send + Sync + 'static>(
     zug_mit(bridge, zugang, Pruefquelle::Gemeinsam, angaben).await
 }
 
+/// AP 4.K-a, K-V3: Nachricht des Ausführungszuges und Auftrag seines Kontexts (Schicht `Auftrag`,
+/// Wahl der Stufe). Hat der Task einen Auftrag aus `aufgabe anlegen`, ist das immer sein Auftrag,
+/// auch nach einer Verdichtung; der erste Zug der Sitzung gibt ihn unverändert (ein Mensch hat genau
+/// ihn freigegeben), jeder weitere darf eine Nachricht des Menschen geben (`--auftrag`, etwa zum
+/// Fortsetzen nach einem Abbruch).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Zugauftrag {
+    pub nachricht: String,
+    pub auftrag: String,
+}
+
+/// Siehe [`Zugauftrag`].
+pub fn zugauftrag<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    angaben: &Zugangaben,
+) -> Result<Zugauftrag, String> {
+    let (gespeichert, begonnen) = bridge
+        .mit_ablage(|a| -> Result<_, String> {
+            let tm = a.tm();
+            Ok((
+                crate::arbeitsplan::auftrag(tm, &angaben.task_id)?,
+                letzter_zug(tm, &angaben.task_id, &angaben.session_id)?.is_some(),
+            ))
+        })
+        .ok_or("event store not available")??;
+    let angegeben = angaben.auftrag.clone();
+    match gespeichert {
+        None if angegeben.is_empty() => Err(format!(
+            "--auftrag is required: task {} has no assignment from `proxy-goose aufgabe anlegen`",
+            angaben.task_id
+        )),
+        None => Ok(Zugauftrag {
+            nachricht: angegeben.clone(),
+            auftrag: angegeben,
+        }),
+        Some(a) if angegeben.is_empty() => Ok(Zugauftrag {
+            nachricht: a.text.clone(),
+            auftrag: a.text,
+        }),
+        Some(_) if !begonnen => Err(format!(
+            "task {} has an assignment from `proxy-goose aufgabe anlegen`; omit --auftrag in the \
+             first turn of a session",
+            angaben.task_id
+        )),
+        Some(a) => Ok(Zugauftrag {
+            nachricht: angegeben,
+            auftrag: a.text,
+        }),
+    }
+}
+
 async fn zug_mit<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     zugang: &Modellzugang,
@@ -892,6 +944,11 @@ async fn zug_mit<F: FsCheck + Send + Sync + 'static>(
     angaben: &Zugangaben,
 ) -> Result<Zugergebnis, String> {
     let sitzung = sitzung_pruefen(bridge, angaben).await?;
+    let Zugauftrag { nachricht, auftrag } = zugauftrag(bridge, angaben)?;
+    let angaben = &Zugangaben {
+        auftrag,
+        ..angaben.clone()
+    };
     let roh = goose_zug(
         bridge,
         zugang,
@@ -900,7 +957,7 @@ async fn zug_mit<F: FsCheck + Send + Sync + 'static>(
         Zugteile {
             art: Zugart::Ausfuehrung,
             erweiterungen: erweiterungen(),
-            nachricht: angaben.auftrag.clone(),
+            nachricht,
             pruefung,
             plan: None,
             wahl: None,

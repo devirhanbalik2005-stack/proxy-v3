@@ -9,7 +9,7 @@
 //! proxy-goose pruefen --db <datei>
 //! proxy-goose umgebung --db <datei> [--kontext <tokens>]
 //! proxy-goose zug --db <datei> --task <id> --session <id> --arbeitsordner <ordner>
-//!                 --regeln <datei> --profile <datei> --auftrag <text>
+//!                 --regeln <datei> --profile <datei> [--auftrag <text>]
 //!                 [--registry <datei>] [--max-schritte <n>]
 //!                 [--broker <exe> --broker-konfig <datei> [--pruefling <exe>]]
 //! proxy-goose planen --db <datei> --task <id> --session <id> --arbeitsordner <ordner>
@@ -21,12 +21,18 @@
 //!                     [--broker <exe> --broker-konfig <datei> [--pruefling <exe>]]
 //! proxy-goose profil pruefen --profile <datei> [--profil <name>]
 //! proxy-goose profil befehl --profile <datei> --profil <name>
-//! proxy-goose plan vorlegen --db <datei> --task <id> --plan <datei>
+//! proxy-goose store anlegen --db <datei>
+//! proxy-goose plan vorlegen --db <datei> --task <id> (--plan <datei> | --vorlage <datei>
+//!                           --broker <exe> --broker-konfig <datei>)
 //! proxy-goose plan freigeben --db <datei> --task <id> --sha256 <hash> [--von <name>]
 //! proxy-goose plan ablehnen --db <datei> --task <id> --sha256 <hash> [--von <name>]
 //! proxy-goose aufgabe anlegen --db <datei> --task <id> --titel <text> --auftrag-datei <datei>
 //!                             [--von <name>]
 //! proxy-goose aufgabe zeigen --db <datei> --task <id>
+//! proxy-goose aufgabe freigeben --db <datei> --task <id> --sha256 <hash> --ohne-pruefplan
+//!                               --von <name>
+//! proxy-goose aufgabe beenden --db <datei> --task <id> --von <name> --grund <text>
+//! proxy-goose kennzahlen --db <datei> --task <id>
 //! proxy-goose arbeitsplan zeigen --db <datei> --task <id>
 //! proxy-goose arbeitsplan vorlegen --db <datei> --task <id> --datei <datei> --profile <datei>
 //!                                  [--von <name>]
@@ -39,6 +45,8 @@
 //! proxy-goose broker zeigen --db <datei> --broker <exe> --broker-konfig <datei>
 //! proxy-goose broker recover --db <datei> --von <name> --grund <text> --broker <exe>
 //!                            --broker-konfig <datei> [--frist-s <n>]
+//! proxy-goose broker einrichten --db <datei> --von <name> --grund <text> --broker <exe>
+//!                               --broker-konfig <datei> [--frist-s <n>]
 //! proxy-goose --version | --help
 //! ```
 //!
@@ -78,6 +86,14 @@
 //! [`BrokerQuelle::abgleichen`]): Recovery eines im Prüflauf verlorenen Auftrags mit der Freigabe
 //! eines Menschen, bestätigt über die Standardeingabe ([`run_mit_eingabe`]).
 //!
+//! AP 4.K-a, K-V3 (F-K3 bis F-K6, ADR-028): `store anlegen` legt einen neuen Event Store an und
+//! ersetzt nie etwas; `broker einrichten` legt das erste Journal des Brokers an, bestätigt wie
+//! `broker recover`; `plan vorlegen --vorlage` füllt Ablaufzeit und Broker-Bindung einer Vorlage vom
+//! laufenden Broker; `aufgabe freigeben --ohne-pruefplan` und `aufgabe beenden`
+//! ([`crate::ohne_pruefplan`]) führen eine Aufgabe, die kein Prüfplan bauen kann; `zug` nimmt ohne
+//! `--auftrag` den Auftrag aus dem Event Store ([`crate::zug::zugauftrag`]); `kennzahlen`
+//! ([`crate::kennzahlen`]) liest nur.
+//!
 //! Exit-Codes: 0 in Ordnung, 1 Fehler, 4 Event Store oder Verknüpfung inkonsistent.
 
 use std::io::Write;
@@ -92,7 +108,7 @@ use proxy_policy::path::PathFlavor;
 use proxy_policy::Policy;
 use proxy_sandbox::protokoll::Sha256Hex;
 use proxy_sandbox::prueflauf::vorgelegter_plan;
-use proxy_sandbox::pruefplan::{Pruefplan, MAX_PLAN_BYTES};
+use proxy_sandbox::pruefplan::{PlanVorlage, Pruefplan, MAX_PLAN_BYTES};
 use proxy_store::Store;
 use proxy_tasks::{ApprovalStatus, Principal, TaskManager};
 use serde_json::{json, Value};
@@ -119,7 +135,7 @@ usage:
   proxy-goose pruefen --db <file>
   proxy-goose umgebung --db <file> [--kontext <tokens>]
   proxy-goose zug --db <file> --task <id> --session <id> --arbeitsordner <dir>
-                  --regeln <file> --profile <file> --auftrag <text>
+                  --regeln <file> --profile <file> [--auftrag <text>]
                   [--registry <file>] [--max-schritte <n>]
                   [--broker <exe> --broker-konfig <file> [--pruefling <exe>]]
   proxy-goose planen --db <file> --task <id> --session <id> --arbeitsordner <dir>
@@ -132,12 +148,19 @@ usage:
                       [--broker <exe> --broker-konfig <file> [--pruefling <exe>]]
   proxy-goose profil pruefen --profile <file> [--profil <name>]
   proxy-goose profil befehl --profile <file> --profil <name>
-  proxy-goose plan vorlegen --db <file> --task <id> --plan <file>
+  proxy-goose store anlegen --db <file>
+  proxy-goose plan vorlegen --db <file> --task <id> (--plan <file> | --vorlage <file>
+                            --broker <exe> --broker-konfig <file>)
   proxy-goose plan freigeben --db <file> --task <id> --sha256 <hash> [--von <name>]
   proxy-goose plan ablehnen --db <file> --task <id> --sha256 <hash> [--von <name>]
   proxy-goose aufgabe anlegen --db <file> --task <id> --titel <text> --auftrag-datei <file>
                               [--von <name>]
   proxy-goose aufgabe zeigen --db <file> --task <id>
+  proxy-goose aufgabe freigeben --db <file> --task <id> --sha256 <hash of the assignment>
+                                --ohne-pruefplan --von <name>
+                                (runs without any check; the task can only end NOT_VERIFIED)
+  proxy-goose aufgabe beenden --db <file> --task <id> --von <name> --grund <text>
+  proxy-goose kennzahlen --db <file> --task <id>
   proxy-goose arbeitsplan zeigen --db <file> --task <id>
   proxy-goose arbeitsplan vorlegen --db <file> --task <id> --datei <file> --profile <file>
                                    [--von <name>]
@@ -151,6 +174,9 @@ usage:
   proxy-goose broker recover --db <file> --von <name> --grund <text>
                              --broker <exe> --broker-konfig <file> [--frist-s <n>]
                              (asks for a typed confirmation on standard input)
+  proxy-goose broker einrichten --db <file> --von <name> --grund <text>
+                                --broker <exe> --broker-konfig <file> [--frist-s <n>]
+                                (first journal only; asks for a typed confirmation)
   proxy-goose wissen anlegen --db <file> --arbeitsordner <dir> --von <name> --titel <text>
                              --datei <file> (--dateien <a,b> | --ohne-dateien)
                              [--projekt <name>]
@@ -432,11 +458,15 @@ fn ausfuehren(
         ["schritt", ..] => schritt(&args[1..], out, broker, schrittoptionen),
         ["profil", "pruefen", ..] => profil_pruefen(&args[2..], out),
         ["profil", "befehl", ..] => profil_befehl(&args[2..], out),
-        ["plan", "vorlegen", ..] => plan_vorlegen(&args[2..], out),
+        ["store", "anlegen", ..] => store_anlegen(&args[2..], out),
+        ["plan", "vorlegen", ..] => plan_vorlegen(&args[2..], out, broker),
         ["plan", "freigeben", ..] => plan_entscheiden(&args[2..], true, out),
         ["plan", "ablehnen", ..] => plan_entscheiden(&args[2..], false, out),
         ["aufgabe", "anlegen", ..] => aufgaben::aufgabe_anlegen(&args[2..], out),
         ["aufgabe", "zeigen", ..] => aufgaben::aufgabe_zeigen(&args[2..], out),
+        ["aufgabe", "freigeben", ..] => aufgaben::aufgabe_freigeben(&args[2..], out),
+        ["aufgabe", "beenden", ..] => aufgaben::aufgabe_beenden(&args[2..], out),
+        ["kennzahlen", ..] => aufgaben::kennzahlen(&args[1..], out),
         ["arbeitsplan", "zeigen", ..] => aufgaben::arbeitsplan_zeigen(&args[2..], out),
         ["arbeitsplan", "vorlegen", ..] => aufgaben::arbeitsplan_vorlegen(&args[2..], out),
         ["arbeitsplan", "freigeben", ..] => aufgaben::arbeitsplan_freigeben(&args[2..], out),
@@ -452,6 +482,7 @@ fn ausfuehren(
         ["wissen", "zurueckziehen", ..] => wissen::zurueckziehen(&args[2..], out),
         ["broker", "zeigen", ..] => broker::zeigen(&args[2..], out, broker),
         ["broker", "recover", ..] => broker::recover(&args[2..], eingabe, out, err, broker),
+        ["broker", "einrichten", ..] => broker::einrichten(&args[2..], eingabe, out, err, broker),
         _ => Err(format!("unknown command\n{USAGE}")),
     };
     match ergebnis {
@@ -463,7 +494,27 @@ fn ausfuehren(
     }
 }
 
-/// Der Event Store muss existieren: kein Befehl legt nebenbei einen neuen an.
+/// AP 4.K-a (F-K4): der einzige Befehl, der einen Event Store anlegt; er ersetzt nie etwas
+/// (`proxy_sandbox::ablage::anlegen`: Ordner und Datei nur für den eigenen Benutzer beschreibbar,
+/// kein Link, keine vorhandene Datei).
+fn store_anlegen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let o = optionen(args, &["db"])?;
+    let db = Path::new(noetig(&o, "db")?);
+    let mut ablage = proxy_sandbox::ablage::anlegen(db).map_err(|e| e.to_string())?;
+    verknuepfung::einrichten(ablage.tm()).map_err(|e| e.to_string())?;
+    ausgeben(
+        out,
+        &json!({
+            "db": db.to_string_lossy(),
+            "ordner": ablage.ordner().to_string_lossy(),
+            "naechster_schritt": "proxy-goose aufgabe anlegen; for check runs first proxy-goose \
+                                  broker einrichten",
+        }),
+    )?;
+    Ok(0)
+}
+
+/// Der Event Store muss existieren: kein Befehl außer `store anlegen` legt einen neuen an.
 fn vorhandene_db(o: &[(&str, &str)]) -> Result<PathBuf, String> {
     let db = PathBuf::from(noetig(o, "db")?);
     if !db.is_file() {
@@ -639,16 +690,51 @@ fn begrenzt_lesen(pfad: &Path, max: usize) -> Result<String, String> {
     Ok(text)
 }
 
-fn plan_vorlegen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
-    let o = optionen(args, &["db", "task", "plan"])?;
+/// Prüfplan vorlegen: fertig aus `--plan` oder (AP 4.K-a, F-K6) aus `--vorlage`, dann mit Ablaufzeit
+/// und Broker-Bindung vom laufenden, abgeglichenen Broker. Freigegeben wird immer der ganze Plan.
+fn plan_vorlegen(
+    args: &[String],
+    out: &mut dyn Write,
+    quelle: &dyn BrokerQuelle,
+) -> Result<i32, String> {
+    let o = optionen(
+        args,
+        &["db", "task", "plan", "vorlage", "broker", "broker-konfig"],
+    )?;
     let db = vorhandene_db(&o)?;
     let task_id = noetig(&o, "task")?;
-    let plan = Pruefplan::aus_json(&begrenzt_lesen(
-        Path::new(noetig(&o, "plan")?),
-        MAX_PLAN_BYTES,
-    )?)?;
+    let lesen = |pfad: &str| begrenzt_lesen(Path::new(pfad), MAX_PLAN_BYTES);
+    let broker = broker_angaben(&o)?;
+    let (fertig, vorlage) =
+        match (wert(&o, "plan"), wert(&o, "vorlage"), broker) {
+            (Some(p), None, None) => (Some(Pruefplan::aus_json(&lesen(p)?)?), None),
+            (None, Some(v), Some(b)) => (None, Some((PlanVorlage::aus_json(&lesen(v)?)?, b))),
+            _ => return Err(
+                "give either --plan <file>, or --vorlage <file> with --broker and --broker-konfig"
+                    .into(),
+            ),
+        };
     let mut ablage = proxy_sandbox::ablage::oeffnen(&db).map_err(|e| e.to_string())?;
     let tm = ablage.tm();
+    // ohne die Aufgabe startet kein Broker
+    tm.get(task_id).map_err(|e| e.to_string())?;
+    let plan = match (fertig, vorlage) {
+        (Some(p), _) => p,
+        (None, Some((v, angaben))) => {
+            let mut zugang = quelle.starten(&angaben, tm)?;
+            let (info, tabelle, programme) = {
+                let c = zugang.verbinden(tm)?;
+                (
+                    c.info.clone(),
+                    c.dienst.garantien().tabelle_version,
+                    c.programme.clone(),
+                )
+            };
+            drop(zugang);
+            v.plan(tm.store().now_ms(), &info, tabelle, &programme)?
+        }
+        (None, None) => return Err("--plan or --vorlage is required".into()),
+    };
     plan.pruefen(tm.store().now_ms())?;
     let sha = plan.sha256();
     let wert = serde_json::to_value(&plan).map_err(|e| e.to_string())?;
@@ -750,12 +836,9 @@ fn max_schritte(o: &[(&str, &str)]) -> Result<Option<u32>, String> {
 }
 
 /// Regeln (geschützt gelesen), Profile und Angaben eines Zuges aus den Optionen.
-/// `auftrag_pflicht`: `--auftrag` muss angegeben sein (`zug`); sonst (`planen`) bleibt der Auftrag
-/// ohne die Option leer, und der PLAN-Zug nimmt ihn aus dem Event Store.
-fn zug_vorbereiten(
-    o: &[(&str, &str)],
-    auftrag_pflicht: bool,
-) -> Result<(PathBuf, Policy, Profile, Zugangaben), String> {
+/// Ohne `--auftrag` bleibt der Auftrag leer, und der Zug nimmt ihn aus dem Event Store (PLAN-Zug
+/// AP 4.I; Ausführungszug AP 4.K-a, [`zugmodul::zugauftrag`]).
+fn zug_vorbereiten(o: &[(&str, &str)]) -> Result<(PathBuf, Policy, Profile, Zugangaben), String> {
     let db = vorhandene_db(o)?;
     let regeln =
         proxy_sandbox::ablage::geschuetzt_lesen(Path::new(noetig(o, "regeln")?), MAX_REGELN_BYTES)
@@ -767,8 +850,7 @@ fn zug_vorbereiten(
         session_id: noetig(o, "session")?.to_owned(),
         arbeitsordner: PathBuf::from(noetig(o, "arbeitsordner")?),
         auftrag: match wert(o, "auftrag") {
-            None if !auftrag_pflicht => String::new(),
-            None => return Err("--auftrag is required".into()),
+            None => String::new(),
             Some(a) if a.trim().is_empty() => return Err("--auftrag must not be empty".into()),
             Some(a) => a.to_owned(),
         },
@@ -782,7 +864,7 @@ fn zug_vorbereiten(
 /// AP 4.I, I-V4: PLAN-Zug am Workflow-Task (ohne Broker: im PLAN-Zug wird nichts gebaut).
 fn planen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
     let o = optionen(args, PLANEN)?;
-    let (db, policy, profile, angaben) = zug_vorbereiten(&o, false)?;
+    let (db, policy, profile, angaben) = zug_vorbereiten(&o)?;
     let ablage = proxy_sandbox::ablage::oeffnen(&db).map_err(|e| e.to_string())?;
     let bridge = Bridge::new(policy, RealFs, ablage).map_err(|e| e.to_string())?;
     let laufzeit = tokio::runtime::Builder::new_multi_thread()
@@ -825,7 +907,7 @@ fn broker_fuer(
 fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Result<i32, String> {
     let o = optionen(args, ZUG)?;
     let broker_angaben = broker_angaben(&o)?;
-    let (db, policy, profile, angaben) = zug_vorbereiten(&o, true)?;
+    let (db, policy, profile, angaben) = zug_vorbereiten(&o)?;
     let task_id = angaben.task_id.as_str();
 
     let ablage = proxy_sandbox::ablage::oeffnen(&db).map_err(|e| e.to_string())?;
@@ -834,8 +916,9 @@ fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Resul
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
-    // RM-7 vor dem Start des Brokers
+    // RM-7 und der Auftrag vor dem Start des Brokers
     laufzeit.block_on(zugmodul::sitzung_pruefen(&bridge, &angaben))?;
+    zugmodul::zugauftrag(&bridge, &angaben)?;
     let zugang_broker = broker_fuer(&bridge, broker_angaben.as_ref(), quelle)?;
     let zugang = Modellzugang::neu(profile, prozessumgebung());
     let e = laufzeit.block_on(zugmodul::zug(&bridge, &zugang, zugang_broker, &angaben))?;

@@ -50,7 +50,7 @@ proxy-goose abmelden --db <events.db> --session <id>
 proxy-goose pruefen --db <events.db>
 proxy-goose umgebung --db <events.db> [--kontext <tokens>]
 proxy-goose zug --db <events.db> --task <id> --session <id> --arbeitsordner <ordner>
-                --regeln <datei> --profile <datei> --auftrag <text>
+                --regeln <datei> --profile <datei> [--auftrag <text>]
                 [--registry <datei>] [--max-schritte <n>]
                 [--broker <exe> --broker-konfig <datei> [--pruefling <exe>]]
 proxy-goose planen --db <events.db> --task <id> --session <id> --arbeitsordner <ordner>
@@ -62,12 +62,18 @@ proxy-goose schritt --db <events.db> --task <workflow> --arbeitsordner <ordner>
                     [--broker <exe> --broker-konfig <datei> [--pruefling <exe>]]
 proxy-goose profil pruefen --profile <datei> [--profil <name>]
 proxy-goose profil befehl --profile <datei> --profil <name>
-proxy-goose plan vorlegen --db <events.db> --task <id> --plan <datei>
+proxy-goose store anlegen --db <events.db>
+proxy-goose plan vorlegen --db <events.db> --task <id> (--plan <datei> | --vorlage <datei>
+                          --broker <exe> --broker-konfig <datei>)
 proxy-goose plan freigeben --db <events.db> --task <id> --sha256 <hash> [--von <name>]
 proxy-goose plan ablehnen --db <events.db> --task <id> --sha256 <hash> [--von <name>]
 proxy-goose aufgabe anlegen --db <events.db> --task <id> --titel <text>
                             --auftrag-datei <datei> [--von <name>]
 proxy-goose aufgabe zeigen --db <events.db> --task <id>
+proxy-goose aufgabe freigeben --db <events.db> --task <id> --sha256 <hash> --ohne-pruefplan
+                              --von <name>
+proxy-goose aufgabe beenden --db <events.db> --task <id> --von <name> --grund <text>
+proxy-goose kennzahlen --db <events.db> --task <id>
 proxy-goose arbeitsplan zeigen --db <events.db> --task <id>
 proxy-goose arbeitsplan vorlegen --db <events.db> --task <id> --datei <datei>
                                  --profile <datei> [--von <name>]
@@ -80,6 +86,8 @@ proxy-goose arbeitsplan neu --db <events.db> --task <id> --von <name> --grund <t
 proxy-goose broker zeigen --db <events.db> --broker <exe> --broker-konfig <datei>
 proxy-goose broker recover --db <events.db> --von <name> --grund <text> --broker <exe>
                            --broker-konfig <datei> [--frist-s <n>]
+proxy-goose broker einrichten --db <events.db> --von <name> --grund <text> --broker <exe>
+                              --broker-konfig <datei> [--frist-s <n>]
 proxy-goose wissen anlegen --db <events.db> --arbeitsordner <ordner> --von <name> --titel <text>
                            --datei <datei> (--dateien <a,b> | --ohne-dateien) [--projekt <name>]
 proxy-goose wissen zeigen --db <events.db> --arbeitsordner <ordner> [--id <id>]
@@ -131,7 +139,9 @@ Umgebungsvariable `LLAMA_API_KEY`, nie auf der Befehlszeile), `profil pruefen
 --profil <name>` prüft die laufenden Server (Exit 4 bei Abweichung).
 
 Prüfpläne legt `plan vorlegen` vor; `plan freigeben` und `plan ablehnen` trägt
-ein Mensch ein, nur mit dem SHA-256 des zuletzt vorgelegten Plans (RM-6). Das
+ein Mensch ein, nur mit dem SHA-256 des zuletzt vorgelegten Plans (RM-6). Mit
+`--vorlage` statt `--plan` kommen Ablaufzeit und Broker-Bindung vom laufenden
+Broker (AP 4.K-a, Abschnitt „Von leer bis zum ersten Prüfplan“). Das
 Modell erreicht die Befehlszeile nicht (`shell` ist gesperrt).
 
 Das Skill-System von Goose ist gesperrt (Entscheidung 15.12.2026, ADR-022):
@@ -802,6 +812,46 @@ seiner Sitzung fort und zieht einen neuen Prüflauf. Tests: `tests/broker_recove
 
 Den ganzen Ablauf (vier Schritte, Abbruch an verschiedenen Stellen, Neustart, keine doppelten
 Schritte) prüft `tests/wiederaufnahme_e.rs` mit dem Skript-Server, ohne Modell (J-V5).
+
+## Von leer bis zum ersten Prüfplan (AP 4.K-a, ADR-028)
+
+```
+proxy-goose store anlegen --db C:\proxy\events.db
+proxy-goose broker einrichten --db C:\proxy\events.db --von alice --grund "new project" --broker <exe> --broker-konfig <datei>
+proxy-goose aufgabe anlegen --db C:\proxy\events.db --task a1 --titel "Fix parser" --auftrag-datei auftrag.txt --von alice
+proxy-goose plan vorlegen --db C:\proxy\events.db --task a1 --vorlage vorlage.json --broker <exe> --broker-konfig <datei>
+proxy-goose plan freigeben --db C:\proxy\events.db --task a1 --sha256 <hash> --von alice
+```
+
+- **`store anlegen`** legt einen neuen Event Store an und ersetzt nie etwas. Der Ordner muss vorhanden
+  sein, darf kein Link sein und nur vom eigenen Benutzer beschrieben werden können.
+- **`broker einrichten`** legt das erste Journal des Brokers an. Ein Mensch bestätigt wie bei
+  `broker recover` mit den ersten 16 Zeichen des angezeigten SHA-256. Hat der Broker schon ein Journal
+  oder gehört der Event Store schon zu einem Broker, lehnt der Befehl ab; ein vorhandenes Journal wird
+  nie ersetzt. Für ein neues Projekt daher ein neuer Zustandsordner in der Broker-Konfiguration.
+- **`plan vorlegen --vorlage`** nimmt einen Prüfplan ohne Ablaufzeit und Broker-Bindung und füllt beide
+  vom laufenden Broker. Freigegeben wird der fertige Plan mit seinem Hash.
+
+**Aufgabe ohne Prüfplan** (Dokumente, Skripte, Baudateien): Statt der beiden `plan`-Befehle gibt ein
+Mensch genau den Auftrag frei, dessen SHA-256 `aufgabe zeigen` nennt.
+
+```
+proxy-goose aufgabe freigeben --db C:\proxy\events.db --task d1 --sha256 <hash> --ohne-pruefplan --von alice
+proxy-goose zug --db C:\proxy\events.db --task d1 --session <id> --arbeitsordner <ordner> --regeln <datei> --profile <datei>
+proxy-goose aufgabe beenden --db C:\proxy\events.db --task d1 --von alice --grund "read the change"
+```
+
+Eine solche Aufgabe endet mit `NOT_VERIFIED`, nie mit `COMPLETED`; die Richtlinie gilt unverändert. Im
+ersten Zug einer Sitzung bekommt das Modell genau den freigegebenen Auftrag, `--auftrag` ist dort
+abgelehnt. Spätere Züge dürfen eine Nachricht mitgeben, etwa nach einem Abbruch.
+
+**`kennzahlen`** liest nur und zählt je Aufgabe mit allen Unteraufgaben: Modellaufrufe, Tokens,
+Modellzeit, je Server getrennt, Prüfläufe, Stop-Gate, Verdichtungen und Züge. Was der Server nicht
+gemeldet hat, steht als fehlend in der Ausgabe, nie als geschätzter Wert. Ein Zug ohne Ende wurde hart
+beendet; ein dabei laufender Modellaufruf fehlt in den Summen.
+
+Tests: `tests/messbefehle.rs`, `tests/ohne_pruefplan.rs` (Testbroker, Skript-Server, kein Modell),
+`tests/e2e_messbefehle.rs` (echter Broker, nur Windows-CI, `MB-01` bis `MB-06`).
 
 ## Memory mit Nachweis (AP 4.J-b, ADR-027)
 

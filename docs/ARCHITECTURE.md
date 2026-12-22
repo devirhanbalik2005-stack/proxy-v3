@@ -45,7 +45,9 @@ Ereignisse bestehen.
 
 15 Zustände, Übergangstabelle und Wächter: siehe [TASK_STATES.md](TASK_STATES.md).
 Alle Änderungen sind Ereignisse; `tasks`, `task_deps` und `approvals` sind
-Projektionen, die sich aus den Ereignissen neu aufbauen lassen.
+Projektionen, die sich aus den Ereignissen neu aufbauen lassen. Das Modul
+`unchecked` (AP 4.K-a, ADR-028) lässt eine Aufgabe ohne Prüfplan nur mit der
+Freigabe genau ihres Auftrags starten und nie ungeprüft abschließen.
 
 ## proxy-policy
 

@@ -16,7 +16,8 @@
 //!   weder Datei- noch Netz-, Prozess- oder Umgebungszugriff, kein Event Store; ihre
 //!   Abhaengigkeiten sind nur `proxy-index` (Darstellung als Daten), `sha2` und `thiserror`.
 //! * AP 4.J-a (J-V4, KJ-4.6): Die Recovery per Befehl startet den Broker nur ueber den einen Weg
-//!   in `broker_start.rs`; entscheiden darf in `cli/broker.rs` nur ein Mensch.
+//!   in `broker_start.rs`; entscheiden darf in `cli/broker.rs` nur ein Mensch. AP 4.K-a: das erste
+//!   Journal, der Start ohne Prüfplan und ein neuer Event Store haben je eine Stelle.
 //! * AP 4.I (I-V2, D-I4): Das Planformat `proxy-plan` ist reine Logik: kein Datei-, Netz-,
 //!   Prozess- oder Umgebungszugriff; aus `proxy-store` nur `canonical_json` (kein Event Store);
 //!   Abhaengigkeiten nur `proxy-store`, `serde_json`, `sha2` und `thiserror`.
@@ -297,6 +298,40 @@ fn bridge_recovery_ueber_einen_start_und_nur_mit_menschen() {
         "die Bibliothek entscheidet nie"
     );
     assert!(!bibliothek.contains("Broker::starten") && !bibliothek.contains("launcher"));
+}
+
+/// AP 4.K-a, K-V3 (F-K3 bis F-K5, AK-14): Journal-Genesis, Start ohne Prüfplan und ein neuer Event
+/// Store haben je genau eine Stelle in der Bridge; über den Start ohne Prüfplan entscheidet nur ein
+/// Mensch.
+#[test]
+fn bridge_neue_freigaben_nur_an_einer_stelle() {
+    let alle: Vec<(String, String)> = quellen()
+        .into_iter()
+        .filter(|(n, _)| n.starts_with("goose-bridge/"))
+        .map(|(n, t)| (n, code(&t)))
+        .collect();
+    let mit = |was: &str| -> Vec<(&str, usize)> {
+        alle.iter()
+            .filter(|(_, t)| t.contains(was))
+            .map(|(n, t)| (n.as_str(), t.matches(was).count()))
+            .collect()
+    };
+    const SRC: &str = "goose-bridge/proxy-goose-bridge/src/";
+    let broker = format!("{SRC}cli/broker.rs");
+    let start = format!("{SRC}ohne_pruefplan.rs");
+    let cli = format!("{SRC}cli.rs");
+    assert_eq!(mit("JournalGenesis"), [(broker.as_str(), 1)]);
+    assert_eq!(mit("journal_anlegen("), [(broker.as_str(), 1)]);
+    assert_eq!(mit("request_unchecked_start("), [(start.as_str(), 1)]);
+    assert_eq!(mit("ablage::anlegen("), [(cli.as_str(), 1)]);
+    let (_, text) = alle.iter().find(|(n, _)| *n == start).expect("Modul");
+    let i = text.find(".decide(").expect("Entscheidung");
+    assert_eq!(text.matches(".decide(").count(), 1);
+    assert!(
+        text[i..].starts_with(".decide(a.id, true, &Principal::User(von.to_owned()))"),
+        "{}",
+        &text[i..(i + 80).min(text.len())]
+    );
 }
 
 #[test]

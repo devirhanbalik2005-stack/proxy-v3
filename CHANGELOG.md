@@ -763,6 +763,14 @@
   `bench/k2/` mit Vorlagen für `clib`. Tests AK-1 bis AK-7, KK-2.1 bis KK-2.5, dazu
   `tests/k2_vorlagen.rs`. Der bestehende Test „unbekannte Version“ prüft jetzt Version 4, weil es
   Version 3 gibt. Gegenproben M-340 bis M-360: 21 von 21 erkannt.
+- AP 4.K-a, K-V3 (ADR-028, F-K3 bis F-K6): `proxy-goose aufgabe freigeben --ohne-pruefplan` und
+  `aufgabe beenden` (Aufgabe ohne Prüfplan, endet `NOT_VERIFIED`; Kern: `proxy_tasks::unchecked`,
+  `TaskManager::unchecked_start`, `TaskTx::request_unchecked_start`, `TaskTx::decide`), `store
+  anlegen` (`proxy_sandbox::ablage::anlegen`), `broker einrichten` (erstes Journal, mit Bestätigung
+  eines Menschen), `plan vorlegen --vorlage`, `kennzahlen`. `zug`: `--auftrag` ist nicht mehr
+  Pflicht, wenn der Auftrag im Event Store steht, und im ersten Zug einer Sitzung dann abgelehnt.
+  Tests AK-8 bis AK-12, AK-14, KK-3.1 bis KK-3.4, `MB-01` bis `MB-06` (Windows-CI), neuer
+  Architekturtest. Gegenproben M-361 bis M-390: 30 von 30 erkannt.
 
 ### Sicherheit
 - AP 4.J-b, F-M7 (Verschärfung, freigegeben am 22.12.2026, 01:34): Die Werkzeuge der
@@ -817,6 +825,8 @@
   Lauf 49326931269 zu 3648968: E2E PASS (VERIFY-00 bis VERIFY-12, Hash-Kette mit 969 Ereignissen).
 - AP 4.K-a, K-V2: neuer Job `k2-paket` (Vorlagen gegen `clib` am festen Commit); Job
   `gcc-einzelschritte` holt `clib` (nur lesend) und verlangt zusätzlich `VERIFY-13` bis `VERIFY-15 ok`.
+- AP 4.K-a, K-V3: Job `gcc-einzelschritte` mit eigenem Zustandsordner für `tests/e2e_messbefehle.rs`
+  (`MB-01` bis `MB-06`, `MB-ENDE ok`).
 
 ## [Unveröffentlicht] – AP 3, Abschluss (S-1, S3-1, SB-1 bis SB-7)
 

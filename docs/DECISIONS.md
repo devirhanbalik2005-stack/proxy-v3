@@ -1681,7 +1681,7 @@ nicht anders angegeben.
   Prozess, und `BindungPruefen` verlangt die Gleichheit; `harness.lock` (R-2) lässt keinen zweiten
   Prozess an den Event Store. Die Bestätigung ersetzt den getrennten Befehl `freigeben`; der Mensch
   sieht Auftrag, Prüf-Task und Befund, bevor er bestätigt. Genesis und Aufheben der Integrität
-  bleiben ohne Befehl (E-6).
+  bleiben ohne Befehl (E-6; das erste Journal legt seit AP 4.K-a `broker einrichten` an, ADR-028).
 - **Begründung:** Ein Ende ist nur dann im Event Store, wenn der Prozess den Zug regulär beendet
   hat; ein fehlendes Ende ist deshalb ein sicheres Zeichen für einen Abbruch. Gehen Goose-Datenbank
   und Event Store auseinander (kein gemeinsames Commit), gilt der Zug als unterbrochen; das führt
@@ -1779,7 +1779,7 @@ nicht anders angegeben.
 - **Status:** Plan 4.K freigegeben am 22.12.2026, 11:36 (D-K1 bis D-K9), Spezifikation
   `ap4/AP4_4K_A_SPEZIFIKATION_MESSFAEHIGKEIT.md` freigegeben am 22.12.2026, 11:53 (Karte „Wie empfohlen
   freigeben“, F-K1 bis F-K9, darunter drei Änderungen am Freigabemodell: F-K1, F-K3, F-K5). Umgesetzt:
-  K-V2. Gemessen ist nichts; die Messung K2 (4.K-b) braucht eine eigene Freigabe.
+  K-V2 und K-V3. Gemessen ist nichts; die Messung K2 (4.K-b) braucht eine eigene Freigabe.
 - **Kontext:** Das Aufgabenpaket (4.D) prüft Änderungen an `clib` und an `proxy-v3`. Der Proxy baut nur,
   was ein Mensch als Prüfplan freigibt, und eine Kette kennt höchstens 4 Ordnerebenen und nur
   Quellen und Header. `clib` liegt tiefer (`libs/core/include/clib/core/…`), braucht zwei von CMake
@@ -1799,9 +1799,36 @@ nicht anders angegeben.
   Diagnosen und Testausgaben an das Modell nennen sie ebenfalls; ersetzt werden nur ganze Namen, die
   wirklich in der Kette waren. Beigaben tragen den Zusatz `(check plan file)`. Der Event Store behält
   die unveränderte Ausgabe, und die Fehlerfolge (IK-2) rechnet weiter mit ihr.
+- **Entscheidung (Aufgabe ohne Prüfplan, F-K3):** Manche Aufgaben ändern nur Dateien, die kein Prüfplan
+  bauen kann. Ein Mensch startet sie mit `aufgabe freigeben --ohne-pruefplan`, indem er genau den
+  SHA-256 ihres Auftrags freigibt (Gegenstand `ohne-pruefplan:<sha256>`, eine Transaktion bis
+  `RUNNING`). Nur für Aufgaben ohne Eltern-Aufgabe, Arbeitsplan und Prüfplan; nur das System fordert
+  an, nur ein Mensch entscheidet. Der Kern lässt eine so gestartete Aufgabe nicht `COMPLETED` werden,
+  solange kein später freigegebener Prüfplan bestanden ist; `aufgabe beenden` schließt sie mit
+  `NOT_VERIFIED`. Ob sie so gestartet wurde, liest der Kern aus den Ereignissen.
+- **Entscheidung (Auftrag im ersten Zug):** `zug` nimmt den im Event Store stehenden Auftrag. Im
+  ersten Zug einer Sitzung ist `--auftrag` dann abgelehnt, damit das Modell genau den Text bekommt,
+  den der Mensch freigegeben hat. Spätere Züge dürfen eine Nachricht mitgeben (etwa den
+  Fortsetzungssatz nach einem Abbruch); Routing und Auftrags-Schicht bleiben beim Auftrag aus dem
+  Event Store.
+- **Entscheidung (`store anlegen`, F-K4):** Der einzige Befehl, der einen Event Store anlegt. Er ersetzt
+  nie etwas (auch keine liegengebliebene Begleitdatei), folgt keinem Link und verlangt einen Ordner,
+  den nur der eigene Benutzer beschreiben kann. Geprüft wird vor und unter der Sperre.
+- **Entscheidung (`broker einrichten`, F-K5):** Legt nur das **erste** Journal an, mit derselben
+  Bestätigung wie `broker recover` (ein Mensch tippt den Anfang des Befund-Hash, mit Frist). Der Anker
+  im Event Store wird vor dem Start des Brokers geprüft: ein verknüpfter Broker schriebe beim Abgleich
+  sonst schon eine Zeile. Ein vorhandenes Journal wird nie ersetzt oder archiviert; „Integrität
+  aufheben“ hat weiter keinen Befehl (E-6).
+- **Entscheidung (Vorlage, F-K6):** `plan vorlegen --vorlage` füllt nur Ablaufzeit und Broker-Bindung vom
+  laufenden, abgeglichenen Broker. Freigegeben wird immer der fertige Plan mit seinem Hash.
+- **Entscheidung (Kennzahlen):** `kennzahlen` zählt, was in den Ereignissen einer Aufgabe und ihrer
+  Unteraufgaben steht. Fehlende Angaben werden als fehlend gezählt, nie geschätzt; ein Zug ohne Ende
+  wird genannt, weil ein dabei laufender Modellaufruf in keinem Ereignis steht.
 - **Begründung:** Keine Änderung an Broker, Protokoll psb/2, Goose oder Sandbox-Regeln und kein neues
   Crate. Alternativen: `clib` umbauen (dann misst man etwas anderes), CMake im Container (neue
   Programme in der Allowlist) oder K2 ohne eigene Prüfung (dann fehlt, was der Proxy ausmacht).
+  Eine Messung über Hilfsprogramme mit Zugriff auf die Bibliothek ginge an den Freigaben vorbei;
+  deshalb gibt es für jeden Schritt einen Befehl.
 - **Grenzen:** Der Proxy prüft nicht, ob eine Beigabe sinnvoll ist. Alle Tests eines Rezepts sind ein
   Programm; ein Test, der den Prozess beendet, beendet auch die übrigen. Ein `main` ohne `return`
   ist nach der Umbenennung durch eine Hülle eine Warnung und mit `-Werror` ein Fehler.
@@ -1810,7 +1837,13 @@ nicht anders angegeben.
   `goose-bridge/crates/proxy-goose-bridge/tests/pruefplan_v3.rs` (Testbroker, kein Modell); KK-2.5
   `VERIFY-13` bis `VERIFY-15` in `tests/e2e_verify.rs` (echter Broker, Windows-CI). Vorlagen der
   Messung in `bench/k2/`, in der CI gegen alle 17 Referenzlösungen geprüft (Job `k2-paket`).
-  Gegenproben M-340 bis M-360: 21 von 21 erkannt.
+  Gegenproben M-340 bis M-360: 21 von 21 erkannt. K-V3: AK-8 bis AK-12 und AK-14, KK-3.1 bis KK-3.4 in
+  `proxy-tasks/tests/unchecked.rs`, `proxy-sandbox` (`ablage::tests`, Architekturtest
+  `bridge_neue_freigaben_nur_an_einer_stelle`) sowie `tests/ohne_pruefplan.rs` und
+  `tests/messbefehle.rs` der Bridge (Testbroker, Skript-Server, kein Modell); mit echtem Broker
+  `MB-01` bis `MB-06` in `tests/e2e_messbefehle.rs` (Windows-CI). Gegenproben M-361 bis M-390: 30 von
+  30 erkannt.
 - **Folgen:** Wer ein Projekt mit tiefen Ordnern oder erzeugten Headern prüfen lässt, braucht keine
   Änderung am Projekt mehr. Ein Prüfplan kann bis 64 KiB lang werden; die Anzeige beim Vorlegen nennt
-  je Beigabe Größe und SHA-256, der volle Text steht in der kanonischen Form.
+  je Beigabe Größe und SHA-256, der volle Text steht in der kanonischen Form. Ein neuer Ordner lässt
+  sich bis zum freigegebenen Prüfplan nur über die Befehlszeile einrichten.
