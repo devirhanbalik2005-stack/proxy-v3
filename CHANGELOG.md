@@ -727,8 +727,37 @@
   `docs/POLICY_ATTACK_CASES.md`, Zustände in `docs/TASK_STATES.md`.
 - AP 4.J-a abgenommen am 22.12.2026, 01:24 (CI-Lauf 50930670672 zu `92e4408` 12/12 PASS);
   `docs/STATUS.md` und ADR-026 nachgetragen. Gruppe E mit Modell bleibt offen (4.K).
+- AP 4.J-b, J-V7 (Spezifikation `ap4/AP4_4J_B_SPEZIFIKATION_MEMORY.md`, freigegeben am 22.12.2026,
+  01:34, F-M1 bis F-M10; ADR-027): Memory-Einträge mit Nachweis. Format und Regeln als reine Logik in
+  `proxy_knowledge::gedaechtnis`; Ablage als Ereignis `goose.wissen` am System-Task `projektwissen`,
+  Text als Artefakt. Das System trägt genau einen Eintrag je abgeschlossenem Workflow ein, in
+  derselben Transaktion wie der Abschluss und nur aus Nachweisen und freigegebenem Plan (Ausgabe von
+  `schritt`: `wissen` mit `id` oder `grund`); ein Mensch mit `proxy-goose wissen anlegen`, `zeigen`,
+  `zurueckziehen` (Freigabe `wissen:<Eintrags-Hash>`, sofort verbraucht). `aufgabe anlegen` lehnt die
+  Id `projektwissen` ab. Tests KJ-7.1 bis KJ-7.9; `tests/wiederaufnahme_e.rs` prüft zusätzlich, dass
+  nach Abbrüchen genau ein Eintrag mit allen Dateien entsteht. Gegenproben M-303 bis M-318: 16 von
+  16 erkannt.
+- AP 4.J-b, J-V8 (ADR-027, Nachtrag ADR-023): Abruf. Schicht `wissen` der Context Engine mit
+  höchstens 8 Titeln gültiger Einträge und Werkzeug `proxy_knowledge__memory` für den Text; beides
+  nur mit erlaubender Regel und nur, wenn der Arbeitsordner Einträge hat. Ohne Einträge sind die
+  Anfragen eines Zuges bitgleich zu J-V7 (verglichen mit und ohne J-V8, drei Anfragen mit
+  Verdichtung). Budget: 100 ‰ für `wissen` nur mit Einträgen, je 50 ‰ von `ausschnitte` und
+  `diagnosen`; `budget.rs` prüft die Mindestgröße je Schicht deshalb ohne `wissen`, dazu ein neuer
+  Test mit den genauen Werten beider Fälle. `tests/lesewerkzeuge.rs` erwartet `memory` in der
+  Werkzeugliste des Servers. Tests KJ-8.1 bis KJ-8.8. Gegenproben M-319 bis M-335: 17 von 17
+  erkannt.
+- AP 4.J-b, J-V9 (ADR-027): Nachweis. Angriffsfälle AJ-9 bis AJ-17 (`docs/POLICY_ATTACK_CASES.md`),
+  Tests KJ-9.1 bis KJ-9.6 (`tests/gedaechtnis_angriffe.rs`): Anweisungen in einem Eintrag bleiben
+  Daten, verändertes Artefakt, fremder Arbeitsordner, zweiter Workflow sieht den Eintrag des ersten
+  und nach einer Dateiänderung nicht mehr, kein Weg über `proxy_index__artifact`, verbotene oder
+  verlinkte Datei. Gegenproben M-336 bis M-339: 4 von 4 erkannt. Skript-Server, kein Modell: Ob
+  Memory Aufgaben schneller oder besser macht, ist nicht gemessen (4.K, eigene Freigabe).
 
 ### Sicherheit
+- AP 4.J-b, F-M7 (Verschärfung, freigegeben am 22.12.2026, 01:34): Die Werkzeuge der
+  Goose-Erweiterungen `memory` und `chatrecall` sind in Proxy-Sitzungen fest gesperrt, vor jeder
+  Regel (`remember_memory`, `retrieve_memories`, `remove_memory_category`, `remove_specific_memory`,
+  `chatrecall`, alles mit dem Präfix `memory__`).
 - P-1: `cc1`/`cc1plus` luden DLLs aus dem Kettenordner (aktuelles Verzeichnis vor `PATH`). Eingaben
   der Kette nur noch mit Endungen von Quellen und Headern (`E_PATH`); vor jedem Kettenschritt prüft der
   Broker den Ordner (nur Quellen, Header, `.s`, `.o`, keine Reparse Points, sonst `E_SETUP`).

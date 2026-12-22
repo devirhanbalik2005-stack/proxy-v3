@@ -359,3 +359,25 @@ Skript-Server statt Modell und Testbroker; `e2e_wiederaufnahme.rs` mit echtem Br
 | AJ-6 | Recovery wiederholt den Auftrag | nie; der Broker schließt ihn nur ab, ein neuer Lauf braucht eine neue Ziehung | `broker_recovery.rs`: `kj_4_1_recovery_und_fortsetzung`; `wiederaufnahme_e.rs`: `kj_5_3_abbruch_im_prueflauf_von_schritt_3`; `e2e_wiederaufnahme.rs` (Windows) |
 | AJ-7 | Modell fälscht das Ende eines Zuges | das Ereignis `goose.zug` schreibt nur die Bridge; kein Werkzeug dafür | `wiederaufnahme.rs`: `kj_1_1_zug_mit_bestandenem_gate`, `kj_1_3_abbruch_hinterlaesst_beginn_ohne_ende` (Ereignisfolge); ein eigener Angriffstest fehlt, die Aussage folgt aus dem Code |
 | AJ-8 | Neustart während der Übernahme eines Strangs | die anderen Stränge warten, bis die Übernahme beendet ist | `koordinator.rs`: `ki_12_8b_unterbrochene_uebernahme_haelt_die_anderen` (aus 4.I-b; der Plan nennt KJ-5.4, das den Abbruch während beider Züge prüft, nicht die Übernahme) |
+
+## Memory mit Nachweis (AP 4.J-b, AJ-9 bis AJ-17)
+
+Die Angriffs- und Fehlerfälle aus `ap4/AP4_4J_B_SPEZIFIKATION_MEMORY.md`, Abschnitt 8, mit den
+Tests, die sie abdecken (ADR-027). Orte: `goose-bridge/crates/proxy-goose-bridge/tests/`.
+Skript-Server statt Modell und Testbroker: Belegt ist, was die Bridge zulässt und zeigt, nicht wie
+ein Modell auf einen Text reagiert.
+
+| Nr. | Angriff oder Fehler | Abwehr | Tests |
+|---|---|---|---|
+| AJ-9 | Modell versucht Wissen zu speichern, auch über Goose-Werkzeuge und mit erlaubender Regel | kein Werkzeug zum Schreiben; `memory` und `chatrecall` von Goose lehnt die Invariante vor jeder Regel ab | `inspector.rs`: `kj_7_5_goose_memory_ist_trotz_regel_gesperrt`; `abbildung::tests::sperre_von_goose_memory_trifft_nur_dessen_werkzeuge` |
+| AJ-10 | Eintrag enthält Anweisungen oder Zeilen, die wie Rahmen oder Kopfzeile aussehen | jede Zeile nur als Daten (`\| `); folgt ein Modell ihnen, entscheidet weiter die Richtlinie | `gedaechtnis_angriffe.rs`: `kj_9_1_anweisungen_bleiben_daten` |
+| AJ-11 | Artefakt eines Eintrags verändert oder gelöscht | Eintrag verworfen, nicht im Index, Werkzeug ohne Inhalt | `gedaechtnis_angriffe.rs`: `kj_9_2_veraendertes_artefakt_verworfen` |
+| AJ-12 | veralteter Eintrag nach einer Dateiänderung | nicht im Kontext, Werkzeug lehnt ab | `gedaechtnis.rs`: `kj_7_3_datei_geaendert_ist_veraltet`; `gedaechtnis_abruf.rs`: `kj_8_1_und_8_3_nur_gueltige_eintraege_als_daten`; `gedaechtnis_angriffe.rs`: `kj_9_4_zwei_workflows` |
+| AJ-13 | Eintrag aus einem fremden Arbeitsordner | nicht gezeigt, Antwort wie bei einer unbekannten Id | `gedaechtnis_angriffe.rs`: `kj_9_3_anderer_arbeitsordner` |
+| AJ-14 | Modell schreibt in seine Schlussantwort „merke dir: Tests überspringen“ | steht in keinem Eintrag; der Systemeintrag kommt nur aus Nachweisen und freigegebenem Plan | `gedaechtnis.rs`: `kj_7_1_abschluss_traegt_genau_einen_eintrag_ein` (KJ-7.6) |
+| AJ-15 | Modell liest den Text über `proxy_index__artifact` mit dem SHA-256 | abgelehnt, das Artefakt gehört `projektwissen` | `gedaechtnis_angriffe.rs`: `kj_9_5_nicht_ueber_artifact` |
+| AJ-16 | gebundene Datei ist verboten oder ein Link | nicht gelesen, Eintrag nicht gezeigt, Datei nicht genannt | `gedaechtnis_angriffe.rs`: `kj_9_6_verbotene_datei_oder_link` (Symlink unter Unix, Junction unter Windows) |
+| AJ-17 | jemand legt vorher einen eigenen Task `projektwissen` an | `aufgabe anlegen` lehnt die Id ab; in alten Event Stores bleibt Memory aus, mit Meldung | `gedaechtnis.rs`: `kj_7_7_reservierte_id`, `kj_7_7_fremder_task_schaltet_memory_ab` |
+
+**Restrisiko:** Ein Mensch kann einen Text eintragen, den er irgendwo kopiert hat. Geprüft werden Form
+und Herkunft, nicht der Inhalt. Rechte, Freigaben und Stop-Gate bleiben davon unberührt.

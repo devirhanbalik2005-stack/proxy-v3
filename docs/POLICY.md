@@ -183,6 +183,37 @@ Die Regeln des Menschen gelten dort unverändert:
 
 Fälle: AK-1 bis AK-16 in `docs/POLICY_ATTACK_CASES.md`.
 
+## Memory mit Nachweis (AP 4.J-b, ADR-027)
+
+Einträge des Projektwissens schreibt nur das System beim Abschluss eines
+Workflow oder ein Mensch mit `proxy-goose wissen anlegen`. Ein Modell kann sie
+nur lesen, und nur mit einer erlaubenden Regel (Kategorie `mcp`):
+
+```toml
+[[rule]]
+id = "wissen-lesen"
+effect = "allow"
+categories = ["mcp"]
+tools = ["proxy_knowledge__memory"]
+```
+
+- **Ohne diese Regel** gibt es weder die Titel in der Schicht `wissen` noch das
+  Werkzeug. Eine Regel für `proxy_knowledge__*` oder für alle MCP-Werkzeuge
+  schließt es ein. Mit `task_states = ["RUNNING"]` gilt die Regel im PLAN-Zug
+  nicht.
+- **Gebundene Dateien:** Je Datei entscheidet `read` (Werkzeug `proxy_kontext`
+  für die Schicht, `proxy_knowledge__memory` für das Werkzeug), festgehalten im
+  Event Store. Ist eine Datei verboten, geändert oder ein Link, sieht das Modell
+  den Eintrag nicht.
+- **Keine Rechte:** Aus einem Eintrag folgt nie eine Erlaubnis. Sein Text steht
+  beim Modell nur als Daten (`| `).
+- **Feste Sperre (F-M7):** Die Werkzeuge der Goose-Erweiterungen `memory` und
+  `chatrecall` (`remember_memory`, `retrieve_memories`,
+  `remove_memory_category`, `remove_specific_memory`, `chatrecall`, alles mit
+  dem Präfix `memory__`) sind vor jeder Regel abgelehnt, wie `load_skill`.
+
+Fälle: AJ-9 bis AJ-17 in `docs/POLICY_ATTACK_CASES.md`.
+
 ## Netzwerk
 
 Ziele haben die Form `host:port`. Hostnamen werden klein geschrieben, ein Punkt

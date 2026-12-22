@@ -965,7 +965,11 @@ nicht anders angegeben.
   Entscheider). CI auf macOS: zwischen `ff4a763` und `fdd1f74` bekamen acht macOS-Jobs keinen
   Runner (abgebrochen nach 15 Minuten, NOT_EXECUTED, kein Testfehler); `9d79378` lief auf allen
   drei Plattformen grün.
-
+- **Nachtrag (AP 4.J-b, J-V8, ADR-027):** Siebte Schicht `wissen` (Titel gültiger Memory-Einträge)
+  nach der Plan-Schicht. Nur wenn es gültige Einträge gibt, bekommt sie 100 ‰ des Budgets;
+  `ausschnitte` und `diagnosen` geben je 50 ‰ ab (`Budget::mit_wissen`). Ohne Einträge gelten die
+  bisherigen Anteile, und die Nachricht ist bitgleich. Der kleinste zulässige Kontext bleibt 7.170
+  Token. Das Ereignis `goose.kontext` nennt die gezeigten Einträge (`wissen`).
 
 ## ADR-024: Planning Engine und Arbeitsplan (AP 4.I)
 
@@ -1706,3 +1710,65 @@ nicht anders angegeben.
   unverändert (vorhandene Übergänge und `abgleich::recover`). Die CI hat einen Schritt mehr im Job
   `gcc einzelschritte` (eigene Broker-Konfiguration mit frischem Journal).
 
+## ADR-027: Memory mit Nachweis (AP 4.J-b)
+
+- **Status:** Spezifikation `ap4/AP4_4J_B_SPEZIFIKATION_MEMORY.md` (J-V6) mit F-M1 bis F-M10
+  freigegeben am 22.12.2026, 01:34 (Karte „Wie empfohlen freigeben“, einschließlich der Verschärfung
+  F-M7). Umgesetzt: J-V7 (Ablage), J-V8 (Abruf), J-V9 (Nachweis). Abnahme 4.J-b steht aus.
+- **Kontext:** Master 6.7 verlangt, dass geprüftes Wissen über Aufgaben hinweg verfügbar bleibt und
+  ungeprüfte Behauptungen eines Modells nicht dauerhaft werden. Goose bringt eigene Erweiterungen
+  mit: `memory` speichert, was das Modell ihm gibt, `chatrecall` liest frühere Gespräche; beides
+  ohne Nachweis und außerhalb des Event Store.
+- **Entscheidung (Quellen, D-J6, F-M4):** Einträge schreibt nur das System (genau einer je Workflow,
+  in der Transaktion, die ihn nach `COMPLETED` oder `COMPLETED_WITH_WARNINGS` bringt; feste Vorlage
+  aus Nachweisen und dem freigegebenen Plan, nie Text aus Antworten des Modells) oder ein Mensch
+  (`proxy-goose wissen anlegen`). Das Modell hat keinen Schreibweg. Lässt sich ein Systemeintrag
+  nicht vollständig binden (keine geschriebene Datei, mehr als 32, Datei ohne SHA-256) oder der Text
+  nicht ablegen, gibt es keinen, der Workflow schließt trotzdem ab und die Ausgabe von `schritt`
+  nennt den Grund (`wissen: {id, grund}`).
+- **Entscheidung (Ablage, F-M1, F-M9):** Ereignis `goose.wissen` (`art` `eintrag` oder `rueckzug`) am
+  System-Task `projektwissen` (Muster `sandbox-broker`), der Text als Artefakt neben dem Event Store
+  (4.H, H-V6), nie im Ereignis. Keine Tabelle, keine Migration, keine Änderung an `proxy-tasks`.
+  Nichts wird gelöscht; ein Rückzug ist ein weiteres Ereignis und endgültig. Einen Task mit dieser Id
+  legt kein Mensch mehr an; stammt er in einem alten Event Store nicht vom System, ist Memory dort
+  aus.
+- **Entscheidung (Nachweis eines Menschen, F-M2, F-M3):** Freigabe mit dem Gegenstand
+  `wissen:<Eintrags-Hash>`, erteilt durch `Principal::User` und mit dem Eintrag in einer Transaktion
+  verbraucht. Den SHA-256 der Dateien rechnet der Befehl. Ohne Dateibindung nur ausdrücklich mit
+  `--ohne-dateien`; der Index kennzeichnet solche Einträge.
+- **Entscheidung (Gültigkeit):** Nie gespeichert, bei jedem Abruf geprüft: Format und Hash (GW-1),
+  Arbeitsordner (GW-3), nicht zurückgezogen (GW-2), Nachweis im Event Store (GW-4), Artefakt mit
+  SHA-256 (GW-5), jede gebundene Datei von der Richtlinie erlaubt, kein Link und mit demselben
+  SHA-256 (GW-6). GW-3 steht vor GW-2 (Abweichung von der Reihenfolge der Spezifikation): Über
+  Einträge anderer Arbeitsordner erfährt niemand etwas, auch keinen Rückzug.
+- **Entscheidung (Abruf, F-M5, F-M6):** Schicht `wissen` der Context Engine mit höchstens 8 Titeln
+  (Menschen zuerst, je neueste zuerst, höchstens 64 zusätzlich geprüfte Dateien) und Werkzeug
+  `proxy_knowledge__memory` für den Text. Beides nur mit erlaubender Regel und nur, wenn es im
+  Arbeitsordner einen nicht zurückgezogenen Eintrag gibt; sonst bleiben Kontext, Werkzeugliste und
+  Systemprompt bitgleich (stabiler Anfang des Prompts, H-V9). Das Werkzeug prüft Richtlinie und GW-1
+  bis GW-6 erneut. In einem Strang gilt der Hauptordner als Arbeitsordner, die Dateien prüft die
+  Bridge in der Kopie.
+- **Entscheidung (Sicherheitsmodell, Verschärfung, F-M7):** Feste Invariante der Bridge gegen
+  `remember_memory`, `retrieve_memories`, `remove_memory_category`, `remove_specific_memory`,
+  `chatrecall` und alles mit dem Präfix `memory__`, vor jeder Regel. Bisher waren sie nur nicht
+  geladen; eine Regel `categories = ["mcp"]` ohne `tools` hätte sie erlaubt.
+- **Begründung:** Event Store, Freigaben, Artefakte und Leseprüfung gab es schon; ein neues Crate,
+  eine Tabelle oder eine Datenbank wären Doppelungen. Format und Regeln sind reine Logik in
+  `proxy-knowledge` (`gedaechtnis`, Architekturtest), Ablage und Prüfung liegen in der Bridge.
+- **Grenzen:** Der Proxy prüft Form, Herkunft und Dateistand eines Eintrags, nicht ob sein Text
+  stimmt; ein Mensch kann Text eintragen, den er irgendwo kopiert hat. Die Kennzeichnung als Daten
+  schließt nicht aus, dass ein Modell eine Anweisung darin befolgt; Rechte, Freigaben und Stop-Gate
+  hängen nie an einem Eintrag. Geheimnisse werden nicht erkannt. Der Arbeitsordner wird wörtlich
+  verglichen: Eine andere Schreibweise desselben Ordners gilt als fremd. Ändert das Modell eine
+  gebundene Datei mitten im Zug, steht der Titel noch in der schon gesendeten Schicht (D-H3); das
+  Werkzeug lehnt dann ab.
+- **Nachweis:** KJ-7.1 bis KJ-7.4, KJ-7.6, KJ-7.7, KJ-7.9 in `tests/gedaechtnis.rs`, KJ-7.5 in
+  `tests/inspector.rs` und `abbildung::tests`, KJ-7.8 im Architekturtest
+  (`memory_format_ist_reine_logik`); KJ-8.1 bis KJ-8.8 in `tests/gedaechtnis_abruf.rs`, Budget in
+  `proxy-context`; KJ-9.1 bis KJ-9.6 in `tests/gedaechtnis_angriffe.rs`. Skript-Server und
+  Testbroker, kein Modell. Gegenproben M-303 bis M-339: 37 von 37 erkannt. Angriffsfälle AJ-9 bis
+  AJ-17 in `docs/POLICY_ATTACK_CASES.md`.
+- **Folgen:** Ein Ereignis `goose.wissen` je Abschluss und ein Artefakt mehr; mit Einträgen je Schicht
+  höchstens 64 zusätzliche Entscheidungen der Richtlinie. Wer `proxy_knowledge__*` oder alle
+  MCP-Werkzeuge erlaubt, erlaubt auch `proxy_knowledge__memory`. Ob Memory Aufgaben schneller oder
+  besser macht, sagt erst eine Messung (4.K, eigene Freigabe, F-M10).

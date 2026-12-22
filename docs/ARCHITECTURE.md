@@ -65,8 +65,9 @@ Regeldatei aus. Exit-Codes: 0 ok/allow, 1 Fehler, 2 Freigabe nötig, 3 deny,
 
 Context Engine als reine Logik (D-H2): `zusammenstellen(eingabe, budget)`
 baut aus fertigen Daten eine Nachricht für das Modell mit den Schichten
-`auftrag`, `plan` (nur im Schritt-Zug, AP 4.I), `dateien`, `ausschnitte`, `vertraege`
-und `diagnosen`, in dieser festen Reihenfolge. `Budget::fuer_kontext` nimmt
+`auftrag`, `plan` (nur im Schritt-Zug, AP 4.I), `wissen` (nur mit gültigen
+Memory-Einträgen, AP 4.J-b), `dateien`, `ausschnitte`, `vertraege` und
+`diagnosen`, in dieser festen Reihenfolge. `Budget::fuer_kontext` nimmt
 10 % des Kontexts des Profils (etwa drei Zeichen je Token, höchstens 48.000
 Zeichen) und teilt es nach festen Anteilen auf die Schichten auf (Annahmen,
 Abstimmung erst mit einer Messung); ein Kontext unter 7.170 Token ist ein
@@ -159,3 +160,16 @@ Lesedienst sind je Sitzung angemeldet, alle Züge teilen einen Brokerzugang
 Goose-Patches bleiben unverändert; der Abbruch der übrigen Züge bei einer
 Planänderung geht über das Abbruchsignal von Goose (`reply` mit
 `CancellationToken`).
+
+## Memory mit Nachweis (AP 4.J-b, ADR-027)
+
+`proxy_knowledge::gedaechtnis` enthält Format 1 der Einträge, ihre Regeln, den
+Eintrags-Hash und die Vorlage des Systemeintrags als reine Logik
+(Architekturtest `memory_format_ist_reine_logik`). Die Goose-Bridge
+(`src/gedaechtnis.rs`) legt Einträge als Ereignis `goose.wissen` am System-Task
+`projektwissen` und ihren Text als Artefakt ab, prüft bei jedem Abruf GW-1 bis
+GW-6 und liefert die Titel für die Schicht `wissen` und den Text für das
+Werkzeug `proxy_knowledge__memory`. Geschrieben wird nur beim Abschluss eines
+Workflow (`src/ablauf.rs`) oder durch einen Menschen (`src/cli/wissen.rs`). Es
+gibt keine eigene Tabelle und keine Änderung an `proxy-store`, `proxy-tasks`
+oder `proxy-policy`.

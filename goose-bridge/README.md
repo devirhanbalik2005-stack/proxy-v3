@@ -80,6 +80,10 @@ proxy-goose arbeitsplan neu --db <events.db> --task <id> --von <name> --grund <t
 proxy-goose broker zeigen --db <events.db> --broker <exe> --broker-konfig <datei>
 proxy-goose broker recover --db <events.db> --von <name> --grund <text> --broker <exe>
                            --broker-konfig <datei> [--frist-s <n>]
+proxy-goose wissen anlegen --db <events.db> --arbeitsordner <ordner> --von <name> --titel <text>
+                           --datei <datei> (--dateien <a,b> | --ohne-dateien) [--projekt <name>]
+proxy-goose wissen zeigen --db <events.db> --arbeitsordner <ordner> [--id <id>]
+proxy-goose wissen zurueckziehen --db <events.db> --id <id> --von <name> [--grund <text>]
 ```
 
 `starten` legt eine Goose-Sitzung im Goose-Ordner `<Ordner von events.db>/goose`
@@ -731,7 +735,8 @@ und `erweiterung_wissen()` sind die Konfigurationen für eine Goose-Sitzung.
   Name), `includes` (eingebunden und einbindend) und `callers` (Aufrufstellen).
 - `proxy_knowledge` (Logik in `crates/proxy-knowledge`): `find_function`,
   `describe`, `contract` über `clib_registry.json` und `check_usage` (Aufrufe
-  einer C/C++-Datei gegen Registry und Sperrliste). Ohne Registry antwortet es
+  einer C/C++-Datei gegen Registry und Sperrliste). `memory` liest einen
+  Memory-Eintrag, auch ohne Registry (AP 4.J-b, unten). Ohne Registry antwortet es
   `NOT_SUPPORTED`. Die Hinweise der Registry gehen als Anweisung der Erweiterung
   in den Systemprompt.
 
@@ -790,3 +795,58 @@ seiner Sitzung fort und zieht einen neuen Prüflauf. Tests: `tests/broker_recove
 Den ganzen Ablauf (vier Schritte, Abbruch an verschiedenen Stellen, Neustart, keine doppelten
 Schritte) prüft `tests/wiederaufnahme_e.rs` mit dem Skript-Server, ohne Modell (J-V5).
 
+## Memory mit Nachweis (AP 4.J-b, ADR-027)
+
+Was in einem Arbeitsordner geprüft wurde, steht späteren Aufgaben dort zur Verfügung. Das Modell
+kann Einträge nur lesen.
+
+- **Systemeintrag:** Schließt `proxy-goose schritt` einen Workflow ab, entsteht genau ein Eintrag aus
+  Nachweisen und freigegebenem Plan (Dateien mit SHA-256, Prüfläufe, Schritt-Titel). Die Ausgabe
+  nennt ihn: `wissen: {"id": "w7"}`, oder mit `grund`, warum es keinen gibt (keine geschriebene
+  Datei, mehr als 32, eine Datei ohne SHA-256).
+- **Eintrag eines Menschen:** Text in eine Datei schreiben (höchstens 2.000 Zeichen, UTF-8), dann
+
+  ```
+  proxy-goose wissen anlegen --db events.db --arbeitsordner /pfad/projekt --von <name>
+      --titel "Registry entries are sorted by name" --datei regel.txt
+      --dateien src/registry.c,include/registry.h
+  ```
+
+  Den SHA-256 der Dateien rechnet der Befehl. Eine Regel ohne Bezug zu einer Datei braucht
+  ausdrücklich `--ohne-dateien` und gilt, bis sie jemand zurückzieht.
+- **Keine Schlüssel oder Passwörter eintragen:** Der Text geht an das Modell und bleibt dauerhaft
+  liegen. Geheimnisse erkennt der Proxy nicht.
+- **Ansehen und zurückziehen:** `wissen zeigen` nennt alle Einträge des Arbeitsordners mit ihrer Lage
+  (`gueltig`, `veraltet`, `zurueckgezogen`, `beschaedigt`, `nicht_pruefbar`) und dem Grund, mit
+  `--id` auch den Text. `wissen zurueckziehen` ist endgültig; ändern heißt zurückziehen und neu
+  anlegen. `anlegen` und `zurueckziehen` laufen nicht während eines Zuges (Sperre des Event Store).
+- **Gültig** ist ein Eintrag nur, solange jede gebundene Datei denselben SHA-256 hat und der Nachweis
+  im Event Store hält; geprüft wird bei jedem Abruf.
+- **Arbeitsordner:** wörtlich verglichen. Wer denselben Ordner anders schreibt (Kurzname, andere
+  Groß- und Kleinschreibung, über einen Link), sieht die Einträge dort nicht.
+
+Damit das Modell Einträge sieht, braucht es eine erlaubende Regel:
+
+```toml
+[[rule]]
+id = "wissen-lesen"
+effect = "allow"
+categories = ["mcp"]
+tools = ["proxy_knowledge__memory"]
+```
+
+Dann zeigt die Context Engine zu Zugbeginn und nach einer Verdichtung höchstens 8 Titel, Einträge
+von Menschen zuerst; den Text holt das Modell mit `proxy_knowledge__memory`:
+
+```text
+--- layer wissen sha256=… ---
+| w7 human 2026-12-20 Registry entries are sorted by name
+| w5 proxy 2026-12-19 Bounds check in registry lookup
+```
+
+Ohne Einträge oder ohne Regel bleiben Kontext, Werkzeugliste und Systemprompt unverändert. Die
+Goose-Erweiterungen `memory` und `chatrecall` sind fest gesperrt.
+
+Tests (Skript-Server, kein Modell): `tests/gedaechtnis.rs` (KJ-7.1 bis KJ-7.9),
+`tests/gedaechtnis_abruf.rs` (KJ-8.1 bis KJ-8.8), `tests/gedaechtnis_angriffe.rs` (KJ-9.1 bis
+KJ-9.6), KJ-7.5 in `tests/inspector.rs`.
