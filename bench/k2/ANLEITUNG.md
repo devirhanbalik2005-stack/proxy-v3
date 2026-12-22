@@ -142,11 +142,26 @@ Der Befehl lehnt ab, wenn andere Benutzer in den Ordner schreiben dürfen.
 
 ### Schritt 8: Broker einrichten
 
-Der Befehl zeigt den Befund und wartet. Zum Bestätigen die ersten 16 Zeichen des angezeigten
-`finding sha256` eintippen.
+Der Block liest zuerst nur die Lage des Brokers und zeigt den Befund als `finding sha256`. Zum
+Bestätigen dessen erste 16 Zeichen eintippen; leere oder andere Eingaben fragt er noch einmal,
+Strg+C bricht ab. Erst danach startet `broker einrichten`, zeigt den Befund noch einmal und vergleicht
+ihn selbst mit Ihrer Eingabe. Passt sie nicht, legt der Befehl nichts an. Erwartet: `Exit: 0`.
 
 ```powershell
-& $ProxyGoose broker einrichten --db $Db --von $Von --grund "measurement K2" --broker $Broker --broker-konfig $BrokerKonfig
+& {
+    $OutputEncoding = [Text.Encoding]::ASCII
+    $a = '--db', $Db, '--broker', $Broker, '--broker-konfig', $BrokerKonfig
+    $l = & $ProxyGoose broker zeigen $a | Out-String
+    if ($LASTEXITCODE -ne 0) { throw 'Lage des Brokers nicht lesbar' }
+    $l = ConvertFrom-Json $l
+    if ($l.lage -cne 'ohne_journal') { throw "Lage des Brokers: $($l.lage)" }
+    "finding sha256: $($l.befund_sha256)"
+    do { $e = "$(Read-Host 'Zum Bestaetigen die ersten 16 Zeichen eintippen')".Trim() }
+    until ($e -cmatch '^[0-9a-f]{16}$')
+    $e | & $ProxyGoose broker einrichten $a --von $Von --grund "measurement K2"
+    "Exit: $LASTEXITCODE"
+    if ($LASTEXITCODE -ne 0) { throw 'nichts angelegt' }
+}
 ```
 
 ### Schritt 9: Lage des Brokers
@@ -164,11 +179,13 @@ diesem Fenster und wird nirgends gespeichert. Erwartet: `"ok": true` und `"seed"
 gleich der Wiederholung sein, sonst startet später kein Lauf.
 
 ```powershell
-if (-not $env:PROXY_MODELL_SCHLUESSEL) {
-    $s = Read-Host 'Schluessel des Modellservers' -AsSecureString
-    $env:PROXY_MODELL_SCHLUESSEL = (New-Object Net.NetworkCredential('', $s)).Password
+& {
+    while (-not $env:PROXY_MODELL_SCHLUESSEL) {
+        $s = Read-Host 'Schluessel des Modellservers' -AsSecureString
+        $env:PROXY_MODELL_SCHLUESSEL = (New-Object Net.NetworkCredential('', $s)).Password.Trim()
+    }
+    & $ProxyGoose profil pruefen --profile $Profil --profil tief
 }
-& $ProxyGoose profil pruefen --profile $Profil --profil tief
 ```
 
 ### Schritt 11: Probelauf mit vier Aufgaben

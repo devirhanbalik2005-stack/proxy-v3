@@ -969,8 +969,13 @@ fn k2_anleitung() {
         "kein Journal"
     );
     std::fs::copy(pflicht("PSB_K2_PROXY_GOOSE"), &f.u.proxy_goose).expect("tauschen");
-    let e = gespraech(befehl(8), BEFUNDHASH, erste_16);
+    // Zuerst leere und falsche Zeilen, wie sie beim Einfügen im Fenster ankommen
+    let e = gespraech(befehl(8), BEFUNDHASH, |h| {
+        Some(format!("\n\nExit\n{}", erste_16(h)?))
+    });
     assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
+    assert!(e.aus.contains("Exit: 0"), "{}", e.aus);
+    println!("--- Schritt 8\n{}\n{}", e.aus, e.err);
     let aus = ohne_frage(9);
     assert_eq!(json_von(&aus)["lage"], "bereit", "{aus}");
     // M2 und M4, soweit ohne VM möglich: Archiv über die Umleitung von cmd, nur lokal erreichbar
