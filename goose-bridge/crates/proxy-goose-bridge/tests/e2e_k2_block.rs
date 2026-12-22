@@ -10,6 +10,8 @@
 //! - K2-02 verändertes Messpaket, falsche Angaben: abgelehnt vor dem ersten Schritt.
 //! - K2-03 D01, und E02 mit Unterbrechung nach der Meldung von Schritt 2 (F-K9).
 //! - K2-04 Zeitgrenze im Modellaufruf; K2-05 anderer Modellserver: Block hält an, zählt nicht.
+//! - K2-06 Modellserver mit falschem oder ohne Seed: Block hält an, kein Lauf; K2-07 C01 (AP 4.K-b,
+//!   K-V6a).
 //!
 //! Mit echtem Broker und GCC (nur Windows-CI, Job `gcc-einzelschritte`):
 //! - K2-11 AK-13 (KK-4.1): Plan zwischen Liste und Bestätigung ausgetauscht, kein Lauf startet.
@@ -361,10 +363,24 @@ fn ordner_kopieren(von: &Path, nach: &Path) {
 /// Antworten für einen Block mit A01, D01 und E01: die Referenzlösungen, E01 mit einem Zug, der nach
 /// Schritt 2 hängen bleibt.
 fn antworten_a01_d01_e01(f: &Fall, block: &str) -> Vec<Chat> {
-    let (a01, e01) = (f.kopie(block, "A01-1"), f.kopie(block, "E01-1"));
-    let (la, le) = (referenz("A01", &a01), referenz("E01", &e01));
-    let mut folge: Vec<Chat> = la.keys().map(|d| schreibt(&a01, &la, d, "")).collect();
+    let mut folge = loesung(f, block, "A01");
+    folge.extend(antworten_d01_e01(f, block));
+    folge
+}
+
+/// Eine Aufgabe in einem Zug: jede Datei der Referenzlösung, dann das Ende.
+fn loesung(f: &Fall, block: &str, id: &str) -> Vec<Chat> {
+    let kopie = f.kopie(block, &format!("{id}-1"));
+    let l = referenz(id, &kopie);
+    let mut folge: Vec<Chat> = l.keys().map(|d| schreibt(&kopie, &l, d, "")).collect();
     folge.push(text("Done."));
+    folge
+}
+
+fn antworten_d01_e01(f: &Fall, block: &str) -> Vec<Chat> {
+    let e01 = f.kopie(block, "E01-1");
+    let le = referenz("E01", &e01);
+    let mut folge = Vec::new();
     folge.push(text(&antwort_d01(&f.u.proxy)));
     let w = |datei: &str| schreibt(&e01, &le, &format!("libs/core/{datei}"), "");
     folge.extend([
@@ -560,6 +576,41 @@ fn k2_ohne_broker() {
     assert!(!f.wurzel.join("b5/laeufe/D03-1/lauf.json").exists());
     assert_eq!(chat_anfragen(&f.server).len(), anfragen);
     println!("K2-05 ok: anderer Modellserver, Block hält an und zählt keinen Lauf");
+
+    // K2-06: Seed einer anderen Wiederholung, dann ein Server, der keinen meldet
+    let gut = props_json(ALIAS, MODELL, KONTEXT, 1);
+    for (block, seed) in [("b6", "\"seed\":2"), ("b7", "\"samen\":1")] {
+        let anders = gut.replace("\"seed\":1", seed);
+        assert_ne!(anders, gut);
+        f.server
+            .aendern(|sk| sk.props = Props::Antwort(200, anders));
+        let e = gespraech(f.befehl(&paket, block, "D03", &[]), LISTENHASH, erste_16);
+        assert_eq!(e.code, 1, "{}", e.aus);
+        assert!(
+            e.err
+                .contains("Modellserver nicht bereit vor D03-1: Seed '"),
+            "{}",
+            e.err
+        );
+        assert!(e.err.contains("' statt 1"), "{}", e.err);
+        assert!(!f.wurzel.join(block).join("laeufe/D03-1/lauf.json").exists());
+    }
+    assert_eq!(chat_anfragen(&f.server).len(), anfragen);
+    println!("K2-06 ok: falscher oder fehlender Seed, kein Lauf");
+
+    // K2-07: C01 gehört zum Probelauf (D-KB3)
+    f.server.aendern(|sk| sk.props = Props::Antwort(200, gut));
+    let e = gespraech(f.befehl(&paket, "b8", "C01", &[]), LISTENHASH, |h| {
+        let folge = loesung(&f, "b8", "C01");
+        f.server.aendern(|sk| sk.folge = folge.into());
+        erste_16(h)
+    });
+    assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
+    let c01 = f.lauf("b8", "C01-1", "lauf.json");
+    assert_eq!(c01["abgeschlossen"], true, "{c01}");
+    assert_eq!(f.zustaende()["b8-C01-1"], "NOT_VERIFIED");
+    f.aufheben("b8");
+    println!("K2-07 ok: C01 ohne Prüfplan");
     println!("K2-OHNE-BROKER-ENDE ok");
 }
 
@@ -704,6 +755,17 @@ fn schritte(anleitung: &str) -> Vec<String> {
         .collect()
 }
 
+/// Der eine Befehlsblock unter einer Überschrift außerhalb der Schritte (`### M4: `, `### Messblock`).
+fn block_nach(anleitung: &str, titel: &str) -> String {
+    let (_, t) = anleitung.split_once(titel).expect("Überschrift");
+    let t = t.split("\n#").next().expect("teil");
+    let bloecke: Vec<&str> = t.split("```powershell\n").skip(1).collect();
+    assert_eq!(bloecke.len(), 1, "{titel}: genau ein Block");
+    let (befehl, _) = bloecke[0].split_once("\n```").expect("Ende des Blocks");
+    assert!(befehl.is_ascii(), "{titel}: nur ASCII");
+    format!("{befehl}\n")
+}
+
 /// Schritt 1 mit den Angaben des Runners: genau diese sieben Zeilen, der Rest bleibt.
 fn angaben(schritt: &str, wert: impl Fn(&str) -> String) -> String {
     let mut aus = String::new();
@@ -730,7 +792,8 @@ fn angaben(schritt: &str, wert: impl Fn(&str) -> String) -> String {
 #[test]
 fn anleitung_hat_zwoelf_schritte() {
     let ordner = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../bench/k2");
-    let s = schritte(&std::fs::read_to_string(ordner.join("ANLEITUNG.md")).expect("anleitung"));
+    let text_der = std::fs::read_to_string(ordner.join("ANLEITUNG.md")).expect("anleitung");
+    let s = schritte(&text_der);
     assert_eq!(s.len(), 12);
     let eins = angaben(&s[0], |n| format!("wert-{n}"));
     assert_eq!(eins.lines().count(), s[0].lines().count());
@@ -747,6 +810,27 @@ fn anleitung_hat_zwoelf_schritte() {
     // Der Probelauf zählt nie als Messung
     assert!(s[10].contains("-Konfiguration TROCKEN-PROBE"), "{}", s[10]);
     assert!(!s.concat().contains("-Konfiguration K2"));
+    // Die Messung steht nur im letzten Abschnitt: alle Aufgaben, Konfiguration K2 ist der Standard
+    let messblock = block_nach(&text_der, "\n### Messblock\n");
+    assert!(!messblock.contains("-Konfiguration") && !messblock.contains("-Aufgaben"));
+    // K-V6a: Server und Dateien der VM heißen in der Anleitung wie im Messpaket und bei K1
+    let m3 = block_nach(&text_der, "\n### M3: ");
+    assert_eq!(
+        m3,
+        "wsl.exe -d k1-bench -u root -- /opt/k1/k2/k2_server.sh \
+         /opt/k1/ablauf/konfiguration/K1-qwen3-coder-30b.toml 1 /var/k1/k2\n"
+    );
+    let k1 = ordner.join("../ablauf/konfiguration/K1-qwen3-coder-30b.toml");
+    let hash = proxy_sandbox::protokoll::Sha256Hex::von_bytes(&std::fs::read(k1).expect("K1"));
+    let skript = std::fs::read_to_string(ordner.join("server/k2_server.sh")).expect("server");
+    assert!(skript.contains(&format!("K1_SHA256={}\n", hash.as_str())));
+    for teil in [
+        "tar -xkvf - -C /opt/k1 < k2-server.tar",
+        "env -C /opt/k1/k2 sha256sum -c SHA256SUMS",
+    ] {
+        assert!(block_nach(&text_der, "\n### M2: ").contains(teil), "{teil}");
+    }
+    assert_eq!(text_der.matches("```powershell\n").count(), 12 + 4 + 1);
 }
 
 /// K2-20: Variablen aus [`ANGABEN`], dazu `PSB_K2_SHELL`, `PSB_K2_PROXY_GOOSE` (Beispiel
@@ -817,9 +901,8 @@ fn k2_anleitung() {
         _rt: rt,
     };
     // Ein Schritt wie in einem neuen Fenster: Schritt 1, dann sein Block. Ein Fehler hält an.
-    let befehl = |n: usize| {
-        let datei = f._ordner.path().join(format!("schritt-{n}.ps1"));
-        let block = if n == 1 { "" } else { befehle[n - 1].as_str() };
+    let mit = |name: &str, kopf: &str, block: &str| {
+        let datei = f._ordner.path().join(format!("schritt-{name}.ps1"));
         let t = format!(
             "$ErrorActionPreference = 'Stop'\n$global:LASTEXITCODE = 0\n{kopf}{block}exit $LASTEXITCODE\n"
         );
@@ -832,12 +915,16 @@ fn k2_anleitung() {
             .env("PROXY_MODELL_SCHLUESSEL", schluessel);
         c
     };
-    let ohne_frage = |n: usize| {
-        let e = gespraech(befehl(n), "\u{0}", |_| None);
-        assert_eq!(e.code, 0, "Schritt {n}: {}\n{}", e.aus, e.err);
-        println!("--- Schritt {n}\n{}", e.aus);
+    let block = |n: usize| if n == 1 { "" } else { befehle[n - 1].as_str() };
+    let befehl = |n: usize| mit(&n.to_string(), &kopf, block(n));
+    let ohne_fehler = |name: &str, c: Command| {
+        let e = gespraech(c, "\u{0}", |_| None);
+        assert_eq!(e.code, 0, "Schritt {name}: {}\n{}", e.aus, e.err);
+        println!("--- Schritt {name}\n{}", e.aus);
         e.aus
     };
+    let ausfuehren = |name: &str, text: &str| ohne_fehler(name, mit(name, &kopf, text));
+    let ohne_frage = |n: usize| ohne_fehler(&n.to_string(), befehl(n));
 
     ohne_frage(1);
     let aus = ohne_frage(2);
@@ -877,15 +964,40 @@ fn k2_anleitung() {
     assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
     let aus = ohne_frage(9);
     assert_eq!(json_von(&aus)["lage"], "bereit", "{aus}");
-    ohne_frage(10);
+    // M2 und M4, soweit ohne VM möglich: Archiv über die Umleitung von cmd, nur lokal erreichbar
+    let ziel = f._ordner.path().join("vm");
+    std::fs::create_dir_all(&ziel).expect("vm");
+    let m2: String = block_nach(&text_der, "\n### M2: ")
+        .lines()
+        .take(2)
+        .map(|z| {
+            z.replace("wsl.exe -d k1-bench -u root -- tar", "tar")
+                .replace("/opt/k1", &pfad(&ziel))
+                + "\n"
+        })
+        .collect();
+    assert!(!m2.contains("wsl"), "{m2}");
+    ausfuehren("M2", &m2);
+    for d in ["k2_server.sh", "k2_relais.pl", "SHA256SUMS"] {
+        assert!(ziel.join("k2").join(d).is_file(), "{d}");
+    }
+    let aus = ausfuehren("M4", &block_nach(&text_der, "\n### M4: "));
+    assert!(aus.contains("127.0.0.1"), "{aus}");
+    let aus = ohne_frage(10);
+    assert!(aus.contains("\"seed\": 1"), "{aus}");
 
     let e = gespraech(befehl(11), LISTENHASH, |h| {
-        let folge = antworten_a01_d01_e01(&f, "probe1");
+        let mut folge = loesung(&f, "probe1", "A01");
+        folge.extend(loesung(&f, "probe1", "C01"));
+        folge.extend(antworten_d01_e01(&f, "probe1"));
         f.server.aendern(|sk| sk.folge = folge.into());
         erste_16(h)
     });
     assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
     laeufe_a01_d01_e01(&f, "probe1");
+    let c01 = f.lauf("probe1", "C01-1", "lauf.json");
+    assert_eq!(c01["abgeschlossen"], true, "{c01}");
+    assert_eq!(f.zustaende()["probe1-C01-1"], "NOT_VERIFIED");
     let aus = ohne_frage(12);
     assert!(aus.contains("probe1-ergebnis.zip"), "{aus}");
     // Der Schlüssel steht in keiner Datei des Blocks (das ZIP enthält genau diesen Ordner)
@@ -906,4 +1018,55 @@ fn k2_anleitung() {
     }
     f.aufheben("probe1");
     println!("K2-20 ok: Anleitung Schritt 1 bis 12 nachgestellt");
+
+    // K2-21: Abschnitt Messung bis zur Freigabeliste mit allen 30 Aufgaben; ohne Bestätigung kein Lauf
+    let basis2 = basis.with_file_name("proxy-k2-messung");
+    assert!(!basis2.exists(), "{} ist neu", basis2.display());
+    let kopf2 = angaben(&befehle[0], |n| match n {
+        "Basis" => pfad(&basis2),
+        n => wert(n),
+    });
+    let zweites = |n: usize| mit(&format!("m{n}"), &kopf2, block(n));
+    let aus = ohne_fehler("3 (Messung)", zweites(3));
+    assert_eq!(aus.matches("angelegt: ").count(), 3, "{aus}");
+    assert_eq!(aus.matches("gibt es schon: ").count(), 1, "{aus}");
+    for n in [4, 6, 7] {
+        ohne_fehler(&format!("{n} (Messung)"), zweites(n));
+    }
+    let e = gespraech(zweites(8), BEFUNDHASH, erste_16);
+    assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
+    let aus = ohne_fehler("9 (Messung)", zweites(9));
+    assert_eq!(json_von(&aus)["lage"], "bereit", "{aus}");
+    let anfragen = chat_anfragen(&f.server).len();
+    let messblock = block_nach(&text_der, "\n### Messblock\n");
+    let e = gespraech(mit("messblock", &kopf2, &messblock), LISTENHASH, |_| {
+        Some("nein".into())
+    });
+    assert_eq!(e.code, 1, "{}\n{}", e.aus, e.err);
+    assert!(e.err.contains("Nicht bestaetigt"), "{}", e.err);
+    let liste =
+        std::fs::read_to_string(basis2.join("k2-w1").join("freigabeliste.txt")).expect("liste");
+    println!("{liste}");
+    assert!(
+        liste.contains("Konfiguration K2, Wiederholung 1"),
+        "{liste}"
+    );
+    for (art, zahl) in [
+        ("arbeitsplan", 17),
+        ("pruefplan", 17),
+        ("ohne-pruefplan", 13),
+    ] {
+        let n = liste
+            .lines()
+            .filter(|z| z.split_whitespace().nth(1) == Some(art))
+            .count();
+        assert_eq!(n, zahl, "{art}: {liste}");
+    }
+    assert_eq!(
+        chat_anfragen(&f.server).len(),
+        anfragen,
+        "keine Modellanfrage"
+    );
+    assert!(!basis2.join("k2-w1/laeufe/A01-1/lauf.json").exists());
+    println!("K2-21 ok: Messblock mit 30 Aufgaben bis zur Freigabeliste, kein Lauf");
 }

@@ -1899,3 +1899,43 @@ nicht anders angegeben.
   Änderung am Projekt mehr. Ein Prüfplan kann bis 64 KiB lang werden; die Anzeige beim Vorlegen nennt
   je Beigabe Größe und SHA-256, der volle Text steht in der kanonischen Form. Ein neuer Ordner lässt
   sich bis zum freigegebenen Prüfplan nur über die Befehlszeile einrichten.
+
+## ADR-029: Modellserver der Messung K2 (AP 4.K-b, K-V6a)
+
+- **Status:** angenommen (Plan freigegeben 22.12.2026, 16:44: D-K5 Variante B, D-KB1 bis D-KB5;
+  Projektdatei `ap4/AP4_4K_B_PLAN.md`). K-V6a ist nur Vorarbeit in Cloud und CI; Einrichtung, Probelauf
+  und Messung brauchen je eine eigene Freigabe.
+- **Kontext:** K2 misst den Proxy unter Windows, das Modell liegt aber mit Server und CUDA in der WSL-VM
+  `k1-bench`. Dort lief `llama-server` für K1 in einem Netz-Namensraum nur mit Loopback; von Windows aus
+  ist er so nicht erreichbar.
+- **Entscheidung (Weg):** `bench/k2/server/k2_server.sh` startet den Server wie bei K1 (eigener Benutzer,
+  Namensraum nur mit `lo`, fremde Ordner und `/tmp` leer), er lauscht aber auf einer Socket-Datei in
+  einem Ordner nur für seine Gruppe. `k2_relais.pl` läuft als anderer Benutzer ohne neue Rechte im Netz
+  der VM, nimmt nur auf `127.0.0.1:8080` an und reicht jede Verbindung an die Socket-Datei weiter. Die
+  Weitergabe von `localhost` ist die Voreinstellung von WSL. Keine Firewall-Regel, kein `portproxy`,
+  keine Änderung an `.wslconfig` oder `wsl.conf`, keine Installation (Perl ist im Abbild enthalten).
+- **Entscheidung (kein Ausweichweg):** Kommt die Verbindung unter Windows nicht an, hält der Ablauf an
+  und es wird neu entschieden. Ein Lauschen auf `0.0.0.0` gibt es nicht.
+- **Entscheidung (Schlüssel):** Jeder Start erzeugt einen neuen Schlüssel aus `/dev/urandom`. Der Server
+  liest ihn über die Standardeingabe in seine Umgebung. Er steht nur im Fenster, nie in einer Datei
+  oder auf einer Befehlszeile. Vor der Meldung „bereit“ ist geprüft, dass `/props` ohne Schlüssel 401
+  liefert, auf der Socket-Datei und auf dem Weg.
+- **Entscheidung (gleiche Bedingungen wie K1):** Das Skript nimmt nur die festgeschriebene Datei
+  `K1-qwen3-coder-30b.toml` (SHA-256 im Skript) oder eine mit `TROCKEN*`, prüft das Modell und die
+  Serverargumente mit den Regeln von K1. Unterschied, der in den Bericht gehört: ein Start je Block
+  statt je Lauf (D-KB2), damit bleibt der Prompt-Cache zwischen Aufgaben bestehen.
+- **Entscheidung (Seed):** Seed ist die Nummer der Wiederholung. `proxy-goose profil pruefen` gibt den
+  Seed aus `/props` nur aus; `k2_block.ps1` vergleicht ihn vor jedem Lauf und hält sonst an. Der Seed
+  gehört nicht ins Profil, weil er je Block wechselt.
+- **Grenzen:** `/health` und `/v1/models` beantwortet `llama-server` auch ohne Schlüssel. Der Schlüssel
+  steht im Fenster, in der Umgebung des Servers und in der Umgebung des Windows-Fensters, in dem der
+  Block läuft. Andere Programme desselben Windows-Benutzers können `127.0.0.1:8080` erreichen, ohne
+  Schlüssel aber keine Anfrage an das Modell stellen. Ein Ende mit `SIGKILL` räumt nicht auf; der nächste
+  Start lehnt dann ab, solange noch Prozesse laufen.
+- **Alternativen:** Server unter Windows (neue Programme und Treiberweg, anderes Messobjekt), Lauschen im
+  Netz der VM ohne Namensraum (schwächt die Isolation von K1), Mirrored-Modus von WSL (Änderung an der
+  Einrichtung des Rechners).
+- **Nachweis:** `KS-1` bis `KS-7` in `bench/k2/test/server_pruefen.sh` (Linux-CI, Skript-Server, kein
+  Modell; `KS-5` mit `proxy-goose profil pruefen`), `K2-06` (falscher oder fehlender Seed), `K2-07`
+  (C01) und `K2-20`, `K2-21` in `tests/e2e_k2_block.rs`. Gegenproben M-433 bis M-464. Die Weitergabe von
+  Windows in die VM ist `NOT_EXECUTED`; sie zeigt erst der Probelauf auf dem Messrechner.

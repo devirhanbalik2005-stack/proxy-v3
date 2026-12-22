@@ -13,6 +13,7 @@
 #                           bench/, eingebauter Fehler schon enthalten, ohne Git-Historie
 #   auftraege/<ID>.txt      sichtbarer Auftrag
 #   arbeitsplaene/, vorlagen/, regeln.toml, profile.toml, k2_block.ps1
+#   server/k2-server.tar    Startskript und Weiterleiter für die VM k1-bench (ADR-029)
 #
 # Nichts aus bench/aufgabenpaket/pruefung kommt in das Paket, auch nicht der Patch mit dem
 # eingebauten Fehler (paket_pruefen.sh). Gleiche Eingaben ergeben das gleiche ZIP.
@@ -91,6 +92,14 @@ jq --arg h "$paket_hash" --argjson w "$(sed -n 's/^wiederholungen *= *//p' "$pak
 cp "$hier"/arbeitsplaene/*.json "$ziel/arbeitsplaene/"
 for v in core meta; do cp "$hier/vorlage-$v.json" "$ziel/vorlagen/$v.json"; done
 cp "$hier/regeln.toml" "$hier/k2_block.ps1" "$ziel/"
+# Dateien für die VM als Archiv: k2/ kommt dort neben ablauf/ (ANLEITUNG.md, M2)
+mkdir -p "$ziel/server" "$arbeit/vm/k2"
+cp "$hier"/server/* "$arbeit/vm/k2/"
+(cd "$arbeit/vm/k2" && sha256sum k2_relais.pl k2_server.sh > SHA256SUMS && chmod 755 . k2_server.sh \
+    && chmod 644 k2_relais.pl SHA256SUMS)
+tar --sort=name --mtime='2026-12-22 00:00:00' --owner=0 --group=0 --numeric-owner --format=ustar \
+    -C "$arbeit/vm" -cf "$ziel/server/k2-server.tar" k2
+rm -rf "$arbeit/vm"
 # K1 und K2 mit denselben Serverparametern: das Profil "tief" ist die K1-Konfiguration
 cp "$wurzel/crates/proxy-models/beispiel/profile.toml" "$ziel/profile.toml"
 (cd "$ziel" && find . -type f ! -name MANIFEST.sha256 -printf '%P\n' | LC_ALL=C sort \

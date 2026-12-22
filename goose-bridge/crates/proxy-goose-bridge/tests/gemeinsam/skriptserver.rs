@@ -106,7 +106,7 @@ pub struct Skriptserver {
 /// `/props` wie llama.cpp (`e21cdc1`): nur die Felder, die der Proxy liest, und ein paar andere.
 pub fn props_json(alias: &str, pfad: &str, n_ctx: u64, slots: u64) -> String {
     json!({
-        "default_generation_settings": { "n_ctx": n_ctx, "params": { "temperature": 0.7 } },
+        "default_generation_settings": { "n_ctx": n_ctx, "params": { "seed": 1, "temperature": 0.7 } },
         "total_slots": slots,
         "model_alias": alias,
         "model_path": pfad,

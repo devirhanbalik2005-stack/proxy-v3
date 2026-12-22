@@ -784,6 +784,14 @@
   5 erkannt.
 - AP 4.K-a abgenommen am 22.12.2026, 16:33 (CI-Lauf 51067307090 zu `575eca1` 15/15 PASS, nach
   Wiederholung eines macOS-Jobs ohne Runner); `docs/STATUS.md` und ADR-028 nachgetragen.
+- AP 4.K-b, K-V6a (ADR-029, D-K5 Variante B, D-KB1 bis D-KB5), nur Vorarbeit, ohne Messung:
+  `bench/k2/server/k2_server.sh` und `k2_relais.pl` (Modellserver in der VM `k1-bench` ohne Netz, davor ein
+  Weiterleiter nur auf `127.0.0.1`, neuer Schlüssel je Start), im Messpaket als
+  `server/k2-server.tar`. `proxy-goose profil pruefen` zeigt den Seed des Servers
+  (`ServerAngaben::seed`), `k2_block.ps1` hält bei einem falschen oder fehlenden Seed an. Anleitung um
+  Modellserver (M1 bis M5) und Messung ergänzt, vier statt drei Probeaufgaben (C01). Tests `KS-1` bis
+  `KS-7`, `K2-06`, `K2-07`, `K2-21`. Gegenproben M-433 bis M-464: 32 von 32 erkannt; M-447, M-448, M-452
+  und M-453 erst, nachdem `server_pruefen.sh` Wartezeiten begrenzt und eine zweite Verbindung prüft.
 
 ### Sicherheit
 - AP 4.J-b, F-M7 (Verschärfung, freigegeben am 22.12.2026, 01:34): Die Werkzeuge der
@@ -845,6 +853,9 @@
   Patches mit den Referenzlösungen.
 - AP 4.K-a, K-V5: neuer Job `k2-programme` (Windows): Programmpaket `proxy-k2-programme-<commit>` mit
   `SHA256SUMS.txt`, danach die Anleitung Schritt für Schritt mit genau diesen Dateien.
+- AP 4.K-b, K-V6a: Job `goose-bridge` (Linux) prüft den Modellserver der Messung K2 mit einem
+  Skript-Server (`KS-1` bis `KS-7`); `k2-paket` mit einer dritten Gegenprobe (Lösungszeilen in den
+  Dateien für die VM); `k2-auswertung` wertet zusätzlich C01 aus; `k2-programme` verlangt `K2-21 ok`.
 
 ## [Unveröffentlicht] – AP 3, Abschluss (S-1, S3-1, SB-1 bis SB-7)
 

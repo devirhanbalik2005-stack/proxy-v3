@@ -247,7 +247,19 @@ von K1 durch denselben Weg und vergleicht Ergebnis und Patch (KK-4.6).
 **Programmpaket.** Der CI-Job `k2-programme` baut `proxy-goose.exe` und `proxy.exe` mit statischer
 Laufzeit und legt Broker, Platzhalter, Messpaket, Vorlage der Broker-Konfiguration und
 `bench/k2/ANLEITUNG.md` dazu, mit `SHA256SUMS.txt`. Dann führt er die Anleitung mit genau diesen Dateien
-aus, bis zum Probelauf mit A01, D01 und E01 (`K2-20`).
+aus, bis zum Probelauf mit A01, C01, D01 und E01 (`K2-20`), und die Blöcke der Messung bis zur
+Freigabeliste mit 30 Aufgaben, die sie dann ablehnt (`K2-21`).
+
+**Modellserver (AP 4.K-b, ADR-029).** `server/k2_server.sh <konfiguration.toml> <wiederholung> <ordner>`
+startet `llama-server` in der VM `k1-bench` mit der festgeschriebenen Datei von K1, in einem
+Netz-Namensraum nur mit Loopback, auf einer Socket-Datei. `server/k2_relais.pl` nimmt auf
+`127.0.0.1:8080` der VM an und reicht weiter; mehr öffnet das Skript nicht. Der Schlüssel ist bei jedem
+Start neu und steht nur im Fenster. Ein Start je Block, Seed = Nummer der Wiederholung. Beide Dateien
+liegen als `server/k2-server.tar` im Messpaket. `test/server_pruefen.sh` prüft den Weg unter Linux als root
+mit einem Skript-Server (`KS-1` bis `KS-7`).
+
+**Seed.** `proxy-goose profil pruefen` zeigt je Server den Seed aus `/props`. `k2_block.ps1` vergleicht ihn
+vor jedem Lauf mit `-Wiederholung` und hält bei einer Abweichung an, bevor etwas zählt (`K2-06`).
 
 **Trockenlauf.** Mit `-Konfiguration TROCKEN-…` nimmt der Block ein anderes Profil und eine kürzere
 Zeitgrenze. In der CI spielt der Skript-Server das Modell (`tests/e2e_k2_block.rs`, Windows), und der

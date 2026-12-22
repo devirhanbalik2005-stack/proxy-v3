@@ -375,6 +375,7 @@ fn rm2_identitaet_des_servers() {
         modell_pfad: "/opt/k1/modelle/qwen3-coder-30b-a3b-instruct-q4_k_m.gguf".into(),
         kontext_je_slot: 32_768,
         slots: 1,
+        seed: None,
     };
     k.identitaet_pruefen(&richtig).expect("passt");
     let falsch = ServerAngaben {
@@ -382,6 +383,7 @@ fn rm2_identitaet_des_servers() {
         modell_pfad: "/opt/k1/modelle/anderes.gguf".into(),
         kontext_je_slot: 16_384,
         slots: 2,
+        seed: Some(1),
     };
     let f = k.identitaet_pruefen(&falsch).err().unwrap_or_default();
     for teil in [

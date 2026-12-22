@@ -457,8 +457,13 @@ $bericht = @()
 $mensch = $null
 foreach ($p in $plaene) {
     if ($null -ne $mensch) { break }
-    # Ohne den erwarteten Modellserver zaehlt kein Lauf
-    try { [void](Goose @('profil', 'pruefen', '--profile', $profil, '--profil', $ProfilName)) }
+    # Ohne den erwarteten Modellserver zaehlt kein Lauf; der Seed ist wie bei K1 die Wiederholung
+    try {
+        $server = (Goose @('profil', 'pruefen', '--profile', $profil, '--profil', $ProfilName)).laufende_server
+        foreach ($s in $server) {
+            if ($s.seed -ne $Wiederholung) { throw "Seed '$($s.seed)' statt $Wiederholung" }
+        }
+    }
     catch { $mensch = "Modellserver nicht bereit vor $($p.Name): $($_.Exception.Message)"; break }
     $a = $p.Aufgabe
     $L = New-Object PSObject -Property @{

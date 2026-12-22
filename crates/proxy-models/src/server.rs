@@ -144,6 +144,9 @@ pub struct ServerAngaben {
     pub modell_pfad: String,
     pub kontext_je_slot: u64,
     pub slots: u64,
+    /// Startwert der Zufallsauswahl (`default_generation_settings.params.seed`). Nur gemeldet, das
+    /// Profil kennt keinen: Den Seed der Messung prüft ihr Ablauf (`bench/k2/k2_block.ps1`).
+    pub seed: Option<u64>,
 }
 
 impl Server {

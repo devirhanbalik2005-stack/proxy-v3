@@ -112,8 +112,9 @@ jobs:
         run: |
           bash bench/k2/paket_pruefen.sh "$RUNNER_TEMP/k2-messpaket.zip"
           pruefung="$PWD/bench/aufgabenpaket/pruefung"
-          # Gegenproben: ein versteckter Test in einer Arbeitskopie, eine Loesungszeile in den Regeln
-          for probe in test zeile; do
+          # Gegenproben: ein versteckter Test in einer Arbeitskopie, eine Loesungszeile in den Regeln und
+          # in den Dateien fuer die VM
+          for probe in test zeile vm; do
             rm -rf "$RUNNER_TEMP/probe"; mkdir "$RUNNER_TEMP/probe"; cd "$RUNNER_TEMP/probe"
             unzip -q ../k2-messpaket.zip
             case $probe in
@@ -121,6 +122,11 @@ jobs:
                     zip -q k2-messpaket/kopien/A01.zip notiz.c; rm notiz.c;;
               zeile) grep '^+' "$pruefung/A01/referenz.patch" | cut -c2- | awk 'length > 60' \
                     | head -n 3 >> k2-messpaket/regeln.toml;;
+              vm) tar -xf k2-messpaket/server/k2-server.tar
+                  grep '^+' "$pruefung/A01/referenz.patch" | cut -c2- | awk 'length > 60' \
+                    | head -n 3 >> k2/k2_server.sh
+                  (cd k2 && sha256sum k2_relais.pl k2_server.sh > SHA256SUMS)
+                  tar -cf k2-messpaket/server/k2-server.tar k2; rm -r k2;;
             esac
             (cd k2-messpaket && find . -type f ! -name MANIFEST.sha256 -printf '%P\n' | sort \
               | xargs -d '\n' sha256sum > ../m && mv ../m MANIFEST.sha256)
@@ -183,7 +189,15 @@ jobs:
           cargo test --locked -p proxy-goose-bridge --test lesewerkzeuge_windows -- --ignored --nocapture 2>&1 | tee "$RUNNER_TEMP/index_e2e.txt"
           grep "^INDEX-E2E" "$RUNNER_TEMP/index_e2e.txt"
           grep -q "^INDEX-E2E-ENDE ok" "$RUNNER_TEMP/index_e2e.txt"
-      - name: Goose-Tests der Patches (P-A, P-B, P-C; Skill-Tests von Goose als Gegenprobe)
+      # AP 4.K-b, K-V6a (ADR-029): Startskript und Weiterleiter der VM mit einem Skript-Server statt
+      # eines Modells. Der Weg von Windows in die VM ist hier nicht pruefbar.
+      - name: Modellserver der Messung K2 (KS-1 bis KS-7, Skript-Server)
+        if: runner.os == 'Linux'
+        run: |
+          shellcheck -S warning -x bench/k2/server/*.sh bench/k2/test/*.sh
+          sudo env PROXY_GOOSE_BIN="$PWD/goose-bridge/target/debug/proxy-goose" \
+            bash bench/k2/test/server_pruefen.sh | tee ks.txt
+          for k in 'KS-1:' 'KS-2:' 'KS-3:' 'KS-4:' 'KS-5:' 'KS-6:' 'KS-7:' 'KS-ENDE ok'; do grep "^$k" ks.txt; done
         if: runner.os == 'Linux'
         env:
           CARGO_TARGET_DIR: goose-bridge/target
@@ -700,7 +714,7 @@ jobs:
           $env:PSB_K2_ERGEBNIS = "$env:RUNNER_TEMP\k2-ergebnis"
           cargo test -p proxy-goose-bridge --test e2e_k2_block --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($k in @('K2-01 ok', 'K2-02 ok', 'K2-03 ok', 'K2-04 ok', 'K2-05 ok', 'K2-OHNE-BROKER-ENDE ok',
+          foreach ($k in @('K2-01 ok', 'K2-02 ok', 'K2-03 ok', 'K2-04 ok', 'K2-05 ok', 'K2-06 ok', 'K2-07 ok', 'K2-OHNE-BROKER-ENDE ok',
                            'K2-10 ok', 'K2-11 ok', 'K2-12 ok', 'K2-13 ok', 'K2-MIT-BROKER-ENDE ok')) {
             if (-not ($aus | Select-String $k)) { throw "K-V4: $k fehlt" }
           }
@@ -877,7 +891,7 @@ jobs:
           cd goose-bridge
           cargo test -p proxy-goose-bridge --release --locked --target $env:ZIEL --test e2e_k2_block -- --ignored --exact k2_anleitung --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          if (-not ($aus | Select-String 'K2-20 ok')) { throw 'K2-20 fehlt' }
+          foreach ($k in @('K2-20 ok', 'K2-21 ok')) { if (-not ($aus | Select-String $k)) { throw "$k fehlt" } }
       - name: Aufraeumen
         if: always()
         run: |
@@ -919,7 +933,7 @@ jobs:
           sudo git config --system --add safe.directory '*'
       - name: Auswerten
         run: |
-          for b in b1 b2 b3 b4; do
+          for b in b1 b2 b3 b4 b8; do
             sudo env PROXY_BIN="$PWD/target/debug/proxy" K2_PFAD=/opt/k2rust/bin:/usr/local/bin:/usr/bin:/bin \
               K2_CARGO_HOME="$HOME/.cargo" bash bench/k2/k2_auswerten.sh "$RUNNER_TEMP/klone" \
               "$RUNNER_TEMP/k2-trockenlauf/$b-ergebnis.zip" "$RUNNER_TEMP/aus-$b"
@@ -928,10 +942,10 @@ jobs:
           cat "$RUNNER_TEMP"/aus-b*/protokolle/TROCKEN-K2.jsonl | tee saetze.jsonl
           jq -r '"\(.aufgabe) \(.ergebnis) \(.regression)"' saetze.jsonl > ist.txt
           printf '%s\n' 'A01 PASS false' 'D01 PASS null' 'E01 PASS false' 'A02 ABGEBROCHEN null' \
-            'D01 PASS null' 'E02 PASS false' 'D02 ABGEBROCHEN null' > soll.txt
+            'D01 PASS null' 'E02 PASS false' 'D02 ABGEBROCHEN null' 'C01 PASS false' > soll.txt
           diff soll.txt ist.txt
           if grep -q Zeilenenden saetze.jsonl; then echo "Zeilenenden veraendert"; exit 1; fi
-          for l in b1/A01 b1/E01 b3/E02; do
+          for l in b1/A01 b1/E01 b3/E02 b8/C01; do
             id=${l#*/}
             diff <(grep -v '^index' "$RUNNER_TEMP/aus-${l%/*}/TROCKEN-K2/$id-1/aenderungen.patch") \
               <(grep -v '^index' "bench/aufgabenpaket/pruefung/$id/referenz.patch")

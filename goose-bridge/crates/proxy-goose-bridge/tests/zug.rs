@@ -704,6 +704,7 @@ fn profil_pruefen_ohne_und_mit_laufenden_servern() {
     assert_eq!(code, 0, "{err}");
     let v = json_von(&out);
     assert_eq!(v["laufende_server"][0]["ok"], true, "{v}");
+    assert_eq!(v["laufende_server"][0]["seed"], 1, "{v}");
     assert_eq!(server.empfangen().len(), 1);
     assert_eq!(server.empfangen()[0].pfad, "/props");
 

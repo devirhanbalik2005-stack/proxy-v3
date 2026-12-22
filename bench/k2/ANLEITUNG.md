@@ -1,19 +1,21 @@
-# Messung K2 auf dem Messrechner einrichten (AP 4.K-a, K-V5)
+# Messung K2 auf dem Messrechner einrichten (AP 4.K-a K-V5, AP 4.K-b K-V6a)
 
-Diese Anleitung führt vom ausgepackten Programmpaket bis zu einem Probelauf mit drei Aufgaben. **Sie
-ist auf keinem echten Messrechner ausgeführt.** Die CI stellt die Schritte 1 bis 12 mit genau diesen
-Befehlen auf einem Wegwerf-Rechner nach, mit einem Skript-Server statt eines Modells.
+Diese Anleitung führt vom ausgepackten Programmpaket über einen Probelauf mit vier Aufgaben bis zu den
+drei Messblöcken. **Sie ist auf keinem echten Messrechner ausgeführt.** Die CI stellt die Schritte 1
+bis 12 mit genau diesen Befehlen auf einem Wegwerf-Rechner nach, mit einem Skript-Server statt eines
+Modells. Nicht nachgestellt ist der Weg von Windows in die VM (M1 bis M3): Den zeigt erst Ihr Rechner.
 
-**Vorher nötig, je mit eigener Freigabe:** die Einrichtung und der Probelauf (4.K-b) und der Weg von
-Windows zum Modellserver in der VM (D-K5).
+**Je eine eigene Freigabe brauchen** die Einrichtung mit dem Probelauf (Schritte 1 bis 12, M1 bis M5)
+und die Messung (letzter Abschnitt). Ohne sie bitte nichts davon ausführen.
 
 **So gehen Sie vor:** ein normales Fenster von Windows PowerShell, **nicht** als Administrator. Jeden
 Block einzeln ausführen und die Ausgabe ansehen, bevor der nächste kommt. Meldet ein Schritt einen
 Fehler, anhalten. In einem neuen Fenster zuerst Schritt 1 wiederholen.
 
 **Was angelegt wird:** ein Ordner für die Messung in Ihrem Benutzerprofil, ein Ordner für das
-Testprogramm und der Arbeitsordner im Profil des Containers. Nichts wird installiert, keine Rechte und
-keine Systemeinstellung geändert, nichts gelöscht. Die vorhandene Konfiguration des Brokers und sein
+Testprogramm, der Arbeitsordner im Profil des Containers und in der VM `k1-bench` die Ordner
+`/opt/k1/k2` und `/var/k1/k2`. Nichts wird installiert, keine Rechte, keine Firewall und keine
+Systemeinstellung geändert, nichts gelöscht. Die vorhandene Konfiguration des Brokers und sein
 Journal bleiben unberührt.
 
 ## Inhalt des Pakets
@@ -46,7 +48,7 @@ $ContainerName = '<container_name>'
 $ErwarteteSid = '<erwartete_sid>'
 $PrueflingOrdner = 'E:\ProxySandbox\proxy-k2-pruefling'
 $Von = '<Ihr Name>'
-$Arbeit = "$env:LOCALAPPDATA\Packages\$ContainerName\AC\Temp\proxy-k2"
+$Arbeit = "$env:LOCALAPPDATA\Packages\$ContainerName\AC\Temp\$(Split-Path $Basis -Leaf)"
 $Pruefling = "$PrueflingOrdner\pruefling.exe"
 $ProxyGoose = "$Paket\proxy-goose.exe"
 $Broker = "$Paket\proxy-sandbox-broker.exe"
@@ -138,8 +140,9 @@ Erwartet: `"lage": "bereit"`.
 
 ### Schritt 10: Modellserver prüfen
 
-Der Server läuft wie bei K1 und ist unter der Adresse aus `profile.toml` erreichbar (4.K-b, D-K5). Der
-Schlüssel gilt nur in diesem Fenster und wird nirgends gespeichert.
+Vorher M1 bis M4 (unten). Der Befehl fragt nach dem Schlüssel aus dem Serverfenster; er gilt nur in
+diesem Fenster und wird nirgends gespeichert. Erwartet: `"ok": true` und `"seed": 1`. Der Seed muss
+gleich der Wiederholung sein, sonst startet später kein Lauf.
 
 ```powershell
 if (-not $env:PROXY_MODELL_SCHLUESSEL) {
@@ -149,7 +152,7 @@ if (-not $env:PROXY_MODELL_SCHLUESSEL) {
 & $ProxyGoose profil pruefen --profile $Profil --profil tief
 ```
 
-### Schritt 11: Probelauf mit drei Aufgaben
+### Schritt 11: Probelauf mit vier Aufgaben
 
 Der Ablauf zeigt eine Freigabeliste. Zum Bestätigen die ersten 16 Zeichen ihres SHA-256 eintippen. Die
 Sätze heißen `TROCKEN-PROBE` und zählen nicht zur Messung.
@@ -158,7 +161,7 @@ Sätze heißen `TROCKEN-PROBE` und zählen nicht zur Messung.
 powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Basis\k2-messpaket\k2_block.ps1" `
     -Block probe1 -Wiederholung 1 -Von $Von -Ziel $Basis -EventStore $Db `
     -ProxyGoose $ProxyGoose -Proxy "$Paket\proxy.exe" -Broker $Broker -BrokerKonfig $BrokerKonfig `
-    -Pruefling $Pruefling -Aufgaben 'A01,D01,E01' -Konfiguration TROCKEN-PROBE
+    -Pruefling $Pruefling -Aufgaben 'A01,C01,D01,E01' -Konfiguration TROCKEN-PROBE
 ```
 
 `-ExecutionPolicy Bypass` gilt nur für diesen Aufruf und ändert keine Einstellung. Höchstens 30 Minuten
@@ -174,8 +177,94 @@ Store, keinen Schlüssel.
 Get-FileHash "$Basis\probe1-ergebnis.zip" | Format-List Hash, Path
 ```
 
+## Modellserver in `k1-bench` (zu Schritt 10)
+
+Der Server läuft wie bei K1 eingesperrt: eigener Benutzer, kein Netz. Davor steht ein kleiner
+Weiterleiter, der in der VM nur auf `127.0.0.1` annimmt; WSL reicht das an `127.0.0.1` unter Windows
+weiter (D-K5, ADR-029). Solange das Serverfenster offen ist, erreicht jedes Programm auf Ihrem Rechner
+den Port 8080. Ohne den Schlüssel antwortet der Server nur mit „bereit“ und dem Modellnamen.
+
+### M1: Nur lesen
+
+Erwartet: keine `.wslconfig`, oder darin weder `networkingMode=mirrored` noch
+`localhostForwarding=false`; `k1-bench` mit Version 2; kein Eintrag zu Port 8080; kein Docker-Prozess.
+Sonst anhalten.
+
+```powershell
+if (Test-Path "$env:USERPROFILE\.wslconfig") { Get-Content "$env:USERPROFILE\.wslconfig" } else { 'keine .wslconfig' }
+wsl.exe -l -v
+Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue | Format-Table LocalAddress, OwningProcess
+Get-Process *docker* | Format-Table Name, Id
+```
+
+### M2: Zwei Dateien in die VM kopieren
+
+Einmalig. Legt `/opt/k1/k2` neu an und überschreibt nichts. Erwartet: zweimal `OK`.
+
+```powershell
+Set-Location "$Basis\k2-messpaket\server"
+cmd.exe /c 'wsl.exe -d k1-bench -u root -- tar -xkvf - -C /opt/k1 < k2-server.tar'
+wsl.exe -d k1-bench -u root -- env -C /opt/k1/k2 sha256sum -c SHA256SUMS
+```
+
+### M3: Server starten, in einem zweiten Fenster
+
+Die Zahl nach der Konfiguration ist die Wiederholung (Seed), im Probelauf 1. Nach dem Prüfen und Laden
+des Modells zeigt das Fenster den Schlüssel. Kopieren Sie ihn für Schritt 10 und danach etwas anderes,
+damit er nicht in der Zwischenablage bleibt.
+
+```powershell
+wsl.exe -d k1-bench -u root -- /opt/k1/k2/k2_server.sh /opt/k1/ablauf/konfiguration/K1-qwen3-coder-30b.toml 1 /var/k1/k2
+```
+
+### M4: Weg prüfen, im ersten Fenster
+
+Erwartet: nur Zeilen mit `127.0.0.1` oder `::1`, danach `{"status":"ok"}`. Meldet der Befehl einen
+Fehler, das Serverfenster schließen und anhalten.
+
+```powershell
+$l = @(Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue)
+$l | Format-Table LocalAddress, OwningProcess
+if ($l.Count -eq 0) { throw 'Windows erreicht den Server nicht' }
+if (@($l | Where-Object { '127.0.0.1', '::1' -notcontains $_.LocalAddress }).Count -ne 0) { throw 'nicht nur lokal erreichbar' }
+curl.exe -s -m 5 http://127.0.0.1:8080/health
+```
+
+### M5: Server beenden
+
+Strg+C im Serverfenster oder das Fenster schließen. Danach ist auch der Weg zu. Jeder neue Start hat
+einen neuen Schlüssel; Schritt 10 dann in einem neuen Fenster wiederholen (zuerst Schritt 1).
+
+## Messung (erst nach eigener Freigabe)
+
+Mit eigenem Ordner, eigenem Event Store und eigenem Journal des Brokers, getrennt vom Probelauf:
+
+1. In Schritt 1 `$Basis = "$env:USERPROFILE\proxy-k2-messung"` setzen, sonst nichts ändern.
+2. Schritte 3, 4 und 6 bis 9 wiederholen. Schritt 5 entfällt; der Ordner für das Testprogramm
+   `gibt es schon`.
+3. Je Wiederholung 1, 2 und 3: Server mit dieser Zahl starten (M3), M4 und Schritt 10, dann der
+   Messblock. Nach jedem Block Pause: Sie schicken mir das Ergebnis, ich werte aus.
+
+### Messblock
+
+`$Nr` ist die Wiederholung. Alle 30 Aufgaben, eine Freigabeliste.
+
+```powershell
+$Nr = 1
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Basis\k2-messpaket\k2_block.ps1" `
+    -Block "k2-w$Nr" -Wiederholung $Nr -Von $Von -Ziel $Basis -EventStore $Db `
+    -ProxyGoose $ProxyGoose -Proxy "$Paket\proxy.exe" -Broker $Broker -BrokerKonfig $BrokerKonfig `
+    -Pruefling $Pruefling
+```
+
+Während eines Blocks: kein Ruhezustand, kein Docker Desktop, keine anderen Programme auf den
+Grafikkarten. Ein Lauf wird nur wiederholt, wenn etwas von außen ihn gestört hat (Strom, Neustart,
+Server abgestürzt); beide Läufe bleiben in den Rohdaten (D-KB5).
+
 ## Wenn etwas anhält
 
+- **„Seed … statt …“:** Der Server läuft mit der falschen Wiederholung. Server beenden (M5), mit der
+  richtigen Zahl starten, neuer Block mit neuem Namen.
 - **„Modellserver nicht bereit“:** Server prüfen (Schritt 10). Der Lauf davor ist gültig, die übrigen
   Aufgaben laufen in einem neuen Block mit neuem Namen (`-Block probe2`, `-Aufgaben` mit der Liste aus
   der Meldung).

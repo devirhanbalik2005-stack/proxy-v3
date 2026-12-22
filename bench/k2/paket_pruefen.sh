@@ -33,6 +33,11 @@ for z in "$inhalt"/kopien/*.zip; do
     unzip -q "$z" -d "$arbeit/kopien/$(basename "$z" .zip)"
 done
 rm -r "$inhalt/kopien"
+mkdir "$arbeit/vm"
+tar -xf "$inhalt/server/k2-server.tar" -C "$arbeit/vm"
+(cd "$arbeit/vm/k2" && sha256sum --quiet -c SHA256SUMS) || fund "SHA256SUMS in k2-server.tar passt nicht"
+[ "$(cd "$arbeit/vm" && find . -type f | LC_ALL=C sort | tr '\n' ' ')" \
+    = "./k2/SHA256SUMS ./k2/k2_relais.pl ./k2/k2_server.sh " ] || fund "andere Dateien in k2-server.tar"
 [ "$(ls "$arbeit/kopien")" = "$(ls "$paket/aufgaben")" ] || fund "andere Aufgaben als im Aufgabenpaket"
 
 # 1. Namen und Inhalte. In der Arbeitskopie heißt manches wie im Prüfordner (README.md), deshalb
@@ -41,7 +46,7 @@ find "$paket/pruefung" -type f -size +0 -exec sha256sum {} + | cut -d' ' -f1 | s
 while read -r h datei; do
     case ${datei#"$arbeit/"} in kopien/E03/libs/core/src/allocator.c) continue;; esac
     if grep -qx "$h" "$arbeit/hashes"; then fund "Inhalt aus einem Prüfsatz: ${datei#"$arbeit/"}"; fi
-done < <(find "$inhalt" "$arbeit/kopien" -type f -exec sha256sum {} +)
+done < <(find "$inhalt" "$arbeit/kopien" "$arbeit/vm" -type f -exec sha256sum {} +)
 while IFS= read -r datei; do
     fund "Name aus einem Prüfsatz: ${datei#"$arbeit/"}"
 done < <(find "$inhalt" "$arbeit/kopien" \( -name pruefung.toml -o -name 'referenz*.patch' \
@@ -62,7 +67,7 @@ for p in "$paket"/pruefung/*/referenz.patch; do
     comm -23 <(neu "$p") <(alt "$p")
 done | sort -u >>"$arbeit/geheim"
 for datei in "$inhalt"/arbeitsplaene/* "$inhalt"/vorlagen/* \
-    "$inhalt"/regeln.toml "$inhalt"/profile.toml "$inhalt"/k2_block.ps1; do
+    "$inhalt"/regeln.toml "$inhalt"/profile.toml "$inhalt"/k2_block.ps1 "$arbeit"/vm/k2/*; do
     # in den Vorlagen stehen Zeilenumbrüche der Beigaben als \n, Anführungszeichen als \"
     if sed 's/\\n/\n/g;s/\\"/"/g' "$datei" | grep -nFf "$arbeit/geheim" >"$arbeit/treffer"; then
         fund "Zeile aus einem Prüfsatz in ${datei#"$inhalt/"}: $(head -n 1 "$arbeit/treffer")"

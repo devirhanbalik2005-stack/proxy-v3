@@ -1183,7 +1183,7 @@ fn profil_pruefen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
         let r = laufzeit.block_on(server_pruefen(s, &umgebung, PROPS_FRIST));
         alle &= r.is_ok();
         server.push(match r {
-            Ok(_) => json!({ "server": s.name, "ok": true }),
+            Ok(a) => json!({ "server": s.name, "ok": true, "seed": a.seed }),
             Err(e) => json!({ "server": s.name, "ok": false, "fehler": e }),
         });
     }

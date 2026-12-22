@@ -169,6 +169,7 @@ pub async fn angaben_lesen(
                 modell_pfad,
                 kontext_je_slot,
                 slots,
+                seed: n("/default_generation_settings/params/seed"),
             })
         }
         _ => Err(format!(

@@ -136,7 +136,9 @@ Die Ausgabe ist JSON (Wahl, Antworten, Notizen, Stop-Gate, Modellaufrufe,
 Zustand). Den Modellserver startet `zug` nicht (D-G4): `profil befehl` zeigt
 die Befehlszeile für `llama-server` aus dem Profil (Schlüssel nur über die
 Umgebungsvariable `LLAMA_API_KEY`, nie auf der Befehlszeile), `profil pruefen
---profil <name>` prüft die laufenden Server (Exit 4 bei Abweichung).
+--profil <name>` prüft die laufenden Server (Exit 4 bei Abweichung) und zeigt
+je Server den eingestellten Seed (`seed`, sonst `null`; er zählt nicht als
+Abweichung).
 
 Prüfpläne legt `plan vorlegen` vor; `plan freigeben` und `plan ablehnen` trägt
 ein Mensch ein, nur mit dem SHA-256 des zuletzt vorgelegten Plans (RM-6). Mit
