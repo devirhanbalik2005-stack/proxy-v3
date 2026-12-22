@@ -792,6 +792,12 @@
   Modellserver (M1 bis M5) und Messung ergänzt, vier statt drei Probeaufgaben (C01). Tests `KS-1` bis
   `KS-7`, `K2-06`, `K2-07`, `K2-21`. Gegenproben M-433 bis M-464: 32 von 32 erkannt; M-447, M-448, M-452
   und M-453 erst, nachdem `server_pruefen.sh` Wartezeiten begrenzt und eine zweite Verbindung prüft.
+- AP 4.K-b, K-V6b (Einrichtung und Probelauf, freigegeben am 22.12.2026, 18:43): `bench/k2/ANLEITUNG.md`
+  berichtigt. Messordner unter `E:\ProxySandbox` statt im Benutzerordner, wo das Konto nichts anlegen
+  darf (bekannt seit der Abnahme von AP 3, D-1 und D-2); Ordner für das Testprogramm unter
+  `abnahme-9a18fea`, weil der Container direkt unter `E:\ProxySandbox` nicht lesen darf. Blöcke mit `throw`
+  stehen in `& { }`, sonst liefen eingefügte Zeilen nach einem Fehler weiter; der Test
+  `anleitung_hat_zwoelf_schritte` prüft das.
 
 ### Sicherheit
 - AP 4.J-b, F-M7 (Verschärfung, freigegeben am 22.12.2026, 01:34): Die Werkzeuge der

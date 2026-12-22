@@ -21,6 +21,11 @@ Vorbild ist der T2-Ordner der Abnahme vom 09.12.2026 (`abnahme/ANLEITUNG.md`, V-
 ein gebautes Programm aus einem Ordner, der seine Rechte erbt, mit PASS. [Annahme] Ein Unterordner
 desselben Ordners erfüllt Z-1 und Z-2 ebenso; das wird in Schritt 2 nur lesend geprüft.
 
+**Nachtrag 22.12.2026:** Direkt unter `E:\ProxySandbox` hat der Container laut den Rechte-Protokollen vom
+03.12.2026 keine Rechte, ein neuer Ordner dort erfüllt Z-1 also nicht. Unter `abnahme-9a18fea` erbt er
+Lesen und Ausführen (Freigabe vom 09.12.2026). Für den Probelauf K2 (4.K-b) liegt der Ordner deshalb unter
+`E:\ProxySandbox\abnahme-9a18fea\proxy-k2-pruefling`.
+
 ## 2. Ablauf (erst nach deiner Freigabe)
 
 1. **Ordner wählen** (du): ein neuer Unterordner neben dem T2-Ordner, z. B.

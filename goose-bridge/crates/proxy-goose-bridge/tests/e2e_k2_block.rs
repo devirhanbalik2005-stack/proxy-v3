@@ -830,7 +830,16 @@ fn anleitung_hat_zwoelf_schritte() {
     ] {
         assert!(block_nach(&text_der, "\n### M2: ").contains(teil), "{teil}");
     }
-    assert_eq!(text_der.matches("```powershell\n").count(), 12 + 4 + 1);
+    let alle: Vec<&str> = text_der
+        .split("```powershell\n")
+        .skip(1)
+        .map(|b| b.split("\n```").next().expect("Ende des Blocks"))
+        .collect();
+    assert_eq!(alle.len(), 12 + 4 + 1);
+    // Eingefügt im Fenster läuft nach `throw` die nächste Zeile weiter, außer in `& { }`
+    for b in alle.iter().filter(|b| b.contains("throw ")) {
+        assert!(b.starts_with("& {\n") && b.ends_with("\n}"), "{b}");
+    }
 }
 
 /// K2-20: Variablen aus [`ANGABEN`], dazu `PSB_K2_SHELL`, `PSB_K2_PROXY_GOOSE` (Beispiel

@@ -10,13 +10,15 @@ und die Messung (letzter Abschnitt). Ohne sie bitte nichts davon ausführen.
 
 **So gehen Sie vor:** ein normales Fenster von Windows PowerShell, **nicht** als Administrator. Jeden
 Block einzeln ausführen und die Ausgabe ansehen, bevor der nächste kommt. Meldet ein Schritt einen
-Fehler, anhalten. In einem neuen Fenster zuerst Schritt 1 wiederholen.
+Fehler, anhalten. In einem neuen Fenster zuerst Schritt 1 wiederholen. Die Klammern `& { … }` um manche
+Blöcke gehören dazu: Nur mit ihnen hält ein eingefügter Block beim ersten Fehler wirklich an.
 
-**Was angelegt wird:** ein Ordner für die Messung in Ihrem Benutzerprofil, ein Ordner für das
+**Was angelegt wird:** ein Ordner für die Messung unter `E:\ProxySandbox`, ein Ordner für das
 Testprogramm, der Arbeitsordner im Profil des Containers und in der VM `k1-bench` die Ordner
 `/opt/k1/k2` und `/var/k1/k2`. Nichts wird installiert, keine Rechte, keine Firewall und keine
 Systemeinstellung geändert, nichts gelöscht. Die vorhandene Konfiguration des Brokers und sein
-Journal bleiben unberührt.
+Journal bleiben unberührt. Wie schon bei der Abnahme leert der Broker vor jedem Prüflauf den Ordner
+`AC\Temp` im Profil des Containers, bis auf den Arbeitsordner.
 
 ## Inhalt des Pakets
 
@@ -36,17 +38,24 @@ Journal bleiben unberührt.
 ### Schritt 1: Angaben
 
 Die ersten sieben Zeilen anpassen. Containername und SID stehen in Ihrer vorhandenen Konfiguration des
-Brokers (`container_name`, `erwartete_sid`), nur lesen. Der Ordner für das Testprogramm muss für den
-Container lesbar, aber nicht beschreibbar sein; ein neuer Unterordner von `E:\ProxySandbox` erbt
-dessen Rechte.
+Brokers (`container_name`, `erwartete_sid`), nur lesen. Das ZIP enthält selbst einen Ordner
+`proxy-k2-programme`; `$Paket` ist der Ordner, in dem `SHA256SUMS.txt` liegt.
+
+Die beiden Ordner erben ihre Rechte, die Anleitung vergibt keine:
+
+- `$Basis`: Schreiben dürfen nur Sie, SYSTEM und Administratoren, der Container hat keinen Zugriff.
+  Das gilt für neue Ordner unter `E:\ProxySandbox`. Im Benutzerordner selbst dürfen Sie auf diesem
+  Rechner nichts anlegen.
+- `$PrueflingOrdner`: Der Container muss dort lesen und ausführen dürfen, aber nicht schreiben. Direkt
+  unter `E:\ProxySandbox` darf er das nicht, unter `abnahme-9a18fea` seit der Abnahme vom 09.12.2026 schon.
 
 ```powershell
 $Paket = "$env:USERPROFILE\Downloads\proxy-k2-programme"
-$Basis = "$env:USERPROFILE\proxy-k2"
+$Basis = 'E:\ProxySandbox\proxy-k2'
 $Toolchain = 'E:\ProxySandbox\toolchain\gcc-15.2.0-ucrt64'
 $ContainerName = '<container_name>'
 $ErwarteteSid = '<erwartete_sid>'
-$PrueflingOrdner = 'E:\ProxySandbox\proxy-k2-pruefling'
+$PrueflingOrdner = 'E:\ProxySandbox\abnahme-9a18fea\proxy-k2-pruefling'
 $Von = '<Ihr Name>'
 $Arbeit = "$env:LOCALAPPDATA\Packages\$ContainerName\AC\Temp\$(Split-Path $Basis -Leaf)"
 $Pruefling = "$PrueflingOrdner\pruefling.exe"
@@ -62,26 +71,33 @@ $Profil = "$Basis\k2-messpaket\profile.toml"
 Der erste Hash muss der sein, den ich Ihnen genannt habe; danach steht je Datei `ok`.
 
 ```powershell
-(Get-FileHash "$Paket\SHA256SUMS.txt").Hash.ToLower()
-foreach ($z in Get-Content "$Paket\SHA256SUMS.txt") {
-    if ($z -notmatch '^([0-9a-f]{64})  (.+)$') { $z; continue }
-    if ((Get-FileHash "$Paket\$($Matches[2])").Hash -ne $Matches[1]) { throw "veraendert: $($Matches[2])" }
-    "ok $($Matches[2])"
+& {
+    $ErrorActionPreference = 'Stop'
+    (Get-FileHash "$Paket\SHA256SUMS.txt").Hash.ToLower()
+    foreach ($z in Get-Content "$Paket\SHA256SUMS.txt") {
+        if ($z -notmatch '^([0-9a-f]{64})  (.+)$') { $z; continue }
+        if ((Get-FileHash "$Paket\$($Matches[2])").Hash -ne $Matches[1]) { throw "veraendert: $($Matches[2])" }
+        "ok $($Matches[2])"
+    }
 }
 ```
 
 ### Schritt 3: Ordner anlegen
 
 ```powershell
-foreach ($o in $Basis, "$Basis\zustand", $Arbeit, $PrueflingOrdner) {
-    if (Test-Path $o) { "gibt es schon: $o" } else { [void](New-Item -ItemType Directory $o); "angelegt: $o" }
+& {
+    $ErrorActionPreference = 'Stop'
+    foreach ($o in $Basis, "$Basis\zustand", $Arbeit, $PrueflingOrdner) {
+        if (Test-Path $o) { "gibt es schon: $o" } else { [void](New-Item -ItemType Directory $o); "angelegt: $o" }
+    }
+    icacls $Basis
+    icacls $PrueflingOrdner
 }
-icacls $PrueflingOrdner
 ```
 
-Beim ersten Mal muss überall `angelegt` stehen. Bei `icacls` dürfen Container (`ALL APPLICATION
-PACKAGES`, `ALL RESTRICTED APPLICATION PACKAGES` oder die SID aus Schritt 1) nur `(RX)` oder `(R)`
-haben, nie `(M)`, `(W)` oder `(F)`. Sonst anhalten.
+Beim ersten Mal muss überall `angelegt` stehen. Bei `$Basis` dürfen nur Sie, SYSTEM und Administratoren
+stehen. Beim zweiten Ordner muss zusätzlich der Container (die SID aus Schritt 1 oder sein Name) mit
+`(RX)` stehen, nie mit `(M)`, `(W)` oder `(F)`. Sonst anhalten.
 
 ### Schritt 4: Messpaket auspacken
 
@@ -96,26 +112,29 @@ Der Broker verlangt beim Start, dass die Datei vorhanden ist. Der Platzhalter l�
 ersetzt ihn durch sein eigenes Programm.
 
 ```powershell
-if (Test-Path $Pruefling) { throw "gibt es schon: $Pruefling" }
-Copy-Item "$Paket\psb_testprog.exe" $Pruefling
+& {
+    if (Test-Path $Pruefling) { throw "gibt es schon: $Pruefling" }
+    Copy-Item "$Paket\psb_testprog.exe" $Pruefling
+}
 ```
 
 ### Schritt 6: Konfiguration des Brokers schreiben
 
 ```powershell
-if (Test-Path $BrokerKonfig) { throw "gibt es schon: $BrokerKonfig" }
-$t = [IO.File]::ReadAllText("$Paket\broker.conf.vorlage")
-$t = $t.Replace('@CONTAINER_NAME@', $ContainerName).Replace('@ERWARTETE_SID@', $ErwarteteSid)
-$t = $t.Replace('@TOOLCHAIN@', $Toolchain).Replace('@ARBEIT@', $Arbeit)
-$t = $t.Replace('@ZUSTAND@', "$Basis\zustand").Replace('@PRUEFLING@', $Pruefling)
-[IO.File]::WriteAllText($BrokerKonfig, $t)
-$t
+& {
+    if (Test-Path $BrokerKonfig) { throw "gibt es schon: $BrokerKonfig" }
+    $t = [IO.File]::ReadAllText("$Paket\broker.conf.vorlage")
+    $t = $t.Replace('@CONTAINER_NAME@', $ContainerName).Replace('@ERWARTETE_SID@', $ErwarteteSid)
+    $t = $t.Replace('@TOOLCHAIN@', $Toolchain).Replace('@ARBEIT@', $Arbeit)
+    $t = $t.Replace('@ZUSTAND@', "$Basis\zustand").Replace('@PRUEFLING@', $Pruefling)
+    [IO.File]::WriteAllText($BrokerKonfig, $t)
+    $t
+}
 ```
 
 ### Schritt 7: Event Store anlegen
 
-Der Befehl lehnt ab, wenn andere Benutzer in den Ordner schreiben dürfen. Deshalb liegt er im
-Benutzerprofil.
+Der Befehl lehnt ab, wenn andere Benutzer in den Ordner schreiben dürfen.
 
 ```powershell
 & $ProxyGoose store anlegen --db $Db
@@ -223,11 +242,13 @@ Erwartet: nur Zeilen mit `127.0.0.1` oder `::1`, danach `{"status":"ok"}`. Melde
 Fehler, das Serverfenster schließen und anhalten.
 
 ```powershell
-$l = @(Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue)
-$l | Format-Table LocalAddress, OwningProcess
-if ($l.Count -eq 0) { throw 'Windows erreicht den Server nicht' }
-if (@($l | Where-Object { '127.0.0.1', '::1' -notcontains $_.LocalAddress }).Count -ne 0) { throw 'nicht nur lokal erreichbar' }
-curl.exe -s -m 5 http://127.0.0.1:8080/health
+& {
+    $l = @(Get-NetTCPConnection -LocalPort 8080 -State Listen -ErrorAction SilentlyContinue)
+    $l | Format-Table LocalAddress, OwningProcess
+    if ($l.Count -eq 0) { throw 'Windows erreicht den Server nicht' }
+    if (@($l | Where-Object { '127.0.0.1', '::1' -notcontains $_.LocalAddress }).Count -ne 0) { throw 'nicht nur lokal erreichbar' }
+    curl.exe -s -m 5 http://127.0.0.1:8080/health
+}
 ```
 
 ### M5: Server beenden
@@ -239,7 +260,7 @@ einen neuen Schlüssel; Schritt 10 dann in einem neuen Fenster wiederholen (zuer
 
 Mit eigenem Ordner, eigenem Event Store und eigenem Journal des Brokers, getrennt vom Probelauf:
 
-1. In Schritt 1 `$Basis = "$env:USERPROFILE\proxy-k2-messung"` setzen, sonst nichts ändern.
+1. In Schritt 1 `$Basis = 'E:\ProxySandbox\proxy-k2-messung'` setzen, sonst nichts ändern.
 2. Schritte 3, 4 und 6 bis 9 wiederholen. Schritt 5 entfällt; der Ordner für das Testprogramm
    `gibt es schon`.
 3. Je Wiederholung 1, 2 und 3: Server mit dieser Zahl starten (M3), M4 und Schritt 10, dann der
