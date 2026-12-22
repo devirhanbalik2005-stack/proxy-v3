@@ -725,6 +725,8 @@
   ändern nur eine Markierung ohne Wirkung auf die Ziehung (`bereitstellen` zieht nur aus
   `AWAITING_APPROVAL`) und bleiben deshalb unerkannt. Angriffsfälle AJ-1 bis AJ-8 in
   `docs/POLICY_ATTACK_CASES.md`, Zustände in `docs/TASK_STATES.md`.
+- AP 4.J-a abgenommen am 22.12.2026, 01:24 (CI-Lauf 50930670672 zu `92e4408` 12/12 PASS);
+  `docs/STATUS.md` und ADR-026 nachgetragen. Gruppe E mit Modell bleibt offen (4.K).
 
 ### Sicherheit
 - P-1: `cc1`/`cc1plus` luden DLLs aus dem Kettenordner (aktuelles Verzeichnis vor `PATH`). Eingaben

@@ -1631,7 +1631,8 @@ nicht anders angegeben.
   Abnahme; 4.J-b Memory erst nach einer eigenen Spezifikation mit Freigabe (J-V6). Umgesetzt: J-V1,
   J-V2, J-V3, J-V4 (Bedienweg abweichend vom Plan: ein Befehl mit Bestätigung statt drei getrennter
   Befehle, freigegeben am 22.12.2026, 00:45 mit der Karte „Ein Befehl mit Bestätigung“), J-V5.
-  Abnahme von 4.J-a offen.
+  **4.J-a abgenommen am 22.12.2026, 01:24** (Karte „Abnehmen wie vorgelegt“; CI-Lauf 50930670672 zu
+  `92e4408` 12/12 PASS).
 - **Kontext:** Belegte Schritte werden seit 4.I-a übersprungen (Auswahl nur aus dem Event Store,
   Abschluss nur mit Nachweis, Absturzfenster I-V8, ADR-024). Offen blieb nach D-I9, wie
   unterbrochene Arbeit fortgesetzt und bewertet wird. Ein unterbrochener Zug war im Event Store
