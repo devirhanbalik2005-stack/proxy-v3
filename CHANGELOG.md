@@ -711,6 +711,20 @@
   eigener Broker-Konfiguration `PSB_WA_KONFIG`), KJ-4.6 im Architekturtest (ein Start des Brokers
   im Programm, Entscheidung nur mit `Principal::User`). Gegenproben M-287 bis M-296: 10 von 10
   erkannt.
+- AP 4.J-a, J-V5 (ADR-026, A-J8): Nachweis „Gruppe E: Abbruch/Neustart ohne doppelte Schritte“
+  **ohne Modell** (Skript-Server, keine Aussage über ein Modell). Nur Tests, kein
+  Produktionscode. Szenario in der Form von E01 mit eigenem Inhalt
+  (`tests/gemeinsam/gruppe_e.rs`). `tests/wiederaufnahme_e.rs` (alle Plattformen, Testbroker,
+  externer Killer): KJ-5.1 Abbruch nach Schritt 2, KJ-5.2 mitten in Schritt 3 nach einem
+  Schreibaufruf, KJ-5.3 Verlust des Brokers im Prüflauf von Schritt 3 mit `broker recover`, KJ-5.4
+  K = 2 während beider Züge, KJ-5.5 zwei Abbrüche hintereinander, KJ-5.6 manipulierte Projektion.
+  Gezählt je Fall: eine Ziehung und ein Abschluss je Schritt, keine Modellanfrage und kein
+  Schreibaufruf für einen abgeschlossenen Schritt, Hash-Kette und Projektion gültig.
+  `tests/e2e_wiederaufnahme.rs` (Windows-CI, KJ-4.5 und KJ-5.3) läuft jetzt über dieselben vier
+  Schritte mit derselben Zählung. Gegenproben M-297 bis M-302: 4 von 6 erkannt; M-298 und M-300
+  ändern nur eine Markierung ohne Wirkung auf die Ziehung (`bereitstellen` zieht nur aus
+  `AWAITING_APPROVAL`) und bleiben deshalb unerkannt. Angriffsfälle AJ-1 bis AJ-8 in
+  `docs/POLICY_ATTACK_CASES.md`, Zustände in `docs/TASK_STATES.md`.
 
 ### Sicherheit
 - P-1: `cc1`/`cc1plus` luden DLLs aus dem Kettenordner (aktuelles Verzeichnis vor `PATH`). Eingaben

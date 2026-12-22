@@ -556,7 +556,7 @@ jobs:
           foreach ($k in @('STRANG-00 ok', 'STRANG-01 ok', 'STRANG-02 ok', 'STRANG-03 ok', 'STRANG-04 ok', 'STRANG-ENDE ok')) {
             if (-not ($aus | Select-String $k)) { throw "I-V13: $k fehlt" }
           }
-      - name: Wiederaufnahme E2E (4.J-a J-V4 KJ-4.5, Abbruch waehrend cc1, broker recover mit Bestaetigung, Skript-Server statt Modell)
+      - name: Wiederaufnahme E2E (4.J-a J-V4 KJ-4.5 und J-V5 KJ-5.3, Gruppe E, Abbruch waehrend cc1, broker recover mit Bestaetigung, Skript-Server statt Modell)
         working-directory: goose-bridge
         env:
           RUST_MIN_STACK: "8388608"
@@ -565,8 +565,8 @@ jobs:
           New-Item -ItemType Directory -Force $env:PSB_WA_ARBEIT | Out-Null
           cargo test -p proxy-goose-bridge --test e2e_wiederaufnahme --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($k in @('WA-00 ok', 'WA-01 ok', 'WA-02 ok', 'WA-03 ok', 'WA-04 ok', 'WA-05 ok', 'WA-ENDE ok')) {
-            if (-not ($aus | Select-String $k)) { throw "J-V4: $k fehlt" }
+          foreach ($k in @('WA-00 ok', 'WA-01 ok', 'WA-02 ok', 'WA-03 ok', 'WA-04 ok', 'WA-05 ok', 'WA-06 ok', 'WA-07 ok', 'WA-ENDE ok')) {
+            if (-not ($aus | Select-String $k)) { throw "J-V4/J-V5: $k fehlt" }
           }
       - name: Journal anzeigen
         if: always()

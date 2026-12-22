@@ -787,3 +787,6 @@ der Befund mit jedem Start des Brokers ändert. Danach setzt `proxy-goose schrit
 seiner Sitzung fort und zieht einen neuen Prüflauf. Tests: `tests/broker_recovery.rs`,
 `tests/e2e_wiederaufnahme.rs` (nur Windows-CI).
 
+Den ganzen Ablauf (vier Schritte, Abbruch an verschiedenen Stellen, Neustart, keine doppelten
+Schritte) prüft `tests/wiederaufnahme_e.rs` mit dem Skript-Server, ohne Modell (J-V5).
+

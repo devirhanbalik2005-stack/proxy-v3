@@ -29,10 +29,10 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use gemeinsam::ablaufhilfe::{plan_mit, schritt_json, w, Ablauf};
-use gemeinsam::bestaetigung::{bestaetigen, ganzer_hash, rufen_mit_mensch};
+use gemeinsam::bestaetigung::{bestaetigen, ganzer_hash};
 use gemeinsam::skriptserver::Skriptserver;
 use gemeinsam::zugaufbau::nacheinander;
-use gemeinsam::zughilfe::{bauaufruf, json_von, laufzeit, pfad, rufen_mit, skript, text, ALIAS};
+use gemeinsam::zughilfe::{bauaufruf, json_von, laufzeit, rufen_mit, skript, text, ALIAS};
 use proxy_goose_bridge::cli::{BrokerAngaben, BrokerQuelle};
 use proxy_goose_bridge::wiederaufnahme::{broker_recover, recovery_grund};
 use proxy_sandbox::abgleich::{self, freigabe_anfordern, FreigabeArt, Lage, BROKER_AUFGABE};
@@ -42,38 +42,12 @@ use serde_json::Value;
 const PRUEF: &str = "wf.pruef-1";
 const GRUND: &str = "proxy-goose stopped during a check run";
 
-fn broker_args(x: &Ablauf) -> Vec<String> {
-    vec![
-        "--broker".into(),
-        pfad(&x.a.wurzel.join("broker.exe")),
-        "--broker-konfig".into(),
-        pfad(&x.a.wurzel.join("broker.conf")),
-    ]
-}
-
 fn angaben(x: &Ablauf) -> BrokerAngaben {
     BrokerAngaben {
         exe: x.a.wurzel.join("broker.exe"),
         konfig: x.a.wurzel.join("broker.conf"),
         pruefling: None,
     }
-}
-
-/// `broker recover --db … extra … --broker …`; Exit-Code, Ausgabe, Fehlerausgabe.
-fn recover(
-    x: &Ablauf,
-    extra: &[&str],
-    antwort: impl FnMut(&str) -> Option<String>,
-) -> (i32, String, String) {
-    let mut a: Vec<String> = vec![
-        "broker".into(),
-        "recover".into(),
-        "--db".into(),
-        x.a.db.clone(),
-    ];
-    a.extend(extra.iter().map(|s| (*s).to_owned()));
-    a.extend(broker_args(x));
-    rufen_mit_mensch(&a, &x.quelle, antwort)
 }
 
 fn mit_von(extra: &[&'static str]) -> Vec<&'static str> {
@@ -89,7 +63,7 @@ fn zeigen(x: &Ablauf) -> Value {
         "--db".into(),
         x.a.db.clone(),
     ];
-    a.extend(broker_args(x));
+    a.extend(x.broker_args());
     let v: Vec<&str> = a.iter().map(String::as_str).collect();
     let (code, out, err) = rufen_mit(&v, &x.quelle);
     assert_eq!(code, 0, "{err}\n{out}");
@@ -163,7 +137,7 @@ fn kj_4_1_recovery_und_fortsetzung() {
     );
     assert_eq!(z["befund_sha256"].as_str().map(str::len), Some(64), "{z}");
 
-    let (code, out, err) = recover(&x, &mit_von(&[]), bestaetigen);
+    let (code, out, err) = x.broker_recover(&mit_von(&[]), bestaetigen);
     assert_eq!(code, 0, "{err}\n{out}");
     assert!(err.contains(&job) && err.contains(PRUEF), "{err}");
     let e = json_von(&out);
@@ -225,7 +199,7 @@ fn kj_4_1_recovery_und_fortsetzung() {
     assert_eq!(x.pruef_tasks().len(), 2, "{:?}", x.pruef_tasks());
 
     // KJ-4.2 (zweite Recovery): nichts mehr offen
-    let (code, _, err) = recover(&x, &mit_von(&[]), bestaetigen);
+    let (code, _, err) = x.broker_recover(&mit_von(&[]), bestaetigen);
     assert_eq!(code, 1);
     assert!(err.contains("nothing to recover"), "{err}");
     x.kette_ok();
@@ -240,15 +214,15 @@ fn kj_4_2_ohne_gueltige_bestaetigung_aendert_sich_nichts() {
     let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
     let x = verloren(&server);
 
-    let (code, _, err) = recover(&x, &mit_von(&[]), |_| Some("0123456789abcdef".into()));
+    let (code, _, err) = x.broker_recover(&mit_von(&[]), |_| Some("0123456789abcdef".into()));
     assert_eq!(code, 1);
     assert!(err.contains("does not match"), "{err}");
     unveraendert(&x);
-    let (code, _, err) = recover(&x, &mit_von(&[]), |_| None);
+    let (code, _, err) = x.broker_recover(&mit_von(&[]), |_| None);
     assert_eq!(code, 1);
     assert!(err.contains("does not match"), "{err}");
     unveraendert(&x);
-    let (code, _, err) = recover(&x, &mit_von(&["--frist-s", "1"]), |f| {
+    let (code, _, err) = x.broker_recover(&mit_von(&["--frist-s", "1"]), |f| {
         std::thread::sleep(Duration::from_millis(1_200));
         bestaetigen(f)
     });
@@ -266,7 +240,7 @@ fn kj_4_2_ohne_gueltige_bestaetigung_aendert_sich_nichts() {
     );
 
     // der ganze SHA-256 gilt auch als Bestätigung
-    let (code, out, err) = recover(&x, &mit_von(&[]), ganzer_hash);
+    let (code, out, err) = x.broker_recover(&mit_von(&[]), ganzer_hash);
     assert_eq!(code, 0, "{err}\n{out}");
     assert_eq!(x.zustand(PRUEF), TaskState::Failed);
     x.kette_ok();
@@ -362,7 +336,7 @@ fn kj_4_1_pruef_task_nach_abbruch_nachgeholt() {
     });
     assert_eq!(x.zustand(PRUEF), TaskState::RecoveryRequired);
 
-    let (code, out, err) = recover(&x, &mit_von(&[]), |frage| {
+    let (code, out, err) = x.broker_recover(&mit_von(&[]), |frage| {
         panic!("keine neue Frage erwartet: {frage}")
     });
     assert_eq!(code, 0, "{err}\n{out}");
@@ -384,7 +358,7 @@ fn kj_4_1_pruef_task_nach_abbruch_nachgeholt() {
     assert_eq!(grund["input"]["reason"], recovery_grund(id));
     assert_eq!(broker_freigaben(&x).len(), 2, "keine neue Freigabe");
 
-    let (code, _, err) = recover(&x, &mit_von(&[]), bestaetigen);
+    let (code, _, err) = x.broker_recover(&mit_von(&[]), bestaetigen);
     assert_eq!(code, 1);
     assert!(err.contains("nothing to recover"), "{err}");
     x.kette_ok();
@@ -400,10 +374,10 @@ fn kj_4_3_ohne_menschen_abgelehnt() {
     let x = verloren(&server);
     let starts = x.quelle.starts.load(Ordering::SeqCst);
     let freigaben = broker_freigaben(&x);
-    let (code, _, err) = recover(&x, &["--grund", GRUND], bestaetigen);
+    let (code, _, err) = x.broker_recover(&["--grund", GRUND], bestaetigen);
     assert_eq!(code, 1);
     assert!(err.contains("--von is required"), "{err}");
-    let (code, _, err) = recover(&x, &["--von", " ", "--grund", GRUND], bestaetigen);
+    let (code, _, err) = x.broker_recover(&["--von", " ", "--grund", GRUND], bestaetigen);
     assert_eq!(code, 1);
     assert!(err.contains("1 to 64 characters"), "{err}");
     // ohne Standardeingabe (`run_mit`)
@@ -414,7 +388,7 @@ fn kj_4_3_ohne_menschen_abgelehnt() {
         x.a.db.clone(),
     ];
     a.extend(mit_von(&[]).iter().map(|s| (*s).to_owned()));
-    a.extend(broker_args(&x));
+    a.extend(x.broker_args());
     let v: Vec<&str> = a.iter().map(String::as_str).collect();
     let (code, _, err) = rufen_mit(&v, &x.quelle);
     assert_eq!(code, 1);

@@ -259,6 +259,23 @@ Spezifikation `ap4/AP4_4I_SPEZIFIKATION_ARBEITSPLAN.md` (I-V1) freigegeben am 15
 | AB-1 | Schritt-Task → `COMPLETED*` nur mit Nachweis `schritt`: Prüf-Task des Workflow, `COMPLETED*`, gezogen nach dem Beginn des Schritts |
 | AB-2 | Workflow mit Arbeitsplan → `COMPLETED*` nur mit Nachweis `arbeitsplan` (Hash des letzten Plans), Freigabe erteilt, alle Schritte erfolgreich; verbraucht die Freigabe |
 
+## Wiederaufnahme und Recovery (AP 4.J-a, ADR-026)
+
+Eine Wiederaufnahme ist kein Zustand: Ein unterbrochener Schritt-Task steht weiter auf `RUNNING`,
+der nächste Aufruf von `proxy-goose schritt` setzt ihn in seiner Sitzung fort, ohne zweite Ziehung.
+Befund (`goose.wiederaufnahme`) und Hinweis an das Modell ändern keinen Zustand; abgeschlossen wird
+nur nach bestandenem Stop-Gate.
+
+Bricht der Prozess während eines Prüflaufs ab, hat der Broker einen Auftrag ohne Ende:
+
+| Übergang des Prüf-Task | Wer | Bedingung |
+|---|---|---|
+| `RUNNING` → `RECOVERY_REQUIRED` | System | Verlust des Brokers im Lauf (`sandbox.broker_verloren`) oder Abgleich beim nächsten Start |
+| `RECOVERY_REQUIRED` → `FAILED` | System, nach der Freigabe eines Menschen | `proxy-goose broker recover`: Broker-Freigabe für genau diesen Befund, erteilt nur mit getippter Bestätigung; der Broker hat den Auftrag abgeschlossen (`sandbox.recover`). Grund `broker run lost; recovered with approval <id>; not repeated` |
+
+Der Auftrag wird nie wiederholt. Der Schritt-Task bleibt `RUNNING`; sein nächster Zug zieht einen
+neuen Prüflauf aus dem Prüfplan (ein Lauf mehr verbraucht).
+
 ## Ereignisse
 
 Jede Änderung ist ein Ereignis im Event Store; die Tabellen `tasks`,

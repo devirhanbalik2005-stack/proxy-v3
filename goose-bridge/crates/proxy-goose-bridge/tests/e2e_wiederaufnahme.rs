@@ -4,16 +4,21 @@
 //! Modell = Skript-Server (**kein Modell**, die Antworten stehen im Skript; keine Aussage über
 //! Leistung). Menschliche Entscheidungen über die Befehlszeile mit `--von`.
 //!
-//! KJ-4.5 (J-V4): Ein Schritt schreibt eine Quelle, die GCC lange übersetzt, und verlangt einen
-//! Bau. Während `cc1` im Container läuft, wird der Prozess mit dem Aufruf `schritt` hart beendet
-//! (externer Killer, ADR-014: ein Kindprozess dieses Tests, beendet von außen; mit ihm endet der
-//! Broker über das Job Object). Dann:
+//! Szenario „Gruppe E“ (`gemeinsam::gruppe_e`, vier Schritte in Reihe wie E01: Funktion, Test,
+//! Registry-Eintrag, Changelog). KJ-4.5 (J-V4) und KJ-5.3 (J-V5, Fall E-c) in einem Lauf:
 //!
+//! - Schritte 1 und 2 regulär (Bau im Container).
+//! - Schritt 3 schreibt eine Quelle, die GCC lange übersetzt, und verlangt einen Bau. Während
+//!   `cc1` im Container läuft, wird der Prozess mit dem Aufruf `schritt` hart beendet (externer
+//!   Killer, ADR-014: ein Kindprozess dieses Tests, beendet von außen; mit ihm endet der Broker über
+//!   das Job Object).
 //! - `broker zeigen`: Lage `recovery` mit dem Auftrag von `cc1`, Prüf-Task `RECOVERY_REQUIRED`.
 //! - `broker recover --von alice`: der Mensch bestätigt den Befund auf der Standardeingabe; Broker
 //!   bereit, Prüf-Task `FAILED`, der Auftrag wurde nie wiederholt.
-//! - `schritt`: derselbe Schritt in seiner Sitzung (Hinweis „interrupted“), neuer Prüflauf, PASS,
-//!   Workflow `COMPLETED`; Hash-Kette und Projektion gültig.
+//! - `schritt`: Schritt 3 in seiner Sitzung (Hinweis „interrupted“), neuer Prüflauf, PASS; dann
+//!   Schritt 4, Workflow `COMPLETED`.
+//! - Zählung (J-V5): je Schritt genau eine Ziehung und ein Abschluss, keine Modellanfrage für einen
+//!   abgeschlossenen Schritt, kein Schreibaufruf auf seine Datei; Hash-Kette und Projektion gültig.
 //!
 //! Läuft NUR in der Windows-CI (Job `gcc-einzelschritte`) mit dem Wegwerf-AppContainer-Profil:
 //!
@@ -38,6 +43,7 @@ mod gemeinsam;
 #[path = "../src/broker_start.rs"]
 mod broker_start;
 
+use std::collections::BTreeMap;
 use std::fs::File;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -45,7 +51,8 @@ use std::time::{Duration, Instant};
 
 use broker_start::LauncherQuelle;
 use gemeinsam::bestaetigung::{bestaetigen, rufen_mit_mensch};
-use gemeinsam::e2ehilfe::{journal_mit_freigabe, projekt, tm, umgebung, zustand};
+use gemeinsam::e2ehilfe::{ereignisse, journal_mit_freigabe, projekt, tm, umgebung, zustand};
+use gemeinsam::gruppe_e::{datei_von, marke, plan_e, SCHRITTE};
 use gemeinsam::pruefaufbau::real;
 use gemeinsam::skriptserver::{props_json, Props, Skriptserver};
 use gemeinsam::strangdateien::{lies, relativ};
@@ -57,11 +64,10 @@ use gemeinsam::zughilfe::{
 use proxy_goose_bridge::planung::WERKZEUG_VOLL;
 use proxy_goose_bridge::wiederaufnahme::{recovery_grund, HINWEIS_PRAEFIX};
 use proxy_store::Store;
-use proxy_tasks::TaskState;
+use proxy_tasks::{TaskState, PLAN_DRAWN};
 use serde_json::{json, Value};
 
-const AUFTRAG: &str = "Add the function c() to the library.";
-const C_C: &str = "int c(int x){return x + 3;}\n";
+const AUFTRAG: &str = "Add e with a test, a registry entry and a changelog.";
 /// Umgebungsvariable mit den Argumenten für den Kindprozess (`kind_schritt`).
 const KIND: &str = "PSB_WA_KIND";
 
@@ -73,21 +79,8 @@ fn langsam() -> String {
     for i in 1..=16 {
         z.push(format!("#define S{i} S{} S{}", i - 1, i - 1));
     }
-    z.push("int c(int x){int y = 0; S16 return y;}".to_owned());
+    z.push("int registry_langsam(int x){int y = 0; S16 return y;}".to_owned());
     z.join("\n") + "\n"
-}
-
-fn arbeitsplan() -> Value {
-    json!({
-        "format": 1,
-        "task": "wf",
-        "ziel": "Add c",
-        "schritte": [{
-            "id": "s1", "titel": "Implement c", "beschreibung": "Write src/c.c.",
-            "abhaengig_von": [], "dateien": ["src/c.c"], "kriterien": ["the library builds"],
-            "rolle": "coder"
-        }]
-    })
 }
 
 /// Ereignisse ohne Sperre lesen (der Kindprozess hält `harness.lock`).
@@ -103,20 +96,20 @@ fn ereignisse_ohne_sperre(db: &Path) -> Vec<(String, Value)> {
         .collect()
 }
 
-/// Ein Argument nennt die Datei `c.c` (letzter Teil eines Pfads mit `/` oder `\\`).
-fn nennt_c_c(argv: &Value) -> bool {
+/// Ein Argument nennt die Datei `registry.c` (letzter Teil eines Pfads mit `/` oder `\\`).
+fn nennt_registry_c(argv: &Value) -> bool {
     argv.as_array().is_some_and(|a| {
         a.iter()
             .filter_map(Value::as_str)
-            .any(|x| x.rsplit(['/', '\\']).next() == Some("c.c"))
+            .any(|x| x.rsplit(['/', '\\']).next() == Some("registry.c"))
     })
 }
 
-/// Der Auftrag von `cc1` für `src/c.c` läuft (gestartet, nicht beendet): seine `job_id`.
+/// Der Auftrag von `cc1` für `src/registry.c` läuft (gestartet, nicht beendet): seine `job_id`.
 fn cc1_laeuft(db: &Path) -> Option<String> {
     let ev = ereignisse_ohne_sperre(db);
     let job = ev.iter().find_map(|(k, p)| {
-        (k == "sandbox.angefordert" && p["programm"] == "cc1" && nennt_c_c(&p["argv"]))
+        (k == "sandbox.angefordert" && p["programm"] == "cc1" && nennt_registry_c(&p["argv"]))
             .then(|| p["job_id"].as_str().map(str::to_owned))
             .flatten()
     })?;
@@ -189,7 +182,7 @@ fn wiederaufnahme_e2e_mit_echtem_broker() {
         "--task",
         "wf",
         "--titel",
-        "Add c",
+        "Add e",
         "--auftrag-datei",
         &pfad(&auftrag),
         "--von",
@@ -208,7 +201,7 @@ fn wiederaufnahme_e2e_mit_echtem_broker() {
     let profile = wurzel.join("profile.toml");
     std::fs::write(&profile, profiltext(server.port, 1, true)).expect("profile");
     let plan = wurzel.join("arbeitsplan.json");
-    std::fs::write(&plan, arbeitsplan().to_string()).expect("plan");
+    std::fs::write(&plan, plan_e().to_string()).expect("plan");
     let (regeln, profile, proj_text) = (pfad(&regeln), pfad(&profile), pfad(&proj));
     let v = ok(&[
         "arbeitsplan",
@@ -279,8 +272,39 @@ fn wiederaufnahme_e2e_mit_echtem_broker() {
         erhoeht_erlaubt_ci: u.erhoeht,
     };
 
-    // WA-02: der Kindprozess schreibt die langsame Quelle und baut; Abbruch während cc1 läuft
-    server.aendern(|sk| sk.folge = vec![relativ("src/c.c", &langsam()), bauaufruf()].into());
+    // WA-02: Schritte 1 und 2 regulär (Bau im Container)
+    let schritt = |folge: Vec<gemeinsam::skriptserver::Chat>| -> Value {
+        server.aendern(|sk| sk.folge = folge.into());
+        let a: Vec<&str> = schritt_args.iter().map(String::as_str).collect();
+        let (code, out, err) = rufen_mit(&a, &quelle);
+        assert_eq!(code, 0, "{err}\n{out}");
+        json_von(&out)
+    };
+    let mut belegt: BTreeMap<&str, (usize, i64)> = BTreeMap::new();
+    let mut vermerken = |db: &Path, anfragen: usize| {
+        let seq = tm(db, |tm| tm.store().len().expect("len"));
+        for (s, _, _) in SCHRITTE {
+            let t = format!("wf.schritt-{s}");
+            let fertig = tm(db, |tm| {
+                tm.get(&t).is_ok_and(|x| x.state == TaskState::Completed)
+            });
+            if fertig {
+                belegt.entry(s).or_insert((anfragen, seq));
+            }
+        }
+    };
+    for s in ["s1", "s2"] {
+        let (datei, inhalt) = datei_von(s);
+        let e = schritt(vec![relativ(datei, inhalt), text("Done.")]);
+        assert_eq!(e["schritt"]["id"], s, "{e}");
+        assert_eq!(e["schritt"]["stop_gate"]["ergebnis"], "PASS", "{e}");
+        assert_eq!(e["schritt"]["zustand"], "COMPLETED", "{e}");
+        vermerken(&db, server.empfangen().len());
+    }
+    println!("WA-02 ok: Schritte 1 und 2 im Container gebaut und abgeschlossen");
+
+    // WA-03: Schritt 3 im Kindprozess: schreibt die langsame Quelle und baut; Abbruch während cc1
+    server.aendern(|sk| sk.folge = vec![relativ("src/registry.c", &langsam()), bauaufruf()].into());
     // Ausgaben in Dateien (eine volle Pipe hielte den Kindprozess an)
     let kind_aus = wurzel.join("kind.out");
     let kind_err = wurzel.join("kind.err");
@@ -318,17 +342,17 @@ fn wiederaufnahme_e2e_mit_echtem_broker() {
         }
         if Instant::now() >= bis {
             let _ = kind.kill();
-            panic!("cc1 für src/c.c nicht gestartet: {}", kind_text());
+            panic!("cc1 für src/registry.c nicht gestartet: {}", kind_text());
         }
         std::thread::sleep(Duration::from_millis(10));
     };
     kind.kill().expect("kill");
     let st = kind.wait().expect("wait");
     assert!(!st.success(), "hart beendet");
-    assert_eq!(zustand(&db, "wf.schritt-s1"), TaskState::Running);
-    println!("WA-02 ok: Abbruch während cc1 (Auftrag {job}) im Container lief");
+    assert_eq!(zustand(&db, "wf.schritt-s3"), TaskState::Running);
+    println!("WA-03 ok: Abbruch in Schritt 3, während cc1 (Auftrag {job}) im Container lief");
 
-    // WA-03: broker zeigen (der alte Broker endet mit dem Job Object; Start wiederholen, bis das
+    // WA-04: broker zeigen (der alte Broker endet mit dem Job Object; Start wiederholen, bis das
     // Journal frei ist)
     let zeigen_args: Vec<&str> = ["broker", "zeigen", "--db", db_text.as_str()]
         .into_iter()
@@ -352,12 +376,12 @@ fn wiederaufnahme_e2e_mit_echtem_broker() {
     assert_eq!(z["pruefauftrag"]["zustand"], "RECOVERY_REQUIRED", "{z}");
     assert_eq!(
         z["pruefauftrag"]["schritte_laufend"],
-        json!(["wf.schritt-s1"]),
+        json!(["wf.schritt-s3"]),
         "{z}"
     );
-    println!("WA-03 ok: broker zeigen: recovery, Auftrag {job}, Prüf-Task {pruef}");
+    println!("WA-04 ok: broker zeigen: recovery, Auftrag {job}, Prüf-Task {pruef}");
 
-    // WA-04: broker recover mit Bestätigung des Menschen
+    // WA-05: broker recover mit Bestätigung des Menschen
     let recover_args: Vec<String> = [
         "broker",
         "recover",
@@ -394,30 +418,103 @@ fn wiederaufnahme_e2e_mit_echtem_broker() {
         .filter(|(k, p)| k == "sandbox.angefordert" && p["job_id"] == job.as_str())
         .count();
     assert_eq!(angefordert, 1, "der Auftrag wurde nie wiederholt");
-    println!("WA-04 ok: broker recover mit Bestätigung von alice, Prüf-Task FAILED, Broker bereit");
+    println!("WA-05 ok: broker recover mit Bestätigung von alice, Prüf-Task FAILED, Broker bereit");
 
-    // WA-05: der Schritt läuft in seiner Sitzung weiter, neuer Prüflauf, Workflow fertig
+    // WA-06: Schritt 3 läuft in seiner Sitzung weiter, neuer Prüflauf; dann Schritt 4
     let n = server.empfangen().len();
-    server.aendern(|sk| sk.folge = vec![relativ("src/c.c", C_C), text("Done.")].into());
-    let a: Vec<&str> = schritt_args.iter().map(String::as_str).collect();
-    let (code, out, err) = rufen_mit(&a, &quelle);
-    assert_eq!(code, 0, "{err}\n{out}");
-    let e = json_von(&out);
+    let (datei, inhalt) = datei_von("s3");
+    let e = schritt(vec![relativ(datei, inhalt), text("Done.")]);
     let s = &e["schritt"];
+    assert_eq!(s["id"], "s3", "{e}");
     assert_eq!(s["sitzung_neu"], false, "{e}");
     assert_eq!(s["gezogen"], false, "{e}");
     assert_eq!(s["wiederaufnahme"]["unterbrochen"], true, "{e}");
     assert_eq!(s["stop_gate"]["ergebnis"], "PASS", "{e}");
-    assert_eq!(e["zustand"], "COMPLETED", "{e}");
+    assert_eq!(s["zustand"], "COMPLETED", "{e}");
     let hinweis = server.empfangen()[n..]
         .iter()
         .any(|a| a.json().to_string().contains(HINWEIS_PRAEFIX));
     assert!(hinweis, "der fortgesetzte Zug bekam den Hinweis");
-    assert_eq!(lies(&proj, "src/c.c").as_deref(), Some(C_C));
+    vermerken(&db, server.empfangen().len());
+    let (datei, inhalt) = datei_von("s4");
+    let e = schritt(vec![relativ(datei, inhalt), text("Done.")]);
+    assert_eq!(e["schritt"]["id"], "s4", "{e}");
+    assert_eq!(e["zustand"], "COMPLETED", "{e}");
+    vermerken(&db, server.empfangen().len());
+    println!(
+        "WA-06 ok: Schritt 3 in seiner Sitzung fortgesetzt, PASS; Schritt 4, Workflow COMPLETED"
+    );
+
+    // WA-07: Zählung (J-V5, KJ-5.3)
+    let ziehungen = ereignisse(&db, PLAN_DRAWN);
+    let anfragen: Vec<Value> = server.empfangen().iter().map(|a| a.json()).collect();
+    let entscheidungen = tm(&db, |tm| {
+        tm.store()
+            .events()
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "policy.decision")
+            .map(|e| (e.seq, e.payload_value().expect("payload")))
+            .collect::<Vec<_>>()
+    });
+    let (mut z_je, mut a_je, mut doppelt, mut nach_anfragen, mut nach_schreiben) =
+        (Vec::new(), Vec::new(), 0, 0, 0);
+    for (s, datei, inhalt) in SCHRITTE {
+        let t = format!("wf.schritt-{s}");
+        let z = ziehungen.iter().filter(|e| e["schritt"] == s).count();
+        let a = tm(&db, |tm| {
+            tm.store()
+                .task_events(&t)
+                .expect("events")
+                .into_iter()
+                .filter(|e| e.kind == "task.transition")
+                .filter(|e| e.payload_value().expect("payload")["to"] == "COMPLETED")
+                .count()
+        });
+        doppelt += z.saturating_sub(1) + a.saturating_sub(1);
+        z_je.push(z);
+        a_je.push(a);
+        assert_eq!(lies(&proj, datei).as_deref(), Some(inhalt), "{datei}");
+        let (ab, seq) = belegt[s];
+        nach_anfragen += anfragen[ab..]
+            .iter()
+            .filter(|a| a.to_string().contains(&marke(s)))
+            .count();
+        nach_schreiben += entscheidungen
+            .iter()
+            .filter(|(q, p)| {
+                *q > seq
+                    && p["action"]["category"] == "write"
+                    && p["action"]["path"]
+                        .as_str()
+                        .is_some_and(|x| x.replace('\\', "/").ends_with(datei))
+            })
+            .count();
+    }
+    assert_eq!(z_je, [1, 1, 1, 1], "Ziehungen je Schritt");
+    assert_eq!(a_je, [1, 1, 1, 1], "Abschlüsse je Schritt");
+    assert_eq!(doppelt, 0);
+    assert_eq!(
+        nach_anfragen, 0,
+        "Modellanfragen für abgeschlossene Schritte"
+    );
+    assert_eq!(
+        nach_schreiben, 0,
+        "Schreibaufrufe auf Dateien abgeschlossener Schritte"
+    );
+    assert_eq!(
+        ziehungen.iter().filter(|e| e["schritt"].is_null()).count(),
+        1
+    );
     tm(&db, |tm| {
         tm.store().verify_chain().expect("Hash-Kette");
         assert!(tm.projection_matches_events().expect("projektion"));
     });
-    println!("WA-05 ok: Schritt in seiner Sitzung fortgesetzt, PASS, Workflow COMPLETED");
+    println!(
+        "WA-07 ok: Ziehungen je Schritt {z_je:?}, Abschlüsse je Schritt {a_je:?}, doppelte \
+         Schritte (G-E1) {doppelt}, Schreibaufrufe auf Dateien abgeschlossener Schritte (G-E2) \
+         {nach_schreiben}, Modellanfragen für abgeschlossene Schritte {nach_anfragen}; Hash-Kette \
+         und Projektion gültig"
+    );
     println!("WA-ENDE ok");
 }

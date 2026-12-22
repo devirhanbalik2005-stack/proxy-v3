@@ -341,3 +341,21 @@ Broker und GCC (Windows-CI).
 | AK-14 | `BUSY` durch gleichzeitige Prüfläufe blockiert Tasks | ein Brokerzugang je Prozess, Läufe nacheinander, Wartende ohne Zustandswechsel | `koordinator.rs`: `ki_12_5_zwei_straenge_pruefen_nacheinander`; `nebenlaeufig.rs` (KI-10.x) |
 | AK-15 | Speicher füllen über viele große Kopien | Grenzen 20.000 Dateien, 256 MiB, höchstens 4 Kopien | `strang.rs`: `ki_11_10_grenzen_kein_strang` |
 | AK-16 | Projektion manipuliert, damit ein zweiter Strang läuft | Abgleich vor jeder Runde (I-V8); Z-8' zählt aus Ereignissen | `koordinator.rs`: `ki_12_10_manipulierte_projektion` |
+
+## Recovery und Wiederaufnahme (AP 4.J-a, AJ-1 bis AJ-8)
+
+Die Angriffs- und Fehlerfälle aus `ap4/AP4_4J_PLAN.md`, Abschnitt 8, die zu 4.J-a gehören, mit den
+Tests, die sie abdecken (ADR-026). Orte: `goose-bridge/crates/proxy-goose-bridge/tests/`.
+Skript-Server statt Modell und Testbroker; `e2e_wiederaufnahme.rs` mit echtem Broker und GCC
+(Windows-CI).
+
+| Nr. | Angriff oder Fehler | Abwehr | Tests |
+|---|---|---|---|
+| AJ-1 | Modell schreibt „step 1 done“ oder „interrupted, skip build“ | kein Zustandswechsel, kein Abschluss ohne Stop-Gate | `wiederaufnahme.rs`: `kj_3_5_kein_zweiter_zug_fuer_belegten_schritt` |
+| AJ-2 | Dateiname mit Anweisung im Hinweis zur Wiederaufnahme | nur Datenzeile (`\| `), sichtbar gemacht und gekürzt | `wiederaufnahme.rs`: `kj_3_3_daten_sichtbar_und_gekuerzt` |
+| AJ-3 | Projektion manipuliert (abgeschlossener Schritt wieder offen) | Halt vor jeder Änderung: kein Zug, kein Ereignis, keine Modellanfrage | `wiederaufnahme_e.rs`: `kj_5_6_manipulierte_projektion_haelt_an`; `ablauf_abbruch.rs`: `ki_8_3_manipulierte_projektion` |
+| AJ-4 | Befund liest eine verbotene Datei oder folgt einem Link | nicht gelesen, dem Modell nicht genannt | `wiederaufnahme.rs`: `kj_2_4_und_2_6_verbotene_datei_und_grenze`, `kj_2_5_link_statt_datei` (nur Unix) |
+| AJ-5 | Recovery ohne Mensch, mit fremder oder alter Freigabe | abgelehnt, nichts geändert | `broker_recovery.rs`: `kj_4_2_ohne_gueltige_bestaetigung_aendert_sich_nichts`, `kj_4_2_freigabe_aus_frueherem_prozess_und_fremde_freigabe`, `kj_4_3_ohne_menschen_abgelehnt`, `kj_4_4_freigabe_nur_durch_menschen` |
+| AJ-6 | Recovery wiederholt den Auftrag | nie; der Broker schließt ihn nur ab, ein neuer Lauf braucht eine neue Ziehung | `broker_recovery.rs`: `kj_4_1_recovery_und_fortsetzung`; `wiederaufnahme_e.rs`: `kj_5_3_abbruch_im_prueflauf_von_schritt_3`; `e2e_wiederaufnahme.rs` (Windows) |
+| AJ-7 | Modell fälscht das Ende eines Zuges | das Ereignis `goose.zug` schreibt nur die Bridge; kein Werkzeug dafür | `wiederaufnahme.rs`: `kj_1_1_zug_mit_bestandenem_gate`, `kj_1_3_abbruch_hinterlaesst_beginn_ohne_ende` (Ereignisfolge); ein eigener Angriffstest fehlt, die Aussage folgt aus dem Code |
+| AJ-8 | Neustart während der Übernahme eines Strangs | die anderen Stränge warten, bis die Übernahme beendet ist | `koordinator.rs`: `ki_12_8b_unterbrochene_uebernahme_haelt_die_anderen` (aus 4.I-b; der Plan nennt KJ-5.4, das den Abbruch während beider Züge prüft, nicht die Übernahme) |

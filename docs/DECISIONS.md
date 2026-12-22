@@ -1630,7 +1630,8 @@ nicht anders angegeben.
   „Wie empfohlen freigeben“). 4.J ist geteilt (D-J1): 4.J-a Recovery (J-V1 bis J-V5) mit eigener
   Abnahme; 4.J-b Memory erst nach einer eigenen Spezifikation mit Freigabe (J-V6). Umgesetzt: J-V1,
   J-V2, J-V3, J-V4 (Bedienweg abweichend vom Plan: ein Befehl mit Bestätigung statt drei getrennter
-  Befehle, freigegeben am 22.12.2026, 00:45 mit der Karte „Ein Befehl mit Bestätigung“).
+  Befehle, freigegeben am 22.12.2026, 00:45 mit der Karte „Ein Befehl mit Bestätigung“), J-V5.
+  Abnahme von 4.J-a offen.
 - **Kontext:** Belegte Schritte werden seit 4.I-a übersprungen (Auswahl nur aus dem Event Store,
   Abschluss nur mit Nachweis, Absturzfenster I-V8, ADR-024). Offen blieb nach D-I9, wie
   unterbrochene Arbeit fortgesetzt und bewertet wird. Ein unterbrochener Zug war im Event Store
@@ -1690,7 +1691,11 @@ nicht anders angegeben.
   der bei jedem Start wie der echte eine Zeile `oeffnen` schreibt), KJ-4.5 in
   `tests/e2e_wiederaufnahme.rs` (nur Windows-CI: Abbruch des Prozesses während `cc1` im Container,
   externer Killer, Recovery, Fortsetzung bis `COMPLETED`), KJ-4.6 im Architekturtest, Gegenproben
-  M-287 bis M-296.
+  M-287 bis M-296. J-V5 (Gruppe E ohne Modell, Zählung nach G-E1 und G-E2 aus dem Event Store):
+  KJ-5.1 bis KJ-5.6 in `tests/wiederaufnahme_e.rs`, KJ-5.3 zusätzlich mit echtem Broker in
+  `tests/e2e_wiederaufnahme.rs`; Gegenproben M-297 bis M-302, davon M-298 und M-300 ohne Wirkung
+  auf die Ziehung und nicht erkannt. Das ist kein Nachweis über ein Modell; die Gruppe-E-Messung
+  bleibt in 4.K mit eigener Freigabe.
 - **Folgen:** Eine Ereignisart mehr je Zug (zwei Ereignisse). KF-5.1 erwartet nach dem Ende des Task
   zusätzlich das Ende des Zuges. J-V2: Am Ende jedes Zuges liest die Bridge die geschriebenen
   Dateien des Task (mit Prüfung der Richtlinie je Datei); bei einer Fortsetzung zusätzlich einmal

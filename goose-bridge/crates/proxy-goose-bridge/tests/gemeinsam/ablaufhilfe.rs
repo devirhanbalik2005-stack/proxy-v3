@@ -14,6 +14,7 @@ use proxy_sandbox::testbroker::{TestBroker, TOKEN};
 use proxy_tasks::{TaskManager, TaskState, PLAN_DRAWN};
 use serde_json::{json, Value};
 
+use super::bestaetigung::rufen_mit_mensch;
 use super::pruefaufbau::info;
 use super::skriptserver::Chat;
 use super::zugaufbau::Zugaufbau;
@@ -264,10 +265,36 @@ impl Ablauf {
         json_von(&out)
     }
 
+    /// `--broker <exe> --broker-konfig <datei>` des Testbrokers (die Pfade sind nur Angaben).
+    pub fn broker_args(&self) -> Vec<String> {
+        vec![
+            "--broker".into(),
+            pfad(&self.a.wurzel.join("broker.exe")),
+            "--broker-konfig".into(),
+            pfad(&self.a.wurzel.join("broker.conf")),
+        ]
+    }
+
+    /// `broker recover --db … extra … --broker …` (AP 4.J-a, J-V4); der Mensch tippt, was
+    /// `antwort` aus der Frage bildet. Exit-Code, Ausgabe, Fehlerausgabe.
+    pub fn broker_recover(
+        &self,
+        extra: &[&str],
+        antwort: impl FnMut(&str) -> Option<String>,
+    ) -> (i32, String, String) {
+        let mut a: Vec<String> = vec![
+            "broker".into(),
+            "recover".into(),
+            "--db".into(),
+            self.a.db.clone(),
+        ];
+        a.extend(extra.iter().map(|s| (*s).to_owned()));
+        a.extend(self.broker_args());
+        rufen_mit_mensch(&a, &self.quelle, antwort)
+    }
+
     pub fn schritt_args(&self, max: &str) -> Vec<String> {
-        let exe = pfad(&self.a.wurzel.join("broker.exe"));
-        let konfig = pfad(&self.a.wurzel.join("broker.conf"));
-        [
+        let mut args: Vec<String> = [
             "schritt",
             "--db",
             &self.a.db,
@@ -283,14 +310,12 @@ impl Ablauf {
             "clib",
             "--max-schritte",
             max,
-            "--broker",
-            &exe,
-            "--broker-konfig",
-            &konfig,
         ]
         .iter()
         .map(|s| (*s).to_owned())
-        .collect()
+        .collect();
+        args.extend(self.broker_args());
+        args
     }
 
     /// `schritt` mit höchstens `max` Modellschritten; Exit-Code, Ausgabe, Fehler.
