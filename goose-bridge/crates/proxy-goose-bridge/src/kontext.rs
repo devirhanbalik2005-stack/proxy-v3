@@ -429,7 +429,7 @@ pub(crate) fn arbeitsordner(sitzung: &Sitzung) -> Result<Arbeitsordner, String> 
 }
 
 /// Liest eine Datei, die die Richtlinie erlaubt hat, und gibt ihren Zustand zurück.
-fn hash_von(ao: &Arbeitsordner, p: &proxy_index::ModellPfad) -> Dateizustand {
+pub(crate) fn hash_von(ao: &Arbeitsordner, p: &proxy_index::ModellPfad) -> Dateizustand {
     let md = match ao.ohne_links(p) {
         Ok(md) => md,
         Err(IndexFehler::Fehlt { .. }) => return Dateizustand::Fehlt,

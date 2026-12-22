@@ -4,7 +4,7 @@
 
 mod gemeinsam;
 
-use gemeinsam::{anfrage, aufbau, erlaubt, pruefen, unter, wurzel};
+use gemeinsam::{anfrage, aufbau, aufbau_mit, erlaubt, pruefen, unter, wurzel};
 use goose::conversation::message::ToolRequest;
 use goose::permission::permission_judge::PermissionCheckResult;
 use goose::tool_inspection::apply_inspection_results_to_permissions;
@@ -333,6 +333,62 @@ async fn load_skill_ist_trotz_regel_gesperrt() {
             "{p}"
         );
     }
+}
+
+/// AP 4.J-b, KJ-7.5 (F-M7, AJ-9): Die Memory-Werkzeuge von Goose sind Invariante. Auch mit einer
+/// Regel, die sie ausdrücklich erlaubt, und mit einer breiten Regel ohne `tools` lehnt der
+/// Inspector ab; `proxy_knowledge__memory` entscheidet weiter die Regel.
+#[tokio::test]
+async fn kj_7_5_goose_memory_ist_trotz_regel_gesperrt() {
+    let werkzeuge = [
+        "remember_memory",
+        "memory__remember_memory",
+        "Memory__Retrieve_Memories",
+        "memory__remove_memory_category",
+        "remove_specific_memory",
+        "chatrecall",
+        "chatrecall__chatrecall",
+    ];
+    let breit =
+        "version = 1\n[[rule]]\nid = \"alles\"\neffect = \"allow\"\ncategories = [\"mcp\"]\n";
+    let einzeln = format!("{breit}tools = {werkzeuge:?}\n");
+    for toml in [breit, einzeln.as_str()] {
+        let a = aufbau_mit(FakeFs::default(), toml);
+        let anfragen: Vec<_> = werkzeuge
+            .iter()
+            .map(|w| {
+                anfrage(
+                    w,
+                    w,
+                    json!({"category": "x", "data": "y", "is_global": true}),
+                )
+            })
+            .collect();
+        let e = pruefen(&a.bridge, "s1", &anfragen).await;
+        assert_eq!(
+            e.iter().map(erlaubt).collect::<Vec<_>>(),
+            [false; 7],
+            "{toml}"
+        );
+        let ereignisse = policy_ereignisse(&a.bridge);
+        assert_eq!(ereignisse.len(), 7, "{ereignisse:?}");
+        for (_, p) in &ereignisse {
+            assert_eq!(p["decision"]["effect"], "deny", "{p}");
+            assert_eq!(
+                p["decision"]["reason"],
+                "invariant: Goose-Werkzeuge memory und chatrecall sind in Proxy-Sitzungen gesperrt",
+                "{p}"
+            );
+        }
+    }
+    let a = aufbau_mit(FakeFs::default(), breit);
+    let e = pruefen(
+        &a.bridge,
+        "s1",
+        &[anfrage("m", "proxy_knowledge__memory", json!({"id": "w1"}))],
+    )
+    .await;
+    assert_eq!(e.iter().map(erlaubt).collect::<Vec<_>>(), [true]);
 }
 
 #[tokio::test]

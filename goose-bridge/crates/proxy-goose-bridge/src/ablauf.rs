@@ -487,15 +487,15 @@ async fn sitzung_fuer<F: FsCheck + Send + Sync + 'static>(
 
 /// Erfolgreicher Abschluss eines Task (letzter Übergang nach `COMPLETED` oder
 /// `COMPLETED_WITH_WARNINGS`).
-struct Abschluss {
-    belege: Vec<Evidence>,
+pub(crate) struct Abschluss {
+    pub(crate) belege: Vec<Evidence>,
     warnungen: Vec<String>,
     /// Folgenummer des Übergangs.
     seq: i64,
 }
 
 /// Der erfolgreiche Abschluss von `task_id`, falls es einen gibt.
-fn abschluss(tm: &TaskManager, task_id: &str) -> Result<Option<Abschluss>, String> {
+pub(crate) fn abschluss(tm: &TaskManager, task_id: &str) -> Result<Option<Abschluss>, String> {
     let Some(e) = tm
         .store()
         .task_events(task_id)
@@ -718,7 +718,26 @@ fn schritt_abschliessen(
 /// Workflow-Task abschließen, wenn alle Schritte erledigt sind (eine Transaktion): `VALIDATING`,
 /// dann `COMPLETED` (oder mit Warnungen der Schritte `COMPLETED_WITH_WARNINGS`) mit den Nachweisen
 /// `arbeitsplan` (Hash des Plans) und `pruefplan` (die des zuletzt abgeschlossenen Schritts).
-fn workflow_abschliessen(tm: &mut TaskManager, wf: &str) -> Result<TaskState, String> {
+///
+/// AP 4.J-b, J-V7: In derselben Transaktion entsteht der Memory-Eintrag des Systems
+/// ([`crate::gedaechtnis::system_vorbereiten`]). Gibt es keinen (keine vollständige Dateiliste, Text
+/// nicht abgelegt), schließt der Workflow trotzdem ab. Ergebnis: Angabe `wissen` für die Ausgabe,
+/// die Id des Eintrags oder der Grund, warum es keinen gibt.
+fn workflow_abschliessen<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    angaben: &Schrittangaben,
+) -> Result<Value, String> {
+    bridge
+        .mit_ablage(|a| workflow_abschliessen_in(a, angaben))
+        .ok_or("event store not available")?
+}
+
+fn workflow_abschliessen_in(
+    ablage: &mut proxy_sandbox::ablage::Ablage,
+    angaben: &Schrittangaben,
+) -> Result<Value, String> {
+    let wf = angaben.workflow.as_str();
+    let tm = ablage.tm();
     let wp = freigegebener_arbeitsplan(tm, wf)?;
     let mut letzte: Option<(Vec<Evidence>, i64)> = None;
     let mut warnungen = Vec::new();
@@ -749,32 +768,49 @@ fn workflow_abschliessen(tm: &mut TaskManager, wf: &str) -> Result<TaskState, St
     } else {
         TaskState::CompletedWithWarnings
     };
+    let eintrag = crate::gedaechtnis::system_vorbereiten(
+        ablage,
+        wf,
+        &wp,
+        &belege,
+        ziel,
+        &angaben.arbeitsordner,
+        angaben.projekt.as_deref(),
+    );
     let sys = Principal::System;
-    tm.atomic(|t| {
-        t.transition(
-            wf,
-            TaskState::Validating,
-            eingabe("proxy-goose schritt: all steps of the work plan are done"),
-            &sys,
-        )?;
-        t.transition(
-            wf,
-            ziel,
-            TransitionInput {
-                reason: format!(
-                    "proxy-goose schritt: every step of work plan {} completed",
-                    wp.sha256
-                ),
-                evidence: belege.clone(),
-                warnings: warnungen.clone(),
-                approval_id: None,
-            },
-            &sys,
-        )?;
-        Ok(())
+    ablage
+        .tm()
+        .atomic(|t| {
+            t.transition(
+                wf,
+                TaskState::Validating,
+                eingabe("proxy-goose schritt: all steps of the work plan are done"),
+                &sys,
+            )?;
+            t.transition(
+                wf,
+                ziel,
+                TransitionInput {
+                    reason: format!(
+                        "proxy-goose schritt: every step of work plan {} completed",
+                        wp.sha256
+                    ),
+                    evidence: belege.clone(),
+                    warnings: warnungen.clone(),
+                    approval_id: None,
+                },
+                &sys,
+            )?;
+            if let Ok(e) = &eintrag {
+                e.eintragen(t, None)?;
+            }
+            Ok(())
+        })
+        .map_err(|e| format!("workflow {wf} not completed: {e}"))?;
+    Ok(match eintrag {
+        Ok(e) => json!({ "id": e.id(), "grund": null }),
+        Err(g) => json!({ "id": null, "grund": format!("no knowledge entry: {g}") }),
     })
-    .map_err(|e| format!("workflow {wf} not completed: {e}"))?;
-    Ok(ziel)
 }
 
 /// Workflow `RUNNING` → `BLOCKED`, weil der Schritt `id` gescheitert ist (ein Mensch entscheidet).
@@ -850,6 +886,9 @@ pub struct Schrittergebnis {
     pub gesamt: u32,
     /// AP 4.I-b, I-V11: Strang des Schritts (Kopie, Übernahme), wenn es einen gibt.
     pub strang: Option<Value>,
+    /// AP 4.J-b, J-V7: Memory-Eintrag zum Abschluss des Workflow (`id` oder `grund`), nur wenn
+    /// dieser Aufruf ihn abgeschlossen hat.
+    pub wissen: Option<Value>,
 }
 
 fn fortschritt(tm: &TaskManager, wf: &str) -> Result<(u32, u32), String> {
@@ -889,6 +928,7 @@ fn ergebnis<F: FsCheck + Send + Sync + 'static>(
         erledigt,
         gesamt,
         strang: None,
+        wissen: None,
     })
 }
 
@@ -928,9 +968,9 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
             )
         }
         Lage::Fertig => {
-            mit_tm(bridge, |tm| workflow_abschliessen(tm, wf))?;
+            let wissen = workflow_abschliessen(bridge, angaben)?;
             let _ = crate::strang::aufraeumen(bridge, wf);
-            return ergebnis(
+            let mut e = ergebnis(
                 bridge,
                 wf,
                 false,
@@ -939,7 +979,9 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
                 Some(format!(
                     "all steps of {wf} were done; the workflow is completed"
                 )),
-            );
+            )?;
+            e.wissen = Some(wissen);
+            return Ok(e);
         }
         Lage::Gescheitert { schritt } => {
             mit_tm(bridge, |tm| workflow_anhalten(tm, wf, &schritt))?;
@@ -975,13 +1017,12 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         .filter(|st| st.beginn.is_some() && st.konflikt.is_none())
     {
         let u = strang_uebernehmen(bridge, angaben, &s, &task_id, &st.session_id)?;
-        let mut workflow_abgeschlossen = false;
+        let mut wissen = None;
         if u.abgeschlossen
             && mit_tm(bridge, |tm| lage(tm, angaben).map(|l| l == Lage::Fertig)).unwrap_or(false)
         {
-            mit_tm(bridge, |tm| workflow_abschliessen(tm, wf))?;
+            wissen = Some(workflow_abschliessen(bridge, angaben)?);
             let _ = crate::strang::aufraeumen(bridge, wf);
-            workflow_abgeschlossen = true;
         }
         let meldung = u.meldung.clone().or_else(|| {
             Some(format!(
@@ -992,8 +1033,9 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
                     .unwrap_or_default()
             ))
         });
-        let mut e = ergebnis(bridge, wf, gestartet, None, workflow_abgeschlossen, meldung)?;
+        let mut e = ergebnis(bridge, wf, gestartet, None, wissen.is_some(), meldung)?;
         e.strang = Some(u.json);
+        e.wissen = wissen;
         return Ok(e);
     }
     let mut strang_meldung = None;
@@ -1123,7 +1165,7 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         }
     }
     let schritt_zustand = zustand(bridge, &task_id)?;
-    let mut workflow_abgeschlossen = false;
+    let mut wissen = None;
     let mut meldung = None;
     if planaenderung.is_some() {
         meldung = Some(format!(
@@ -1136,9 +1178,8 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         ));
     } else if abgeschlossen {
         if mit_tm(bridge, |tm| lage(tm, angaben).map(|l| l == Lage::Fertig)).unwrap_or(false) {
-            mit_tm(bridge, |tm| workflow_abschliessen(tm, wf))?;
+            wissen = Some(workflow_abschliessen(bridge, angaben)?);
             let _ = crate::strang::aufraeumen(bridge, wf);
-            workflow_abgeschlossen = true;
         }
     } else if arbeitsplan::stand(Some(&mit_tm(bridge, |tm| {
         tm.get(&task_id).map_err(fehler)
@@ -1182,15 +1223,9 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         planaenderung,
         wiederaufnahme,
     };
-    let mut e = ergebnis(
-        bridge,
-        wf,
-        gestartet,
-        Some(zug),
-        workflow_abgeschlossen,
-        meldung,
-    )?;
+    let mut e = ergebnis(bridge, wf, gestartet, Some(zug), wissen.is_some(), meldung)?;
     e.strang = strang_json;
+    e.wissen = wissen;
     Ok(e)
 }
 
@@ -1348,6 +1383,10 @@ pub fn als_json(e: &Schrittergebnis) -> Value {
     // AP 4.I-b, I-V11: nur mit Strang (die Ausgabe von 4.I-a bleibt gleich)
     if let Some(st) = &e.strang {
         aus["strang"] = st.clone();
+    }
+    // AP 4.J-b, J-V7: nur beim Abschluss des Workflow
+    if let Some(w) = &e.wissen {
+        aus["wissen"] = w.clone();
     }
     aus
 }
@@ -1573,6 +1612,9 @@ pub struct Rundenergebnis {
     pub meldung: Option<String>,
     pub erledigt: u32,
     pub gesamt: u32,
+    /// AP 4.J-b, J-V7: Memory-Eintrag zum Abschluss des Workflow (wie
+    /// [`Schrittergebnis::wissen`]).
+    pub wissen: Option<Value>,
 }
 
 impl Rundenergebnis {
@@ -1623,6 +1665,7 @@ fn rundenergebnis<F: FsCheck + Send + Sync + 'static>(
         meldung,
         erledigt,
         gesamt,
+        wissen: None,
     })
 }
 
@@ -1689,9 +1732,9 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
             )
         }
         Rundenlage::Fertig => {
-            mit_tm(bridge, |tm| workflow_abschliessen(tm, wf))?;
+            let wissen = workflow_abschliessen(bridge, angaben)?;
             let _ = crate::strang::aufraeumen(bridge, wf);
-            return rundenergebnis(
+            let mut e = rundenergebnis(
                 bridge,
                 wf,
                 false,
@@ -1702,7 +1745,9 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
                 Some(format!(
                     "all steps of {wf} were done; the workflow is completed"
                 )),
-            );
+            )?;
+            e.wissen = Some(wissen);
+            return Ok(e);
         }
         Rundenlage::Gescheitert { schritt } => {
             mit_tm(bridge, |tm| workflow_anhalten(tm, wf, &schritt))?;
@@ -2139,7 +2184,7 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
     }
 
     // Nach der Runde: Planänderung melden, gescheiterte Stränge anhalten, sonst abschließen
-    let mut workflow_abgeschlossen = false;
+    let mut wissen = None;
     let mut meldung = None;
     let wf_zustand = zustand(bridge, wf)?;
     if let Some(p) = ergebnisse
@@ -2176,31 +2221,32 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
         })
         .unwrap_or(false)
         {
-            mit_tm(bridge, |tm| workflow_abschliessen(tm, wf))?;
+            wissen = Some(workflow_abschliessen(bridge, angaben)?);
             let _ = crate::strang::aufraeumen(bridge, wf);
-            workflow_abgeschlossen = true;
         }
     } else if wf_zustand == TaskState::Blocked {
         meldung = Some(format!(
             "workflow {wf} is BLOCKED (see the strands of this round); a human decides"
         ));
     }
-    rundenergebnis(
+    let mut e = rundenergebnis(
         bridge,
         wf,
         gestartet,
         (k_plan, k),
         ergebnisse,
         wartend,
-        workflow_abgeschlossen,
+        wissen.is_some(),
         meldung,
-    )
+    )?;
+    e.wissen = wissen;
+    Ok(e)
 }
 
 /// Ergebnis einer Runde als JSON für die Befehlszeile: je Strang wie `schritt` (Zug, Strang,
 /// Meldung), dazu die wartenden Schritte.
 pub fn runde_als_json(e: &Rundenergebnis) -> Value {
-    json!({
+    let mut aus = json!({
         "task_id": e.workflow,
         "workflow_gestartet": e.workflow_gestartet,
         "parallel": { "k": e.k, "wirksam": e.k_wirksam },
@@ -2219,7 +2265,11 @@ pub fn runde_als_json(e: &Rundenergebnis) -> Value {
         "abgeschlossen": e.workflow_abgeschlossen,
         "fortschritt": { "erledigt": e.erledigt, "gesamt": e.gesamt },
         "meldung": e.meldung,
-    })
+    });
+    if let Some(w) = &e.wissen {
+        aus["wissen"] = w.clone();
+    }
+    aus
 }
 
 #[cfg(test)]

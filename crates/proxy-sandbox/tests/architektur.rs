@@ -465,3 +465,43 @@ fn planformat_ohne_datei_netz_und_store() {
         ["proxy-store", "serde_json", "sha2", "thiserror"]
     );
 }
+
+/// AP 4.J-b, KJ-7.8: Das Format eines Memory-Eintrags (`proxy-knowledge/src/gedaechtnis.rs`) ist reine
+/// Logik: keine Dateien, kein Netz, keine Prozesse, kein Event Store. Aus `proxy-store` nutzt es
+/// nur `canonical_json`. Es kennt keinen Weg, etwas zu speichern; schreiben kann nur die Bridge
+/// (System und Befehl des Menschen).
+#[test]
+fn memory_format_ist_reine_logik() {
+    let (name, text) = quellen()
+        .into_iter()
+        .find(|(n, _)| n == "proxy-knowledge/src/gedaechtnis.rs")
+        .expect("proxy-knowledge/src/gedaechtnis.rs fehlt");
+    let c = code(&text);
+    for v in [
+        "std::fs",
+        "fs::",
+        "File::",
+        "OpenOptions",
+        "std::net",
+        "TcpStream",
+        "UdpSocket",
+        "std::process",
+        "std::env",
+        "env::var",
+        "rusqlite",
+        "Store::",
+        "record_goose",
+        "proxy_tasks",
+        "proxy_policy",
+        "proxy_index",
+        "proxy_sandbox",
+    ] {
+        assert!(!c.contains(v), "{name} enthaelt {v:?}");
+    }
+    for (i, _) in c.match_indices("proxy_store") {
+        assert!(
+            c[i..].starts_with("proxy_store::canonical_json"),
+            "{name}: proxy_store nur fuer canonical_json"
+        );
+    }
+}

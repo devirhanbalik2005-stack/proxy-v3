@@ -99,6 +99,7 @@ use serde_json::{json, Value};
 
 mod aufgaben;
 mod broker;
+mod wissen;
 
 use crate::abbildung::Sitzung;
 use crate::arbeitsplan::Art;
@@ -150,6 +151,12 @@ usage:
   proxy-goose broker recover --db <file> --von <name> --grund <text>
                              --broker <exe> --broker-konfig <file> [--frist-s <n>]
                              (asks for a typed confirmation on standard input)
+  proxy-goose wissen anlegen --db <file> --arbeitsordner <dir> --von <name> --titel <text>
+                             --datei <file> (--dateien <a,b> | --ohne-dateien)
+                             [--projekt <name>]
+                             (the model reads this text and it is kept: no keys or passwords)
+  proxy-goose wissen zeigen --db <file> --arbeitsordner <dir> [--id <id>]
+  proxy-goose wissen zurueckziehen --db <file> --id <id> --von <name> [--grund <text>]
   proxy-goose --version | --help
 
 exit codes: 0 ok, 1 error, 4 store or links inconsistent
@@ -440,6 +447,9 @@ fn ausfuehren(
             aufgaben::arbeitsplan_zuruecknehmen(&args[2..], Art::Zurueckgezogen, out)
         }
         ["arbeitsplan", "neu", ..] => aufgaben::arbeitsplan_neu(&args[2..], out),
+        ["wissen", "anlegen", ..] => wissen::anlegen(&args[2..], out),
+        ["wissen", "zeigen", ..] => wissen::zeigen(&args[2..], out),
+        ["wissen", "zurueckziehen", ..] => wissen::zurueckziehen(&args[2..], out),
         ["broker", "zeigen", ..] => broker::zeigen(&args[2..], out, broker),
         ["broker", "recover", ..] => broker::recover(&args[2..], eingabe, out, err, broker),
         _ => Err(format!("unknown command\n{USAGE}")),

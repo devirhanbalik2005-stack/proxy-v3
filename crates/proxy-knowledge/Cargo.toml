@@ -1,6 +1,6 @@
 [package]
 name = "proxy-knowledge"
-description = "Wissen aus der clib-Registry fuer das Modell: Suche, Vertraege, Sperrliste (AP 4.F)"
+description = "Wissen fuer das Modell: clib-Registry (AP 4.F) und Format der Memory-Eintraege (AP 4.J-b)"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
@@ -8,9 +8,12 @@ publish.workspace = true
 
 [dependencies]
 proxy-index.workspace = true
+proxy-plan.workspace = true
 proxy-policy.workspace = true
+proxy-store.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]

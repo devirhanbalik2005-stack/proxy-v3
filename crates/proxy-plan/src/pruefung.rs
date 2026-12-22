@@ -731,7 +731,7 @@ fn ist_id(id: &str) -> bool {
 }
 
 /// Lexikalische Pfadprüfung (wie ADR-005, ohne Dateizugriff); `None` = in Ordnung.
-fn pfad_fehler(p: &str) -> Option<String> {
+pub fn pfad_fehler(p: &str) -> Option<String> {
     if let Some(grund) = text_fehler(p, MAX_PFAD, false) {
         return Some(grund);
     }

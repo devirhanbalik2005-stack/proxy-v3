@@ -41,9 +41,11 @@ use gemeinsam::zughilfe::{
     bauaufruf, chat_anfragen, json_von, laufzeit, profiltext, skript, text, ALIAS, KONTEXT, MODELL,
 };
 use proxy_goose_bridge::ablauf::PROJEKTION_ABWEICHEND;
+use proxy_goose_bridge::gedaechtnis::EREIGNIS;
 use proxy_goose_bridge::wiederaufnahme::HINWEIS_PRAEFIX;
+use proxy_knowledge::gedaechtnis::sha256_hex;
 use proxy_tasks::TaskState;
-use serde_json::Value;
+use serde_json::{json, Value};
 
 fn task(id: &str) -> String {
     format!("wf.schritt-{id}")
@@ -219,6 +221,15 @@ impl Lauf {
             nach_schreiben, 0,
             "{fall}: Schreibaufrufe auf abgeschlossene Dateien"
         );
+        // AP 4.J-b, KJ-7.1: genau ein Memory-Eintrag, mit den Dateien aller Schritte im Endstand
+        let wissen = self.x.a.ereignisse(EREIGNIS);
+        assert_eq!(wissen.len(), 1, "{fall}: {wissen:?}");
+        let mut dateien: Vec<Value> = SCHRITTE
+            .iter()
+            .map(|(_, d, i)| json!({ "pfad": d, "sha256": sha256_hex(i.as_bytes()) }))
+            .collect();
+        dateien.sort_by_key(|d| d["pfad"].to_string());
+        assert_eq!(wissen[0]["eintrag"]["dateien"], json!(dateien), "{fall}");
         self.x.kette_ok();
         println!(
             "{fall}: Ziehungen je Schritt {ziehungen:?}, Abschlüsse je Schritt {abschluss:?}, \

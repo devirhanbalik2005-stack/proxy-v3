@@ -3066,9 +3066,12 @@ name = "proxy-knowledge"
 version = "0.1.0"
 dependencies = [
  "proxy-index",
+ "proxy-plan",
  "proxy-policy",
+ "proxy-store",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "thiserror 2.0.21",
 ]
 

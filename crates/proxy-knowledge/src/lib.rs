@@ -7,8 +7,12 @@
 //! Aufrufe einer C/C++-Datei gegen Registry und Sperrliste); knappe Hinweise für den Systemprompt:
 //! [`hinweise::hinweise`]. Sperrliste: `known_issues` mit `severity: high` (Schema v3); eine
 //! gesperrte Funktion wird nie als geeignet genannt. Alle Texte aus der Registry sind Daten.
+//!
+//! [`gedaechtnis`] (AP 4.J-b, ADR-027) hat damit nichts zu tun: Es beschreibt nur Format und Regeln
+//! eines Memory-Eintrags (reine Logik); Ablage und Gültigkeit sind Sache der Bridge.
 
 pub mod abfragen;
+pub mod gedaechtnis;
 pub mod hinweise;
 pub mod nutzung;
 pub mod registry;

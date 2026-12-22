@@ -45,6 +45,13 @@
 //!     S-3). Die Bridge lässt das Skill-System schon ganz weg (P-C,
 //!     `Bridge::dienste`); die Invariante sperrt das Werkzeug zusätzlich, auch
 //!     gegen eine Regel, die es erlauben würde.
+//!   - die Werkzeuge der Goose-Erweiterungen `memory` und `chatrecall` (AP 4.J-b,
+//!     F-M7, Freigabe 22.12.2026): `remember_memory`, `retrieve_memories`,
+//!     `remove_memory_category`, `remove_specific_memory`, `chatrecall` und alles
+//!     mit dem Präfix `memory__`. Sie schrieben oder läsen dauerhaftes Wissen am
+//!     Nachweis vorbei ([`crate::gedaechtnis`]). Die Erweiterungen lädt kein Zug;
+//!     die Invariante sperrt sie auch gegen eine Regel wie `categories = ["mcp"]`
+//!     ohne `tools`. `proxy_knowledge__memory` ist davon nicht betroffen.
 //! - Werkzeugregeln aus den K1-Fehlbedienungen (IK-5, Analyse 4.C-1 M-03, M-05):
 //!   - `read_image` auf Dateien, die keine Bilder sind (K1: 34 Aufrufe);
 //!   - `analyze` auf C/C++-Dateien, die Goose `9cb35ed` nicht kennt (K1: 41 Fehler).
@@ -135,6 +142,9 @@ const HINWEIS_ZEITPLAN: &str = "manage_schedule is not available in this session
 policy blocks it, no scheduled jobs can be created. Finish the task within this session.";
 const HINWEIS_SKILLS: &str = "load_skill is not available in this session: the proxy \
 policy blocks it, skills cannot be loaded here. Work with the tools in your tool list.";
+const HINWEIS_MEMORY: &str = "The memory tools of Goose are not available in this session: the \
+proxy policy blocks them, nothing can be stored or recalled with them. Finish the task with the \
+tools in your tool list.";
 const HINWEIS_URL: &str = "read_image cannot load URLs in this session: network access is \
 blocked. Only image files inside the working directory can be read.";
 
@@ -177,6 +187,26 @@ fn endung(roh: &str) -> Option<String> {
     (!stamm.is_empty() && !endung.is_empty()).then(|| endung.to_ascii_lowercase())
 }
 
+/// Grund der Sperre der Memory-Werkzeuge von Goose (AP 4.J-b, F-M7).
+pub const GRUND_MEMORY: &str =
+    "invariant: Goose-Werkzeuge memory und chatrecall sind in Proxy-Sitzungen gesperrt";
+
+/// Werkzeuge der Goose-Erweiterungen `memory` und `chatrecall` (Stand `9cb35ed`), mit jedem
+/// Präfix, und alles unter dem Präfix `memory__`.
+fn goose_memory(name: &str, basis: &str) -> bool {
+    const WERKZEUGE: [&str; 5] = [
+        "remember_memory",
+        "retrieve_memories",
+        "remove_memory_category",
+        "remove_specific_memory",
+        "chatrecall",
+    ];
+    WERKZEUGE.iter().any(|w| basis.eq_ignore_ascii_case(w))
+        || name
+            .split_once("__")
+            .is_some_and(|(p, _)| p.eq_ignore_ascii_case("memory"))
+}
+
 /// Sperren, die ohne Regelprüfung gelten: Invarianten der Bridge und
 /// Werkzeugregeln (IK-5). Hängt nur von Name und Argumenten ab.
 pub fn werkzeugregel(name: &str, argumente: Option<&Map<String, Value>>) -> Option<Werkzeugregel> {
@@ -210,6 +240,9 @@ pub fn werkzeugregel(name: &str, argumente: Option<&Map<String, Value>>) -> Opti
             "invariant: Goose-Werkzeug load_skill ist in Proxy-Sitzungen gesperrt",
             HINWEIS_SKILLS,
         ));
+    }
+    if goose_memory(name, basis) {
+        return Some(Werkzeugregel::neu(GRUND_MEMORY, HINWEIS_MEMORY));
     }
     let (_, feld) = datei_werkzeug(name)?;
     let roh = argumente
@@ -410,6 +443,14 @@ mod tests {
             "load_skill",
             "LOAD_SKILL",
             "irgendwas__load_skill",
+            "remember_memory",
+            "memory__remember_memory",
+            "Memory__Retrieve_Memories",
+            "andere__remove_memory_category",
+            "remove_specific_memory",
+            "memory__irgendwas",
+            "chatrecall",
+            "chatrecall__chatrecall",
         ] {
             let plan = planen(
                 name,
@@ -418,6 +459,28 @@ mod tests {
                 None,
             );
             assert!(matches!(plan, Plan::Gesperrt(_)), "{name}: {plan:?}");
+        }
+    }
+
+    /// AP 4.J-b, F-M7: Die Sperre trifft nur die Goose-Werkzeuge, nicht gleich klingende Namen;
+    /// das Lesewerkzeug von Proxy entscheidet weiter die Richtlinie.
+    #[test]
+    fn sperre_von_goose_memory_trifft_nur_dessen_werkzeuge() {
+        for name in [
+            "proxy_knowledge__memory",
+            "memory",
+            "memory_stats",
+            "andere__memory",
+            "proxy_knowledge__describe",
+        ] {
+            assert_eq!(werkzeugregel(name, None), None, "{name}");
+        }
+        for name in ["memory__x", "MEMORY__x", "x__chatrecall"] {
+            assert_eq!(
+                werkzeugregel(name, None).map(|r| r.grund),
+                Some(GRUND_MEMORY.to_owned()),
+                "{name}"
+            );
         }
     }
 

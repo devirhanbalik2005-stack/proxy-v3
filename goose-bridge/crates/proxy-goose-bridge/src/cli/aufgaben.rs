@@ -14,17 +14,17 @@ use serde_json::{json, Map, Value};
 use super::{ausgeben, lesend, mensch, noetig, optionen, profile_lesen, vorhandene_db, wert};
 use crate::arbeitsplan::{self, Ablehnung, Art, MAX_AUFTRAG, MAX_GRUND, MAX_PLAN_DATEI};
 
-fn datei_lesen(pfad: &str, max: usize, option: &str) -> Result<String, String> {
+pub(super) fn datei_lesen(pfad: &str, max: usize, option: &str) -> Result<String, String> {
     proxy_sandbox::ablage::geschuetzt_lesen(Path::new(pfad), u64::try_from(max).unwrap_or(u64::MAX))
         .map_err(|e| format!("--{option} {pfad:?}: {e}"))
 }
 
-fn ablage_oeffnen(db: &Path) -> Result<proxy_sandbox::ablage::Ablage, String> {
+pub(super) fn ablage_oeffnen(db: &Path) -> Result<proxy_sandbox::ablage::Ablage, String> {
     proxy_sandbox::ablage::oeffnen(db).map_err(|e| e.to_string())
 }
 
 /// `--von` ist für Entscheidungen über einen Arbeitsplan Pflicht (KI-5.4).
-fn von_pflicht(o: &[(&str, &str)]) -> Result<String, String> {
+pub(super) fn von_pflicht(o: &[(&str, &str)]) -> Result<String, String> {
     mensch(Some(noetig(o, "von")?))
 }
 

@@ -90,6 +90,7 @@ pub mod ablauf;
 pub mod arbeitsplan;
 pub mod artefakte;
 pub mod cli;
+pub mod gedaechtnis;
 pub mod hinweis;
 pub mod inspector;
 pub mod kontext;

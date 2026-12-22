@@ -96,6 +96,11 @@ pub fn anlegen(
     auftrag: &str,
     von: &str,
 ) -> Result<Task, String> {
+    if task_id == crate::gedaechtnis::SYSTEM_TASK {
+        return Err(format!(
+            "--task {task_id:?} is reserved for the project knowledge of the proxy"
+        ));
+    }
     if let Some(g) = proxy_plan::text_fehler(titel, proxy_plan::MAX_TITEL, false) {
         return Err(format!("--titel: {g}"));
     }

@@ -134,8 +134,13 @@ pub struct Aufbau {
 
 /// Bridge über dem Event Store in `ordner` (Neustart: gleicher Ordner, neue Bridge).
 pub fn bridge_oeffnen(ordner: &Path, fs: FakeFs) -> Bridge<FakeFs> {
+    bridge_mit(ordner, fs, &regeln())
+}
+
+/// Wie [`bridge_oeffnen`], mit eigenen Regeln (TOML).
+fn bridge_mit(ordner: &Path, fs: FakeFs, toml: &str) -> Bridge<FakeFs> {
     let ablage = proxy_sandbox::ablage::oeffnen(&ordner.join("events.db")).expect("ablage");
-    let policy = Policy::from_toml(&regeln(), PathFlavor::native()).expect("regeln");
+    let policy = Policy::from_toml(toml, PathFlavor::native()).expect("regeln");
     Bridge::new(policy, fs, ablage).expect("bridge")
 }
 
@@ -150,13 +155,18 @@ pub fn sitzung(task_id: &str) -> Sitzung {
 
 /// Event Store mit Task `t1` in RUNNING und Sitzung `s1` dazu.
 pub fn aufbau(fs: FakeFs) -> Aufbau {
+    aufbau_mit(fs, &regeln())
+}
+
+/// Wie [`aufbau`], mit eigenen Regeln (TOML).
+pub fn aufbau_mit(fs: FakeFs, toml: &str) -> Aufbau {
     let ordner = tempfile::tempdir().expect("tempdir");
     {
         let mut ablage =
             proxy_sandbox::ablage::oeffnen(&ordner.path().join("events.db")).expect("ablage");
         bis_running(ablage.tm(), "t1");
     }
-    let bridge = bridge_oeffnen(ordner.path(), fs);
+    let bridge = bridge_mit(ordner.path(), fs, toml);
     bridge
         .sitzung_anmelden("s1", sitzung("t1"))
         .expect("anmelden");

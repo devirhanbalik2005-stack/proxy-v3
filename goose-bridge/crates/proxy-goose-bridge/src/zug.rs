@@ -257,6 +257,13 @@ pub(crate) fn zustand_pruefen(
     task_id: &str,
     art: Zugart,
 ) -> Result<(), String> {
+    // AP 4.J-b, J-V7: der System-Task trägt nur Einträge, er wird nie bearbeitet
+    if task_id == crate::gedaechtnis::SYSTEM_TASK {
+        return Err(format!(
+            "task {task_id} is reserved for the project knowledge of the proxy: no turn, no work \
+             plan"
+        ));
+    }
     let task = tm.get(task_id).map_err(|e| e.to_string())?;
     let plan = tm.work_plan(task_id).map_err(|e| e.to_string())?;
     match art {
