@@ -752,6 +752,9 @@
   und nach einer Dateiänderung nicht mehr, kein Weg über `proxy_index__artifact`, verbotene oder
   verlinkte Datei. Gegenproben M-336 bis M-339: 4 von 4 erkannt. Skript-Server, kein Modell: Ob
   Memory Aufgaben schneller oder besser macht, ist nicht gemessen (4.K, eigene Freigabe).
+- AP 4.J-b abgenommen am 22.12.2026, 11:10 (CI-Lauf 50942598752 zu `995706b` 12/12 PASS, nach
+  Wiederholung eines macOS-Jobs ohne Runner); `docs/STATUS.md` und ADR-027 nachgetragen. AP 4.J ist
+  damit abgeschlossen.
 
 ### Sicherheit
 - AP 4.J-b, F-M7 (Verschärfung, freigegeben am 22.12.2026, 01:34): Die Werkzeuge der

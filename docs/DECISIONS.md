@@ -1714,7 +1714,8 @@ nicht anders angegeben.
 
 - **Status:** Spezifikation `ap4/AP4_4J_B_SPEZIFIKATION_MEMORY.md` (J-V6) mit F-M1 bis F-M10
   freigegeben am 22.12.2026, 01:34 (Karte „Wie empfohlen freigeben“, einschließlich der Verschärfung
-  F-M7). Umgesetzt: J-V7 (Ablage), J-V8 (Abruf), J-V9 (Nachweis). Abnahme 4.J-b steht aus.
+  F-M7). Umgesetzt: J-V7 (Ablage), J-V8 (Abruf), J-V9 (Nachweis). **4.J-b abgenommen am
+  22.12.2026, 11:10** (Karte „Abnehmen wie vorgelegt“; CI-Lauf 50942598752 zu `995706b` 12/12 PASS).
 - **Kontext:** Master 6.7 verlangt, dass geprüftes Wissen über Aufgaben hinweg verfügbar bleibt und
   ungeprüfte Behauptungen eines Modells nicht dauerhaft werden. Goose bringt eigene Erweiterungen
   mit: `memory` speichert, was das Modell ihm gibt, `chatrecall` liest frühere Gespräche; beides
