@@ -607,13 +607,13 @@ fn k2_mit_broker() {
             let vorlage = f.wurzel.join("tausch/laeufe/B01-1/vorlage.json");
             let t = std::fs::read_to_string(&vorlage).expect("vorlage");
             let anders = f.wurzel.join("anders.json");
-            std::fs::write(&anders, t.replace("\"max_laeufe\": 8", "\"max_laeufe\": 9"))
+            std::fs::write(&anders, t.replace("\"max_laeufe\": 8", "\"max_laeufe\": 7"))
                 .expect("schreiben");
             let anders = pfad(&anders);
             let mut a = vec!["plan", "vorlegen", "--db", &db, "--task", "tausch-B01-1"];
             a.extend(["--vorlage", anders.as_str()]);
             a.extend(broker);
-            assert_eq!(f.goose(&a)["max_laeufe"], 9);
+            assert_eq!(f.goose(&a)["max_laeufe"], 7);
             erste_16(h)
         },
     );
