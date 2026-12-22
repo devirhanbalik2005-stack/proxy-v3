@@ -15,8 +15,8 @@ use proxy_sandbox::harness::{BrokerInfo, SandboxDienst};
 use proxy_sandbox::prueflauf::Fristen;
 use proxy_sandbox::pruefling::{PrueflingAblage, SpeicherAblage};
 use proxy_sandbox::pruefplan::{
-    BrokerBindung, PlanSprache, PlanZiel, Pruefplan, Rezept, Testschritt, PLAN_VERSION_TEST,
-    PRUEFLING,
+    Abbildung, Beigabe, BrokerBindung, PlanSprache, PlanZiel, Pruefplan, Rezept, Testschritt,
+    PLAN_VERSION_ABBILDUNG, PLAN_VERSION_TEST, PRUEFLING,
 };
 use proxy_sandbox::testbroker::{self, TestBroker, KONFIG};
 use proxy_tasks::{
@@ -116,7 +116,43 @@ pub fn rezept(dateien: &[&str]) -> Rezept {
         optionen: vec![s("-std=c11"), s("-Wall"), s("-Iinclude")],
         link_optionen: Vec::new(),
         ziel: PlanZiel::Objekte(true),
+        abbildung: Vec::new(),
+        beigaben: Vec::new(),
         test: None,
+    }
+}
+
+/// AP 4.K-a: macht aus `r` ein Rezept für Plan Version 3: `libs/core/src` heißt im Bau `src`,
+/// `libs/core/include` heißt `include`, und `fest/fest.h` kommt als feste Datei aus dem Plan.
+pub fn rezept_v3(r: Rezept) -> Rezept {
+    let ab = |von: &str, nach: &str| Abbildung {
+        von: s(von),
+        nach: s(nach),
+    };
+    let mut r = r;
+    r.dateien.push(s("fest/fest.h"));
+    r.abbildung = vec![
+        ab("libs/core/src", "src"),
+        ab("libs/core/include", "include"),
+    ];
+    r.beigaben = vec![Beigabe {
+        name: s("fest/fest.h"),
+        inhalt: s(FEST_H),
+    }];
+    r
+}
+
+/// Inhalt der Beigabe von [`rezept_v3`].
+pub const FEST_H: &str = "#define FEST 1\n";
+
+/// Planversion, die zu den Rezepten passt.
+pub fn version_fuer(rezepte: &[Rezept]) -> u32 {
+    if rezepte.iter().any(Rezept::erweitert) {
+        PLAN_VERSION_ABBILDUNG
+    } else if rezepte.iter().any(|r| r.test.is_some()) {
+        PLAN_VERSION_TEST
+    } else {
+        1
     }
 }
 
@@ -288,13 +324,8 @@ impl<F: FsCheck + Send + Sync + 'static> Aufbau<F> {
             .mit_ablage(|a| {
                 let tm = a.tm();
                 let jetzt = tm.store().now_ms();
-                let version = if rezepte.iter().any(|r| r.test.is_some()) {
-                    PLAN_VERSION_TEST
-                } else {
-                    1
-                };
                 let p = Pruefplan {
-                    version,
+                    version: version_fuer(&rezepte),
                     projekt: s("clib"),
                     arbeitsordner: ordner.to_str().expect("utf8").to_owned(),
                     rezepte,

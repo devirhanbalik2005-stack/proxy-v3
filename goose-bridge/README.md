@@ -701,6 +701,14 @@ der Kette gebunden). PASS heißt dann gebaut und Testprogramm mit Ende
 letzten 40 Zeilen der Testausgabe, jede mit `| ` als Daten markiert. Ohne
 Ablage wird ein Rezept mit Testschritt ohne Ziehung abgelehnt.
 
+AP 4.K-a (Prüfplan Version 3, ADR-028): Ein Rezept kann Ordner umbenennen
+(`abbildung`: `libs/core/src` heißt im Bau `src`) und feste Dateien mitbringen
+(`beigaben`, der Text steht im Plan). Die Richtlinie, Meldungen, Diagnosen und
+Testausgaben nennen immer die Pfade im Arbeitsordner; eine Meldung aus einer
+Beigabe trägt den Zusatz `(check plan file)`. Eine Datei mit dem Namen einer
+Beigabe im Arbeitsordner wird weder gelesen noch gebaut. Ein Beispiel für ein
+echtes Projekt ist `bench/k2/vorlage-core.json`.
+
 ## Stop-Gate (AP 4.E-a, V-5)
 
 `stopgate::StopGate` ist eine P-B-Operation (`Bridge::operationen`, nach den

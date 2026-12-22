@@ -1893,6 +1893,8 @@ pub(crate) mod tests {
             optionen: auftrag_c().optionen,
             link_optionen: vec![s("-lm")],
             ziel: PlanZiel::Programm(s("p1.exe")),
+            abbildung: Vec::new(),
+            beigaben: Vec::new(),
             test: None,
         }
     }
@@ -1994,6 +1996,49 @@ pub(crate) mod tests {
         ausfuehren(&mut tm, "normal", &mut b, &auftrag_c(), &p).expect("normal");
         assert!(begonnen(&tm, "normal").get("pruefplan").is_none());
         assert!(tm.projection_matches_events().expect("proj"));
+    }
+
+    /// AK-5 (AP 4.K-a): Ein Auftrag ohne die Beigabe des Plans oder mit anderem Inhalt startet nichts.
+    #[test]
+    fn ak_5_beigabe_mit_anderem_inhalt_startet_nichts() {
+        let (_d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        let p = programme(&b);
+        let mut plan = plan_fuer(&b, 8);
+        plan.version = crate::pruefplan::PLAN_VERSION_ABBILDUNG;
+        plan.rezepte[0].dateien = vec![s("*.c"), s("src/*.c"), s("fest/f.h")];
+        plan.rezepte[0].beigaben = vec![crate::pruefplan::Beigabe {
+            name: s("fest/f.h"),
+            inhalt: s("#define F 1\n"),
+        }];
+        plan.pruefen(jetzt_ms()).expect("Plan gueltig");
+        let aid = plan_freigegeben(&mut tm, &plan);
+        let projekt: Vec<(String, Vec<u8>)> = auftrag_c()
+            .dateien
+            .into_iter()
+            .filter(|(n, _)| n.ends_with(".c"))
+            .collect();
+        let gut = plan.rezepte[0]
+            .auftrag(&projekt, Duration::from_secs(60), None)
+            .expect("auftrag");
+        let mut anders = gut.clone();
+        for (n, d) in &mut anders.dateien {
+            if n == "fest/f.h" {
+                *d = b"#define F 2\n".to_vec();
+            }
+        }
+        let mut ohne = gut.clone();
+        ohne.dateien.retain(|(n, _)| n != "fest/f.h");
+        for (kind, a) in [("c1", &anders), ("c2", &ohne)] {
+            ziehen(&mut tm, kind, aid);
+            let vorher = b.starts;
+            let e = ausfuehren(&mut tm, kind, &mut b, a, &p).expect_err("abgelehnt");
+            assert!(e.to_string().contains("kein Lauf eines Rezepts"), "{e}");
+            assert_eq!(b.starts, vorher);
+        }
+        ziehen(&mut tm, "c3", aid);
+        ausfuehren(&mut tm, "c3", &mut b, &gut, &p).expect("kette");
+        assert_eq!(begonnen(&tm, "c3")["pruefplan"]["rezept"], "prog");
     }
 
     /// A-13: Broker-Konfiguration (oder Version, Tabelle) nach der Freigabe geaendert.

@@ -38,7 +38,7 @@
 //! wenn er nach dem Beginn des Schritts gezogen wurde (wie der Abschlusswächter AB-1); sonst zieht
 //! das Gate einen neuen Lauf.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -287,6 +287,11 @@ pub fn diagnose_zeilen(l: &Prueflauf) -> Vec<String> {
 /// passende Datei. Abgelehnt wird der ganze Lauf, wenn ein Ordner oder eine passende Datei ein Link
 /// ist, eine passende Datei keine reguläre Datei ist, `pruefen` eine Datei ablehnt (Richtlinie)
 /// oder die Grenzen von psb/2 überschritten sind. Namen relativ mit `/`, nach Namen sortiert.
+///
+/// AP 4.K-a (Prüfplan Version 3): Die Namen im Ergebnis sind die Namen in der Kette. Gelesen wird aus
+/// dem abgebildeten Ordner ([`Rezept::echter_name`]); `pruefen` bekommt den Namen im Arbeitsordner,
+/// ebenso die Meldungen. Dateien mit dem Namen einer Beigabe werden nicht gelesen (die Beigabe kommt
+/// aus dem Plan, [`Rezept::auswahl`]).
 pub fn dateien_sammeln(
     ordner: &Path,
     rezept: &Rezept,
@@ -297,13 +302,16 @@ pub fn dateien_sammeln(
     if ordner_md.file_type().is_symlink() || !ordner_md.is_dir() {
         return Err("working directory is a link or not a directory".into());
     }
-    let unterordner: BTreeSet<&str> = rezept
+    // Ordner der Kette -> Ordner im Arbeitsordner
+    let unterordner: BTreeMap<&str, String> = rezept
         .dateien
         .iter()
+        .filter(|m| !rezept.ist_beigabe(m))
         .map(|m| m.rsplit_once('/').map_or("", |(d, _)| d))
+        .map(|d| (d, rezept.echter_name(d)))
         .collect();
     let mut gefunden: Vec<(String, PathBuf)> = Vec::new();
-    for rel_ordner in unterordner {
+    for (kettenordner, rel_ordner) in &unterordner {
         // jeder Teil unterhalb des Arbeitsordners: vorhanden, Ordner, kein Link
         let mut p = ordner.to_path_buf();
         let mut fehlt = false;
@@ -332,20 +340,21 @@ pub fn dateien_sammeln(
             let Some(name) = e.file_name().to_str().map(str::to_owned) else {
                 continue;
             };
-            let rel = if rel_ordner.is_empty() {
+            let rel = if kettenordner.is_empty() {
                 name
             } else {
-                format!("{rel_ordner}/{name}")
+                format!("{kettenordner}/{name}")
             };
-            if !rezept.dateien.iter().any(|m| muster_passt(m, &rel)) {
+            if rezept.ist_beigabe(&rel) || !rezept.dateien.iter().any(|m| muster_passt(m, &rel)) {
                 continue;
             }
-            let art = e.file_type().map_err(|x| format!("{rel}: {x}"))?;
+            let echt = rezept.echter_name(&rel);
+            let art = e.file_type().map_err(|x| format!("{echt}: {x}"))?;
             if art.is_symlink() {
-                return Err(format!("{rel} is a link"));
+                return Err(format!("{echt} is a link"));
             }
             if !art.is_file() {
-                return Err(format!("{rel} is not a regular file"));
+                return Err(format!("{echt} is not a regular file"));
             }
             gefunden.push((rel, e.path()));
         }
@@ -360,14 +369,15 @@ pub fn dateien_sammeln(
     let mut summe: u64 = 0;
     let mut aus = Vec::with_capacity(gefunden.len());
     for (rel, pfad) in gefunden {
-        pruefen(&rel, &pfad)?;
-        let mut datei = std::fs::File::open(&pfad).map_err(|e| format!("{rel}: {e}"))?;
+        let echt = rezept.echter_name(&rel);
+        pruefen(&echt, &pfad)?;
+        let mut datei = std::fs::File::open(&pfad).map_err(|e| format!("{echt}: {e}"))?;
         let mut inhalt = Vec::new();
         datei
             .by_ref()
             .take(MAX_DATEI_BYTES + 1)
             .read_to_end(&mut inhalt)
-            .map_err(|e| format!("{rel}: {e}"))?;
+            .map_err(|e| format!("{echt}: {e}"))?;
         summe += inhalt.len() as u64;
         if inhalt.len() as u64 > MAX_DATEI_BYTES || summe > MAX_KETTE_BYTES {
             return Err(format!(
@@ -486,15 +496,15 @@ pub(crate) fn staende_nach(
     let frei = plan_der_nachweise(tm, &inh.haupt)?;
     let mut aus = Vec::new();
     for r in &frei.plan.rezepte {
-        let mut alle: std::collections::BTreeMap<String, Vec<u8>> =
-            dateien_sammeln(haupt, r, |_, _| Ok(()))
-                .map_err(|g| format!("recipe '{}': {g}", r.name))?
-                .into_iter()
-                .collect();
+        let mut alle: BTreeMap<String, Vec<u8>> = dateien_sammeln(haupt, r, |_, _| Ok(()))
+            .map_err(|g| format!("recipe '{}': {g}", r.name))?
+            .into_iter()
+            .collect();
         for (rel, b) in dateien_sammeln(kopie, r, |_, _| Ok(()))
             .map_err(|g| format!("recipe '{}': {g}", r.name))?
         {
-            if dateien.contains(&rel) {
+            // `dateien` nennt Namen im Arbeitsordner, `rel` ist der Name in der Kette
+            if dateien.contains(&r.echter_name(&rel)) {
                 alle.insert(rel, b);
             }
         }
@@ -1144,7 +1154,9 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         // meldet dasselbe); nach Zeitgrenze, Abbruch oder Fehler des Laufs wird neu gebaut.
         let laeufe = prueflauf::kettenlaeufe(tm, haupt)?;
         for Offen {
-            rezept: r, stand, ..
+            rezept: r,
+            stand,
+            dateien,
         } in &offen
         {
             let letzter = laeufe
@@ -1162,7 +1174,10 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                     format!(
                         "\nThe tests failed ({}).\n{}",
                         diagnose::test_ende(t.exit_code, &t.ende),
-                        diagnose::test_bericht(&t.ausgabe, MAX_DIAGNOSE_ZEILEN)
+                        diagnose::test_bericht(
+                            &r.echte_pfade(&t.ausgabe, dateien),
+                            MAX_DIAGNOSE_ZEILEN
+                        )
                     ),
                 ),
                 Some(_) => continue,
@@ -1173,7 +1188,13 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                     }
                     (
                         "which failed",
-                        format!("\n{}", diagnose::bericht(&ausgabe, MAX_DIAGNOSE_ZEILEN)),
+                        format!(
+                            "\n{}",
+                            diagnose::bericht(
+                                &r.echte_pfade(&ausgabe, dateien),
+                                MAX_DIAGNOSE_ZEILEN
+                            )
+                        ),
                     )
                 }
             };

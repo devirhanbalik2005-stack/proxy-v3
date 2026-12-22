@@ -755,6 +755,14 @@
 - AP 4.J-b abgenommen am 22.12.2026, 11:10 (CI-Lauf 50942598752 zu `995706b` 12/12 PASS, nach
   Wiederholung eines macOS-Jobs ohne Runner); `docs/STATUS.md` und ADR-027 nachgetragen. AP 4.J ist
   damit abgeschlossen.
+- AP 4.K-a, K-V2 (ADR-028, F-K1, F-K2): Prüfplan Version 3. Rezepte mit `abbildung` (Ordner im
+  Arbeitsordner unter anderem Namen in der Kette) und `beigaben` (feste Textdateien im Plan);
+  `Rezept::echter_name`, `echte_pfade`, `ist_beigabe`; Diagnosen und Testausgaben an das Modell mit
+  den Pfaden im Arbeitsordner, Event Store unverändert; der Kern prüft jede Beigabe vor der Kette.
+  `proxy-tasks`: Testschritte in Version 2 und 3. Versionen 1 und 2 behalten Form und Hash.
+  `bench/k2/` mit Vorlagen für `clib`. Tests AK-1 bis AK-7, KK-2.1 bis KK-2.5, dazu
+  `tests/k2_vorlagen.rs`. Der bestehende Test „unbekannte Version“ prüft jetzt Version 4, weil es
+  Version 3 gibt. Gegenproben M-340 bis M-360: 21 von 21 erkannt.
 
 ### Sicherheit
 - AP 4.J-b, F-M7 (Verschärfung, freigegeben am 22.12.2026, 01:34): Die Werkzeuge der
@@ -807,6 +815,8 @@
   Ordner. Lauf 49326383516 zu 1a1fe6d: E2E FAIL (ohne Platzhalter meldete der Broker
   „Programm pruefling: Programm nicht lesbar (Fehler 2)“ und startete nicht), behoben in 3648968;
   Lauf 49326931269 zu 3648968: E2E PASS (VERIFY-00 bis VERIFY-12, Hash-Kette mit 969 Ereignissen).
+- AP 4.K-a, K-V2: neuer Job `k2-paket` (Vorlagen gegen `clib` am festen Commit); Job
+  `gcc-einzelschritte` holt `clib` (nur lesend) und verlangt zusätzlich `VERIFY-13` bis `VERIFY-15 ok`.
 
 ## [Unveröffentlicht] – AP 3, Abschluss (S-1, S3-1, SB-1 bis SB-7)
 

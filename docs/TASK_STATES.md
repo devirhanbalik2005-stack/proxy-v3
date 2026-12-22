@@ -119,7 +119,8 @@ Spezifikation freigegeben am 11.12.2026, 17:42 (F-B1 A, F-B2, F-B3, F-B4). Code:
 `crates/proxy-tasks/src/check_plan.rs` (`draw_test_run`), `crates/proxy-sandbox/src/prueflauf.rs`,
 `pruefling.rs`, `harness.rs` (`pruefling_starten`).
 
-1. Ein Rezept mit Ziel `programm` darf in einem Plan der Version 2 einen Testschritt tragen
+1. Ein Rezept mit Ziel `programm` darf in einem Plan der Version 2 oder 3 (Version 3: Abbildung und
+   Beigaben, AP 4.K-a, ADR-028) einen Testschritt tragen
    (Argumente aus dem Plan, Wandzeit 1 bis 300 s). Nach bestandener Kette legt `prueflauf` das
    gelinkte Programm unter dem Pfad des Allowlist-Eintrags `programm.pruefling` ab, liest es zurück
    und vergleicht den SHA-256 mit dem der Kette (Ereignis `sandbox.pruefling_abgelegt` am

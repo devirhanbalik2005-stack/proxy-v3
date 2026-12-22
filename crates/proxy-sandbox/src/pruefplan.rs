@@ -23,11 +23,19 @@
 //! behalten ihre Form und ihren Hash. Ein Plan mit Testschritt braucht einen Broker mit
 //! [`PRUEFLING`] in der Allowlist ([`Pruefplan::programme_pruefen`]).
 //!
+//! **Version 3 (AP 4.K-a, Spezifikation K-V1, freigegeben am 22.12.2026, 11:53; ADR-028):** Ein
+//! Rezept darf Ordner abbilden ([`Abbildung`]: kurzer Name in der Kette für einen tiefen Ordner im
+//! Arbeitsordner) und feste Textdateien mitbringen ([`Beigabe`]). `dateien`, `quellen` und `-I`
+//! nennen immer die Namen in der Kette. Beigaben stehen im Plan selbst und zählen damit zum
+//! freigegebenen Hash; der Kern prüft ihren Inhalt vor jeder Kette ([`Rezept::deckt`]). Ein Plan hat
+//! genau dann Version 3, wenn ein Rezept eines der Felder benutzt; Pläne der Versionen 1 und 2
+//! behalten ihre Form und ihren Hash.
+//!
 //! Das Einlesen der Dateien aus dem Arbeitsordner (Links, Grenzen beim Lesen) gehört nicht hierher:
 //! der Aufrufer übergibt die gefundenen Dateien, [`Rezept::auftrag`] wählt nach den Mustern aus, und
 //! [`crate::gcc::auftrag_pruefen`] prüft den Auftrag vor jeder Kette wie bisher.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
 use proxy_tasks::{CheckDraw, TaskManager};
@@ -46,6 +54,20 @@ pub use proxy_tasks::{
 pub const PLAN_VERSION: u32 = 1;
 /// Version des Planformats mit Testschritt (AP 4.E-b).
 pub const PLAN_VERSION_TEST: u32 = 2;
+/// Version des Planformats mit Abbildung oder Beigaben (AP 4.K-a), mit oder ohne Testschritt.
+pub const PLAN_VERSION_ABBILDUNG: u32 = 3;
+/// Abbildungen je Rezept.
+pub const MAX_ABBILDUNGEN: usize = 8;
+/// Ebenen eines abgebildeten Ordners (`von`).
+pub const MAX_ABBILDUNG_EBENEN: usize = 8;
+/// Länge des Namens in der Kette (`nach`).
+pub const MAX_ABBILDUNG_NACH: usize = 32;
+/// Beigaben je Rezept.
+pub const MAX_BEIGABEN: usize = 16;
+/// Größe einer Beigabe; der ganze Plan bleibt unter [`MAX_PLAN_BYTES`].
+pub const MAX_BEIGABE_BYTES: usize = 16 * 1024;
+/// Zusatz hinter dem Namen einer Beigabe in Meldungen an das Modell.
+pub const BEIGABE_ZUSATZ: &str = "(check plan file)";
 /// Allowlist-Eintrag des Brokers, unter dem das gebaute Programm eines Testschritts läuft (F-B1).
 pub const PRUEFLING: &str = "pruefling";
 /// Argumente eines Testschritts.
@@ -110,10 +132,38 @@ pub struct Rezept {
     #[serde(default)]
     pub link_optionen: Vec<String>,
     pub ziel: PlanZiel,
-    /// Testschritt (nur Version 2, nur mit Ziel `programm`). Fehlt er, bleibt die kanonische Form
+    /// Abgebildete Ordner (nur Version 3); leer bleibt die kanonische Form wie bisher.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub abbildung: Vec<Abbildung>,
+    /// Feste Dateien des Plans (nur Version 3); leer bleibt die kanonische Form wie bisher.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub beigaben: Vec<Beigabe>,
+    /// Testschritt (ab Version 2, nur mit Ziel `programm`). Fehlt er, bleibt die kanonische Form
     /// wie in Version 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub test: Option<Testschritt>,
+}
+
+/// Ein Ordner des Arbeitsordners unter einem kurzen Namen in der Kette (AP 4.K-a): Namen in der
+/// Kette haben höchstens 4 Ebenen, die Ordner eines Projekts oft mehr.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Abbildung {
+    /// Ordner relativ zum Arbeitsordner, 1 bis [`MAX_ABBILDUNG_EBENEN`] Ebenen.
+    pub von: String,
+    /// Erster Ordner des Namens in der Kette: `[A-Za-z0-9_-]`, höchstens
+    /// [`MAX_ABBILDUNG_NACH`] Zeichen.
+    pub nach: String,
+}
+
+/// Eine feste Textdatei, die im Plan steht und mit ihm freigegeben wird (AP 4.K-a). Eine Datei
+/// gleichen Namens im Arbeitsordner wird weder gelesen noch gebaut.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Beigabe {
+    /// Name in der Kette; steht wörtlich in `dateien`.
+    pub name: String,
+    pub inhalt: String,
 }
 
 /// Testschritt eines Rezepts (AP 4.E-b): das gelinkte Programm läuft einmal im Container, mit
@@ -321,7 +371,201 @@ fn liste_pruefen(art: &str, rezept: &str, muster: &[String]) -> Result<(), Strin
     Ok(())
 }
 
+/// Erster Ordner eines Namens in der Kette; `None` für eine Datei ohne Ordner.
+fn erster_ordner(name: &str) -> Option<&str> {
+    name.split_once('/').map(|(o, _)| o)
+}
+
+/// Ordner einer Abbildung (`von`): relativ, jede Ebene ein Name wie in einer Kette (damit kein `..`,
+/// kein Laufwerk, kein Gerätename, kein führender Punkt).
+fn von_gueltig(von: &str) -> bool {
+    let teile: Vec<&str> = von.split('/').collect();
+    von.len() <= MAX_ORDNER_BYTES
+        && teile.len() <= MAX_ABBILDUNG_EBENEN
+        && teile.iter().all(|t| dateiname_gueltig(t, 1))
+}
+
+fn nach_gueltig(nach: &str) -> bool {
+    nach.len() <= MAX_ABBILDUNG_NACH && dateiname_gueltig(nach, 1) && !nach.contains(['.', '+'])
+}
+
+/// Text einer Beigabe: nicht leer, höchstens [`MAX_BEIGABE_BYTES`], keine Steuerzeichen außer
+/// Zeilenende und Tabulator und keine Zeichen, die die Anzeige umordnen oder unsichtbar sind (der
+/// Mensch gibt frei, was er sieht).
+fn beigabe_text_gueltig(t: &str) -> bool {
+    !t.is_empty()
+        && t.len() <= MAX_BEIGABE_BYTES
+        && !t.chars().any(|c| {
+            (c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+                || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}'
+                    | '\u{2060}'..='\u{2069}' | '\u{FEFF}')
+        })
+}
+
 impl Rezept {
+    /// Das Rezept benutzt Felder der Planversion 3.
+    pub fn erweitert(&self) -> bool {
+        !self.abbildung.is_empty() || !self.beigaben.is_empty()
+    }
+
+    /// Ist `name` (Name in der Kette) eine Beigabe? Groß-/Kleinschreibung egal (Windows).
+    pub fn ist_beigabe(&self, name: &str) -> bool {
+        self.beigaben
+            .iter()
+            .any(|b| b.name.eq_ignore_ascii_case(name))
+    }
+
+    /// Name im Arbeitsordner zu einem Namen in der Kette (Datei oder Ordner): der erste Ordner wird
+    /// nach `abbildung` ersetzt, sonst bleibt der Name.
+    pub fn echter_name(&self, name: &str) -> String {
+        let (erster, rest) = name
+            .split_once('/')
+            .map_or((name, None), |(o, r)| (o, Some(r)));
+        match (self.abbildung.iter().find(|a| a.nach == erster), rest) {
+            (Some(a), Some(r)) => format!("{}/{r}", a.von),
+            (Some(a), None) => a.von.clone(),
+            (None, _) => name.to_owned(),
+        }
+    }
+
+    /// Text für das Modell: Namen von Dateien der Kette (`dateien`) durch die Namen im Arbeitsordner
+    /// ersetzt, Beigaben mit [`BEIGABE_ZUSATZ`]. Ersetzt werden nur ganze Namen, die in der Kette
+    /// waren; ohne Abbildung und Beigaben bleibt der Text, wie er ist.
+    pub fn echte_pfade(&self, text: &str, dateien: &[(String, Vec<u8>)]) -> String {
+        if !self.erweitert() {
+            return text.to_owned();
+        }
+        let namen: BTreeMap<&str, String> = dateien
+            .iter()
+            .filter_map(|(n, _)| {
+                let e = if self.ist_beigabe(n) {
+                    format!("{n} {BEIGABE_ZUSATZ}")
+                } else {
+                    self.echter_name(n)
+                };
+                (e != *n).then_some((n.as_str(), e))
+            })
+            .collect();
+        let im_namen =
+            |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '.' | '+' | '-' | '/' | '\\');
+        let mut aus = String::with_capacity(text.len());
+        let mut rest = text;
+        while let Some(anfang) = rest.find(im_namen) {
+            aus.push_str(&rest[..anfang]);
+            rest = &rest[anfang..];
+            let ende = rest.find(|c| !im_namen(c)).unwrap_or(rest.len());
+            let (wort, danach) = rest.split_at(ende);
+            // ein Punkt am Satzende gehört nicht zum Namen
+            let kern = wort.trim_end_matches('.');
+            match namen.get(kern) {
+                Some(e) => {
+                    aus.push_str(e);
+                    aus.push_str(&wort[kern.len()..]);
+                }
+                None => aus.push_str(wort),
+            }
+            rest = danach;
+        }
+        aus.push_str(rest);
+        aus
+    }
+
+    /// Regeln für `abbildung` und `beigaben` (Version 3).
+    fn erweiterung_pruefen(&self) -> Result<(), String> {
+        let n = &self.name;
+        if self.abbildung.len() > MAX_ABBILDUNGEN {
+            return Err(format!(
+                "Rezept {n}: hoechstens {MAX_ABBILDUNGEN} Abbildungen"
+            ));
+        }
+        let (mut von, mut nach) = (BTreeSet::new(), BTreeSet::new());
+        for a in &self.abbildung {
+            if !von_gueltig(&a.von) {
+                return Err(format!(
+                    "Rezept {n}: Ordner {:?} in abbildung ungueltig (relativ, 1..\
+                     {MAX_ABBILDUNG_EBENEN} Ebenen, ohne `..`)",
+                    a.von
+                ));
+            }
+            if !nach_gueltig(&a.nach) {
+                return Err(format!(
+                    "Rezept {n}: Name {:?} in abbildung ungueltig (ein Ordner aus [A-Za-z0-9_-], \
+                     1..{MAX_ABBILDUNG_NACH} Zeichen)",
+                    a.nach
+                ));
+            }
+            if !von.insert(a.von.to_ascii_lowercase()) || !nach.insert(a.nach.to_ascii_lowercase())
+            {
+                return Err(format!(
+                    "Rezept {n}: Abbildung {} -> {} doppelt",
+                    a.von, a.nach
+                ));
+            }
+        }
+        // `Inc/x.h` neben `inc` waere unter Windows derselbe Ordner der Kette
+        for m in self.dateien.iter().chain(&self.quellen) {
+            if let Some(o) = erster_ordner(m) {
+                if nach.contains(&o.to_ascii_lowercase())
+                    && !self.abbildung.iter().any(|a| a.nach == o)
+                {
+                    return Err(format!(
+                        "Rezept {n}: Muster {m:?} unterscheidet sich nur in der Schreibweise von \
+                         einer Abbildung"
+                    ));
+                }
+            }
+        }
+        if self.beigaben.len() > MAX_BEIGABEN {
+            return Err(format!("Rezept {n}: hoechstens {MAX_BEIGABEN} Beigaben"));
+        }
+        let mut namen = BTreeSet::new();
+        for b in &self.beigaben {
+            if !eingabename_gueltig(&b.name) {
+                return Err(format!(
+                    "Rezept {n}: Name der Beigabe {:?} ungueltig (nur Quellen und Header)",
+                    b.name
+                ));
+            }
+            if !beigabe_text_gueltig(&b.inhalt) {
+                return Err(format!(
+                    "Rezept {n}: Beigabe {} ist leer, groesser als {MAX_BEIGABE_BYTES} Bytes oder \
+                     enthaelt Steuerzeichen",
+                    b.name
+                ));
+            }
+            let klein = b.name.to_ascii_lowercase();
+            if erster_ordner(&klein).is_some_and(|o| nach.contains(o)) {
+                return Err(format!(
+                    "Rezept {n}: Beigabe {} liegt in einem abgebildeten Ordner",
+                    b.name
+                ));
+            }
+            if !self.dateien.contains(&b.name) {
+                return Err(format!(
+                    "Rezept {n}: Beigabe {} steht nicht woertlich in dateien",
+                    b.name
+                ));
+            }
+            // genau ein Muster trifft sie, sonst waere unklar, welche Datei gemeint ist
+            if self
+                .dateien
+                .iter()
+                .filter(|m| muster_passt(&m.to_ascii_lowercase(), &klein))
+                .count()
+                > 1
+            {
+                return Err(format!(
+                    "Rezept {n}: ein weiteres Muster in dateien trifft die Beigabe {}",
+                    b.name
+                ));
+            }
+            if !namen.insert(klein) {
+                return Err(format!("Rezept {n}: Beigabe {} doppelt", b.name));
+            }
+        }
+        Ok(())
+    }
+
     /// Prüft das Rezept ohne Dateisystem.
     pub fn pruefen(&self) -> Result<(), String> {
         let n = &self.name;
@@ -344,6 +588,7 @@ impl Rezept {
                 ));
             }
         }
+        self.erweiterung_pruefen()?;
         optionen_pruefen(&self.optionen).map_err(|e| format!("Rezept {n}: {e}"))?;
         link_optionen_pruefen(&self.link_optionen).map_err(|e| format!("Rezept {n}: {e}"))?;
         match &self.ziel {
@@ -375,8 +620,10 @@ impl Rezept {
         Ok(())
     }
 
-    /// Wählt aus den gefundenen Dateien (Name relativ zum Arbeitsordner mit `/`, Inhalt) die Dateien
-    /// und Quellen des Rezepts aus, beide nach Namen sortiert. Mindestens eine Quelle ist nötig.
+    /// Wählt aus den gefundenen Dateien (Name in der Kette mit `/`, ohne Abbildung der Name relativ
+    /// zum Arbeitsordner, und Inhalt) die Dateien und Quellen des Rezepts aus, beide nach Namen
+    /// sortiert. Beigaben kommen aus dem Plan, nie aus `vorhanden`. Mindestens eine Quelle des
+    /// Projekts ist nötig (Beigaben allein belegen nichts).
     #[allow(clippy::type_complexity)]
     pub fn auswahl(
         &self,
@@ -388,17 +635,22 @@ impl Rezept {
             if !namen.insert(name.as_str()) {
                 return Err(format!("Datei {name} doppelt"));
             }
-            if self.dateien.iter().any(|m| muster_passt(m, name)) {
+            if !self.ist_beigabe(name) && self.dateien.iter().any(|m| muster_passt(m, name)) {
                 dateien.push((name.clone(), inhalt.clone()));
             }
         }
+        dateien.extend(
+            self.beigaben
+                .iter()
+                .map(|b| (b.name.clone(), b.inhalt.clone().into_bytes())),
+        );
         dateien.sort_by(|a, b| a.0.cmp(&b.0));
         let quellen: Vec<String> = dateien
             .iter()
             .filter(|(name, _)| self.quellen.iter().any(|m| muster_passt(m, name)))
             .map(|(name, _)| name.clone())
             .collect();
-        if quellen.is_empty() {
+        if quellen.iter().all(|q| self.ist_beigabe(q)) {
             return Err(format!(
                 "Rezept {}: keine Quelle gefunden ({})",
                 self.name,
@@ -410,7 +662,8 @@ impl Rezept {
 
     /// Der Auftrag ist ein Lauf dieses Rezepts: gleiche Sprache, Optionen und Ziel, jede Datei
     /// passt auf ein Muster in `dateien`, die Quellen sind genau die Dateien, die auf ein Muster in
-    /// `quellen` passen.
+    /// `quellen` passen. Version 3: jede Beigabe ist mit genau ihrem Inhalt dabei, und mindestens
+    /// eine Quelle stammt aus dem Projekt.
     pub fn deckt(&self, a: &GccAuftrag) -> bool {
         let ziel = match (&self.ziel, &a.ziel) {
             (PlanZiel::Objekte(true), Ziel::Objekte) => true,
@@ -433,8 +686,13 @@ impl Rezept {
             && a.dateien
                 .iter()
                 .all(|(n, _)| self.dateien.iter().any(|m| muster_passt(m, n)))
-            && !quellen.is_empty()
+            && !quellen.iter().all(|q| self.ist_beigabe(q))
             && erwartet == quellen
+            && self.beigaben.iter().all(|b| {
+                a.dateien
+                    .iter()
+                    .any(|(n, d)| *n == b.name && d == b.inhalt.as_bytes())
+            })
     }
 
     /// Bauauftrag für eine Kette aus den gefundenen Dateien ([`Rezept::auswahl`]). Grenzen je
@@ -472,7 +730,19 @@ fn kopf_pruefen(
     rezepte: &[Rezept],
 ) -> Result<(), String> {
     let tests = rezepte.iter().filter(|r| r.test.is_some()).count();
+    let erweitert = rezepte.iter().any(Rezept::erweitert);
     match version {
+        PLAN_VERSION | PLAN_VERSION_TEST if erweitert => {
+            return Err(format!(
+                "abbildung und beigaben erst ab Planversion {PLAN_VERSION_ABBILDUNG}"
+            ))
+        }
+        PLAN_VERSION_ABBILDUNG if !erweitert => {
+            return Err(format!(
+                "Planversion {PLAN_VERSION_ABBILDUNG} braucht mindestens eine Abbildung oder \
+                 Beigabe (sonst Version {PLAN_VERSION} oder {PLAN_VERSION_TEST})"
+            ))
+        }
         PLAN_VERSION if tests > 0 => {
             return Err(format!(
                 "Testschritte erst ab Planversion {PLAN_VERSION_TEST}"
@@ -484,11 +754,11 @@ fn kopf_pruefen(
                  (sonst Version {PLAN_VERSION})"
             ))
         }
-        PLAN_VERSION | PLAN_VERSION_TEST => {}
+        PLAN_VERSION | PLAN_VERSION_TEST | PLAN_VERSION_ABBILDUNG => {}
         _ => {
             return Err(format!(
-                "Planversion {version} unbekannt (erwartet {PLAN_VERSION} oder \
-                 {PLAN_VERSION_TEST})"
+                "Planversion {version} unbekannt (erwartet {PLAN_VERSION}, {PLAN_VERSION_TEST} \
+                 oder {PLAN_VERSION_ABBILDUNG})"
             ))
         }
     }
@@ -586,7 +856,7 @@ impl Pruefplan {
         self.rezepte.iter().find(|r| r.name == name)
     }
 
-    /// Der Plan führt gebaute Programme im Container aus (Version 2, mindestens ein Testschritt).
+    /// Der Plan führt gebaute Programme im Container aus (mindestens ein Testschritt).
     pub fn fuehrt_programme_aus(&self) -> bool {
         self.rezepte.iter().any(|r| r.test.is_some())
     }
@@ -603,8 +873,9 @@ impl Pruefplan {
         Ok(())
     }
 
-    /// Zusammenfassung für den Menschen, der den Plan freigibt. Bei Version 2 steht ausdrücklich
-    /// darin, dass gebaute Programme im Container laufen.
+    /// Zusammenfassung für den Menschen, der den Plan freigibt. Mit Testschritt steht ausdrücklich
+    /// darin, dass gebaute Programme im Container laufen; jede Abbildung und jede Beigabe (mit
+    /// Größe und SHA-256, der Text steht in der kanonischen Form) ist genannt.
     pub fn zusammenfassung(&self) -> String {
         let mut t = format!(
             "Pruefplan {} fuer {} ({}): hoechstens {} Laeufe, Broker {}",
@@ -631,6 +902,17 @@ impl Pruefplan {
                      {} s)",
                     x.argumente.join(" "),
                     x.wandzeit_s
+                ));
+            }
+            for a in &r.abbildung {
+                t.push_str(&format!("\n  Ordner {} heisst im Bau {}", a.von, a.nach));
+            }
+            for b in &r.beigaben {
+                t.push_str(&format!(
+                    "\n  feste Datei aus dem Plan: {} ({} Bytes, SHA-256 {})",
+                    b.name,
+                    b.inhalt.len(),
+                    Sha256Hex::von_bytes(b.inhalt.as_bytes()).as_str()
                 ));
             }
         }
@@ -1326,7 +1608,7 @@ mod tests {
             .contains("mindestens einen Testschritt"));
         // unbekannte Version
         let mut p = beispiel_v2();
-        p.version = 3;
+        p.version = 4;
         assert!(p
             .pruefen(JETZT)
             .expect_err("abgelehnt")
@@ -1476,5 +1758,364 @@ mod tests {
         let h = dateihashes(&b);
         assert_eq!(h[0].0, "src/a.c");
         assert_eq!(h[0].1, Sha256Hex::von_bytes(b"1"));
+    }
+
+    // --- AP 4.K-a: Version 3 mit Abbildung und Beigaben --------------------------------------
+
+    fn beispiel_v3_json() -> String {
+        format!(
+            r##"{{
+  "version": 3,
+  "projekt": "clib",
+  "arbeitsordner": "E:\\work\\clib",
+  "rezepte": [
+    {{
+      "name": "core",
+      "sprache": "c",
+      "abbildung": [
+        {{ "von": "libs/core/include", "nach": "inc" }},
+        {{ "von": "libs/core/src", "nach": "src" }},
+        {{ "von": "libs/core/tests/unit", "nach": "unit" }}
+      ],
+      "beigaben": [
+        {{ "name": "gen/clib/core_version.h",
+           "inhalt": "#define CLIB_CORE_VERSION \"0.1.0\"\n" }},
+        {{ "name": "alle.c", "inhalt": "#include \"unit/test_a.c\"\n" }}
+      ],
+      "dateien": ["inc/clib/core/*.h", "src/*.c", "unit/*.c",
+                  "gen/clib/core_version.h", "alle.c"],
+      "quellen": ["src/*.c", "alle.c"],
+      "optionen": ["-std=c11", "-Iinc", "-Igen"],
+      "link_optionen": [],
+      "ziel": {{ "programm": "core.exe" }},
+      "test": {{ "argumente": [], "wandzeit_s": 60 }}
+    }}
+  ],
+  "max_laeufe": 8,
+  "gueltig_bis_ms": {},
+  "broker": {{ "version": "0.5.0", "konfig_sha256": "{KONFIG}" }},
+  "tabelle_version": 1
+}}"##,
+            JETZT + STANDARD_GUELTIGKEIT_MS
+        )
+    }
+
+    fn beispiel_v3() -> Pruefplan {
+        Pruefplan::aus_json(&beispiel_v3_json()).expect("Beispiel v3 lesbar")
+    }
+
+    fn v3_mit(aendern: impl FnOnce(&mut Rezept)) -> Result<(), String> {
+        let mut p = beispiel_v3();
+        aendern(&mut p.rezepte[0]);
+        p.pruefen(JETZT)
+    }
+
+    fn abgelehnt(teil: &str, aendern: impl FnOnce(&mut Rezept)) {
+        let g = v3_mit(aendern).expect_err(teil);
+        assert!(g.contains(teil), "{teil:?} fehlt in {g:?}");
+    }
+
+    /// KK-2.2: Die Hashes der Versionen 1 und 2 bleiben; der von Version 3 ist fest (alle drei
+    /// Werte unabhängig vom Code berechnet).
+    #[test]
+    fn kk_2_2_feste_hashes_je_version() {
+        assert_eq!(beispiel().sha256().as_str(), BEISPIEL_SHA256);
+        assert_eq!(
+            beispiel_v2().sha256().as_str(),
+            "68300ff4bd9620c17e7a254beb2d7c3db1c52dc50cce2ac396be1c966dfc3080"
+        );
+        let p = beispiel_v3();
+        p.pruefen(JETZT).expect("gueltig");
+        assert_eq!(
+            p.sha256().as_str(),
+            "dfd5a1f4b552b838d81cb7155479eab2971cbe76d89e319c9ec8d0a87f79b16a"
+        );
+        for alt in [beispiel(), beispiel_v2()] {
+            let k = alt.kanonisch();
+            assert!(!k.contains("abbildung") && !k.contains("beigaben"), "{k}");
+        }
+    }
+
+    /// AK-7: Version und Felder passen zusammen; unbekannte Felder werden abgelehnt.
+    #[test]
+    fn ak_7_version_und_neue_felder_passen_zusammen() {
+        for v in [PLAN_VERSION, PLAN_VERSION_TEST] {
+            let mut p = beispiel_v3();
+            p.version = v;
+            let g = p.pruefen(JETZT).expect_err("alte Version");
+            assert!(g.contains("erst ab Planversion 3"), "{g}");
+        }
+        for mut p in [beispiel(), beispiel_v2()] {
+            p.version = PLAN_VERSION_ABBILDUNG;
+            let g = p.pruefen(JETZT).expect_err("ohne neue Felder");
+            assert!(g.contains("mindestens eine Abbildung"), "{g}");
+        }
+        // je eines der Felder genügt, auch ohne Testschritt
+        v3_mit(|r| {
+            r.abbildung.clear();
+            r.test = None;
+        })
+        .expect("nur Beigaben");
+        v3_mit(|r| {
+            r.beigaben.clear();
+            r.dateien.truncate(3);
+            r.quellen.truncate(1);
+        })
+        .expect("nur Abbildung");
+        let j = beispiel_v3_json().replace(r#""nach": "inc" }"#, r#""nach": "inc", "auch": "x" }"#);
+        assert!(Pruefplan::aus_json(&j).is_err());
+        let j = beispiel_v3_json().replace(r#""name": "alle.c","#, r#""name": "alle.c", "x": 1,"#);
+        assert!(Pruefplan::aus_json(&j).is_err());
+    }
+
+    /// AK-3: Ordner außerhalb des Arbeitsordners und ungültige Namen.
+    #[test]
+    fn ak_3_abbildung_bleibt_im_arbeitsordner() {
+        for von in [
+            "",
+            "..",
+            "../x",
+            "a/../b",
+            "a//b",
+            "/a",
+            "a/",
+            "C:/x",
+            "c:",
+            "\\\\srv\\x",
+            "a\\b",
+            ".git",
+            "a/.git",
+            "nul",
+            "a/com1",
+            "a b",
+            "a.",
+            "ä",
+            "a/b/c/d/e/f/g/h/i",
+        ] {
+            abgelehnt("in abbildung ungueltig", |r| r.abbildung[0].von = s(von));
+        }
+        let lang = vec!["x".repeat(60); 5].join("/");
+        abgelehnt("in abbildung ungueltig", |r| r.abbildung[0].von = lang);
+        for nach in [
+            "",
+            "a/b",
+            "..",
+            "a.b",
+            "a+b",
+            "nul",
+            "-x",
+            "ä",
+            &"x".repeat(33),
+        ] {
+            abgelehnt("in abbildung ungueltig", |r| r.abbildung[0].nach = s(nach));
+        }
+        v3_mit(|r| r.abbildung[0].von = s("a/b/c/d/e/f/g/h")).expect("8 Ebenen");
+        v3_mit(|r| {
+            r.abbildung = (0..MAX_ABBILDUNGEN)
+                .map(|i| Abbildung {
+                    von: format!("v{i}"),
+                    nach: format!("n{i}"),
+                })
+                .collect();
+        })
+        .expect("8 Abbildungen");
+        abgelehnt("hoechstens 8 Abbildungen", |r| {
+            r.abbildung = (0..=MAX_ABBILDUNGEN)
+                .map(|i| Abbildung {
+                    von: format!("v{i}"),
+                    nach: format!("n{i}"),
+                })
+                .collect();
+        });
+    }
+
+    /// AK-4: Jede Datei der Kette hat genau eine Herkunft.
+    #[test]
+    fn ak_4_eindeutige_ziele_und_beigaben() {
+        abgelehnt("doppelt", |r| r.abbildung[1].nach = s("INC"));
+        abgelehnt("doppelt", |r| r.abbildung[1].von = s("Libs/core/include"));
+        abgelehnt("nur in der Schreibweise", |r| {
+            r.dateien.push(s("Inc/clib/core/x.h"))
+        });
+        abgelehnt("abgebildeten Ordner", |r| {
+            r.beigaben[0].name = s("SRC/x.h");
+            r.dateien[3] = s("SRC/x.h");
+            r.abbildung[1].nach = s("SRC");
+            r.dateien[1] = s("SRC/*.c");
+            r.quellen[0] = s("SRC/*.c");
+        });
+        abgelehnt("nicht woertlich in dateien", |r| {
+            r.beigaben[1].name = s("andere.c")
+        });
+        for muster in ["gen/clib/*.h", "gen/CLIB/*.h", "gen/clib/CORE_version.h"] {
+            abgelehnt("weiteres Muster in dateien trifft", |r| {
+                r.dateien.push(s(muster))
+            });
+        }
+        abgelehnt("Beigabe gen/clib/core_version.h doppelt", |r| {
+            let b = r.beigaben[0].clone();
+            r.beigaben.push(b);
+        });
+        abgelehnt("hoechstens 16 Beigaben", |r| {
+            for i in 0..MAX_BEIGABEN {
+                let name = format!("b{i}.h");
+                r.dateien.push(name.clone());
+                r.beigaben.push(Beigabe {
+                    name,
+                    inhalt: s("x"),
+                });
+            }
+        });
+        for name in ["x.dll", "../x.h", "a/b/c/d/x.h", "x"] {
+            assert!(v3_mit(|r| {
+                r.beigaben[0].name = s(name);
+                r.dateien[3] = s(name);
+            })
+            .is_err());
+        }
+    }
+
+    /// Der Mensch gibt frei, was er sieht: keine leeren, zu großen oder unsichtbaren Texte.
+    #[test]
+    fn beigaben_text_hat_grenzen() {
+        for text in [
+            String::new(),
+            "x".repeat(MAX_BEIGABE_BYTES + 1),
+            s("int a;\0"),
+            s("int a;\u{1b}[8m"),
+            s("/* \u{202e} */"),
+            s("a\u{200b}b"),
+            s("\u{feff}int a;"),
+        ] {
+            abgelehnt("Steuerzeichen", |r| r.beigaben[1].inhalt = text);
+        }
+        v3_mit(|r| r.beigaben[1].inhalt = "x".repeat(MAX_BEIGABE_BYTES)).expect("16 KiB");
+        v3_mit(|r| r.beigaben[1].inhalt = s("/* größer */\r\n\tint a;\n")).expect("Text");
+    }
+
+    fn dateien_v3() -> Vec<(String, Vec<u8>)> {
+        vec![
+            (s("src/a.c"), b"int a;".to_vec()),
+            (s("inc/clib/core/a.h"), b"int a;".to_vec()),
+            (s("unit/test_a.c"), b"int t;".to_vec()),
+        ]
+    }
+
+    /// AK-1, AK-5: Beigaben kommen immer aus dem Plan, und der Kern verlangt genau ihren Inhalt.
+    #[test]
+    fn ak_1_ak_5_beigaben_kommen_aus_dem_plan() {
+        let p = beispiel_v3();
+        let r = &p.rezepte[0];
+        let mut vorhanden = dateien_v3();
+        // eine Datei gleichen Namens (auch anders geschrieben) aus dem Projekt zählt nie
+        vorhanden.push((s("alle.c"), b"int main(void){return 0;}".to_vec()));
+        vorhanden.push((s("gen/clib/Core_Version.h"), b"#error".to_vec()));
+        let a = r
+            .auftrag(&vorhanden, Duration::from_secs(60), None)
+            .expect("Auftrag");
+        let namen: Vec<&str> = a.dateien.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            namen,
+            [
+                "alle.c",
+                "gen/clib/core_version.h",
+                "inc/clib/core/a.h",
+                "src/a.c",
+                "unit/test_a.c"
+            ]
+        );
+        assert_eq!(a.dateien[0].1, b"#include \"unit/test_a.c\"\n");
+        assert_eq!(a.quellen, ["alle.c", "src/a.c"]);
+        assert!(r.deckt(&a));
+        let mut b = a.clone();
+        b.dateien[0].1 = b"int main(void){return 0;}".to_vec();
+        assert!(!r.deckt(&b), "anderer Inhalt");
+        let mut b = a.clone();
+        b.dateien.remove(1);
+        assert!(!r.deckt(&b), "Beigabe fehlt");
+        // Beigaben allein belegen nichts: ohne Quelle des Projekts kein Lauf
+        let ohne: Vec<_> = dateien_v3().split_off(1);
+        let g = r
+            .auftrag(&ohne, Duration::from_secs(60), None)
+            .expect_err("nur Beigaben");
+        assert!(g.contains("keine Quelle gefunden"), "{g}");
+        let mut b = a.clone();
+        b.dateien.retain(|(n, _)| n != "src/a.c");
+        b.quellen.retain(|q| q != "src/a.c");
+        assert!(!r.deckt(&b), "nur Beigaben als Quellen");
+    }
+
+    /// AK-2: Jede Änderung an Abbildung oder Beigabe ergibt einen anderen Hash.
+    #[test]
+    fn ak_2_jede_aenderung_aendert_den_hash() {
+        let h = beispiel_v3().sha256();
+        let aendern: [fn(&mut Rezept); 4] = [
+            |r| r.abbildung[0].von.push('2'),
+            |r| r.abbildung.swap(0, 1),
+            |r| r.beigaben[1].inhalt.push(' '),
+            |r| r.beigaben[1].name = "alle2.c".into(),
+        ];
+        for f in aendern {
+            let mut p = beispiel_v3();
+            f(&mut p.rezepte[0]);
+            assert_ne!(p.sha256(), h);
+        }
+    }
+
+    #[test]
+    fn zusammenfassung_nennt_abbildungen_und_beigaben() {
+        let z = beispiel_v3().zusammenfassung();
+        let sha = Sha256Hex::von_bytes(b"#include \"unit/test_a.c\"\n");
+        for teil in [
+            "Ordner libs/core/include heisst im Bau inc",
+            "FUEHRT DAS GEBAUTE PROGRAMM IM CONTAINER AUS",
+            &format!(
+                "feste Datei aus dem Plan: alle.c (25 Bytes, SHA-256 {})",
+                sha.as_str()
+            ),
+        ] {
+            assert!(z.contains(teil), "{teil:?} fehlt in {z}");
+        }
+        assert!(!beispiel_v2().zusammenfassung().contains("feste Datei"));
+    }
+
+    /// KK-2.3, AK-6: Ersetzt werden nur ganze Namen, die wirklich in der Kette waren.
+    #[test]
+    fn kk_2_3_echte_pfade_nur_fuer_dateien_der_kette() {
+        let p = beispiel_v3();
+        let r = &p.rezepte[0];
+        assert_eq!(r.echter_name("src/a.c"), "libs/core/src/a.c");
+        assert_eq!(r.echter_name("src"), "libs/core/src");
+        assert_eq!(r.echter_name("srcx/a.c"), "srcx/a.c");
+        assert_eq!(r.echter_name("a.c"), "a.c");
+        let (d, _) = r.auswahl(&dateien_v3()).expect("auswahl");
+        for (ein, aus) in [
+            (
+                "src/a.c:3:5: error: x\n",
+                "libs/core/src/a.c:3:5: error: x\n",
+            ),
+            (
+                "In file included from alle.c:1:\n    FEHLER unit/test_a.c:7: a == b",
+                "In file included from alle.c (check plan file):1:\n    FEHLER \
+                 libs/core/tests/unit/test_a.c:7: a == b",
+            ),
+            (
+                "a.o:src/a.c:(.text+0xe): 'src/a.c'.",
+                "a.o:libs/core/src/a.c:(.text+0xe): 'libs/core/src/a.c'.",
+            ),
+            ("siehe src/a.c.", "siehe libs/core/src/a.c."),
+            // nicht in der Kette, Teil eines anderen Namens, schon ein echter Pfad: unverändert
+            ("src/b.c:1: x", "src/b.c:1: x"),
+            ("x/src/a.c:1: x", "x/src/a.c:1: x"),
+            ("libs/core/src/a.c", "libs/core/src/a.c"),
+            ("C:\\t\\src/a.c", "C:\\t\\src/a.c"),
+            ("größe src/a.cc ä", "größe src/a.cc ä"),
+            ("", ""),
+        ] {
+            assert_eq!(r.echte_pfade(ein, &d), aus);
+        }
+        // ohne neue Felder bleibt jeder Text, wie er ist
+        let alt = &beispiel().rezepte[0];
+        assert_eq!(alt.echte_pfade("src/a.c:1: x", &d), "src/a.c:1: x");
     }
 }

@@ -1,0 +1,139 @@
+{
+  "version": 3,
+  "projekt": "clib",
+  "arbeitsordner": "@ARBEITSORDNER@",
+  "rezepte": [
+    {
+      "name": "core",
+      "sprache": "c",
+      "abbildung": [
+        {
+          "von": "libs/core/include",
+          "nach": "inc"
+        },
+        {
+          "von": "libs/core/src",
+          "nach": "src"
+        },
+        {
+          "von": "libs/core/tests/unit",
+          "nach": "unit"
+        },
+        {
+          "von": "libs/core/examples",
+          "nach": "ex"
+        },
+        {
+          "von": "tests/framework",
+          "nach": "fw"
+        }
+      ],
+      "beigaben": [
+        {
+          "name": "gen/clib/core_version.h",
+          "inhalt": "/* Automatisch erzeugt von CMake (clib_add_library). Nicht bearbeiten. */\n#ifndef CLIB_GENERATED_CORE_VERSION_H\n#define CLIB_GENERATED_CORE_VERSION_H\n\n#define CLIB_CORE_VERSION_MAJOR 0\n#define CLIB_CORE_VERSION_MINOR 1\n#define CLIB_CORE_VERSION_PATCH 0\n#define CLIB_CORE_VERSION_STRING \"0.1.0\"\n\n/* Version als eine Zahl: MAJOR * 10000 + MINOR * 100 + PATCH */\n#define CLIB_CORE_VERSION_NUMBER \\\n    (0 * 10000 + 1 * 100 + 0)\n\n#endif /* CLIB_GENERATED_CORE_VERSION_H */\n"
+        },
+        {
+          "name": "gen/clib/core_export.h",
+          "inhalt": "/* Automatisch erzeugt von CMake (clib_add_library). Nicht bearbeiten.\n *\n * CLIB_CORE_API markiert jede oeffentliche Funktion der Bibliothek\n * \"core\". Bei Shared-Builds exportiert die Bibliothek selbst ihre\n * Symbole (CLIB_BUILDING_CORE), alle Nutzer importieren sie.\n * Jede Bibliothek hat ein eigenes Makro, damit eine Bibliothek, die eine andere\n * nutzt, deren Funktionen importiert und nicht faelschlich exportiert.\n */\n#ifndef CLIB_GENERATED_CORE_EXPORT_H\n#define CLIB_GENERATED_CORE_EXPORT_H\n\n#if defined(CLIB_SHARED)\n#  if defined(_WIN32) || defined(__CYGWIN__)\n#    if defined(CLIB_BUILDING_CORE)\n#      define CLIB_CORE_API __declspec(dllexport)\n#    else\n#      define CLIB_CORE_API __declspec(dllimport)\n#    endif\n#  elif defined(__GNUC__) || defined(__clang__)\n#    define CLIB_CORE_API __attribute__((visibility(\"default\")))\n#  else\n#    define CLIB_CORE_API\n#  endif\n#else\n#  define CLIB_CORE_API\n#endif\n\n#endif /* CLIB_GENERATED_CORE_EXPORT_H */\n"
+        },
+        {
+          "name": "h_allocator.c",
+          "inhalt": "/* Check plan: makes the main function of unit/test_allocator.c callable, if the file exists. */\n#if __has_include(\"unit/test_allocator.c\")\n#define main main_allocator\n#include \"unit/test_allocator.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_allocator\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_allocator)(void);\nvoid (*const programm_allocator)(void) = PROGRAMM;\n"
+        },
+        {
+          "name": "h_checked.c",
+          "inhalt": "/* Check plan: makes the main function of unit/test_checked.c callable, if the file exists. */\n#if __has_include(\"unit/test_checked.c\")\n#define main main_checked\n#include \"unit/test_checked.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_checked\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_checked)(void);\nvoid (*const programm_checked)(void) = PROGRAMM;\n"
+        },
+        {
+          "name": "h_status.c",
+          "inhalt": "/* Check plan: makes the main function of unit/test_status.c callable, if the file exists. */\n#if __has_include(\"unit/test_status.c\")\n#define main main_status\n#include \"unit/test_status.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_status\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_status)(void);\nvoid (*const programm_status)(void) = PROGRAMM;\n"
+        },
+        {
+          "name": "h_version.c",
+          "inhalt": "/* Check plan: makes the main function of unit/test_version.c callable, if the file exists. */\n#if __has_include(\"unit/test_version.c\")\n#define main main_version\n#include \"unit/test_version.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_version\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_version)(void);\nvoid (*const programm_version)(void) = PROGRAMM;\n"
+        },
+        {
+          "name": "h_buffer.c",
+          "inhalt": "/* Check plan: makes the main function of unit/test_buffer.c callable, if the file exists. */\n#if __has_include(\"unit/test_buffer.c\")\n#define main main_buffer\n#include \"unit/test_buffer.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_buffer\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_buffer)(void);\nvoid (*const programm_buffer)(void) = PROGRAMM;\n"
+        },
+        {
+          "name": "h_allocator_basics.c",
+          "inhalt": "/* Check plan: makes the main function of ex/allocator_basics.c callable, if the file exists. */\n#if __has_include(\"ex/allocator_basics.c\")\n#define main main_allocator_basics\n#include \"ex/allocator_basics.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_allocator_basics\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_allocator_basics)(void);\nvoid (*const programm_allocator_basics)(void) = PROGRAMM;\n"
+        },
+        {
+          "name": "h_status_and_checks.c",
+          "inhalt": "/* Check plan: makes the main function of ex/status_and_checks.c callable, if the file exists. */\n#if __has_include(\"ex/status_and_checks.c\")\n#define main main_status_and_checks\n#include \"ex/status_and_checks.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_status_and_checks\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_status_and_checks)(void);\nvoid (*const programm_status_and_checks)(void) = PROGRAMM;\n"
+        },
+        {
+          "name": "h_buffer_basics.c",
+          "inhalt": "/* Check plan: makes the main function of ex/buffer_basics.c callable, if the file exists. */\n#if __has_include(\"ex/buffer_basics.c\")\n#define main main_buffer_basics\n#include \"ex/buffer_basics.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_buffer_basics\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_buffer_basics)(void);\nvoid (*const programm_buffer_basics)(void) = PROGRAMM;\n"
+        },
+        {
+          "name": "alle.c",
+          "inhalt": "/* Check plan: runs all tests and examples, stops at the first failure. */\n#include <stdio.h>\n\ntypedef void (*Programm)(void);\nextern const Programm programm_allocator;\nextern const Programm programm_checked;\nextern const Programm programm_status;\nextern const Programm programm_version;\nextern const Programm programm_buffer;\nextern const Programm programm_allocator_basics;\nextern const Programm programm_status_and_checks;\nextern const Programm programm_buffer_basics;\n\nstatic int starten(const char *name, Programm programm, int argc, char **argv)\n{\n    if (programm == NULL || ((int (*)(int, char **))programm)(argc, argv) == 0)\n    {\n        return 0;\n    }\n    printf(\"FAILED: %s\\n\", name);\n    return 1;\n}\n\nint main(int argc, char **argv)\n{\n    setvbuf(stdout, NULL, _IONBF, 0);\n    if (starten(\"test_allocator\", programm_allocator, argc, argv)) return 1;\n    if (starten(\"test_checked\", programm_checked, argc, argv)) return 1;\n    if (starten(\"test_status\", programm_status, argc, argv)) return 1;\n    if (starten(\"test_version\", programm_version, argc, argv)) return 1;\n    if (starten(\"test_buffer\", programm_buffer, argc, argv)) return 1;\n    if (starten(\"example allocator_basics\", programm_allocator_basics, argc, argv)) return 1;\n    if (starten(\"example status_and_checks\", programm_status_and_checks, argc, argv)) return 1;\n    if (starten(\"example buffer_basics\", programm_buffer_basics, argc, argv)) return 1;\n    printf(\"all tests and examples passed\\n\");\n    return 0;\n}\n"
+        }
+      ],
+      "dateien": [
+        "inc/clib/*.h",
+        "inc/clib/core/*.h",
+        "src/*.c",
+        "src/*.h",
+        "unit/*.c",
+        "unit/*.h",
+        "ex/*.c",
+        "ex/*.h",
+        "fw/*.c",
+        "fw/*.h",
+        "gen/clib/core_version.h",
+        "gen/clib/core_export.h",
+        "h_allocator.c",
+        "h_checked.c",
+        "h_status.c",
+        "h_version.c",
+        "h_buffer.c",
+        "h_allocator_basics.c",
+        "h_status_and_checks.c",
+        "h_buffer_basics.c",
+        "alle.c"
+      ],
+      "quellen": [
+        "src/*.c",
+        "fw/*.c",
+        "h_allocator.c",
+        "h_checked.c",
+        "h_status.c",
+        "h_version.c",
+        "h_buffer.c",
+        "h_allocator_basics.c",
+        "h_status_and_checks.c",
+        "h_buffer_basics.c",
+        "alle.c"
+      ],
+      "optionen": [
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O0",
+        "-g",
+        "-DCLIB_ALLOCATOR_TRACKING",
+        "-Iinc",
+        "-Igen",
+        "-Ifw"
+      ],
+      "link_optionen": [
+        "-lm"
+      ],
+      "ziel": {
+        "programm": "tests.exe"
+      },
+      "test": {
+        "argumente": [],
+        "wandzeit_s": 60
+      }
+    }
+  ],
+  "max_laeufe": 8,
+  "gueltigkeit_minuten": 1440
+}

@@ -6,10 +6,10 @@ use std::path::Path;
 use proxy_goose_bridge::cli::{run, run_mit, BrokerQuelle};
 use proxy_goose_bridge::pruefung::WERKZEUG_VOLL;
 use proxy_sandbox::harness::BrokerInfo;
-use proxy_sandbox::pruefplan::{BrokerBindung, Pruefplan};
+use proxy_sandbox::pruefplan::{BrokerBindung, Pruefplan, Rezept};
 use serde_json::{json, Value};
 
-use super::pruefaufbau::{regeln, rezept, s};
+use super::pruefaufbau::{regeln, rezept, s, version_fuer};
 use super::skriptserver::{props_json, Chat, Props, Skript, Skriptserver};
 
 pub const MODELL: &str = "/opt/k1/modelle/coder.gguf";
@@ -284,15 +284,37 @@ pub fn plan_freigeben_mit(
     wurzel: &Path,
     task: &str,
     ordner: &Path,
-    (broker, tabelle_version): (&BrokerInfo, u32),
+    broker: (&BrokerInfo, u32),
     max_laeufe: u32,
     gueltig_bis_ms: i64,
 ) {
+    let r = vec![rezept(&["src/*.c", "include/*.h"])];
+    plan_freigeben_rezepte(
+        db,
+        wurzel,
+        task,
+        ordner,
+        broker,
+        (max_laeufe, gueltig_bis_ms),
+        r,
+    );
+}
+
+/// Wie [`plan_freigeben_mit`], mit eigenen Rezepten (AP 4.K-a: auch Plan Version 3).
+pub fn plan_freigeben_rezepte(
+    db: &str,
+    wurzel: &Path,
+    task: &str,
+    ordner: &Path,
+    (broker, tabelle_version): (&BrokerInfo, u32),
+    (max_laeufe, gueltig_bis_ms): (u32, i64),
+    rezepte: Vec<Rezept>,
+) {
     let p = Pruefplan {
-        version: 1,
+        version: version_fuer(&rezepte),
         projekt: s("clib"),
         arbeitsordner: pfad(ordner),
-        rezepte: vec![rezept(&["src/*.c", "include/*.h"])],
+        rezepte,
         max_laeufe,
         gueltig_bis_ms,
         broker: BrokerBindung::from(broker),

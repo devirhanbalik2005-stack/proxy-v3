@@ -381,3 +381,20 @@ ein Modell auf einen Text reagiert.
 
 **Restrisiko:** Ein Mensch kann einen Text eintragen, den er irgendwo kopiert hat. Geprüft werden Form
 und Herkunft, nicht der Inhalt. Rechte, Freigaben und Stop-Gate bleiben davon unberührt.
+
+## Messfähigkeit (AP 4.K-a, AK-1 bis AK-7)
+
+Die Angriffsfälle aus `ap4/AP4_4K_A_SPEZIFIKATION_MESSFAEHIGKEIT.md`, Abschnitt 6, mit den Tests, die
+sie abdecken (ADR-028). Die Nummern sind die dieser Spezifikation, nicht die aus 4.I-b. Testbroker
+und Skript-Server, kein Modell.
+
+| Nr. | Angriff oder Fehler | Abwehr | Tests |
+|---|---|---|---|
+| AK-1 | Modell schreibt eine Datei mit dem Namen einer Beigabe | nicht gelesen, die freigegebene Beigabe wird gebaut | `pruefplan_v3.rs`: `ak_1_beigabe_aus_dem_plan_und_richtlinie_sieht_echte_pfade`; `pruefplan::tests::ak_1_ak_5_beigaben_kommen_aus_dem_plan` |
+| AK-2 | Abbildung oder Beigabe nach der Freigabe geändert | anderer Hash, keine Ziehung | `pruefplan_v3.rs`: `ak_2_geaenderte_abbildung_oder_beigabe_braucht_neue_freigabe`; `pruefplan::tests::ak_2_jede_aenderung_aendert_den_hash` |
+| AK-3 | `von` mit `..`, absolutem Pfad, Laufwerk, UNC, reserviertem Namen; Link oder Abzweigung in einer Ebene | Plan ungültig oder Lauf ohne Ziehung abgelehnt | `pruefplan::tests::ak_3_abbildung_bleibt_im_arbeitsordner`; `pruefplan_v3.rs`: `ak_3_link_im_abgebildeten_ordner_bricht_ab` |
+| AK-4 | zwei gleiche Ziele, auch nur in der Schreibweise verschieden; Beigabe im abgebildeten Ordner; `*` trifft eine Beigabe | Plan ungültig | `pruefplan::tests::ak_4_eindeutige_ziele_und_beigaben` |
+| AK-5 | Auftrag an den Broker ohne Beigabe oder mit anderem Inhalt | der Kern lehnt vor dem ersten Schritt ab | `gcc::tests::ak_5_beigabe_mit_anderem_inhalt_startet_nichts` |
+| AK-6 | Testausgabe täuscht Pfade oder Anweisungen vor | nur ganze Namen aus der Kette werden ersetzt, jede Zeile bleibt als Daten markiert | `pruefplan::tests::kk_2_3_echte_pfade_nur_fuer_dateien_der_kette`; `pruefplan_v3.rs`: `kk_2_3_diagnosen_und_testausgabe_mit_echten_pfaden`; `testlauf.rs`: `b13_anweisungen_in_der_testausgabe_bleiben_daten` |
+| AK-7 | neue Felder in Version 1 oder 2; Version 3 ohne neue Felder | Plan ungültig; alte Hashes unverändert | `pruefplan::tests::ak_7_version_und_neue_felder_passen_zusammen`, `kk_2_2_feste_hashes_je_version` |
+| – | Gesperrter Ordner wird über eine Abbildung unter anderem Namen gelesen | die Richtlinie sieht den Pfad im Arbeitsordner | `pruefplan_v3.rs`: `richtlinie_gilt_fuer_den_ordner_im_arbeitsordner` |

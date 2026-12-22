@@ -1,0 +1,39 @@
+{
+  "version": 3,
+  "projekt": "clib",
+  "arbeitsordner": "@ARBEITSORDNER@",
+  "rezepte": [
+    {
+      "name": "meta",
+      "sprache": "c",
+      "abbildung": [
+        {
+          "von": "tools/clib_meta/src",
+          "nach": "meta"
+        }
+      ],
+      "dateien": [
+        "meta/*.c",
+        "meta/*.h"
+      ],
+      "quellen": [
+        "meta/*.c"
+      ],
+      "optionen": [
+        "-std=c11",
+        "-Wall",
+        "-Wextra",
+        "-Werror",
+        "-O0",
+        "-g",
+        "-Imeta"
+      ],
+      "link_optionen": [],
+      "ziel": {
+        "programm": "clib_meta.exe"
+      }
+    }
+  ],
+  "max_laeufe": 8,
+  "gueltigkeit_minuten": 1440
+}

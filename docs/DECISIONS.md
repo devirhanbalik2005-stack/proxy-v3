@@ -1773,3 +1773,44 @@ nicht anders angegeben.
   höchstens 64 zusätzliche Entscheidungen der Richtlinie. Wer `proxy_knowledge__*` oder alle
   MCP-Werkzeuge erlaubt, erlaubt auch `proxy_knowledge__memory`. Ob Memory Aufgaben schneller oder
   besser macht, sagt erst eine Messung (4.K, eigene Freigabe, F-M10).
+
+## ADR-028: Messfähigkeit des Proxy (AP 4.K-a)
+
+- **Status:** Plan 4.K freigegeben am 22.12.2026, 11:36 (D-K1 bis D-K9), Spezifikation
+  `ap4/AP4_4K_A_SPEZIFIKATION_MESSFAEHIGKEIT.md` freigegeben am 22.12.2026, 11:53 (Karte „Wie empfohlen
+  freigeben“, F-K1 bis F-K9, darunter drei Änderungen am Freigabemodell: F-K1, F-K3, F-K5). Umgesetzt:
+  K-V2. Gemessen ist nichts; die Messung K2 (4.K-b) braucht eine eigene Freigabe.
+- **Kontext:** Das Aufgabenpaket (4.D) prüft Änderungen an `clib` und an `proxy-v3`. Der Proxy baut nur,
+  was ein Mensch als Prüfplan freigibt, und eine Kette kennt höchstens 4 Ordnerebenen und nur
+  Quellen und Header. `clib` liegt tiefer (`libs/core/include/clib/core/…`), braucht zwei von CMake
+  erzeugte Header und hat je Test ein eigenes `main`. Mit den Planversionen 1 und 2 kann der Proxy
+  dort nichts prüfen.
+- **Entscheidung (Prüfplan Version 3, F-K1):** Ein Rezept darf `abbildung` (höchstens 8 Einträge
+  `von` -> `nach`) und `beigaben` (höchstens 16 feste Textdateien) tragen. `dateien`, `quellen` und
+  `-I` nennen weiter die Namen in der Kette; die Bridge liest `nach/…` aus `von/…`. Ein Plan hat
+  Version 3 genau dann, wenn ein Rezept eines der Felder benutzt. Die Versionen 1 und 2 behalten Form
+  und Hash (feste Werte im Test).
+- **Entscheidung (Beigaben im Plan, F-K2):** Der Text steht im Plan und damit im freigegebenen Hash,
+  nicht als Verweis auf eine Datei. Eine Datei gleichen Namens im Arbeitsordner wird weder gelesen noch
+  benutzt. Der Kern prüft vor jeder Kette, dass jede Beigabe mit genau diesem Inhalt im Auftrag steht
+  und mindestens eine Quelle aus dem Projekt kommt. Steuerzeichen, unsichtbare Zeichen und Zeichen,
+  die die Anzeige umordnen, sind verboten: Der Mensch gibt frei, was er sieht.
+- **Entscheidung (Pfade):** Die Richtlinie und jede Meldung sehen die Pfade im Arbeitsordner.
+  Diagnosen und Testausgaben an das Modell nennen sie ebenfalls; ersetzt werden nur ganze Namen, die
+  wirklich in der Kette waren. Beigaben tragen den Zusatz `(check plan file)`. Der Event Store behält
+  die unveränderte Ausgabe, und die Fehlerfolge (IK-2) rechnet weiter mit ihr.
+- **Begründung:** Keine Änderung an Broker, Protokoll psb/2, Goose oder Sandbox-Regeln und kein neues
+  Crate. Alternativen: `clib` umbauen (dann misst man etwas anderes), CMake im Container (neue
+  Programme in der Allowlist) oder K2 ohne eigene Prüfung (dann fehlt, was der Proxy ausmacht).
+- **Grenzen:** Der Proxy prüft nicht, ob eine Beigabe sinnvoll ist. Alle Tests eines Rezepts sind ein
+  Programm; ein Test, der den Prozess beendet, beendet auch die übrigen. Ein `main` ohne `return`
+  ist nach der Umbenennung durch eine Hülle eine Warnung und mit `-Werror` ein Fehler.
+- **Nachweis:** AK-1 bis AK-7 und KK-2.1 bis KK-2.4 in `pruefplan::tests`, `gcc::tests`,
+  `prueflauf::tests`, `proxy-tasks/tests/check_plan.rs` und
+  `goose-bridge/crates/proxy-goose-bridge/tests/pruefplan_v3.rs` (Testbroker, kein Modell); KK-2.5
+  `VERIFY-13` bis `VERIFY-15` in `tests/e2e_verify.rs` (echter Broker, Windows-CI). Vorlagen der
+  Messung in `bench/k2/`, in der CI gegen alle 17 Referenzlösungen geprüft (Job `k2-paket`).
+  Gegenproben M-340 bis M-360: 21 von 21 erkannt.
+- **Folgen:** Wer ein Projekt mit tiefen Ordnern oder erzeugten Headern prüfen lässt, braucht keine
+  Änderung am Projekt mehr. Ein Prüfplan kann bis 64 KiB lang werden; die Anzeige beim Vorlegen nennt
+  je Beigabe Größe und SHA-256, der volle Text steht in der kanonischen Form.

@@ -25,6 +25,11 @@
 //! (Kindprozess, Schreiben außerhalb, Speicher, Endlosschleife), B-9 (nichts bleibt für den
 //! nächsten Lauf) und B-6 (Ordner für den Container beschreibbar oder eine Junction: abgelehnt).
 //!
+//! AP 4.K-a, KK-2.5: VERIFY-13 bis VERIFY-15 bauen und testen `clib` am festen Commit des
+//! Aufgabenpakets (`PSB_CLIB_ORDNER`, Checkout der CI, nur gelesen) mit der Vorlage
+//! `bench/k2/vorlage-core.json` (Prüfplan Version 3): Ausgangsstand grün, der eingebaute Fehler von
+//! B01 rot, die Lösung grün. Die gemeldete Dauer gilt für den CI-Runner, nicht für den Zielrechner.
+//!
 //! Fehlt `PSB_GCC_BROKER`, meldet der Test "NICHT AUSGEFUEHRT"; die CI prüft die letzte Kennung
 //! `VERIFY-ENDE ok`.
 #![cfg(windows)]
@@ -55,8 +60,10 @@ use proxy_sandbox::launcher::{Broker, BrokerStart, PipeTransport};
 use proxy_sandbox::protokoll::Programmname;
 use proxy_sandbox::prueflauf::{kettenlaeufe, letzter_testlauf, Fristen};
 use proxy_sandbox::pruefling::{DateiAblage, PrueflingAblage};
-use proxy_sandbox::pruefplan::{PlanZiel, Rezept, Testschritt, PRUEFLING};
+use proxy_sandbox::pruefplan::{PlanVorlage, PlanZiel, Rezept, Testschritt, PRUEFLING};
 use proxy_tasks::{TaskManager, TaskState};
+use rmcp::service::RunningService;
+use rmcp::RoleClient;
 use serde_json::json;
 
 fn start() -> Option<BrokerStart> {
@@ -260,6 +267,90 @@ fn rezept_tests(wandzeit_s: u32) -> Rezept {
         }),
         ..rezept(&[])
     }
+}
+
+/// Kopiert die Dateien unter `von` nach `nach` (ohne `.git`).
+fn kopieren(von: &Path, nach: &Path) {
+    std::fs::create_dir_all(nach).expect("mkdir");
+    for e in std::fs::read_dir(von).expect("ordner") {
+        let e = e.expect("eintrag");
+        let ziel = nach.join(e.file_name());
+        let art = e.file_type().expect("art");
+        if art.is_dir() {
+            if e.file_name() != ".git" {
+                kopieren(&e.path(), &ziel);
+            }
+        } else {
+            std::fs::copy(e.path(), &ziel).expect("kopieren");
+        }
+    }
+}
+
+/// KK-2.5: `clib` am festen Commit mit der Vorlage `core` über Werkzeug `build`.
+async fn clib_mit_plan_v3(
+    a: Aufbau<RealFs>,
+    c: &RunningService<RoleClient, ()>,
+    info: &BrokerInfo,
+    tabelle: u32,
+) -> Aufbau<RealFs> {
+    let clib = PathBuf::from(std::env::var_os("PSB_CLIB_ORDNER").expect("PSB_CLIB_ORDNER fehlt"));
+    let ordner = a.proj.clone();
+    kopieren(&clib.join("libs"), &ordner.join("libs"));
+    kopieren(&clib.join("tests"), &ordner.join("tests"));
+    let vorlage = PlanVorlage::aus_json(
+        &include_str!("../../../../bench/k2/vorlage-core.json").replace(
+            "\"@ARBEITSORDNER@\"",
+            &serde_json::to_string(ordner.to_str().expect("utf8")).expect("json"),
+        ),
+    )
+    .expect("Vorlage");
+    let a = mit_task(a, "t5");
+    a.plan_fuer("t5", info, tabelle, &ordner, vorlage.rezepte, 8, true);
+
+    let checked = ordner.join("libs/core/src/checked.c");
+    let gut = std::fs::read_to_string(&checked).expect("checked.c");
+    let stelle = "b > SIZE_MAX / a)";
+    assert_eq!(gut.matches(stelle).count(), 1);
+    let mit_fehler = gut.replace(stelle, "b > SIZE_MAX / a + 1)");
+    for (k, kennung, quelle, gruen) in [
+        (1, "VERIFY-13", &gut, true),
+        (2, "VERIFY-14", &mit_fehler, false),
+        (3, "VERIFY-15", &gut, true),
+    ] {
+        std::fs::write(&checked, quelle).expect("schreiben");
+        let beginn = std::time::Instant::now();
+        let r = bauen(c, Some(&a.sitzung), json!({})).await;
+        println!("{kennung} Antwort:\n{}", r.text);
+        let (ende, exit, aus) = testausgabe(&a, &format!("t5.pruef-{k}"));
+        println!("{kennung} Ende der Testausgabe:\n{aus}");
+        assert_eq!(ende, "normal");
+        if gruen {
+            assert!(r.text.starts_with("PASS"), "{}", r.text);
+            assert_eq!(exit, 0);
+            assert!(aus.contains("all tests and examples passed"), "{aus}");
+        } else {
+            assert!(
+                r.text.starts_with("FAIL: tests of recipe 'core'"),
+                "{}",
+                r.text
+            );
+            assert_eq!(exit, 1);
+            assert!(aus.contains("FAILED: test_allocator"), "{aus}");
+            // KK-2.3: Pfade wie im Arbeitsordner, roh im Event Store
+            assert!(
+                r.text.contains("libs/core/tests/unit/test_allocator.c:"),
+                "{}",
+                r.text
+            );
+            assert!(!aus.contains("libs/core"), "{aus}");
+        }
+        println!(
+            "{kennung} ok: clib {} (Pruefplan Version 3), Dauer auf dem CI-Runner {:.1} s",
+            if gruen { "gruen" } else { "rot" },
+            beginn.elapsed().as_secs_f32()
+        );
+    }
+    a
 }
 
 /// Neuer Task `task` (RUNNING) mit eigener Sitzung im selben Arbeitsordner.
@@ -643,6 +734,8 @@ async fn verify_e2e_mit_echtem_broker() {
     } else {
         println!("VERIFY-11 NICHT AUSGEFUEHRT - PSB_VERIFY_ACL nicht ci");
     }
+    let a4 = clib_mit_plan_v3(a4, &c, &info, tabelle).await;
+
     let n = a4.tm(|tm| tm.store().verify_chain().expect("Kette"));
     println!("VERIFY-12 ok: Hash-Kette intakt ({n} Ereignisse)");
 

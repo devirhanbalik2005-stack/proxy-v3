@@ -75,6 +75,25 @@ jobs:
       - name: cargo deny
         run: cargo deny --locked check
 
+  # AP 4.K-a (ADR-028): Pruefplan-Vorlagen der Messung K2 gegen clib am festen Commit des
+  # Aufgabenpakets. Hier laeuft kein Modell, und es wird nichts gemessen.
+  k2-paket:
+    name: k2-paket (ubuntu-24.04, Vorlagen gegen clib)
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: devirhanbalik2005-stack/clib
+          ref: db1a0e0cc3577a2a8b135818a9267038be735a89
+          path: clib-fest
+      - name: Eingecheckte Vorlagen gleich den erzeugten
+        run: |
+          bash bench/k2/vorlagen_bauen.sh clib-fest "$RUNNER_TEMP/k2"
+          for v in core meta; do cmp "$RUNNER_TEMP/k2/vorlage-$v.json" "bench/k2/vorlage-$v.json"; done
+      - name: Jede Referenzloesung baut und besteht mit der Vorlage
+        run: bash bench/k2/vorlagen_pruefen.sh clib-fest
+
   # AP 4.C G-1 (ADR-018): eigener Workspace goose-bridge/. goose-holen holt Goose
   # fest auf 9cb35ed (nur github.com, flach, nur crates/) und wendet P-A/P-B/P-C an;
   # der entstandene Baum wird gegen den erwarteten geprueft.
@@ -504,9 +523,16 @@ jobs:
           if (-not ($aus | Select-String 'ABNAHME-ENDE ok')) { throw "Abnahmelauf nicht vollstaendig" }
       - name: Goose holen (9cb35ed mit P-A, P-B, P-C) fuer das E2E von proxy_verify
         run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
-      - name: proxy_verify E2E (V-6 und B-V4, build ueber MCP, Stop-Gate, Testlauf, echter Broker und GCC)
+      # KK-2.5 (AP 4.K-a): clib am festen Commit des Aufgabenpakets, nur gelesen
+      - uses: actions/checkout@v7
+        with:
+          repository: devirhanbalik2005-stack/clib
+          ref: db1a0e0cc3577a2a8b135818a9267038be735a89
+          path: clib-fest
+      - name: proxy_verify E2E (V-6, B-V4 und KK-2.5, build ueber MCP, Stop-Gate, Testlauf, echter Broker und GCC)
         working-directory: goose-bridge
         env:
+          PSB_CLIB_ORDNER: ${{ github.workspace }}\clib-fest
           RUST_MIN_STACK: "8388608"
           GOOSE_DISABLE_KEYRING: "1"
           # B-6: nur hier im Wegwerf-Runner aendert das E2E Rechte des Pruefling-Ordners (icacls)
@@ -517,8 +543,8 @@ jobs:
           cargo test -p proxy-goose-bridge --test e2e_verify --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($aus | Select-String 'VERIFY-ENDE ok')) { throw "E2E von proxy_verify nicht vollstaendig ausgefuehrt" }
-          foreach ($k in @('VERIFY-06 ok', 'VERIFY-08 ok', 'VERIFY-09 ok', 'VERIFY-10 ok', 'VERIFY-11 ok')) {
-            if (-not ($aus | Select-String $k)) { throw "4.E-b: $k fehlt" }
+          foreach ($k in @('VERIFY-06 ok', 'VERIFY-08 ok', 'VERIFY-09 ok', 'VERIFY-10 ok', 'VERIFY-11 ok', 'VERIFY-13 ok', 'VERIFY-14 ok', 'VERIFY-15 ok')) {
+            if (-not ($aus | Select-String $k)) { throw "4.E-b, 4.K-a: $k fehlt" }
           }
       - name: proxy-goose zug E2E (4.G G-V5, Broker ueber den Launcher, Skript-Server statt Modell)
         working-directory: goose-bridge

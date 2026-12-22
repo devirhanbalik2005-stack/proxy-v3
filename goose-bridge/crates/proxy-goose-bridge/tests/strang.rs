@@ -37,7 +37,7 @@ use std::path::{Path, PathBuf};
 use gemeinsam::ablaufhilfe::{plan_mit, schritt_json, Ablauf};
 use gemeinsam::pruefaufbau::schreiben;
 use gemeinsam::skriptserver::{Chat, Skriptserver};
-use gemeinsam::strangdateien::{lies, relativ, stand_von, unter};
+use gemeinsam::strangdateien::{lies, ordner_link, relativ, stand_von, unter};
 use gemeinsam::zugaufbau::nacheinander;
 use gemeinsam::zughilfe::{
     chat_anfragen, json_von, laufzeit, pfad, schreibaufruf, skript, text, ALIAS,
@@ -171,23 +171,6 @@ impl Fall {
 
 fn sha(inhalt: &str) -> String {
     Sha256Hex::von_bytes(inhalt.as_bytes()).as_str().to_owned()
-}
-
-#[cfg(unix)]
-fn ordner_link(ziel: &Path, link: &Path) {
-    std::os::unix::fs::symlink(ziel, link).expect("symlink");
-}
-
-/// Abzweigung (Junction): ohne Administratorrechte anlegbar.
-#[cfg(windows)]
-fn ordner_link(ziel: &Path, link: &Path) {
-    let st = std::process::Command::new("cmd")
-        .args(["/C", "mklink", "/J"])
-        .arg(link)
-        .arg(ziel)
-        .status()
-        .expect("mklink");
-    assert!(st.success(), "mklink /J");
 }
 
 fn nachweis(f: &Fall, task: &str, check: &str) -> Option<String> {

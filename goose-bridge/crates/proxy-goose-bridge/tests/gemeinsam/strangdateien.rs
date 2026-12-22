@@ -27,6 +27,24 @@ pub fn lies(wurzel: &Path, rel: &str) -> Option<String> {
     std::fs::read_to_string(unter(wurzel, rel)).ok()
 }
 
+/// Verknüpft `link` mit dem Ordner `ziel`.
+#[cfg(unix)]
+pub fn ordner_link(ziel: &Path, link: &Path) {
+    std::os::unix::fs::symlink(ziel, link).expect("symlink");
+}
+
+/// Abzweigung (Junction): ohne Administratorrechte anlegbar.
+#[cfg(windows)]
+pub fn ordner_link(ziel: &Path, link: &Path) {
+    let st = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .arg(link)
+        .arg(ziel)
+        .status()
+        .expect("mklink");
+    assert!(st.success(), "mklink /J");
+}
+
 /// Dateistand des Rezepts `lib` (`src/*.c`, `include/*.h`) unabhängig von der Bridge berechnet.
 pub fn stand_von(wurzel: &Path) -> String {
     let mut d = Vec::new();

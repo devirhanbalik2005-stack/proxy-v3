@@ -14,7 +14,7 @@
 //! presented plan completes only with a passed check run of its latest plan for every recipe, at
 //! the file state named in the evidence (F-E4, A-11).
 //!
-//! AP 4.E-b (specification 4.E-b, approved 2026-12-11): a recipe with a test step (plan version 2)
+//! AP 4.E-b (specification 4.E-b, approved 2026-12-11): a recipe with a test step (plan version 2 or 3)
 //! also runs the program it links, once, as a *test task* (child of the check task). A *test draw*
 //! (`approval.test_drawn`) moves it into `READY` through the draw of its parent check task, without
 //! using the quota (guards WT-1 to WT-6 in [`TaskTx::draw_test_run`]). For such a recipe, F-E4 also
@@ -124,7 +124,7 @@ fn recipe_names(plan: &serde_json::Value) -> Option<Vec<String>> {
 }
 
 /// Names of the recipes with a test step (AP 4.E-b): the plan runs the program such a recipe
-/// links once inside the container. Only plan version 2 has test steps.
+/// links once inside the container. Only plan versions 2 and 3 have test steps.
 pub(crate) fn test_recipes(plan: &serde_json::Value) -> Vec<String> {
     plan.get("rezepte")
         .and_then(|r| r.as_array())
@@ -543,10 +543,11 @@ impl TaskTx<'_, '_> {
         if recipe_names(plan).is_none() {
             return Err(guard(to, "a check plan needs recipes with unique names"));
         }
-        // AP 4.E-b: test steps only in plan version 2; the event names them for the approver
+        // AP 4.E-b: test steps only from plan version 2 on (version 3: AP 4.K-a, ADR-028); the event
+        // names them for the approver
         let tests = test_recipes(plan);
-        if !tests.is_empty() && plan["version"].as_u64() != Some(2) {
-            return Err(guard(to, "test steps need check plan version 2"));
+        if !tests.is_empty() && !matches!(plan["version"].as_u64(), Some(2 | 3)) {
+            return Err(guard(to, "test steps need check plan version 2 or 3"));
         }
         let mut payload = json!({ "sha256": sha256, "max_laeufe": max_runs,
                                   "gueltig_bis_ms": valid_until, "plan": plan, "by": by });

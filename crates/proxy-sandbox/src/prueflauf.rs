@@ -533,6 +533,7 @@ pub fn ausfuehren(
             let lage = TestLage {
                 kind: &kind,
                 rezept: r,
+                dateien: &a.dateien,
                 test: t,
                 plan_sha256: frei.plan.sha256(),
                 stand: &stand,
@@ -597,7 +598,8 @@ pub fn ausfuehren(
             dateien: a.dateien.len(),
             quellen: a.quellen.len(),
             ergebnis: PruefErgebnis::Gescheitert {
-                ausgabe: letzte_ausgabe(tm, &kind),
+                // Version 3: Pfade wie im Arbeitsordner; der Event Store behaelt die Ausgabe
+                ausgabe: r.echte_pfade(&letzte_ausgabe(tm, &kind), &a.dateien),
                 grund,
                 endzustand,
                 test: None,
@@ -619,6 +621,8 @@ pub fn ausfuehren(
 struct TestLage<'a> {
     kind: &'a str,
     rezept: &'a Rezept,
+    /// Dateien der Kette (fuer die Pfade in der Ausgabe an das Modell).
+    dateien: &'a [(String, Vec<u8>)],
     test: &'a Testschritt,
     plan_sha256: Sha256Hex,
     stand: &'a Sha256Hex,
@@ -915,7 +919,7 @@ fn testlauf(
     scheitern(tm, kind, &grund);
     Ok(PruefErgebnis::Gescheitert {
         endzustand: tm.get(kind).map(|t| t.state).unwrap_or(TaskState::Failed),
-        ausgabe: text,
+        ausgabe: l.rezept.echte_pfade(&text, l.dateien),
         test: Some(TestFehlschlag {
             test_task: test_id,
             ende: ende.to_owned(),
@@ -948,6 +952,8 @@ mod tests {
             optionen: vec![s("-std=c11"), s("-Wall"), s("-Iinclude")],
             link_optionen: Vec::new(),
             ziel: PlanZiel::Objekte(true),
+            abbildung: Vec::new(),
+            beigaben: Vec::new(),
             test: None,
         }
     }
@@ -1418,6 +1424,8 @@ mod tests {
             optionen: vec![s("-std=c11"), s("-Wall"), s("-Iinclude")],
             link_optionen: Vec::new(),
             ziel: PlanZiel::Programm(s("tests.exe")),
+            abbildung: Vec::new(),
+            beigaben: Vec::new(),
             test: Some(Testschritt {
                 argumente: argumente.iter().map(|a| s(a)).collect(),
                 wandzeit_s: 60,
@@ -1599,6 +1607,83 @@ mod tests {
         let PruefErgebnis::Bestanden { nachweis, .. } = &l2.ergebnis else {
             panic!("PASS erwartet: {:?}", l2.ergebnis);
         };
+        abschluss(&mut tm, &[nachweis]).expect("abschluss");
+    }
+
+    /// Plan Version 3 (AP 4.K-a): `libs/core/src` heißt im Bau `src`, `fest/f.h` kommt aus dem Plan.
+    fn rezept_v3() -> Rezept {
+        Rezept {
+            dateien: vec![s("src/*.c"), s("fest/f.h"), s("fest/t.c")],
+            quellen: vec![s("src/*.c"), s("fest/t.c")],
+            abbildung: vec![crate::pruefplan::Abbildung {
+                von: s("libs/core/src"),
+                nach: s("src"),
+            }],
+            beigaben: vec![
+                crate::pruefplan::Beigabe {
+                    name: s("fest/f.h"),
+                    inhalt: s("#define F 1\n"),
+                },
+                crate::pruefplan::Beigabe {
+                    name: s("fest/t.c"),
+                    inhalt: s("int t(void){return 0;}\n"),
+                },
+            ],
+            ..rezept_mit_test(&["--alle"])
+        }
+    }
+
+    /// KK-2.3 (AP 4.K-a): Compiler- und Testausgabe gehen mit den Pfaden des Arbeitsordners an das
+    /// Modell; der Event Store behält die Ausgabe, wie sie kam. Beigaben kommen aus dem Plan.
+    #[test]
+    fn kk_2_3_ausgabe_mit_echten_pfaden_event_store_roh() {
+        let (_d, mut tm) = manager();
+        let mut ablage = SpeicherAblage::default();
+        let (mut b, _) = broker_mit_pruefling(&mut tm, &ablage);
+        let p = plan_in_version(
+            &tm,
+            &b,
+            8,
+            vec![rezept_v3()],
+            crate::pruefplan::PLAN_VERSION_ABBILDUNG,
+        );
+        vorlegen(&mut tm, &p, true);
+        // Übersetzungsfehler
+        let l = lauf_mit(&mut tm, &mut b, Some(&mut ablage), &dateien(true)).expect("lauf");
+        assert_eq!((l.dateien, l.quellen), (4, 3));
+        let PruefErgebnis::Gescheitert { ausgabe, .. } = &l.ergebnis else {
+            panic!("FAIL erwartet: {:?}", l.ergebnis);
+        };
+        assert!(
+            ausgabe.contains("libs/core/src/b.c:1:1: error: FEHLER"),
+            "{ausgabe}"
+        );
+        let roh = letzte_ausgabe(&tm, "h.pruef-1");
+        assert!(roh.contains("src/b.c:1:1"), "{roh}");
+        assert!(!roh.contains("libs/core"), "{roh}");
+        // Testfehler
+        let l = lauf_mit(&mut tm, &mut b, Some(&mut ablage), &dateien_test(true)).expect("lauf");
+        let PruefErgebnis::Gescheitert { ausgabe, .. } = &l.ergebnis else {
+            panic!("FAIL erwartet: {:?}", l.ergebnis);
+        };
+        assert!(
+            ausgabe.contains("libs/core/src/b.c:3: test_b: Assertion"),
+            "{ausgabe}"
+        );
+        let roh = letzte_testausgabe(&tm, "h.pruef-2");
+        assert!(
+            roh.contains("\nsrc/b.c:3: test_b") || roh.starts_with("src/b.c:3"),
+            "{roh}"
+        );
+        // PASS mit Nachweis zum Dateistand der Kette, Beigaben eingeschlossen
+        let l = lauf_mit(&mut tm, &mut b, Some(&mut ablage), &dateien_test(false)).expect("lauf");
+        let PruefErgebnis::Bestanden { nachweis, .. } = &l.ergebnis else {
+            panic!("PASS erwartet: {:?}", l.ergebnis);
+        };
+        let mut kette: Vec<_> = dateien(false).into_iter().take(2).collect();
+        kette.push((s("fest/f.h"), b"#define F 1\n".to_vec()));
+        kette.push((s("fest/t.c"), b"int t(void){return 0;}\n".to_vec()));
+        assert_eq!(l.dateistand, crate::pruefplan::dateistand(&kette));
         abschluss(&mut tm, &[nachweis]).expect("abschluss");
     }
 
