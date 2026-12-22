@@ -1849,6 +1849,10 @@ nicht anders angegeben.
   Menschen). Hart beendet wird ein Aufruf nur 300 s nach der Frist und an der Abbruchstelle der
   Gruppe E: E01 und E03 im Zug nach dem Planschritt mit Schritt 2, nach dessen erstem Modellaufruf
   und nur, wenn kein Prüflauf offen ist; E02, sobald Schritt 2 gemeldet ist, wie bei K1.
+  **Zwei Abweichungen vom Wortlaut der Spezifikation:** Beendet wird E01 und E03 nach dem ersten
+  Modellaufruf, nicht in ihm; erst dann steht er im Event Store und zählt mit. Und nur E02 geht mit dem
+  Satz von K1 weiter. Bei E01 und E03 nimmt `schritt` immer den freigegebenen Auftrag und nennt dem
+  Modell die Unterbrechung selbst (ADR-026).
 - **Entscheidung (Auswertung):** Nur in einer Wegwerf-Umgebung unter Linux (`k2_auswerten.sh`), mit den
   Regeln und der Isolation von K1. Auf dem Messrechner liegt nichts aus `pruefung/`; das prüft
   `paket_pruefen.sh` am fertigen Paket (KK-4.5). Fünf Läufe von K1 ergeben über denselben Weg

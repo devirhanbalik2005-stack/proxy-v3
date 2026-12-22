@@ -79,8 +79,12 @@ function Hash-Bytes([byte[]]$Bytes) {
     finally { $s.Dispose() }
 }
 
+# Ohne Get-FileHash: Das fehlt in 5.1, wenn der Aufrufer den Modulpfad von PowerShell 7 vererbt
 function Hash-Datei([string]$Datei) {
-    return (Get-FileHash -Algorithm SHA256 -LiteralPath $Datei).Hash.ToLowerInvariant()
+    $s = [Security.Cryptography.SHA256]::Create()
+    $strom = [IO.File]::OpenRead($Datei)
+    try { return -join ($s.ComputeHash($strom) | ForEach-Object { $_.ToString('x2') }) }
+    finally { $strom.Dispose(); $s.Dispose() }
 }
 
 # Vorhandener Pfad, absolut und genau so geschrieben wie auf der Platte (der Proxy vergleicht so)

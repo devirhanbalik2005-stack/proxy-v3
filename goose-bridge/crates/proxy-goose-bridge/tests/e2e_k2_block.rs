@@ -827,6 +827,8 @@ fn k2_anleitung() {
         let mut c = Command::new(&f.u.shell);
         c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
             .arg(&datei)
+            // wie in einem normalen Fenster: der CI-Schritt vererbt den Modulpfad von PowerShell 7
+            .env_remove("PSModulePath")
             .env("PROXY_MODELL_SCHLUESSEL", schluessel);
         c
     };
