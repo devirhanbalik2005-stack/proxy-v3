@@ -462,6 +462,33 @@ fn ak_11_ohne_gueltige_bestaetigung() {
 // ---------------------------------------------------------------------------------------------
 // KK-3.4
 
+/// K-V4: Lesende Befehle warten nicht auf einen Schreiber und ändern nichts (F-K9: `kennzahlen`
+/// während eines Zuges). Hier hält ein anderer Prozess die Schreibsperre die ganze Zeit.
+#[test]
+fn lesende_befehle_neben_einem_schreiber() {
+    let a = Aufbau::mit_store();
+    a.tm(|tm| {
+        tm.create("wf", "wf", None, &[], &Principal::System)
+            .expect("create")
+    });
+    let schreiber = rusqlite::Connection::open(&a.db).expect("db");
+    schreiber.execute_batch("BEGIN IMMEDIATE").expect("sperre");
+    let ordner = a.wurzel.to_str().expect("utf-8").to_owned();
+    for args in [
+        &["kennzahlen", "--task", "wf"][..],
+        &["aufgabe", "zeigen", "--task", "wf"],
+        &["sitzungen"],
+        &["pruefen"],
+        &["wissen", "zeigen", "--arbeitsordner", &ordner],
+    ] {
+        let mut alle = args.to_vec();
+        alle.extend(["--db", &a.db]);
+        let (code, _, err) = rufen(&alle);
+        assert_eq!(code, 0, "{args:?}: {err}");
+    }
+    schreiber.execute_batch("ROLLBACK").expect("ende");
+}
+
 /// KK-3.4: Summen über Aufgabe, Schritte und Prüf-Tasks gleich den Ereignissen; fehlende Tokens und
 /// Dauern gezählt, eine andere Aufgabe zählt nicht mit, der Befehl ändert nichts.
 #[test]
@@ -563,6 +590,8 @@ fn kk_3_4_kennzahlen_gleich_den_ereignissen() {
     assert_eq!(k["ausgang"], "abgebrochen");
     assert_eq!(k["ohne_pruefplan"], false);
     assert_eq!(k["prueflaeufe"]["gezogen"], 0);
+    // Nur gezogene Prüfläufe zählen; den offenen Lauf prüft tests/steuerung.rs (KK-4.3).
+    assert_eq!(k["prueflaeufe"]["offen"], 0, "{k}");
     let aufgaben = k["aufgaben"].as_array().expect("aufgaben");
     assert_eq!(aufgaben.len(), 3);
     assert_eq!(aufgaben[0]["task_id"], "wf", "{k}");

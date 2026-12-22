@@ -96,9 +96,10 @@ use crate::arbeitsplan;
 use crate::modell::{Modellzugang, EREIGNIS_AUFRUF};
 use crate::planaenderung::EREIGNIS_PLANAENDERUNG;
 use crate::pruefung::{BrokerZugang, EREIGNIS_TOR};
+use crate::steuerung::Zugsteuerung;
 use crate::zug::{
     ereignisse_seit, erweiterungen, goose_zug, sitzung_pruefen_als, wahl_json, zustand, Zugangaben,
-    Zugart, Zugteile,
+    Zugart, Zugteile, FRIST_ABGELAUFEN,
 };
 use crate::Bridge;
 
@@ -142,7 +143,7 @@ pub struct Schrittangaben {
 }
 
 /// AP 4.I-b, I-V11: Optionen eines Aufrufs von [`schritt_mit`] und [`runde`].
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Schrittoptionen {
     /// Der Schritt arbeitet in einer Arbeitskopie ([`crate::strang`]), auch bei K = 1 (nur für
     /// Tests); ohne: bei K = 1 wie in 4.I-a im Hauptordner. In einer Runde (K > 1) arbeitet jeder
@@ -150,6 +151,8 @@ pub struct Schrittoptionen {
     pub kopie: bool,
     /// I-V12: `--straenge <n>`: höchstens so viele Stränge (senkt K des Plans, hebt es nie).
     pub straenge: Option<u32>,
+    /// AP 4.K-a, K-V4: Frist und Mitschrift der Züge dieses Aufrufs.
+    pub steuerung: Zugsteuerung,
 }
 
 /// Was der nächste Aufruf tut, nur aus dem Event Store gelesen ([`lage`]).
@@ -866,6 +869,8 @@ pub struct Schrittzug {
     pub planaenderung: Option<Value>,
     /// AP 4.J-a, J-V2: Wiederaufnahme-Befund vor dem Zug (nur wenn es etwas zu melden gab).
     pub wiederaufnahme: Option<Value>,
+    /// AP 4.K-a, K-V4: Die Frist hat den Zug beendet.
+    pub frist_abgelaufen: bool,
 }
 
 /// Ergebnis von [`schritt`].
@@ -1112,6 +1117,7 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
             plan: Some(plan_schicht),
             wahl: None,
             abbruch: None,
+            steuerung: optionen.steuerung,
         },
     )
     .await?;
@@ -1194,9 +1200,12 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         ));
     }
     if let Some(f) = roh.fehler {
-        if !abgeschlossen && planaenderung.is_none() {
+        if !abgeschlossen && planaenderung.is_none() && !roh.frist_abgelaufen {
             return Err(format!("turn failed: {f}"));
         }
+    }
+    if roh.frist_abgelaufen && meldung.is_none() && !abgeschlossen {
+        meldung = Some(FRIST_ABGELAUFEN.to_owned());
     }
     if meldung.is_none() {
         meldung = strang_meldung;
@@ -1222,6 +1231,7 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         abweichung: abw,
         planaenderung,
         wiederaufnahme,
+        frist_abgelaufen: roh.frist_abgelaufen,
     };
     let mut e = ergebnis(bridge, wf, gestartet, Some(zug), wissen.is_some(), meldung)?;
     e.strang = strang_json;
@@ -1348,7 +1358,7 @@ fn strang_anzeige<F: FsCheck + Send + Sync + 'static>(
 
 /// Ein Schritt-Zug als JSON (Ausgabe von `schritt`, je Strang auch in einer Runde).
 fn zug_json(z: &Schrittzug) -> Value {
-    json!({
+    let mut aus = json!({
         "id": z.schritt,
         "nummer": z.nummer,
         "gesamt": z.gesamt,
@@ -1366,7 +1376,11 @@ fn zug_json(z: &Schrittzug) -> Value {
         "abweichung": z.abweichung,
         "planaenderung": z.planaenderung,
         "wiederaufnahme": z.wiederaufnahme,
-    })
+    });
+    if z.frist_abgelaufen {
+        aus["frist_abgelaufen"] = json!(true);
+    }
+    aus
 }
 
 /// Ergebnis als JSON für die Befehlszeile.
@@ -2023,6 +2037,7 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
     let frist = build_frist(k);
     let rohe = futures::future::join_all(zuege.iter().zip(&abbruch).map(|(z, token)| {
         let alle = &abbruch;
+        let steuerung = optionen.steuerung.clone();
         async move {
             let mut erweiterungen = crate::zug::erweiterungen_mit_frist(Some(frist));
             erweiterungen.push(crate::planung::erweiterung_schritt());
@@ -2039,6 +2054,7 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
                     plan: Some(z.schicht.clone()),
                     wahl: Some(z.wahl.clone()),
                     abbruch: Some(token.clone()),
+                    steuerung,
                 },
             )
             .await;
@@ -2147,9 +2163,13 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
                 z.s.id
             ));
         }
+        if roh.frist_abgelaufen && meldung.is_none() && !abgeschlossen {
+            meldung = Some(FRIST_ABGELAUFEN.to_owned());
+        }
+        let beendet = abgebrochen || roh.frist_abgelaufen;
         let fehler_text = uebernahme_fehler.or_else(|| {
             roh.fehler
-                .filter(|_| !abgeschlossen && planaenderung.is_none() && !abgebrochen)
+                .filter(|_| !abgeschlossen && planaenderung.is_none() && !beendet)
                 .map(|f| format!("turn failed: {f}"))
         });
         if strang_json.is_none() {
@@ -2176,6 +2196,7 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
                 abweichung: abw,
                 planaenderung,
                 wiederaufnahme: z.wiederaufnahme,
+                frist_abgelaufen: roh.frist_abgelaufen,
             }),
             strang: strang_json,
             meldung,

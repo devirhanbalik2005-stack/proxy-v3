@@ -35,6 +35,8 @@ pub struct Chat {
     pub text: String,
     /// Statt Text ein Werkzeugaufruf (Name, Argumente), wie ein Modell mit `tool_calls`.
     pub werkzeug: Option<(String, Value)>,
+    /// AP 4.K-a: Text vor dem Werkzeugaufruf, in derselben Antwort.
+    pub vorspann: Option<String>,
     pub eingabe_tokens: i64,
     pub ausgabe_tokens: i64,
     /// Wartezeit vor der Antwort (hält den Slot belegt).
@@ -47,6 +49,7 @@ impl Default for Chat {
             status: 200,
             text: "fertig".into(),
             werkzeug: None,
+            vorspann: None,
             eingabe_tokens: 42,
             ausgabe_tokens: 7,
             verzoegerung: Duration::ZERO,
@@ -349,8 +352,12 @@ async fn bedienen(
                         "tool_calls",
                     ),
                 };
+                let vor = chat.vorspann.as_ref().map_or_else(String::new, |t| {
+                    let delta = json!({"role": "assistant", "content": t});
+                    format!("data: {}\n\n", stueck(delta, Value::Null))
+                });
                 let text = format!(
-                    "data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
+                    "{vor}data: {}\n\ndata: {}\n\ndata: {}\n\ndata: [DONE]\n\n",
                     stueck(inhalt, Value::Null),
                     stueck(json!({}), json!(ende)),
                     verbrauch

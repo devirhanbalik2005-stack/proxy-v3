@@ -60,6 +60,7 @@ use crate::modell::{
     PROPS_FRIST,
 };
 use crate::pruefung::{BrokerZugang, EREIGNIS_TOR};
+use crate::steuerung::Zugsteuerung;
 use crate::Bridge;
 
 /// Name der Erweiterung mit den Datei-Werkzeugen von Goose.
@@ -87,7 +88,8 @@ pub enum Ausgang {
     /// Diese Sitzung hat im Zug eine Planänderung verlangt, oder der Task wurde im Zug
     /// abgebrochen (`CANCELLED`).
     Planaenderung,
-    /// Der Koordinator hat den Zug an Goose abgebrochen (I-V12).
+    /// Der Koordinator (I-V12) oder die Frist (AP 4.K-a, `frist` im Ereignis) hat den Zug an Goose
+    /// abgebrochen.
     Abgebrochen,
 }
 
@@ -224,6 +226,8 @@ pub struct Zugergebnis {
     pub zustand: TaskState,
     /// Der Zug hat den Task mit Nachweis abgeschlossen.
     pub abgeschlossen: bool,
+    /// AP 4.K-a, K-V4: Die Frist hat den Zug beendet.
+    pub frist_abgelaufen: bool,
 }
 
 fn gleicher_ordner(a: &Path, b: &Path) -> bool {
@@ -613,6 +617,8 @@ pub(crate) struct Zugteile {
     pub(crate) wahl: Option<Wahl>,
     /// AP 4.I-b, I-V12: Abbruch des Zuges an Goose (Planänderung in einem anderen Strang).
     pub(crate) abbruch: Option<tokio_util::sync::CancellationToken>,
+    /// AP 4.K-a, K-V4: Frist und Mitschrift.
+    pub(crate) steuerung: Zugsteuerung,
 }
 
 /// Woher der Prüfdienst eines Zuges kommt (AP 4.I-b, I-V10).
@@ -635,7 +641,13 @@ pub(crate) struct Rohzug {
     pub(crate) notizen: Vec<String>,
     /// Fehler im Strom von Goose (der Zug brach ab).
     pub(crate) fehler: Option<String>,
+    /// AP 4.K-a, K-V4: Die Frist hat den Zug beendet ([`Zugsteuerung::frist`]).
+    pub(crate) frist_abgelaufen: bool,
 }
+
+/// Meldung an den Benutzer, wenn die Frist einen Zug beendet hat.
+pub(crate) const FRIST_ABGELAUFEN: &str = "the time limit (--frist-s) ended this turn; the task \
+     stays RUNNING and the next turn continues in the same session";
 
 /// Der gemeinsame Teil eines Zuges (nach der Prüfung vor dem Zug): Vorlagenordner, Routing,
 /// Identität des Servers, Verdichtung, Dienste der Bridge, Goose-Sitzung und der Zug selbst.
@@ -734,8 +746,19 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
         .await
         .map_err(|e| format!("provider of session {}: {e}", angaben.session_id))?;
 
-    // J-V1: Ab hier kann das Modell handeln; ein Beginn ohne Ende heißt unterbrochen
+    // J-V1: Ab hier kann das Modell handeln; ein Beginn ohne Ende heißt unterbrochen.
+    // K-V4: Die Frist bricht nur diesen Zug ab, nie die übrigen einer Runde (Kind-Token).
     let abbruch = teile.abbruch.clone();
+    let frist = teile.steuerung.frist;
+    let frist_token = frist.map(|_| {
+        teile
+            .abbruch
+            .as_ref()
+            .map_or_else(Default::default, |t| t.child_token())
+    });
+    let mut frist_abgelaufen = false;
+    let mitschrift = teile.steuerung.mitschrift;
+    let mut mitschrift_fehler = None;
     protokoll(
         EREIGNIS_ZUG,
         json!({
@@ -758,13 +781,30 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
                     schedule_id: None,
                     max_turns: angaben.max_schritte,
                 },
-                teile.abbruch,
+                frist_token.clone().or(teile.abbruch),
             )
             .await
             .map_err(|e| format!("turn not started: {e}"))?;
-        while let Some(ereignis) = strom.next().await {
+        loop {
+            let ereignis = tokio::select! {
+                biased;
+                () = crate::steuerung::bis(frist), if !frist_abgelaufen => {
+                    frist_abgelaufen = true;
+                    if let Some(t) = &frist_token {
+                        t.cancel();
+                    }
+                    continue;
+                }
+                e = strom.next() => match e {
+                    Some(e) => e,
+                    None => break,
+                },
+            };
             match ereignis {
                 Ok(AgentEvent::Message(m)) => {
+                    if let (Some(datei), None) = (&mitschrift, &mitschrift_fehler) {
+                        mitschrift_fehler = datei.schreiben(&angaben.session_id, &m).err();
+                    }
                     if m.error_kind() == Some(MessageErrorKind::ResourceExhausted) {
                         grenze = true;
                     }
@@ -786,13 +826,14 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
             }
         }
     }
+    notizen.extend(mitschrift_fehler);
     // J-V1: Ende mit Ausgang (fehlt es, war der Zug unterbrochen)
     let tor = ereignisse_seit(bridge, &angaben.task_id, EREIGNIS_TOR, beginn)?
         .pop()
         .and_then(|t| t["ergebnis"].as_str().map(str::to_owned));
     let ausgang = if eigene_planaenderung(bridge, angaben, beginn)? {
         Ausgang::Planaenderung
-    } else if abbruch.is_some_and(|t| t.is_cancelled()) {
+    } else if frist_abgelaufen || abbruch.is_some_and(|t| t.is_cancelled()) {
         Ausgang::Abgebrochen
     } else if zustand(bridge, &angaben.task_id)? == TaskState::Cancelled {
         Ausgang::Planaenderung
@@ -817,25 +858,27 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
         sitzung,
         crate::wiederaufnahme::WERKZEUG,
     )?;
-    protokoll(
-        EREIGNIS_ZUG,
-        json!({
-            "phase": "ende",
-            "session_id": angaben.session_id,
-            "zugart": teile.art.als_str(),
-            "ausgang": ausgang.als_str(),
-            "tor": tor,
-            "dateien": dateien.als_json(),
-            "weitere_dateien": dateien.weitere,
-            "dateistand": dateien.dateistand(),
-        }),
-    )?;
+    let mut ende = json!({
+        "phase": "ende",
+        "session_id": angaben.session_id,
+        "zugart": teile.art.als_str(),
+        "ausgang": ausgang.als_str(),
+        "tor": tor,
+        "dateien": dateien.als_json(),
+        "weitere_dateien": dateien.weitere,
+        "dateistand": dateien.dateistand(),
+    });
+    if frist_abgelaufen {
+        ende["frist"] = json!(true);
+    }
+    protokoll(EREIGNIS_ZUG, ende)?;
     Ok(Rohzug {
         wahl,
         beginn,
         antworten,
         notizen,
         fehler,
+        frist_abgelaufen,
     })
 }
 
@@ -872,7 +915,25 @@ pub async fn zug<F: FsCheck + Send + Sync + 'static>(
     broker: Box<dyn BrokerZugang>,
     angaben: &Zugangaben,
 ) -> Result<Zugergebnis, String> {
-    zug_mit(bridge, zugang, Pruefquelle::Eigen(broker), angaben).await
+    zug_gesteuert(bridge, zugang, broker, angaben, Zugsteuerung::default()).await
+}
+
+/// AP 4.K-a, K-V4: wie [`zug`], mit Frist und Mitschrift.
+pub async fn zug_gesteuert<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    zugang: &Modellzugang,
+    broker: Box<dyn BrokerZugang>,
+    angaben: &Zugangaben,
+    steuerung: Zugsteuerung,
+) -> Result<Zugergebnis, String> {
+    zug_mit(
+        bridge,
+        zugang,
+        Pruefquelle::Eigen(broker),
+        angaben,
+        steuerung,
+    )
+    .await
 }
 
 /// AP 4.I-b, I-V10: wie [`zug`], aber mit dem Prüfdienst, den der Aufrufer für diese Sitzung
@@ -883,7 +944,14 @@ pub async fn zug_gemeinsam<F: FsCheck + Send + Sync + 'static>(
     zugang: &Modellzugang,
     angaben: &Zugangaben,
 ) -> Result<Zugergebnis, String> {
-    zug_mit(bridge, zugang, Pruefquelle::Gemeinsam, angaben).await
+    zug_mit(
+        bridge,
+        zugang,
+        Pruefquelle::Gemeinsam,
+        angaben,
+        Zugsteuerung::default(),
+    )
+    .await
 }
 
 /// AP 4.K-a, K-V3: Nachricht des Ausführungszuges und Auftrag seines Kontexts (Schicht `Auftrag`,
@@ -942,6 +1010,7 @@ async fn zug_mit<F: FsCheck + Send + Sync + 'static>(
     zugang: &Modellzugang,
     pruefung: Pruefquelle,
     angaben: &Zugangaben,
+    steuerung: Zugsteuerung,
 ) -> Result<Zugergebnis, String> {
     let sitzung = sitzung_pruefen(bridge, angaben).await?;
     let Zugauftrag { nachricht, auftrag } = zugauftrag(bridge, angaben)?;
@@ -962,6 +1031,7 @@ async fn zug_mit<F: FsCheck + Send + Sync + 'static>(
             plan: None,
             wahl: None,
             abbruch: None,
+            steuerung,
         },
     )
     .await?;
@@ -993,7 +1063,7 @@ async fn zug_mit<F: FsCheck + Send + Sync + 'static>(
         }
     }
     if let Some(f) = roh.fehler {
-        if !abgeschlossen {
+        if !abgeschlossen && !roh.frist_abgelaufen {
             return Err(format!("turn failed: {f}"));
         }
     }
@@ -1005,6 +1075,7 @@ async fn zug_mit<F: FsCheck + Send + Sync + 'static>(
         modell_aufrufe,
         zustand: zustand(bridge, &angaben.task_id)?,
         abgeschlossen,
+        frist_abgelaufen: roh.frist_abgelaufen,
     })
 }
 
@@ -1024,7 +1095,7 @@ pub(crate) fn wahl_json(w: &Wahl) -> Value {
 
 /// Ergebnis als JSON für die Befehlszeile.
 pub fn als_json(task_id: &str, e: &Zugergebnis) -> Value {
-    json!({
+    let mut aus = json!({
         "task_id": task_id,
         "wahl": wahl_json(&e.wahl),
         "antworten": e.antworten,
@@ -1033,5 +1104,10 @@ pub fn als_json(task_id: &str, e: &Zugergebnis) -> Value {
         "modell_aufrufe": e.modell_aufrufe,
         "zustand": e.zustand.as_str(),
         "abgeschlossen": e.abgeschlossen,
-    })
+    });
+    if e.frist_abgelaufen {
+        aus["frist_abgelaufen"] = json!(true);
+        aus["meldung"] = json!(FRIST_ABGELAUFEN);
+    }
+    aus
 }

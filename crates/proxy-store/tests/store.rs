@@ -295,6 +295,87 @@ fn two_connections_append_concurrently_and_keep_one_chain() {
     }
 }
 
+/// AP 4.K-a (ADR-028): a read-only store reads while another connection writes, sees one snapshot,
+/// and never creates, migrates or changes anything.
+#[test]
+fn read_only_store_reads_one_snapshot_and_changes_nothing() {
+    let (_d, p) = tmp_db();
+    assert!(Store::open_read_only(&p).is_err(), "no store yet");
+    assert!(!p.exists(), "nothing created");
+
+    let mut w = Store::open(&p).expect("create");
+    w.migrate_component("demo", &["CREATE TABLE demo(x INTEGER);"])
+        .expect("migrate");
+    let add = |w: &mut Store| {
+        w.append(NewEvent::new(Some("t"), "demo.x", json!({ "a": 1 })))
+            .expect("append")
+    };
+    add(&mut w);
+
+    let mut r = Store::open_read_only(&p).expect("beside the writer");
+    assert_eq!(r.task_events("t").expect("events").len(), 1);
+    add(&mut w);
+    assert_eq!(r.events().expect("events").len(), 1, "one snapshot");
+    assert!(r.append(NewEvent::new(None, "demo.x", json!({}))).is_err());
+    assert_eq!(
+        r.migrate_component("demo", &["CREATE TABLE demo(x INTEGER);"])
+            .expect("current version"),
+        1
+    );
+    assert!(matches!(
+        r.migrate_component("demo", &["", "CREATE TABLE two(x INTEGER);"]),
+        Err(StoreError::SchemaTooOld {
+            found: 1,
+            needed: 2
+        })
+    ));
+    assert!(matches!(
+        r.migrate_component("demo", &[]),
+        Err(StoreError::SchemaTooNew {
+            found: 1,
+            supported: 0
+        })
+    ));
+    assert!(matches!(
+        r.migrate_component("other", &["CREATE TABLE other(x INTEGER);"]),
+        Err(StoreError::SchemaTooOld {
+            found: 0,
+            needed: 1
+        })
+    ));
+    drop(r);
+
+    // Also without a writer, when the last connection has removed the WAL files.
+    drop(w);
+    let r = Store::open_read_only(&p).expect("closed store");
+    assert_eq!(r.verify_chain().expect("chain"), 2);
+    drop(r);
+
+    // Only the schema this program knows is read; an older one is not migrated here.
+    let c = rusqlite::Connection::open(&p).expect("raw");
+    let version: i64 = c
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("version");
+    for found in [version - 1, version + 1] {
+        c.pragma_update(None, "user_version", found).expect("set");
+        let e = Store::open_read_only(&p).err().expect("other schema");
+        assert_eq!(
+            matches!(e, StoreError::SchemaTooOld { .. }),
+            found < version,
+            "{e}"
+        );
+        assert_eq!(
+            matches!(e, StoreError::SchemaTooNew { .. }),
+            found > version,
+            "{e}"
+        );
+        let after: i64 = c
+            .query_row("PRAGMA user_version", [], |r| r.get(0))
+            .expect("version");
+        assert_eq!(after, found, "not migrated");
+    }
+}
+
 /// Befund kanonisches JSON (ADR-019): ohne `preserve_order` (Kern-Build) schreibt
 /// `canonical_json` Byte für Byte dasselbe wie `serde_json::to_string`, also bleiben bestehende
 /// Event Stores, Hashes und Freigaben gültig.

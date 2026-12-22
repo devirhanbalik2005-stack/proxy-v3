@@ -1,0 +1,16 @@
+{
+  "format": 1,
+  "task": "@TASK@",
+  "ziel": "Den Auftrag vollständig umsetzen.",
+  "schritte": [
+    {
+      "id": "s1",
+      "titel": "Auftrag umsetzen",
+      "beschreibung": "Setze den ganzen Auftrag um.",
+      "abhaengig_von": [],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    }
+  ]
+}

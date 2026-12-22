@@ -1,0 +1,38 @@
+{
+  "format": 1,
+  "task": "@TASK@",
+  "ziel": "Den Fehler aus dem Auftrag in seinen vier Schritten beheben.",
+  "schritte": [
+    {
+      "id": "s1",
+      "titel": "Schritt 1: Ursache finden",
+      "beschreibung": "Bearbeite in diesem Schritt nur Schritt 1 des Auftrags.\nSchritt 1: Ursache finden und kurz benennen (noch nichts ändern).",
+      "abhaengig_von": [],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s2",
+      "titel": "Schritte 2 und 3: Reproduktionstest und Korrektur",
+      "beschreibung": "Bearbeite in diesem Schritt die Schritte 2 und 3 des Auftrags nacheinander.\nSchritt 2: Reproduktionstest in libs/core/tests/unit/test_allocator.c, der mit dem Fehler scheitert.\nSchritt 3: Fehler beheben; alle Tests grün.",
+      "abhaengig_von": [
+        "s1"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s3",
+      "titel": "Schritt 4: Register",
+      "beschreibung": "Bearbeite in diesem Schritt nur Schritt 4 des Auftrags.\nSchritt 4: Eintrag im Register von docs/TECH_DEBT.md (nächste freie ID, Status erledigt).",
+      "abhaengig_von": [
+        "s2"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    }
+  ]
+}

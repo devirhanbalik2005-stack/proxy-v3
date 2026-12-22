@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "task": "@TASK@",
+  "ziel": "Den Auftrag in seinen vier Schritten umsetzen.",
+  "schritte": [
+    {
+      "id": "s1",
+      "titel": "Schritt 1: Deklarationen und Implementierung",
+      "beschreibung": "Bearbeite in diesem Schritt nur Schritt 1 des Auftrags.\nSchritt 1: Deklarationen mit Doku-Kommentar und Implementierung (libs/core/src/checked.c).",
+      "abhaengig_von": [],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s2",
+      "titel": "Schritt 2: Unit-Tests",
+      "beschreibung": "Bearbeite in diesem Schritt nur Schritt 2 des Auftrags.\nSchritt 2: Unit-Tests in libs/core/tests/unit/test_checked.c.",
+      "abhaengig_von": [
+        "s1"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s3",
+      "titel": "Schritt 3: library.json und README",
+      "beschreibung": "Bearbeite in diesem Schritt nur Schritt 3 des Auftrags.\nSchritt 3: Einträge in libs/core/library.json und die Zeile in libs/core/README.md.",
+      "abhaengig_von": [
+        "s2"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s4",
+      "titel": "Schritt 4: CHANGELOG",
+      "beschreibung": "Bearbeite in diesem Schritt nur Schritt 4 des Auftrags.\nSchritt 4: Eintrag in libs/core/CHANGELOG.md unter einem neuen Abschnitt [Unveröffentlicht].",
+      "abhaengig_von": [
+        "s3"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    }
+  ]
+}

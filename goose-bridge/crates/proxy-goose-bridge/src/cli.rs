@@ -11,6 +11,7 @@
 //! proxy-goose zug --db <datei> --task <id> --session <id> --arbeitsordner <ordner>
 //!                 --regeln <datei> --profile <datei> [--auftrag <text>]
 //!                 [--registry <datei>] [--max-schritte <n>]
+//!                 [--frist-s <n>] [--mitschrift <datei>]
 //!                 [--broker <exe> --broker-konfig <datei> [--pruefling <exe>]]
 //! proxy-goose planen --db <datei> --task <id> --session <id> --arbeitsordner <ordner>
 //!                    --regeln <datei> --profile <datei> [--auftrag <text>]
@@ -18,6 +19,7 @@
 //! proxy-goose schritt --db <datei> --task <workflow> --arbeitsordner <ordner>
 //!                     --regeln <datei> --profile <datei> [--auftrag <text>] [--projekt <name>]
 //!                     [--registry <datei>] [--max-schritte <n>]
+//!                     [--frist-s <n>] [--mitschrift <datei>]
 //!                     [--broker <exe> --broker-konfig <datei> [--pruefling <exe>]]
 //! proxy-goose profil pruefen --profile <datei> [--profil <name>]
 //! proxy-goose profil befehl --profile <datei> --profil <name>
@@ -94,10 +96,15 @@
 //! `--auftrag` den Auftrag aus dem Event Store ([`crate::zug::zugauftrag`]); `kennzahlen`
 //! ([`crate::kennzahlen`]) liest nur.
 //!
+//! AP 4.K-a, K-V4 (F-K9): `--frist-s` und `--mitschrift` für `zug` und `schritt`
+//! ([`crate::steuerung`]). Lesende Befehle öffnen den Event Store nur zum Lesen und laufen auch,
+//! während ein anderer Prozess einen Zug ausführt.
+//!
 //! Exit-Codes: 0 in Ordnung, 1 Fehler, 4 Event Store oder Verknüpfung inkonsistent.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use goose::config::GooseMode;
 use goose::session::session_manager::SessionType;
@@ -121,6 +128,7 @@ use crate::abbildung::Sitzung;
 use crate::arbeitsplan::Art;
 use crate::modell::{prozessumgebung, server_pruefen, Modellzugang, PROPS_FRIST};
 use crate::pruefung::{BrokerZugang, KeinBroker};
+use crate::steuerung::{Mitschrift, Zugsteuerung};
 use crate::umgebung::{self, Umgebung};
 use crate::verknuepfung::{self, Verknuepfung};
 use crate::zug::{self as zugmodul, Zugangaben};
@@ -137,6 +145,7 @@ usage:
   proxy-goose zug --db <file> --task <id> --session <id> --arbeitsordner <dir>
                   --regeln <file> --profile <file> [--auftrag <text>]
                   [--registry <file>] [--max-schritte <n>]
+                  [--frist-s <seconds>] [--mitschrift <new file>]
                   [--broker <exe> --broker-konfig <file> [--pruefling <exe>]]
   proxy-goose planen --db <file> --task <id> --session <id> --arbeitsordner <dir>
                      --regeln <file> --profile <file> [--auftrag <text>]
@@ -144,7 +153,7 @@ usage:
   proxy-goose schritt --db <file> --task <workflow> --arbeitsordner <dir>
                       --regeln <file> --profile <file> [--auftrag <text>]
                       [--projekt <name>] [--registry <file>] [--max-schritte <n>]
-                      [--straenge <n>]
+                      [--straenge <n>] [--frist-s <seconds>] [--mitschrift <new file>]
                       [--broker <exe> --broker-konfig <file> [--pruefling <exe>]]
   proxy-goose profil pruefen --profile <file> [--profil <name>]
   proxy-goose profil befehl --profile <file> --profil <name>
@@ -201,6 +210,8 @@ const ZUG: &[&str] = &[
     "auftrag",
     "registry",
     "max-schritte",
+    "frist-s",
+    "mitschrift",
     "broker",
     "broker-konfig",
     "pruefling",
@@ -229,6 +240,8 @@ const SCHRITT: &[&str] = &[
     "projekt",
     "registry",
     "max-schritte",
+    "frist-s",
+    "mitschrift",
     "straenge",
     "broker",
     "broker-konfig",
@@ -434,6 +447,50 @@ pub fn run_mit_eingabe(
     )
 }
 
+/// Stapelgröße des Arbeitsthreads von [`programm`] (8 MiB, wie `RUST_MIN_STACK` der Goose-CI).
+const ARBEITSSTAPEL: usize = 8 * 1024 * 1024;
+
+/// Das ganze Programm `proxy-goose` mit seinen Argumenten, Ein- und Ausgaben; liefert den Exit-Code.
+/// Als Erstes in `main` aufrufen: setzt die Umgebung für Goose, solange nur dieser Thread läuft.
+pub fn programm(quelle: &(dyn BrokerQuelle + Sync)) -> i32 {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    // Vor allem anderen: eigener Goose-Ordner, Ausgabegrenze IK-1a, fremde GOOSE_* entfernt
+    if let Err(e) = umgebung_fuer(&args).and_then(|u| u.map(|u| u.anwenden()).transpose()) {
+        let _ = writeln!(std::io::stderr(), "error: {e}");
+        return 1;
+    }
+    // Die Arbeit läuft in einem eigenen Thread mit größerem Stapel: Goose baut tiefe
+    // async-Stapel, und der Hauptthread hat unter Windows nur 1 MiB (I-V8, Befund aus der
+    // Windows-CI: Debug-Build lief im ersten Modellaufruf über).
+    std::thread::scope(|s| {
+        let arbeit = std::thread::Builder::new()
+            .name("proxy-goose".to_owned())
+            .stack_size(ARBEITSSTAPEL)
+            .spawn_scoped(s, || {
+                // AP 4.J-a, J-V4: Standardeingabe für die Bestätigung von `broker recover`
+                run_mit_eingabe(
+                    &args,
+                    &mut std::io::stdin().lock(),
+                    &mut std::io::stdout().lock(),
+                    &mut std::io::stderr().lock(),
+                    quelle,
+                )
+            });
+        match arbeit.map(|t| t.join()) {
+            Ok(Ok(code)) => code,
+            // Panik im Arbeitsthread: die Meldung hat Rust schon ausgegeben
+            Ok(Err(_)) => 101,
+            Err(e) => {
+                let _ = writeln!(
+                    std::io::stderr(),
+                    "error: cannot start the worker thread: {e}"
+                );
+                1
+            }
+        }
+    })
+}
+
 fn ausfuehren(
     args: &[String],
     eingabe: Option<&mut dyn std::io::BufRead>,
@@ -523,9 +580,10 @@ fn vorhandene_db(o: &[(&str, &str)]) -> Result<PathBuf, String> {
     Ok(db)
 }
 
-/// Nur lesen: ohne Sperre, wie `proxy status`.
+/// Nur lesen: ohne Sperre und ohne eine Änderung am Event Store, auch während ein anderer Prozess
+/// schreibt; ein Stand für die ganze Ausgabe.
 fn lesend(db: &Path) -> Result<TaskManager, String> {
-    let store = Store::open(db).map_err(|e| e.to_string())?;
+    let store = Store::open_read_only(db).map_err(|e| e.to_string())?;
     TaskManager::new(store).map_err(|e| e.to_string())
 }
 
@@ -835,6 +893,27 @@ fn max_schritte(o: &[(&str, &str)]) -> Result<Option<u32>, String> {
         .transpose()
 }
 
+/// AP 4.K-a, K-V4: `--frist-s` (1 bis 86.400, ab `beginn` des Befehls) und `--mitschrift`.
+fn steuerung(
+    o: &[(&str, &str)],
+    beginn: Instant,
+    arbeitsordner: &Path,
+) -> Result<Zugsteuerung, String> {
+    let frist = wert(o, "frist-s")
+        .map(|n| {
+            n.parse::<u64>()
+                .ok()
+                .filter(|n| (1..=86_400).contains(n))
+                .map(|n| beginn + Duration::from_secs(n))
+                .ok_or_else(|| format!("--frist-s {n:?}: 1 to 86400 seconds"))
+        })
+        .transpose()?;
+    let mitschrift = wert(o, "mitschrift")
+        .map(|d| Mitschrift::anlegen(Path::new(d), arbeitsordner))
+        .transpose()?;
+    Ok(Zugsteuerung { frist, mitschrift })
+}
+
 /// Regeln (geschützt gelesen), Profile und Angaben eines Zuges aus den Optionen.
 /// Ohne `--auftrag` bleibt der Auftrag leer, und der Zug nimmt ihn aus dem Event Store (PLAN-Zug
 /// AP 4.I; Ausführungszug AP 4.K-a, [`zugmodul::zugauftrag`]).
@@ -905,6 +984,7 @@ fn broker_fuer(
 }
 
 fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Result<i32, String> {
+    let beginn = Instant::now();
     let o = optionen(args, ZUG)?;
     let broker_angaben = broker_angaben(&o)?;
     let (db, policy, profile, angaben) = zug_vorbereiten(&o)?;
@@ -919,9 +999,16 @@ fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Resul
     // RM-7 und der Auftrag vor dem Start des Brokers
     laufzeit.block_on(zugmodul::sitzung_pruefen(&bridge, &angaben))?;
     zugmodul::zugauftrag(&bridge, &angaben)?;
+    let steuerung = steuerung(&o, beginn, &angaben.arbeitsordner)?;
     let zugang_broker = broker_fuer(&bridge, broker_angaben.as_ref(), quelle)?;
     let zugang = Modellzugang::neu(profile, prozessumgebung());
-    let e = laufzeit.block_on(zugmodul::zug(&bridge, &zugang, zugang_broker, &angaben))?;
+    let e = laufzeit.block_on(zugmodul::zug_gesteuert(
+        &bridge,
+        &zugang,
+        zugang_broker,
+        &angaben,
+        steuerung,
+    ))?;
     ausgeben(out, &zugmodul::als_json(task_id, &e))?;
     Ok(0)
 }
@@ -955,6 +1042,7 @@ fn schritt(
     schrittoptionen: crate::ablauf::Schrittoptionen,
 ) -> Result<i32, String> {
     use crate::ablauf::{self, Lage, Rundenlage, Schrittangaben};
+    let beginn = Instant::now();
     let o = optionen(args, SCHRITT)?;
     let schrittoptionen = crate::ablauf::Schrittoptionen {
         straenge: straenge(&o)?.or(schrittoptionen.straenge),
@@ -973,6 +1061,10 @@ fn schritt(
             "--arbeitsordner {arbeitsordner:?} must be an existing absolute directory"
         ));
     }
+    let schrittoptionen = crate::ablauf::Schrittoptionen {
+        steuerung: steuerung(&o, beginn, &arbeitsordner)?,
+        ..schrittoptionen
+    };
     let u = Umgebung {
         goose_wurzel: umgebung::goose_wurzel(&db)?,
         kontext_tokens: kleinster_kontext(&profile)?,

@@ -848,10 +848,25 @@ abgelehnt. Spätere Züge dürfen eine Nachricht mitgeben, etwa nach einem Abbru
 **`kennzahlen`** liest nur und zählt je Aufgabe mit allen Unteraufgaben: Modellaufrufe, Tokens,
 Modellzeit, je Server getrennt, Prüfläufe, Stop-Gate, Verdichtungen und Züge. Was der Server nicht
 gemeldet hat, steht als fehlend in der Ausgabe, nie als geschätzter Wert. Ein Zug ohne Ende wurde hart
-beendet; ein dabei laufender Modellaufruf fehlt in den Summen.
+beendet; ein dabei laufender Modellaufruf fehlt in den Summen. `prueflaeufe.offen` zählt gezogene,
+nicht beendete Prüfläufe: Einer läuft gerade, oder das Programm endete mitten darin.
+
+Lesende Befehle laufen auch, während ein anderer Prozess einen Zug ausführt; sie öffnen den Event
+Store nur zum Lesen. Hat er ein älteres Schema, nennen sie das: dann einmal einen schreibenden Befehl
+ausführen.
+
+**Zeitgrenze und Mitschrift** für `zug` und `schritt`:
+
+- `--frist-s <1 bis 86400>` beendet den Zug so viele Sekunden nach dem Start des Befehls. Ein
+  Modellaufruf endet sofort, ein Prüflauf nach dem laufenden Auftrag; beim Broker bleibt keiner
+  offen. Der Task bleibt `RUNNING`, die Ausgabe nennt `frist_abgelaufen`, und der nächste Aufruf
+  setzt dieselbe Sitzung fort. In einer Runde gilt die Frist für alle Stränge.
+- `--mitschrift <neue Datei>` schreibt jede Nachricht als JSON-Zeile mit, sobald sie da ist. Die Datei
+  darf noch nicht vorhanden sein und nicht im Arbeitsordner liegen.
 
 Tests: `tests/messbefehle.rs`, `tests/ohne_pruefplan.rs` (Testbroker, Skript-Server, kein Modell),
-`tests/e2e_messbefehle.rs` (echter Broker, nur Windows-CI, `MB-01` bis `MB-06`).
+`tests/steuerung.rs`, `tests/e2e_messbefehle.rs` (echter Broker, nur Windows-CI, `MB-01` bis `MB-06`).
+Den Messablauf K2 beschreibt `docs/MESSBASIS.md`; sein Trockenlauf steht in `tests/e2e_k2_block.rs`.
 
 ## Memory mit Nachweis (AP 4.J-b, ADR-027)
 

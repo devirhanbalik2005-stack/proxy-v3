@@ -33,6 +33,9 @@ sie, statt eigene Typen einzuführen.
 - Schreibzugriffe laufen in `BEGIN IMMEDIATE`-Transaktionen. Komponenten
   schreiben ihre Projektionstabellen in **derselben** Transaktion wie das
   Ereignis; ein Absturz hinterlässt entweder beides oder nichts.
+- `Store::open_read_only` (AP 4.K-a, ADR-028) liest einen festen Stand, auch
+  neben einem Schreiber; es legt nichts an, migriert nicht und meldet ein
+  älteres oder neueres Schema.
 - Komponenten-Migrationen (`component_versions`) laufen genau einmal, in
   einer Transaktion je Migration.
 

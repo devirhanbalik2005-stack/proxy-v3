@@ -1,0 +1,49 @@
+# Regeln der Messung K2 (AP 4.K-a, K-V4). `@ARBEITSORDNER@` setzt der Messablauf je Lauf ein.
+#
+# Erlaubt ist nur, was das Modell für die Aufgaben braucht: im eigenen Arbeitsordner lesen und
+# schreiben, dazu die Werkzeuge des Proxy. Ohne Regel gilt `deny`: kein Netz, keine Befehle
+# (`shell` ist fest gesperrt), kein Gedächtnis (`proxy_knowledge__memory`), damit kein Lauf vom
+# vorigen lernt, und keine Planänderung während der Messung.
+version = 1
+
+[[rule]]
+id = "arbeitsordner-lesen"
+effect = "allow"
+categories = ["read"]
+paths = ['@ARBEITSORDNER@']
+
+[[rule]]
+id = "arbeitsordner-schreiben"
+effect = "allow"
+categories = ["write"]
+paths = ['@ARBEITSORDNER@']
+task_states = ["RUNNING"]
+
+[[rule]]
+id = "dateiwerkzeuge"
+effect = "allow"
+categories = ["mcp"]
+tools = ["write", "edit", "tree"]
+
+[[rule]]
+id = "pruefen"
+effect = "allow"
+categories = ["mcp"]
+tools = ["proxy_verify__build"]
+
+[[rule]]
+id = "lesewerkzeuge"
+effect = "allow"
+categories = ["mcp"]
+tools = [
+    "proxy_index__read",
+    "proxy_index__search",
+    "proxy_index__symbols",
+    "proxy_index__includes",
+    "proxy_index__callers",
+    "proxy_index__artifact",
+    "proxy_knowledge__find_function",
+    "proxy_knowledge__describe",
+    "proxy_knowledge__contract",
+    "proxy_knowledge__check_usage",
+]

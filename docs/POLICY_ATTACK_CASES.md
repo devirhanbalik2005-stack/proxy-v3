@@ -382,7 +382,7 @@ ein Modell auf einen Text reagiert.
 **Restrisiko:** Ein Mensch kann einen Text eintragen, den er irgendwo kopiert hat. Geprüft werden Form
 und Herkunft, nicht der Inhalt. Rechte, Freigaben und Stop-Gate bleiben davon unberührt.
 
-## Messfähigkeit (AP 4.K-a, AK-1 bis AK-12 und AK-14)
+## Messfähigkeit (AP 4.K-a, AK-1 bis AK-14)
 
 Die Angriffsfälle aus `ap4/AP4_4K_A_SPEZIFIKATION_MESSFAEHIGKEIT.md`, Abschnitt 6, mit den Tests, die
 sie abdecken (ADR-028). Die Nummern sind die dieser Spezifikation, nicht die aus 4.I-b. Testbroker
@@ -402,5 +402,10 @@ und Skript-Server, kein Modell.
 | AK-10 | `broker einrichten` bei vorhandenem Journal oder verknüpftem Event Store | abgelehnt; am verknüpften Event Store startet kein Broker, das Journal bleibt Byte für Byte gleich | `messbefehle.rs`: `ak_10_nur_das_erste_journal`; `MB-04` (echter Broker) |
 | AK-11 | falsche, fehlende oder zu späte Bestätigung | Freigabe zurückgezogen, nichts angelegt | `messbefehle.rs`: `ak_11_ohne_gueltige_bestaetigung`; `MB-02` (echter Broker) |
 | AK-12 | `store anlegen` auf vorhandene Datei oder Begleitdatei, Link oder fremd beschreibbaren Ordner | abgelehnt, nichts verändert | `messbefehle.rs`: `ak_12_store_anlegen_ersetzt_nichts`, `ak_12_store_anlegen_links_und_rechte`; `ablage::tests` |
+| AK-13 | Plan zwischen Freigabeliste und Bestätigung ausgetauscht | jede Freigabe trägt den gezeigten Hash; passt einer nicht, startet kein Lauf des Blocks | `K2-11` in `e2e_k2_block.rs` (echter Broker, Windows-CI) |
 | AK-14 | Modell will eine der neuen Freigaben selbst erteilen | kein Werkzeug dafür, `shell` gesperrt, der Kern verlangt einen Menschen; die Stellen im Code sind festgelegt | `unchecked.rs`: `ak_14_nur_ueber_system_und_mensch`; `ohne_pruefplan.rs`: `kk_3_2_von_der_freigabe_bis_nicht_verifiziert`; `architektur.rs`: `bridge_neue_freigaben_nur_an_einer_stelle` |
+| – | Mitschrift im Arbeitsordner (Modell liest oder ändert sie) oder über einer vorhandenen Datei | abgelehnt vor dem Zug | `steuerung.rs`: `ungueltige_frist_und_mitschrift`, `frist_im_modellaufruf_und_mitschrift` |
+| – | Messpaket verändert, ergänzt oder unvollständig | der Messablauf hält vor dem ersten Schritt an | `K2-02` in `e2e_k2_block.rs` |
+| – | Prüfsatz oder Referenzlösung gelangt auf den Messrechner | `paket_pruefen.sh` am fertigen Paket, mit Gegenproben | CI-Job `k2-paket` (KK-4.5) |
+| – | Zurückgegebene Arbeitskopie mit Link, `.git` oder Pfad nach außen | Auswertung bricht ab oder übergeht `.git`; der Prüfsatz läuft ohne Netz als eigener Benutzer | `bench/k2/k2_auswerten.sh` |
 | – | Gesperrter Ordner wird über eine Abbildung unter anderem Namen gelesen | die Richtlinie sieht den Pfad im Arbeitsordner | `pruefplan_v3.rs`: `richtlinie_gilt_fuer_den_ordner_im_arbeitsordner` |

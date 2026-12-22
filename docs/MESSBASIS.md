@@ -208,7 +208,7 @@ Konfiguration `PROBE-GPU` (Prüfphase nach echten Änderungen, Abbruch und `--re
 Ladetest ab (Modelldatei fehlt, Server beendet oder nicht bereit), stehen Grund und die letzten
 Zeilen von `server.log` in `vorpruefung.log`.
 
-## Vorlagen für K2 (AP 4.K-a)
+## Messablauf K2 (AP 4.K-a)
 
 `bench/k2/` liegt neben dem eingefrorenen Aufgabenpaket und ändert es nicht.
 
@@ -224,3 +224,26 @@ Zeilen von `server.log` in `vorpruefung.log`.
 
 Unterschied zu K1: Dort baut das Modell selbst mit CMake; hier baut der Proxy die Kette aus der
 Vorlage. Keine Vorlage enthält Wissen aus `pruefung/`.
+
+**Messpaket.** `paket_bauen.sh <klone> <ausgabe.zip>` baut ein ZIP für den Messrechner:
+Arbeitskopien, Aufträge, Vorlagen, Arbeitspläne (`arbeitsplaene/`, ein Schritt je Aufgabe, bei E01, E03
+und F01 mehrere), Regeln (`regeln.toml`), Profil und Ablauf, mit `MANIFEST.sha256`. Zwei Bauten sind Byte
+für Byte gleich. `paket_pruefen.sh <zip>` belegt, dass nichts aus `pruefung/` darin steht (KK-4.5).
+
+**Block.** `k2_block.ps1` läuft unter Windows PowerShell 5.1 oder PowerShell 7 auf dem Messrechner,
+gestartet von einem Menschen (Aufruf im Kopf der Datei). Vorbereitung, eine Freigabeliste mit allen
+Hashes, Bestätigung mit den ersten 16 Zeichen, dann die Läufe nacheinander und ein Ergebnis-ZIP.
+Regeln je Lauf und Abbruchstellen der Gruppe E: ADR-028. Ein Blockname gilt einmal; nach einem
+Anhalten laufen die übrigen Aufgaben in einem neuen Block.
+
+**Auswertung.** `k2_auswerten.sh <klone> <ergebnis.zip> <ausgabe>` läuft nur in einer
+Wegwerf-Umgebung unter Linux. Es übernimmt die Änderungen der Arbeitskopie auf den Basisstand, hält
+sie als Patch fest und wendet Prüfsatz oder Antwortschlüssel an wie `k1_lauf.sh` (eigener Benutzer,
+kein Netz). Ein Satz je Lauf: Tokens, Modellaufrufe und Modellzeit aus `kennzahlen`; RAM und VRAM
+bleiben leer; doppelte Schritte über beide Teile eines unterbrochenen Laufs. Bei Zeitgrenze oder
+überschrittenem Tokenbudget `ABGEBROCHEN` ohne Prüfsatz, wie bei K1. `--kontrolle` schickt einen Lauf
+von K1 durch denselben Weg und vergleicht Ergebnis und Patch (KK-4.6).
+
+**Trockenlauf.** Mit `-Konfiguration TROCKEN-…` nimmt der Block ein anderes Profil und eine kürzere
+Zeitgrenze. In der CI spielt der Skript-Server das Modell (`tests/e2e_k2_block.rs`, Windows), und der
+Job `k2-auswertung` wertet die Ergebnisse unter Linux aus. Diese Sätze sind keine Messung.

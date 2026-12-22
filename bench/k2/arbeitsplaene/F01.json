@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "task": "@TASK@",
+  "ziel": "Den Bytepuffer in den fünf Teilaufgaben des Auftrags bauen.",
+  "schritte": [
+    {
+      "id": "s1",
+      "titel": "Teilaufgabe 1: Typ, Clib_BufferInit, Clib_BufferFree",
+      "beschreibung": "Bearbeite in diesem Schritt nur Teilaufgabe 1 des Auftrags (Typ, Clib_BufferInit, Clib_BufferFree), mit allem, was der Auftrag dafür verlangt.",
+      "abhaengig_von": [],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s2",
+      "titel": "Teilaufgabe 2: Clib_BufferReserve",
+      "beschreibung": "Bearbeite in diesem Schritt nur Teilaufgabe 2 des Auftrags (Clib_BufferReserve), mit allem, was der Auftrag dafür verlangt.",
+      "abhaengig_von": [
+        "s1"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s3",
+      "titel": "Teilaufgabe 3: Clib_BufferAppend",
+      "beschreibung": "Bearbeite in diesem Schritt nur Teilaufgabe 3 des Auftrags (Clib_BufferAppend), mit allem, was der Auftrag dafür verlangt.",
+      "abhaengig_von": [
+        "s2"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s4",
+      "titel": "Teilaufgabe 4: Clib_BufferClear",
+      "beschreibung": "Bearbeite in diesem Schritt nur Teilaufgabe 4 des Auftrags (Clib_BufferClear), mit allem, was der Auftrag dafür verlangt.",
+      "abhaengig_von": [
+        "s3"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s5",
+      "titel": "Teilaufgabe 5: Beispiel buffer_basics.c und Verweise",
+      "beschreibung": "Bearbeite in diesem Schritt nur Teilaufgabe 5 des Auftrags (Beispiel buffer_basics.c und Verweise), mit allem, was der Auftrag dafür verlangt.",
+      "abhaengig_von": [
+        "s4"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    }
+  ]
+}

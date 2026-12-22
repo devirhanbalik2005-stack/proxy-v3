@@ -1779,7 +1779,7 @@ nicht anders angegeben.
 - **Status:** Plan 4.K freigegeben am 22.12.2026, 11:36 (D-K1 bis D-K9), Spezifikation
   `ap4/AP4_4K_A_SPEZIFIKATION_MESSFAEHIGKEIT.md` freigegeben am 22.12.2026, 11:53 (Karte „Wie empfohlen
   freigeben“, F-K1 bis F-K9, darunter drei Änderungen am Freigabemodell: F-K1, F-K3, F-K5). Umgesetzt:
-  K-V2 und K-V3. Gemessen ist nichts; die Messung K2 (4.K-b) braucht eine eigene Freigabe.
+  K-V2 bis K-V4. Gemessen ist nichts; die Messung K2 (4.K-b) braucht eine eigene Freigabe.
 - **Kontext:** Das Aufgabenpaket (4.D) prüft Änderungen an `clib` und an `proxy-v3`. Der Proxy baut nur,
   was ein Mensch als Prüfplan freigibt, und eine Kette kennt höchstens 4 Ordnerebenen und nur
   Quellen und Header. `clib` liegt tiefer (`libs/core/include/clib/core/…`), braucht zwei von CMake
@@ -1824,6 +1824,39 @@ nicht anders angegeben.
 - **Entscheidung (Kennzahlen):** `kennzahlen` zählt, was in den Ereignissen einer Aufgabe und ihrer
   Unteraufgaben steht. Fehlende Angaben werden als fehlend gezählt, nie geschätzt; ein Zug ohne Ende
   wird genannt, weil ein dabei laufender Modellaufruf in keinem Ereignis steht.
+- **Entscheidung (Frist und Mitschrift, F-K9):** `zug` und `schritt` haben `--frist-s` und
+  `--mitschrift`. Die Frist bricht den Zug an Goose ab: ein Modellaufruf endet sofort, ein Prüflauf
+  nach dem laufenden Auftrag der Kette. So bleibt beim Broker kein Auftrag offen; ein hartes Ende von
+  außen könnte mitten in einen Prüflauf treffen. **Abweichung vom Wortlaut der Spezifikation**
+  („wartet auf dessen Ende“): Gewartet wird auf den laufenden Auftrag, nicht auf die ganze Kette;
+  der Prüflauf zählt dann als abgebrochen. Der Task bleibt `RUNNING`, der nächste Zug geht weiter.
+  Die Mitschrift hat die Form von `goose run --output-format stream-json`, damit dieselbe
+  Auswertung wie bei K1 gilt. Sie ist immer eine neue Datei außerhalb des Arbeitsordners; Nachweis
+  bleibt der Event Store.
+- **Entscheidung (Lesen neben einem Zug):** Lesende Befehle öffnen den Event Store nur zum Lesen
+  (`Store::open_read_only`): keine Migration, kein Schreibversuch, ein Stand je Ausgabe. Ein Event
+  Store mit älterem Schema braucht einmal einen schreibenden Befehl; lesende melden das.
+- **Entscheidung (Messablauf, F-K7 bis F-K9):** `bench/k2/k2_block.ps1` startet ein Mensch auf dem
+  Messrechner, einen Block von Läufen je Aufruf. Der Ablauf prüft das Messpaket gegen seine Liste,
+  legt je Aufgabe Kopie, Aufgabe und Pläne an und zeigt **eine** Freigabeliste. Der Mensch bestätigt
+  mit dem Anfang ihres SHA-256. Danach wird jede Freigabe mit genau dem gezeigten Hash eingetragen,
+  alle vor dem ersten Lauf: Passt einer nicht mehr, startet keiner (AK-13). Eine Aufgabe ohne
+  Prüfplan beendet der Block als `NOT_VERIFIED`; das steht in der bestätigten Liste.
+- **Entscheidung (Regeln je Lauf):** Grenzen aus dem Aufgabenpaket. Je Planschritt ein Zug, ohne
+  Nachfrage; schließt ein Schritt nicht ab, endet der Lauf. Vor jedem Lauf wird der Modellserver
+  geprüft; antwortet er nicht oder als ein anderer, hält der Block an, und der Lauf zählt nicht.
+  Bleibt beim Broker ein Auftrag offen, hält der Block ebenfalls an (`broker recover` durch einen
+  Menschen). Hart beendet wird ein Aufruf nur 300 s nach der Frist und an der Abbruchstelle der
+  Gruppe E: E01 und E03 im Zug nach dem Planschritt mit Schritt 2, nach dessen erstem Modellaufruf
+  und nur, wenn kein Prüflauf offen ist; E02, sobald Schritt 2 gemeldet ist, wie bei K1.
+- **Entscheidung (Auswertung):** Nur in einer Wegwerf-Umgebung unter Linux (`k2_auswerten.sh`), mit den
+  Regeln und der Isolation von K1. Auf dem Messrechner liegt nichts aus `pruefung/`; das prüft
+  `paket_pruefen.sh` am fertigen Paket (KK-4.5). Fünf Läufe von K1 ergeben über denselben Weg
+  dasselbe Ergebnis und denselben Patch (KK-4.6).
+- **Entscheidung (Programm für den Trockenlauf):** Die CI-Rechner laufen erhöht, das Programm
+  `proxy-goose` startet dort absichtlich keinen Broker. `examples/proxy-goose-ci.rs` ist dasselbe
+  Programm (`cli::programm`), nimmt den Schalter aber aus der Umgebung des Runners. Es gehört zu keinem
+  Paket; ein Architekturtest hält fest, dass es das einzige Beispiel ist.
 - **Begründung:** Keine Änderung an Broker, Protokoll psb/2, Goose oder Sandbox-Regeln und kein neues
   Crate. Alternativen: `clib` umbauen (dann misst man etwas anderes), CMake im Container (neue
   Programme in der Allowlist) oder K2 ohne eigene Prüfung (dann fehlt, was der Proxy ausmacht).
@@ -1842,7 +1875,12 @@ nicht anders angegeben.
   `bridge_neue_freigaben_nur_an_einer_stelle`) sowie `tests/ohne_pruefplan.rs` und
   `tests/messbefehle.rs` der Bridge (Testbroker, Skript-Server, kein Modell); mit echtem Broker
   `MB-01` bis `MB-06` in `tests/e2e_messbefehle.rs` (Windows-CI). Gegenproben M-361 bis M-390: 30 von
-  30 erkannt.
+  30 erkannt. K-V4: KK-4.3 und Frist in `tests/steuerung.rs` und `frist_einer_runde`
+  (`tests/koordinator.rs`), Vorlagen des Messpakets in `tests/messpaket.rs`; Trockenlauf des ganzen
+  Ablaufs mit PowerShell als `K2-01` bis `K2-05` (ohne Broker) und `K2-10` bis `K2-13` (echter
+  Broker, Windows-CI) in `tests/e2e_k2_block.rs`; Auswertung der Ergebnisse unter Linux im CI-Job
+  `k2-auswertung` (KK-4.4). Skript-Server statt Modell. Gegenproben M-391 bis
+  M-427 ohne M-413 (Bedingung war überflüssig und ist entfernt): 35 erkannt, M-421 steht noch aus.
 - **Folgen:** Wer ein Projekt mit tiefen Ordnern oder erzeugten Headern prüfen lässt, braucht keine
   Änderung am Projekt mehr. Ein Prüfplan kann bis 64 KiB lang werden; die Anzeige beim Vorlegen nennt
   je Beigabe Größe und SHA-256, der volle Text steht in der kanonischen Form. Ein neuer Ordner lässt

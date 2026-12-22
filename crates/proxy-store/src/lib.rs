@@ -13,7 +13,7 @@
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
@@ -76,6 +76,11 @@ pub enum StoreError {
     NotWal(String),
     #[error("store schema version {found} is newer than supported version {supported}")]
     SchemaTooNew { found: i64, supported: i64 },
+    /// A read-only store is never migrated ([`Store::open_read_only`]).
+    #[error(
+        "store schema version {found} is older than {needed}; open the store for writing once"
+    )]
+    SchemaTooOld { found: i64, needed: i64 },
     #[error("hash chain broken at event {seq}: {reason}")]
     ChainBroken { seq: i64, reason: String },
     #[error("invalid event: {0}")]
@@ -178,10 +183,35 @@ impl Clock for SystemClock {
     }
 }
 
+/// Recorded version of a component, 0 if it was never migrated.
+fn component_version(conn: &Connection, component: &str) -> Result<i64> {
+    Ok(conn
+        .query_row(
+            "SELECT version FROM component_versions WHERE component = ?1",
+            [component],
+            |r| r.get(0),
+        )
+        .optional()?
+        .unwrap_or(0))
+}
+
+/// A read-only store needs exactly the version this program knows.
+fn check_version(found: i64, needed: i64) -> Result<()> {
+    match found.cmp(&needed) {
+        std::cmp::Ordering::Equal => Ok(()),
+        std::cmp::Ordering::Greater => Err(StoreError::SchemaTooNew {
+            found,
+            supported: needed,
+        }),
+        std::cmp::Ordering::Less => Err(StoreError::SchemaTooOld { found, needed }),
+    }
+}
+
 /// The event store.
 pub struct Store {
     conn: Connection,
     clock: Box<dyn Clock>,
+    read_only: bool,
 }
 
 impl Store {
@@ -208,9 +238,32 @@ impl Store {
             "PRAGMA synchronous = FULL;
              PRAGMA foreign_keys = ON;",
         )?;
-        let store = Self { conn, clock };
+        let store = Self {
+            conn,
+            clock,
+            read_only: false,
+        };
         store.migrate()?;
         Ok(store)
+    }
+
+    /// Opens an existing store file for reading only, also while another process writes to it.
+    /// Never creates, migrates or changes the store; everything read through the returned value is
+    /// one snapshot (a single read transaction that lasts as long as the value).
+    pub fn open_read_only(path: &Path) -> Result<Self> {
+        let conn = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        conn.execute_batch("BEGIN DEFERRED")?;
+        let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        check_version(found, STORE_SCHEMA_VERSION)?;
+        Ok(Self {
+            conn,
+            clock: Box::new(SystemClock),
+            read_only: true,
+        })
     }
 
     fn migrate(&self) -> Result<()> {
@@ -253,19 +306,19 @@ impl Store {
 
     /// Runs `migrations` of a component whose recorded version is lower than
     /// their index + 1. `migrations[0]` brings the component to version 1.
-    /// Returns the resulting version.
+    /// Returns the resulting version. A read-only store is only checked: its recorded version must
+    /// be the current one.
     pub fn migrate_component(&mut self, component: &str, migrations: &[&str]) -> Result<i64> {
+        if self.read_only {
+            let found = component_version(&self.conn, component)?;
+            let target = i64::try_from(migrations.len()).unwrap_or(i64::MAX);
+            check_version(found, target)?;
+            return Ok(target);
+        }
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current: i64 = tx
-            .query_row(
-                "SELECT version FROM component_versions WHERE component = ?1",
-                [component],
-                |r| r.get(0),
-            )
-            .optional()?
-            .unwrap_or(0);
+        let current = component_version(&tx, component)?;
         let target = i64::try_from(migrations.len()).unwrap_or(i64::MAX);
         if current > target {
             return Err(StoreError::SchemaTooNew {

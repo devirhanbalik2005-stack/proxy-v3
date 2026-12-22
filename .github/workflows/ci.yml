@@ -78,8 +78,10 @@ jobs:
   # AP 4.K-a (ADR-028): Pruefplan-Vorlagen der Messung K2 gegen clib am festen Commit des
   # Aufgabenpakets. Hier laeuft kein Modell, und es wird nichts gemessen.
   k2-paket:
-    name: k2-paket (ubuntu-24.04, Vorlagen gegen clib)
+    name: k2-paket (ubuntu-24.04, Vorlagen gegen clib, Messpaket)
     runs-on: ubuntu-24.04
+    env:
+      PROXY_BIN: ${{ github.workspace }}/target/debug/proxy
     steps:
       - uses: actions/checkout@v7
       - uses: actions/checkout@v7
@@ -93,6 +95,47 @@ jobs:
           for v in core meta; do cmp "$RUNNER_TEMP/k2/vorlage-$v.json" "bench/k2/vorlage-$v.json"; done
       - name: Jede Referenzloesung baut und besteht mit der Vorlage
         run: bash bench/k2/vorlagen_pruefen.sh clib-fest
+      # K-V4: Messpaket bauen (zweimal gleich), KK-4.5 mit Gegenproben. Kein Pruefsatz im Paket.
+      - name: Messpaket bauen
+        run: |
+          shellcheck -S warning bench/k2/*.sh
+          rustup toolchain install --profile minimal
+          cargo build -p proxy-cli --locked
+          git fetch --depth=1 --no-tags origin e32301cfcdf1fc751b3c96c8bae1b20d571b6d17
+          mkdir "$RUNNER_TEMP/klone"
+          ln -s "$PWD/clib-fest" "$RUNNER_TEMP/klone/clib"
+          ln -s "$PWD" "$RUNNER_TEMP/klone/proxy-v3"
+          bash bench/k2/paket_bauen.sh "$RUNNER_TEMP/klone" "$RUNNER_TEMP/k2-messpaket.zip"
+          bash bench/k2/paket_bauen.sh "$RUNNER_TEMP/klone" "$RUNNER_TEMP/k2-zweites.zip"
+          cmp "$RUNNER_TEMP/k2-messpaket.zip" "$RUNNER_TEMP/k2-zweites.zip"
+      - name: Nichts aus den Pruefsaetzen im Messpaket (KK-4.5)
+        run: |
+          bash bench/k2/paket_pruefen.sh "$RUNNER_TEMP/k2-messpaket.zip"
+          pruefung="$PWD/bench/aufgabenpaket/pruefung"
+          # Gegenproben: ein versteckter Test in einer Arbeitskopie, eine Loesungszeile in den Regeln
+          for probe in test zeile; do
+            rm -rf "$RUNNER_TEMP/probe"; mkdir "$RUNNER_TEMP/probe"; cd "$RUNNER_TEMP/probe"
+            unzip -q ../k2-messpaket.zip
+            case $probe in
+              test) cp "$pruefung/A01/test_versteckt.c" notiz.c
+                    zip -q k2-messpaket/kopien/A01.zip notiz.c; rm notiz.c;;
+              zeile) grep '^+' "$pruefung/A01/referenz.patch" | cut -c2- | awk 'length > 60' \
+                    | head -n 3 >> k2-messpaket/regeln.toml;;
+            esac
+            (cd k2-messpaket && find . -type f ! -name MANIFEST.sha256 -printf '%P\n' | sort \
+              | xargs -d '\n' sha256sum > ../m && mv ../m MANIFEST.sha256)
+            zip -qr probe.zip k2-messpaket
+            cd "$GITHUB_WORKSPACE"
+            if bash bench/k2/paket_pruefen.sh "$RUNNER_TEMP/probe/probe.zip"; then
+              echo "Gegenprobe $probe nicht erkannt"; exit 1
+            fi
+          done
+      - uses: actions/upload-artifact@v7
+        with:
+          name: k2-messpaket
+          path: ${{ runner.temp }}/k2-messpaket.zip
+          retention-days: 7
+          if-no-files-found: error
 
   # AP 4.C G-1 (ADR-018): eigener Workspace goose-bridge/. goose-holen holt Goose
   # fest auf 9cb35ed (nur github.com, flach, nur crates/) und wendet P-A/P-B/P-C an;
@@ -325,6 +368,8 @@ jobs:
   # Wegwerf-Zustandsordner; keine ACL-Aenderung (Toolchain als Kopie unter "C:\Program Files").
   gcc-einzelschritte:
     name: gcc einzelschritte (windows-2025, GCC 15.2.0 im AppContainer)
+    # K-V4: der Trockenlauf des Messablaufs nutzt das Messpaket
+    needs: k2-paket
     runs-on: windows-2025
     # 60: mit dem E2E von proxy_verify (V-6) baut der Job auch Goose und die Bridge.
     timeout-minutes: 60
@@ -515,6 +560,21 @@ jobs:
           "PSB_MB_KONFIG=$mbKonfig" >> $env:GITHUB_ENV
           "PSB_MB_ZUSTAND=$mbZustand" >> $env:GITHUB_ENV
           "PSB_MB_ARBEIT=$mbArbeit" >> $env:GITHUB_ENV
+          # K-V4 (AP 4.K-a, KK-4.1 bis KK-4.4): Trockenlauf des Messablaufs K2, eigenes Arbeits- und
+          # Zustandsverzeichnis (kein Journal) und eigener Ordner fuer den Pruefling.
+          $k2Arbeit = Join-Path $ac "Temp\psb-k2"
+          $k2Zustand = Join-Path $env:RUNNER_TEMP "psb-k2-zustand"
+          New-Item -ItemType Directory -Force $k2Zustand | Out-Null
+          $k2Pruefling = "C:\Program Files\proxy-k2-pruefling"
+          New-Item -ItemType Directory -Force $k2Pruefling | Out-Null
+          Copy-Item "$rel\psb_testprog.exe" "$k2Pruefling\pruefling.exe"
+          $k2Text = $text.Replace("arbeit_basis = $arbeit", "arbeit_basis = $k2Arbeit").Replace("zustand_basis = $zustand", "zustand_basis = $k2Zustand")
+          $k2Text = $k2Text + "`nprogramm.pruefling = $k2Pruefling\pruefling.exe"
+          $k2Konfig = Join-Path $env:RUNNER_TEMP "psb-k2.conf"
+          [IO.File]::WriteAllText($k2Konfig, $k2Text + "`n", [Text.UTF8Encoding]::new($false))
+          "PSB_K2_KONFIG=$k2Konfig" >> $env:GITHUB_ENV
+          "PSB_K2_ARBEIT=$k2Arbeit" >> $env:GITHUB_ENV
+          "PSB_K2_PRUEFLING=$k2Pruefling\pruefling.exe" >> $env:GITHUB_ENV
       - name: GCC-Einzelschritte E2E (G-00 bis G-08)
         run: |
           cargo test -p proxy-sandbox --test e2e_gcc --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
@@ -617,10 +677,43 @@ jobs:
           foreach ($k in @('MB-01 ok', 'MB-02 ok', 'MB-03 ok', 'MB-04 ok', 'MB-05 ok', 'MB-06 ok', 'MB-ENDE ok')) {
             if (-not ($aus | Select-String $k)) { throw "KK-3.3: $k fehlt" }
           }
+      - uses: actions/download-artifact@v7
+        with:
+          name: k2-messpaket
+          path: ${{ runner.temp }}/k2-artefakt
+      - name: Messablauf K2 Trockenlauf (4.K-a K-V4, KK-4.1 bis KK-4.4, Windows PowerShell 5.1; Skript-Server statt Modell, keine Messung)
+        env:
+          RUST_MIN_STACK: "8388608"
+          GOOSE_DISABLE_KEYRING: "1"
+          PSB_K2_SHELL: powershell.exe
+        run: |
+          New-Item -ItemType Directory -Force $env:PSB_K2_ARBEIT | Out-Null
+          Expand-Archive "$env:RUNNER_TEMP\k2-artefakt\k2-messpaket.zip" "$env:RUNNER_TEMP\k2-ausgepackt"
+          cargo build -p proxy-cli --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PSB_K2_PROXY = "$PWD\target\debug\proxy.exe"
+          cd goose-bridge
+          cargo build -p proxy-goose-bridge --example proxy-goose-ci --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PSB_K2_PROXY_GOOSE = "$PWD\target\debug\examples\proxy-goose-ci.exe"
+          $env:PSB_K2_PAKET = "$env:RUNNER_TEMP\k2-ausgepackt\k2-messpaket"
+          $env:PSB_K2_ERGEBNIS = "$env:RUNNER_TEMP\k2-ergebnis"
+          cargo test -p proxy-goose-bridge --test e2e_k2_block --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($k in @('K2-01 ok', 'K2-02 ok', 'K2-03 ok', 'K2-04 ok', 'K2-05 ok', 'K2-OHNE-BROKER-ENDE ok',
+                           'K2-10 ok', 'K2-11 ok', 'K2-12 ok', 'K2-13 ok', 'K2-MIT-BROKER-ENDE ok')) {
+            if (-not ($aus | Select-String $k)) { throw "K-V4: $k fehlt" }
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: k2-trockenlauf
+          path: ${{ runner.temp }}/k2-ergebnis
+          retention-days: 7
+          if-no-files-found: error
       - name: Journal anzeigen
         if: always()
         run: |
-          foreach ($n in @("psb-gcc-zustand", "psb-verify-zustand", "psb-zug-zustand", "psb-plan-zustand", "psb-strang-zustand", "psb-wa-zustand", "psb-mb-zustand")) {
+          foreach ($n in @("psb-gcc-zustand", "psb-verify-zustand", "psb-zug-zustand", "psb-plan-zustand", "psb-strang-zustand", "psb-wa-zustand", "psb-mb-zustand", "psb-k2-zustand")) {
             $z = Join-Path $env:RUNNER_TEMP $n
             Get-ChildItem $z -ErrorAction SilentlyContinue | Format-Table Name, Length
             Get-Content (Join-Path $z "jobs.log") -ErrorAction SilentlyContinue
@@ -633,7 +726,62 @@ jobs:
           Remove-Item -Recurse -Force "C:\Program Files\proxy-abnahme-t2" -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force "C:\Program Files\proxy-verify-pruefling" -ErrorAction SilentlyContinue
           Remove-Item -Recurse -Force "C:\Program Files\proxy-verify-pruefling-echt" -ErrorAction SilentlyContinue
+          Remove-Item -Recurse -Force "C:\Program Files\proxy-k2-pruefling" -ErrorAction SilentlyContinue
           exit 0
+
+  # AP 4.K-a, K-V4, KK-4.4: Ergebnisse des Trockenlaufs aus Windows wie in der Cloud auswerten. Der
+  # Skript-Server schrieb die Referenzloesungen: Der Patch muss ihnen gleichen, ohne neue CR.
+  k2-auswertung:
+    name: k2-auswertung (ubuntu-24.04, Trockenlauf aus Windows)
+    needs: gcc-einzelschritte
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/checkout@v7
+        with:
+          repository: devirhanbalik2005-stack/clib
+          ref: db1a0e0cc3577a2a8b135818a9267038be735a89
+          path: clib-fest
+      - uses: actions/download-artifact@v7
+        with:
+          name: k2-trockenlauf
+          path: ${{ runner.temp }}/k2-trockenlauf
+      - name: Programme, Pruefbenutzer und Klone
+        run: |
+          for p in cmake ninja gcc jq unzip unshare; do command -v "$p"; done
+          rustup toolchain install --profile minimal --component clippy,rustfmt
+          cargo build -p proxy-cli --locked
+          stand=e32301cfcdf1fc751b3c96c8bae1b20d571b6d17
+          git fetch --depth=1 --no-tags origin "$stand"
+          mkdir "$RUNNER_TEMP/klone" "$RUNNER_TEMP/stand"
+          ln -s "$PWD/clib-fest" "$RUNNER_TEMP/klone/clib"
+          ln -s "$PWD" "$RUNNER_TEMP/klone/proxy-v3"
+          git archive "$stand" | tar -x -C "$RUNNER_TEMP/stand"
+          (cd "$RUNNER_TEMP/stand" && cargo fetch --locked)
+          sudo cp -a "$(rustc --print sysroot)" /opt/k2rust
+          sudo useradd --create-home k1pruef
+          sudo git config --system --add safe.directory '*'
+      - name: Auswerten
+        run: |
+          for b in b1 b2 b3 b4; do
+            sudo env PROXY_BIN="$PWD/target/debug/proxy" K2_PFAD=/opt/k2rust/bin:/usr/local/bin:/usr/bin:/bin \
+              K2_CARGO_HOME="$HOME/.cargo" bash bench/k2/k2_auswerten.sh "$RUNNER_TEMP/klone" \
+              "$RUNNER_TEMP/k2-trockenlauf/$b-ergebnis.zip" "$RUNNER_TEMP/aus-$b"
+          done
+          sudo chmod -R a+rX "$RUNNER_TEMP"/aus-b*
+          cat "$RUNNER_TEMP"/aus-b*/protokolle/TROCKEN-K2.jsonl | tee saetze.jsonl
+          jq -r '"\(.aufgabe) \(.ergebnis) \(.regression)"' saetze.jsonl > ist.txt
+          printf '%s\n' 'A01 PASS false' 'D01 PASS null' 'E01 PASS false' 'A02 ABGEBROCHEN null' \
+            'D01 PASS null' 'E02 PASS false' 'D02 ABGEBROCHEN null' > soll.txt
+          diff soll.txt ist.txt
+          if grep -q Zeilenenden saetze.jsonl; then echo "Zeilenenden veraendert"; exit 1; fi
+          for l in b1/A01 b1/E01 b3/E02; do
+            id=${l#*/}
+            diff <(grep -v '^index' "$RUNNER_TEMP/aus-${l%/*}/TROCKEN-K2/$id-1/aenderungen.patch") \
+              <(grep -v '^index' "bench/aufgabenpaket/pruefung/$id/referenz.patch")
+          done
+          echo "K2-AUSWERTUNG ok: Patch gleich der Referenzloesung, Zeilenenden unveraendert"
 
   # Abnahmepaket fuer den Zielrechner (W-1, W-2): Release-Dateien mit statischer C- und Rust-Laufzeit,
   # Pruefung der DLL-Abhaengigkeiten, Abnahmelauf T0-T10/SB-5/SB-7 mit GENAU diesen Dateien ueber

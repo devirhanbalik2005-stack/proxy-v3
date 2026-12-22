@@ -839,6 +839,7 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
             plan: None,
             wahl: None,
             abbruch: None,
+            steuerung: Default::default(),
         },
     )
     .await?;

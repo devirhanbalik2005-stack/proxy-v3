@@ -771,6 +771,14 @@
   Pflicht, wenn der Auftrag im Event Store steht, und im ersten Zug einer Sitzung dann abgelehnt.
   Tests AK-8 bis AK-12, AK-14, KK-3.1 bis KK-3.4, `MB-01` bis `MB-06` (Windows-CI), neuer
   Architekturtest. Gegenproben M-361 bis M-390: 30 von 30 erkannt.
+- AP 4.K-a, K-V4 (ADR-028, F-K7 bis F-K9): Messablauf K2 in `bench/k2/` (`paket_bauen.sh`,
+  `paket_pruefen.sh`, `k2_block.ps1`, `k2_auswerten.sh`, Arbeitspläne, Regeln), ohne Messung.
+  `proxy-goose zug` und `schritt`: `--frist-s` und `--mitschrift` (`steuerung.rs`,
+  `zug_gesteuert`); `goose.zug` mit `frist`. `kennzahlen`: `prueflaeufe.offen`.
+  `Store::open_read_only`; lesende Befehle von `proxy-goose` schreiben nie und laufen neben einem Zug.
+  `cli::programm` (Inhalt von `main.rs`), `examples/proxy-goose-ci.rs` nur für die CI. Tests AK-13,
+  KK-4.1 bis KK-4.6, `K2-01` bis `K2-13`. Gegenproben M-391 bis
+  M-427 ohne M-413 (Bedingung war überflüssig und ist entfernt): 35 erkannt, M-421 steht noch aus.
 
 ### Sicherheit
 - AP 4.J-b, F-M7 (Verschärfung, freigegeben am 22.12.2026, 01:34): Die Werkzeuge der
@@ -827,6 +835,9 @@
   `gcc-einzelschritte` holt `clib` (nur lesend) und verlangt zusätzlich `VERIFY-13` bis `VERIFY-15 ok`.
 - AP 4.K-a, K-V3: Job `gcc-einzelschritte` mit eigenem Zustandsordner für `tests/e2e_messbefehle.rs`
   (`MB-01` bis `MB-06`, `MB-ENDE ok`).
+- AP 4.K-a, K-V4: Job `k2-paket` baut und prüft das Messpaket; `gcc-einzelschritte` wartet darauf und
+  fährt den Trockenlauf mit Windows PowerShell 5.1; neuer Job `k2-auswertung` (Linux) vergleicht die
+  Patches mit den Referenzlösungen.
 
 ## [Unveröffentlicht] – AP 3, Abschluss (S-1, S3-1, SB-1 bis SB-7)
 

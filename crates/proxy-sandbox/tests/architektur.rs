@@ -255,6 +255,21 @@ fn bridge_startet_den_broker_nur_im_programm() {
         1,
         "broker_start nur in main.rs eingebunden"
     );
+    // AP 4.K-a, K-V4: Das einzige Beispiel ist das Programm fuer den Trockenlauf in der CI; den
+    // Schalter nimmt es aus der Umgebung des Runners, nie fest.
+    let beispiele = bridge_crates().join("proxy-goose-bridge").join("examples");
+    let namen: Vec<_> = std::fs::read_dir(&beispiele)
+        .expect("examples")
+        .map(|e| e.expect("eintrag").file_name().into_string().expect("name"))
+        .collect();
+    assert_eq!(namen, ["proxy-goose-ci.rs"]);
+    let ci = std::fs::read_to_string(beispiele.join(&namen[0])).expect("beispiel");
+    assert!(
+        ci.contains(
+            "erhoeht_erlaubt_ci: std::env::var(\"PSB_ERHOEHT_ERLAUBT\").as_deref() == Ok(\"ci\")"
+        ),
+        "{ci}"
+    );
 }
 
 /// AP 4.J-a, J-V4, KJ-4.6: Die Recovery per Befehl (`proxy-goose broker`) startet den Broker auf

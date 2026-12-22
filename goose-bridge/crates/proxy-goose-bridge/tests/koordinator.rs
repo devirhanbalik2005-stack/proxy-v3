@@ -20,6 +20,7 @@
 //! - KI-12.10 (AK-16): manipulierte Projektion (zweiter aktiver Schritt bei K = 1, freier Platz
 //!   bei K = 2): nichts läuft.
 //!
+//! - AP 4.K-a, K-V4: Frist und Mitschrift einer Runde.
 //! - AP 4.J-a, KJ-2.7: Befund eines unterbrochenen Strangs aus seiner Kopie (externer Killer).
 //! - AP 4.J-a, KJ-3.4: nur der unterbrochene Strang bekommt den Hinweis (externer Killer).
 //! - KI-12.8b (UW-8, Befund I-V12): solange eine begonnene Übernahme nicht beendet ist, kein Zug
@@ -698,6 +699,59 @@ fn ki_12_7_planaenderung_beendet_alle() {
         assert_eq!(z[1]["phase"], "ende", "{s}: {z:?}");
         assert_eq!(z[1]["ausgang"], ausgang, "{s}: {z:?}");
     }
+    f.x.kette_ok();
+}
+
+/// AP 4.K-a, K-V4 (F-K9): Die Frist gilt für die ganze Runde. `s1` ist vorher fertig und wird
+/// übernommen; der Zug von `s2` endet an der Frist, sein Task bleibt `RUNNING`, und die nächste
+/// Runde setzt ihn in seiner Sitzung fort. Die Mitschrift enthält beide Sitzungen.
+#[test]
+fn frist_einer_runde() {
+    let f = Fall::neu(
+        plan_k(
+            2,
+            vec![
+                schritt_json("s1", "Declare c", "include/c.h", &[]),
+                schritt_json("s2", "Implement d", "src/d.c", &[]),
+            ],
+        ),
+        2,
+        8,
+    );
+    f.je("s1", vec![relativ("include/c.h", C_H), text("Done.")]);
+    f.je("s2", vec![relativ("src/d.c", D_C), haengt()]);
+    let mitschrift = f.x.a.wurzel.join("runde.jsonl");
+    let datei = gemeinsam::zughilfe::pfad(&mitschrift);
+    let start = Instant::now();
+    let e = f.runde_mit("10", &["--frist-s", "10", "--mitschrift", &datei]);
+    assert!(start.elapsed() < Duration::from_secs(60), "{e}");
+    let (s1, s2) = (strang_von(&e, "s1"), strang_von(&e, "s2"));
+    assert_eq!(s1["schritt"]["zustand"], "COMPLETED", "{s1}");
+    assert!(s1["schritt"].get("frist_abgelaufen").is_none(), "{s1}");
+    assert_eq!(s2["schritt"]["frist_abgelaufen"], true, "{s2}");
+    assert_eq!(s2["schritt"]["zustand"], "RUNNING", "{s2}");
+    assert!(s2["fehler"].is_null(), "{s2}");
+    assert!(
+        s2["meldung"]
+            .as_str()
+            .is_some_and(|m| m.contains("--frist-s")),
+        "{s2}"
+    );
+    let sitzungen: std::collections::BTreeSet<String> = std::fs::read_to_string(&mitschrift)
+        .expect("mitschrift")
+        .lines()
+        .map(|z| serde_json::from_str::<Value>(z).expect("json")["session_id"].to_string())
+        .collect();
+    assert_eq!(sitzungen.len(), 2, "{sitzungen:?}");
+
+    f.je("s2", vec![text("Done.")]);
+    let e = f.runde();
+    let s2 = strang_von(&e, "s2");
+    assert_eq!(s2["schritt"]["sitzung_neu"], false, "{s2}");
+    // `s1` hat den Hauptordner geändert: `s2` wurde aufgefrischt und baut noch einmal
+    f.je("s2", vec![text("Done.")]);
+    let e = f.runde();
+    assert_eq!(e["zustand"], "COMPLETED", "{e}");
     f.x.kette_ok();
 }
 

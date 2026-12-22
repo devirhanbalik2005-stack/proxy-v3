@@ -107,7 +107,7 @@ pub fn kennzahlen(tm: &TaskManager, task_id: &str) -> Result<Value, String> {
     let mut je_server: BTreeMap<(String, String), Aufrufe> = BTreeMap::new();
     let mut je_task = Vec::new();
     let (mut laeufe, mut laeufe_je_zustand) = (0u64, BTreeMap::<&str, u64>::new());
-    let mut testlaeufe = 0u64;
+    let (mut testlaeufe, mut offene_laeufe) = (0u64, 0u64);
     let mut verdichtungen = 0u64;
     let (mut zuege, mut enden) = (0u64, BTreeMap::<String, u64>::new());
     let (mut tore, mut letztes_tor) = (0u64, None::<(i64, Value)>);
@@ -155,6 +155,9 @@ pub fn kennzahlen(tm: &TaskManager, task_id: &str) -> Result<Value, String> {
                 }
             }
         }
+        if pruef_task && !t.state.is_final() {
+            offene_laeufe += 1;
+        }
         if !pruef_task {
             je_task.push(json!({
                 "task_id": t.id,
@@ -196,6 +199,8 @@ pub fn kennzahlen(tm: &TaskManager, task_id: &str) -> Result<Value, String> {
             "gezogen": laeufe,
             "je_zustand": laeufe_je_zustand,
             "testlaeufe": testlaeufe,
+            // gezogen und nicht beendet: läuft gerade, oder das Programm endete mitten darin
+            "offen": offene_laeufe,
         },
         "stop_gate": {
             "entscheidungen": tore,
