@@ -198,6 +198,7 @@ jobs:
           sudo env PROXY_GOOSE_BIN="$PWD/goose-bridge/target/debug/proxy-goose" \
             bash bench/k2/test/server_pruefen.sh | tee ks.txt
           for k in 'KS-1:' 'KS-2:' 'KS-3:' 'KS-4:' 'KS-5:' 'KS-6:' 'KS-7:' 'KS-ENDE ok'; do grep "^$k" ks.txt; done
+      - name: Goose-Tests der Patches (P-A, P-B, P-C; Skill-Tests von Goose als Gegenprobe)
         if: runner.os == 'Linux'
         env:
           CARGO_TARGET_DIR: goose-bridge/target
