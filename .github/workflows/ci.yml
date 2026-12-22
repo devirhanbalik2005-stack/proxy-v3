@@ -852,7 +852,10 @@ jobs:
           "PSB_K2_SID=$sid" >> $env:GITHUB_ENV
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
           cd goose-bridge
-          cargo test -p proxy-goose-bridge --release --locked --target $env:ZIEL --test e2e_k2_block --example proxy-goose-ci --no-run
+          # `cargo test --example` baute nur das Testprogramm des Beispiels
+          cargo build -p proxy-goose-bridge --release --locked --target $env:ZIEL --example proxy-goose-ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cargo test -p proxy-goose-bridge --release --locked --target $env:ZIEL --test e2e_k2_block --no-run
           exit $LASTEXITCODE
       # Als Benutzer: das Artefakt liegt im Ordner Downloads, die Messung im Benutzerprofil
       - name: Anleitung Schritt fuer Schritt nachstellen (KK-5.2, Windows PowerShell 5.1)
