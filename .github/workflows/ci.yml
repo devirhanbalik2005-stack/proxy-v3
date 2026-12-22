@@ -729,6 +729,158 @@ jobs:
           Remove-Item -Recurse -Force "C:\Program Files\proxy-k2-pruefling" -ErrorAction SilentlyContinue
           exit 0
 
+  # AP 4.K-a, K-V5 (KK-5.1, KK-5.2): Programmpaket fuer die Messung K2 bauen und die Anleitung mit genau
+  # diesen Dateien Schritt fuer Schritt nachstellen. Broker und Platzhalter sind die Dateien, die der
+  # Abnahmelauf desselben CI-Laufs geprueft hat. Skript-Server statt Modell, keine Messung.
+  k2-programme:
+    name: k2-programme (windows-2025, Programmpaket und Anleitung)
+    needs: [k2-paket, abnahme-paket]
+    runs-on: windows-2025
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SB_CI_WEGWERFPROFIL: "1"
+      PROFIL: proxy.psb.ci.k2
+      TC: C:\Program Files\proxy-k2-gcc
+      PAKET: ${{ github.workspace }}\k2-programme\proxy-k2-programme
+      ZIEL: x86_64-pc-windows-msvc
+      RUST_MIN_STACK: "8388608"
+      GOOSE_DISABLE_KEYRING: "1"
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          name: k2-messpaket
+          path: ${{ runner.temp }}/k2-artefakt
+      - uses: actions/download-artifact@v7
+        with:
+          name: proxy-abnahme-${{ github.sha }}
+          path: ${{ runner.temp }}/abnahme-artefakt
+      - name: Install pinned toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Goose holen (9cb35ed mit P-A, P-B, P-C)
+        run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
+      - name: Programme mit statischer Laufzeit (+crt-static, Release)
+        run: |
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          cargo build -p proxy-cli --release --locked --target $env:ZIEL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cd goose-bridge
+          cargo build -p proxy-goose-bridge --release --locked --target $env:ZIEL --bin proxy-goose
+          exit $LASTEXITCODE
+      - name: Paket zusammenstellen
+        run: |
+          New-Item -ItemType Directory $env:PAKET | Out-Null
+          $abn = "$env:RUNNER_TEMP\abnahme-artefakt"
+          foreach ($n in 'proxy-sandbox-broker.exe', 'psb_testprog.exe') {
+            $ist = (Get-FileHash "$abn\$n").Hash.ToLowerInvariant()
+            if (-not (Select-String -LiteralPath "$abn\SHA256SUMS.txt" -SimpleMatch "$ist  $n" -Quiet)) { throw "$n nicht aus dem Abnahmepaket" }
+            Copy-Item "$abn\$n" $env:PAKET
+          }
+          Copy-Item "target\$env:ZIEL\release\proxy.exe", "goose-bridge\target\$env:ZIEL\release\proxy-goose.exe" $env:PAKET
+          Copy-Item "$env:RUNNER_TEMP\k2-artefakt\k2-messpaket.zip", 'bench\k2\ANLEITUNG.md', 'bench\k2\broker.conf.vorlage' $env:PAKET
+          Copy-Item 'goose-bridge\THIRD_PARTY_NOTICES.md' "$env:PAKET\LIZENZEN-goose-bridge.md"
+          Copy-Item 'broker\third_party\jansson\LICENSE' "$env:PAKET\LIZENZ-jansson.txt"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $bericht = @("DLL-Abhaengigkeiten (dumpbin /dependents), Commit ${{ github.sha }}"); $fehler = 0
+          foreach ($n in 'proxy-goose.exe', 'proxy.exe', 'proxy-sandbox-broker.exe', 'psb_testprog.exe') {
+            $aus = & $dumpbin /nologo /dependents "$env:PAKET\$n"
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin $n" }
+            $bericht += '', "${n}:"
+            foreach ($d in $aus | ForEach-Object { if ($_ -match '^\s+(\S+\.dll)\s*$') { $Matches[1] } } | Sort-Object -Unique) {
+              $gut = $d -match '^(api-ms-win-core-|api-ms-win-security-|ext-ms-win-)' -or
+                ($d -notmatch '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-|concrt|vccorlib|libgcc|libstdc|libwinpthread)' -and
+                 (Test-Path "$env:SystemRoot\System32\$d"))
+              if (-not $gut) { $fehler++ }
+              $bericht += "  $d  $(if ($gut) { 'Windows' } else { 'NICHT ERLAUBT' })"
+            }
+          }
+          $bericht | Tee-Object "$env:PAKET\ABHAENGIGKEITEN.txt"
+          if ($fehler -ne 0) { throw "$fehler unzulaessige DLL-Abhaengigkeiten" }
+          $kopf = @("# commit ${{ github.sha }}", "# ci-lauf ${{ github.run_id }} versuch ${{ github.run_attempt }}")
+          $zeilen = Get-ChildItem -File $env:PAKET | Sort-Object Name |
+            ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.Name)" }
+          ($kopf + $zeilen) | Set-Content -Encoding ascii "$env:PAKET\SHA256SUMS.txt"
+          Get-Content "$env:PAKET\SHA256SUMS.txt"
+          "KK-5.1 SHA-256 von SHA256SUMS.txt: $((Get-FileHash "$env:PAKET\SHA256SUMS.txt").Hash.ToLowerInvariant())"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: proxy-k2-programme-${{ github.sha }}
+          path: k2-programme
+          retention-days: 30
+          if-no-files-found: error
+      - uses: msys2/setup-msys2@v2
+        id: msys2
+        with:
+          msystem: UCRT64
+          update: true
+          install: curl
+      - name: GCC 15.2.0-8 / binutils 2.45.1-1 wie auf dem Zielrechner (Signaturpruefung durch pacman)
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          basis=https://repo.msys2.org/mingw/ucrt64
+          pakete="binutils-2.45.1-1 crt-13.0.0.r391.g848cce552-1 gcc-15.2.0-8 gcc-libs-15.2.0-8
+            gettext-runtime-0.26-2 gmp-6.3.0-2 headers-13.0.0.r391.g848cce552-1 isl-0.27-1
+            libiconv-1.18-1 libwinpthread-13.0.0.r391.g848cce552-1 mpc-1.3.1-2 mpfr-4.2.2-1
+            tzdata-2025c-1 windows-default-manifest-6.4-4 winpthreads-13.0.0.r391.g848cce552-1
+            zlib-1.3.1-1 zstd-1.5.7-1"
+          urls=""
+          for p in $pakete; do urls="$urls $basis/mingw-w64-ucrt-x86_64-$p-any.pkg.tar.zst"; done
+          pacman -U --noconfirm $urls
+          pacman -Q mingw-w64-ucrt-x86_64-gcc | grep -qx 'mingw-w64-ucrt-x86_64-gcc 15.2.0-8'
+          pacman -Q mingw-w64-ucrt-x86_64-binutils | grep -qx 'mingw-w64-ucrt-x86_64-binutils 2.45.1-1'
+      - name: Toolchain lesbar fuer AppContainer ablegen (Kopie, keine ACL-Aenderung)
+        run: |
+          $quelle = Join-Path "${{ steps.msys2.outputs.msys2-location }}" "ucrt64"
+          robocopy $quelle $env:TC /E /NFL /NDL /NJH /NJS /R:1 /W:1
+          if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }
+          & "$env:TC\bin\gcc.exe" --version
+          exit 0
+      - name: Wegwerfprofil und Test fuer die Anleitung
+        run: |
+          cmake -S broker -B build-broker -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-broker --config Release --target psb_ci_profil
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $aus = & "build-broker\Release\psb_ci_profil.exe" anlegen $env:PROFIL
+          if ($LASTEXITCODE -ne 0) { throw "psb_ci_profil: $LASTEXITCODE" }
+          $sid = ($aus | Select-String '^SID=(.+)$').Matches[0].Groups[1].Value
+          "PSB_K2_SID=$sid" >> $env:GITHUB_ENV
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          cd goose-bridge
+          cargo test -p proxy-goose-bridge --release --locked --target $env:ZIEL --test e2e_k2_block --example proxy-goose-ci --no-run
+          exit $LASTEXITCODE
+      # Als Benutzer: das Artefakt liegt im Ordner Downloads, die Messung im Benutzerprofil
+      - name: Anleitung Schritt fuer Schritt nachstellen (KK-5.2, Windows PowerShell 5.1)
+        env:
+          PSB_ERHOEHT_ERLAUBT: ci
+          PSB_K2_SHELL: powershell.exe
+          PSB_K2_VON: alice
+          PSB_K2_CONTAINER: proxy.psb.ci.k2
+          PSB_K2_TOOLCHAIN: C:\Program Files\proxy-k2-gcc
+          PSB_K2_PRUEFLING_ORDNER: C:\Program Files\proxy-k2-pruefling
+        run: |
+          $laden = "$env:USERPROFILE\Downloads"
+          New-Item -ItemType Directory -Force $laden | Out-Null
+          Copy-Item -Recurse $env:PAKET $laden
+          $env:PSB_K2_PROGRAMME = "$laden\proxy-k2-programme"
+          $env:PSB_K2_BASIS = "$env:USERPROFILE\proxy-k2"
+          $env:PSB_K2_PROXY_GOOSE = "$PWD\goose-bridge\target\$env:ZIEL\release\examples\proxy-goose-ci.exe"
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          cd goose-bridge
+          cargo test -p proxy-goose-bridge --release --locked --target $env:ZIEL --test e2e_k2_block -- --ignored --exact k2_anleitung --nocapture 2>&1 | Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($aus | Select-String 'K2-20 ok')) { throw 'K2-20 fehlt' }
+      - name: Aufraeumen
+        if: always()
+        run: |
+          & "build-broker\Release\psb_ci_profil.exe" entfernen $env:PROFIL
+          exit 0
+
   # AP 4.K-a, K-V4, KK-4.4: Ergebnisse des Trockenlaufs aus Windows wie in der Cloud auswerten. Der
   # Skript-Server schrieb die Referenzloesungen: Der Patch muss ihnen gleichen, ohne neue CR.
   k2-auswertung:

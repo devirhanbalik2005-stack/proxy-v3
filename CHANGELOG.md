@@ -778,7 +778,10 @@
   `Store::open_read_only`; lesende Befehle von `proxy-goose` schreiben nie und laufen neben einem Zug.
   `cli::programm` (Inhalt von `main.rs`), `examples/proxy-goose-ci.rs` nur für die CI. Tests AK-13,
   KK-4.1 bis KK-4.6, `K2-01` bis `K2-13`. Gegenproben M-391 bis
-  M-427 ohne M-413 (Bedingung war überflüssig und ist entfernt): 35 erkannt, M-421 steht noch aus.
+  M-427 ohne M-413 (Bedingung war überflüssig und ist entfernt): 36 von 36 erkannt.
+- AP 4.K-a, K-V5 (ADR-028): Anleitung `bench/k2/ANLEITUNG.md` in zwölf Einzelschritten mit Vorlage für die
+  Konfiguration des Brokers; Test `K2-20` führt ihre Befehle aus. Gegenproben M-428 bis M-432: 5 von
+  5 erkannt.
 
 ### Sicherheit
 - AP 4.J-b, F-M7 (Verschärfung, freigegeben am 22.12.2026, 01:34): Die Werkzeuge der
@@ -838,6 +841,8 @@
 - AP 4.K-a, K-V4: Job `k2-paket` baut und prüft das Messpaket; `gcc-einzelschritte` wartet darauf und
   fährt den Trockenlauf mit Windows PowerShell 5.1; neuer Job `k2-auswertung` (Linux) vergleicht die
   Patches mit den Referenzlösungen.
+- AP 4.K-a, K-V5: neuer Job `k2-programme` (Windows): Programmpaket `proxy-k2-programme-<commit>` mit
+  `SHA256SUMS.txt`, danach die Anleitung Schritt für Schritt mit genau diesen Dateien.
 
 ## [Unveröffentlicht] – AP 3, Abschluss (S-1, S3-1, SB-1 bis SB-7)
 

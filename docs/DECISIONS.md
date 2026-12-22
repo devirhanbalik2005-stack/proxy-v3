@@ -1779,7 +1779,7 @@ nicht anders angegeben.
 - **Status:** Plan 4.K freigegeben am 22.12.2026, 11:36 (D-K1 bis D-K9), Spezifikation
   `ap4/AP4_4K_A_SPEZIFIKATION_MESSFAEHIGKEIT.md` freigegeben am 22.12.2026, 11:53 (Karte „Wie empfohlen
   freigeben“, F-K1 bis F-K9, darunter drei Änderungen am Freigabemodell: F-K1, F-K3, F-K5). Umgesetzt:
-  K-V2 bis K-V4. Gemessen ist nichts; die Messung K2 (4.K-b) braucht eine eigene Freigabe.
+  K-V2 bis K-V5. Gemessen ist nichts; die Messung K2 (4.K-b) braucht eine eigene Freigabe.
 - **Kontext:** Das Aufgabenpaket (4.D) prüft Änderungen an `clib` und an `proxy-v3`. Der Proxy baut nur,
   was ein Mensch als Prüfplan freigibt, und eine Kette kennt höchstens 4 Ordnerebenen und nur
   Quellen und Header. `clib` liegt tiefer (`libs/core/include/clib/core/…`), braucht zwei von CMake
@@ -1857,6 +1857,12 @@ nicht anders angegeben.
   `proxy-goose` startet dort absichtlich keinen Broker. `examples/proxy-goose-ci.rs` ist dasselbe
   Programm (`cli::programm`), nimmt den Schalter aber aus der Umgebung des Runners. Es gehört zu keinem
   Paket; ein Architekturtest hält fest, dass es das einzige Beispiel ist.
+- **Entscheidung (Programmpaket und Anleitung, K-V5):** Die CI baut `proxy-goose.exe` und `proxy.exe`
+  mit statischer Laufzeit; Broker und Platzhalter sind die Dateien, die der Abnahmelauf desselben
+  CI-Laufs geprüft hat. `bench/k2/ANLEITUNG.md` hat je Schritt genau einen Befehlsblock, und die CI
+  führt genau diese Blöcke aus. Nur die sieben Angaben aus Schritt 1 sind dort andere. Eine
+  Ausnahme: Der CI-Rechner läuft erhöht. Das ausgelieferte Programm startet dort keinen Broker (das
+  wird geprüft); ab Schritt 8 steht `proxy-goose-ci` an seiner Stelle.
 - **Begründung:** Keine Änderung an Broker, Protokoll psb/2, Goose oder Sandbox-Regeln und kein neues
   Crate. Alternativen: `clib` umbauen (dann misst man etwas anderes), CMake im Container (neue
   Programme in der Allowlist) oder K2 ohne eigene Prüfung (dann fehlt, was der Proxy ausmacht).
@@ -1880,7 +1886,9 @@ nicht anders angegeben.
   Ablaufs mit PowerShell als `K2-01` bis `K2-05` (ohne Broker) und `K2-10` bis `K2-13` (echter
   Broker, Windows-CI) in `tests/e2e_k2_block.rs`; Auswertung der Ergebnisse unter Linux im CI-Job
   `k2-auswertung` (KK-4.4). Skript-Server statt Modell. Gegenproben M-391 bis
-  M-427 ohne M-413 (Bedingung war überflüssig und ist entfernt): 35 erkannt, M-421 steht noch aus.
+  M-427 ohne M-413 (Bedingung war überflüssig und ist entfernt): 36 von 36 erkannt. K-V5: `K2-20` in
+  `tests/e2e_k2_block.rs` (Anleitung mit dem Programmpaket, CI-Job `k2-programme`) und
+  `anleitung_hat_zwoelf_schritte`; Gegenproben M-428 bis M-432: 5 von 5 erkannt.
 - **Folgen:** Wer ein Projekt mit tiefen Ordnern oder erzeugten Headern prüfen lässt, braucht keine
   Änderung am Projekt mehr. Ein Prüfplan kann bis 64 KiB lang werden; die Anzeige beim Vorlegen nennt
   je Beigabe Größe und SHA-256, der volle Text steht in der kanonischen Form. Ein neuer Ordner lässt

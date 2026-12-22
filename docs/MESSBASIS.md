@@ -244,6 +244,11 @@ bleiben leer; doppelte Schritte über beide Teile eines unterbrochenen Laufs. Be
 überschrittenem Tokenbudget `ABGEBROCHEN` ohne Prüfsatz, wie bei K1. `--kontrolle` schickt einen Lauf
 von K1 durch denselben Weg und vergleicht Ergebnis und Patch (KK-4.6).
 
+**Programmpaket.** Der CI-Job `k2-programme` baut `proxy-goose.exe` und `proxy.exe` mit statischer
+Laufzeit und legt Broker, Platzhalter, Messpaket, Vorlage der Broker-Konfiguration und
+`bench/k2/ANLEITUNG.md` dazu, mit `SHA256SUMS.txt`. Dann führt er die Anleitung mit genau diesen Dateien
+aus, bis zum Probelauf mit A01, D01 und E01 (`K2-20`).
+
 **Trockenlauf.** Mit `-Konfiguration TROCKEN-…` nimmt der Block ein anderes Profil und eine kürzere
 Zeitgrenze. In der CI spielt der Skript-Server das Modell (`tests/e2e_k2_block.rs`, Windows), und der
 Job `k2-auswertung` wertet die Ergebnisse unter Linux aus. Diese Sätze sind keine Messung.

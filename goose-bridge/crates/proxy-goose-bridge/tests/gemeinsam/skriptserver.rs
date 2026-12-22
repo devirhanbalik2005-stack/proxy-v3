@@ -117,7 +117,12 @@ pub fn props_json(alias: &str, pfad: &str, n_ctx: u64, slots: u64) -> String {
 
 impl Skriptserver {
     pub async fn starten(skript: Skript) -> Skriptserver {
-        let hoerer = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        Self::starten_auf(0, skript).await
+    }
+
+    /// Auf einem festen Port von `127.0.0.1` (0: ein freier).
+    pub async fn starten_auf(port: u16, skript: Skript) -> Skriptserver {
+        let hoerer = TcpListener::bind(("127.0.0.1", port)).await.expect("bind");
         let port = hoerer.local_addr().expect("adresse").port();
         let skript = Arc::new(Mutex::new(skript));
         let empfangen = Arc::new(Mutex::new(Vec::new()));

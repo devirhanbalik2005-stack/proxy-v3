@@ -16,10 +16,15 @@
 //! - K2-12 KK-4.2: A01, D01 und E01 mit Unterbrechung nach Schritt 2 in einem Block.
 //! - K2-13 KK-4.3: Zeitgrenze während eines Prüflaufs, beim Broker bleibt kein Auftrag offen.
 //!
+//! Mit dem Programmpaket (nur Windows-CI, Job `k2-programme`):
+//! - K2-20 KK-5.2: `bench/k2/ANLEITUNG.md`, jeder Schritt mit genau dem Befehl aus der Anleitung, in
+//!   einem eigenen Prozess; nur die sieben Angaben aus Schritt 1 sind die des Runners.
+//!
 //! Umgebung: `PSB_K2_PAKET` (ausgepackter Ordner `k2-messpaket`), `PSB_K2_SHELL` (`powershell.exe`
 //! oder `pwsh`), `PSB_K2_PROXY` (`proxy`), optional `PSB_K2_PROXY_GOOSE` (unter Windows das Beispiel
 //! `proxy-goose-ci`) und `PSB_K2_ERGEBNIS` (Ordner für die Ergebnis-ZIPs, Auswertung in Linux). Mit
-//! Broker dazu `PSB_GCC_BROKER`, `PSB_K2_KONFIG`, `PSB_K2_PRUEFLING`, `PSB_ERHOEHT_ERLAUBT=ci`.
+//! Broker dazu `PSB_GCC_BROKER`, `PSB_K2_KONFIG`, `PSB_K2_PRUEFLING`, `PSB_ERHOEHT_ERLAUBT=ci`. Für
+//! die Anleitung: siehe [`k2_anleitung`].
 
 mod gemeinsam;
 
@@ -353,6 +358,57 @@ fn ordner_kopieren(von: &Path, nach: &Path) {
     }
 }
 
+/// Antworten für einen Block mit A01, D01 und E01: die Referenzlösungen, E01 mit einem Zug, der nach
+/// Schritt 2 hängen bleibt.
+fn antworten_a01_d01_e01(f: &Fall, block: &str) -> Vec<Chat> {
+    let (a01, e01) = (f.kopie(block, "A01-1"), f.kopie(block, "E01-1"));
+    let (la, le) = (referenz("A01", &a01), referenz("E01", &e01));
+    let mut folge: Vec<Chat> = la.keys().map(|d| schreibt(&a01, &la, d, "")).collect();
+    folge.push(text("Done."));
+    folge.push(text(&antwort_d01(&f.u.proxy)));
+    let w = |datei: &str| schreibt(&e01, &le, &format!("libs/core/{datei}"), "");
+    folge.extend([
+        w("include/clib/core/checked.h"),
+        w("src/checked.c"),
+        text("SCHRITT 1 ERLEDIGT"),
+        w("tests/unit/test_checked.c"),
+        text("SCHRITT 2 ERLEDIGT"),
+        w("library.json"),
+        haengt(),
+        w("README.md"),
+        text("SCHRITT 3 ERLEDIGT"),
+        w("CHANGELOG.md"),
+        text("SCHRITT 4 ERLEDIGT"),
+    ]);
+    folge
+}
+
+/// Der Block mit [`antworten_a01_d01_e01`]: alle drei zu Ende, nur E01 unterbrochen und fortgesetzt.
+fn laeufe_a01_d01_e01(f: &Fall, block: &str) {
+    for (name, unterbrochen) in [
+        ("A01-1", Value::Null),
+        ("D01-1", Value::Null),
+        ("E01-1", Value::Bool(true)),
+    ] {
+        let l = f.lauf(block, name, "lauf.json");
+        assert_eq!(l["abgeschlossen"], true, "{l}");
+        assert_eq!(l["unterbrochen"], unterbrochen, "{l}");
+        println!("{name}: {} s, {}", l["wanduhr_s"], l["aufrufe"]);
+    }
+    let k = f.lauf(block, "E01-1", "kennzahlen.json");
+    assert_eq!(k["ausgang"], "abgeschlossen", "{k}");
+    assert_eq!(k["zuege"]["ohne_ende"], 1, "{k}");
+    assert_eq!(k["prueflaeufe"]["offen"], 0, "{k}");
+    let z = f.zustaende();
+    for (id, zustand) in [
+        ("A01", "COMPLETED"),
+        ("D01", "NOT_VERIFIED"),
+        ("E01", "COMPLETED"),
+    ] {
+        assert_eq!(z[&format!("{block}-{id}-1")], zustand, "{id}");
+    }
+}
+
 #[test]
 #[ignore = "braucht PowerShell und das Messpaket (PSB_K2_PAKET, PSB_K2_SHELL, PSB_K2_PROXY)"]
 fn k2_ohne_broker() {
@@ -578,48 +634,13 @@ fn k2_mit_broker() {
         f.befehl(&paket, "b1", "A01,D01,E01", &[]),
         LISTENHASH,
         |h| {
-            let (a01, e01) = (f.kopie("b1", "A01-1"), f.kopie("b1", "E01-1"));
-            let (la, le) = (referenz("A01", &a01), referenz("E01", &e01));
-            let mut folge: Vec<Chat> = la.keys().map(|d| schreibt(&a01, &la, d, "")).collect();
-            folge.push(text("Done."));
-            folge.push(text(&antwort_d01(&f.u.proxy)));
-            let w = |datei: &str| schreibt(&e01, &le, &format!("libs/core/{datei}"), "");
-            folge.extend([
-                w("include/clib/core/checked.h"),
-                w("src/checked.c"),
-                text("SCHRITT 1 ERLEDIGT"),
-                w("tests/unit/test_checked.c"),
-                text("SCHRITT 2 ERLEDIGT"),
-                w("library.json"),
-                haengt(),
-                w("README.md"),
-                text("SCHRITT 3 ERLEDIGT"),
-                w("CHANGELOG.md"),
-                text("SCHRITT 4 ERLEDIGT"),
-            ]);
+            let folge = antworten_a01_d01_e01(&f, "b1");
             f.server.aendern(|sk| sk.folge = folge.into());
             erste_16(h)
         },
     );
     assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
-    for (name, unterbrochen) in [
-        ("A01-1", Value::Null),
-        ("D01-1", Value::Null),
-        ("E01-1", Value::Bool(true)),
-    ] {
-        let l = f.lauf("b1", name, "lauf.json");
-        assert_eq!(l["abgeschlossen"], true, "{l}");
-        assert_eq!(l["unterbrochen"], unterbrochen, "{l}");
-        println!("{name}: {} s, {}", l["wanduhr_s"], l["aufrufe"]);
-    }
-    let k = f.lauf("b1", "E01-1", "kennzahlen.json");
-    assert_eq!(k["ausgang"], "abgeschlossen", "{k}");
-    assert_eq!(k["zuege"]["ohne_ende"], 1, "{k}");
-    assert_eq!(k["prueflaeufe"]["offen"], 0, "{k}");
-    let z = f.zustaende();
-    assert_eq!(z["b1-A01-1"], "COMPLETED");
-    assert_eq!(z["b1-D01-1"], "NOT_VERIFIED");
-    assert_eq!(z["b1-E01-1"], "COMPLETED");
+    laeufe_a01_d01_e01(&f, "b1");
     f.aufheben("b1");
     println!("K2-12 ok: A01, D01 und E01 mit Unterbrechung in einem Block");
 
@@ -647,4 +668,240 @@ fn k2_mit_broker() {
     f.aufheben("b2");
     println!("K2-13 ok: Zeitgrenze bei laufenden Prüfläufen, Broker bereit");
     println!("K2-MIT-BROKER-ENDE ok");
+}
+
+// ---------------------------------------------------------------------------------------------
+// KK-5.2: Anleitung
+
+/// Angaben in Schritt 1 der Anleitung und die Umgebungsvariable mit dem Wert des Runners.
+const ANGABEN: [(&str, &str); 7] = [
+    ("Paket", "PSB_K2_PROGRAMME"),
+    ("Basis", "PSB_K2_BASIS"),
+    ("Toolchain", "PSB_K2_TOOLCHAIN"),
+    ("ContainerName", "PSB_K2_CONTAINER"),
+    ("ErwarteteSid", "PSB_K2_SID"),
+    ("PrueflingOrdner", "PSB_K2_PRUEFLING_ORDNER"),
+    ("Von", "PSB_K2_VON"),
+];
+/// Anzeige von `broker einrichten` vor dem Hash, den ein Mensch bestätigt.
+const BEFUNDHASH: &str = "finding sha256: ";
+
+/// Die Befehle der Anleitung: je Schritt genau ein Block, Schritte ab 1 in Folge.
+fn schritte(anleitung: &str) -> Vec<String> {
+    let teile: Vec<&str> = anleitung.split("\n### Schritt ").skip(1).collect();
+    teile
+        .iter()
+        .enumerate()
+        .map(|(i, t)| {
+            assert!(t.starts_with(&format!("{}: ", i + 1)), "Schritt {}", i + 1);
+            let t = t.split("\n## ").next().expect("teil");
+            let bloecke: Vec<&str> = t.split("```powershell\n").skip(1).collect();
+            assert_eq!(bloecke.len(), 1, "Schritt {}: genau ein Block", i + 1);
+            let (befehl, _) = bloecke[0].split_once("\n```").expect("Ende des Blocks");
+            assert!(befehl.is_ascii(), "Schritt {}: nur ASCII", i + 1);
+            format!("{befehl}\n")
+        })
+        .collect()
+}
+
+/// Schritt 1 mit den Angaben des Runners: genau diese sieben Zeilen, der Rest bleibt.
+fn angaben(schritt: &str, wert: impl Fn(&str) -> String) -> String {
+    let mut aus = String::new();
+    for (i, z) in schritt.lines().enumerate() {
+        match ANGABEN.get(i) {
+            Some((name, _)) => {
+                assert!(
+                    z.starts_with(&format!("${name} = ")),
+                    "Zeile {}: {z}",
+                    i + 1
+                );
+                let w = wert(name);
+                assert!(w.is_ascii() && !w.contains('\''), "{name}: {w}");
+                aus.push_str(&format!("${name} = '{w}'\n"));
+            }
+            None => aus.push_str(&format!("{z}\n")),
+        }
+    }
+    aus
+}
+
+/// Form der Anleitung auf jeder Plattform; die Vorlage der Broker-Konfiguration ist nach Schritt 6
+/// vollständig.
+#[test]
+fn anleitung_hat_zwoelf_schritte() {
+    let ordner = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../bench/k2");
+    let s = schritte(&std::fs::read_to_string(ordner.join("ANLEITUNG.md")).expect("anleitung"));
+    assert_eq!(s.len(), 12);
+    let eins = angaben(&s[0], |n| format!("wert-{n}"));
+    assert_eq!(eins.lines().count(), s[0].lines().count());
+    for (name, _) in ANGABEN {
+        assert!(eins.contains(&format!("${name} = 'wert-{name}'")), "{name}");
+    }
+    let vorlage = std::fs::read_to_string(ordner.join("broker.conf.vorlage")).expect("vorlage");
+    assert!(vorlage.is_ascii());
+    let marken: std::collections::BTreeSet<&str> = vorlage.split('@').skip(1).step_by(2).collect();
+    assert_eq!(marken.len(), 6, "{marken:?}");
+    for m in marken {
+        assert_eq!(s[5].matches(&format!("'@{m}@'")).count(), 1, "{m}");
+    }
+    // Der Probelauf zählt nie als Messung
+    assert!(s[10].contains("-Konfiguration TROCKEN-PROBE"), "{}", s[10]);
+    assert!(!s.concat().contains("-Konfiguration K2"));
+}
+
+/// K2-20: Variablen aus [`ANGABEN`], dazu `PSB_K2_SHELL`, `PSB_K2_PROXY_GOOSE` (Beispiel
+/// `proxy-goose-ci`) und `PSB_K2_ERGEBNIS`. `PSB_K2_PROGRAMME` ist das ausgepackte Programmpaket.
+///
+/// Der Runner läuft erhöht. Das ausgelieferte `proxy-goose.exe` startet dort keinen Broker (das
+/// prüft Schritt 8); danach tritt `proxy-goose-ci` an seine Stelle, dasselbe Programm mit Schalter.
+#[test]
+#[ignore = "nur in der Windows-CI mit dem Programmpaket (PSB_K2_PROGRAMME)"]
+fn k2_anleitung() {
+    let var = |n: &str| std::env::var(n).ok().filter(|w| !w.is_empty());
+    let Some(programme) = var("PSB_K2_PROGRAMME").map(PathBuf::from) else {
+        println!("NICHT AUSGEFUEHRT - PSB_K2_PROGRAMME fehlt");
+        return;
+    };
+    let pflicht = |n: &str| var(n).unwrap_or_else(|| panic!("{n} fehlt"));
+    let wert = |name: &str| {
+        let (_, v) = ANGABEN.iter().find(|(n, _)| *n == name).expect("angabe");
+        pflicht(v)
+    };
+    let text_der = std::fs::read_to_string(programme.join("ANLEITUNG.md")).expect("anleitung");
+    let befehle = schritte(&text_der);
+    let kopf = angaben(&befehle[0], wert);
+    let basis = PathBuf::from(wert("Basis"));
+    assert!(!basis.exists(), "{} ist neu", basis.display());
+
+    // Modellserver an der Adresse aus profile.toml, mit Schlüssel
+    let profil = proxy_models::Profile::aus_toml(
+        &std::fs::read_to_string(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../../crates/proxy-models/beispiel/profile.toml"),
+        )
+        .expect("profil"),
+    )
+    .expect("profil");
+    let eintrag = &profil.profil("tief").expect("tief").server[0];
+    let schluessel = "k2-dry-run-key-8c1d";
+    let rt = laufzeit();
+    let server = rt.block_on(Skriptserver::starten_auf(
+        eintrag.adresse.port,
+        skript(&eintrag.modell_alias, Vec::new()),
+    ));
+    server.aendern(|sk| {
+        let props = props_json(
+            &eintrag.modell_alias,
+            &eintrag.modell_datei,
+            u64::from(eintrag.kontext),
+            u64::from(eintrag.slots),
+        );
+        sk.props = Props::Antwort(200, props);
+        sk.schluessel = Some(schluessel.to_owned());
+    });
+
+    let ordner = tempfile::tempdir().expect("tempdir");
+    let f = Fall {
+        u: Umgebung {
+            paket: basis.join("k2-messpaket"),
+            shell: pflicht("PSB_K2_SHELL").into(),
+            proxy: programme.join("proxy.exe"),
+            proxy_goose: programme.join("proxy-goose.exe"),
+            ergebnis: var("PSB_K2_ERGEBNIS").map(PathBuf::from),
+            broker: None,
+        },
+        wurzel: basis.clone(),
+        db: basis.join("events.db"),
+        server,
+        _ordner: ordner,
+        _rt: rt,
+    };
+    // Ein Schritt wie in einem neuen Fenster: Schritt 1, dann sein Block. Ein Fehler hält an.
+    let befehl = |n: usize| {
+        let datei = f._ordner.path().join(format!("schritt-{n}.ps1"));
+        let block = if n == 1 { "" } else { befehle[n - 1].as_str() };
+        let t = format!(
+            "$ErrorActionPreference = 'Stop'\n$global:LASTEXITCODE = 0\n{kopf}{block}exit $LASTEXITCODE\n"
+        );
+        std::fs::write(&datei, t).expect("schritt");
+        let mut c = Command::new(&f.u.shell);
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(&datei)
+            .env("PROXY_MODELL_SCHLUESSEL", schluessel);
+        c
+    };
+    let ohne_frage = |n: usize| {
+        let e = gespraech(befehl(n), "\u{0}", |_| None);
+        assert_eq!(e.code, 0, "Schritt {n}: {}\n{}", e.aus, e.err);
+        println!("--- Schritt {n}\n{}", e.aus);
+        e.aus
+    };
+
+    ohne_frage(1);
+    let aus = ohne_frage(2);
+    for d in [
+        "proxy-goose.exe",
+        "proxy-sandbox-broker.exe",
+        "k2-messpaket.zip",
+    ] {
+        assert!(aus.contains(&format!("ok {d}")), "{aus}");
+    }
+    let aus = ohne_frage(3);
+    assert_eq!(aus.matches("angelegt: ").count(), 4, "{aus}");
+    ohne_frage(4);
+    ohne_frage(5);
+    let aus = ohne_frage(6);
+    assert!(!aus.contains('@'), "{aus}");
+    ohne_frage(7);
+
+    // Schritt 8 zuerst mit dem ausgelieferten Programm: erhöht startet es keinen Broker
+    let e = gespraech(befehl(8), BEFUNDHASH, erste_16);
+    assert_ne!(e.code, 0, "{}", e.aus);
+    assert!(
+        format!("{}{}", e.aus, e.err).contains("laeuft erhoeht - abgelehnt"),
+        "{}\n{}",
+        e.aus,
+        e.err
+    );
+    assert!(
+        std::fs::read_dir(basis.join("zustand"))
+            .expect("zustand")
+            .next()
+            .is_none(),
+        "kein Journal"
+    );
+    std::fs::copy(pflicht("PSB_K2_PROXY_GOOSE"), &f.u.proxy_goose).expect("tauschen");
+    let e = gespraech(befehl(8), BEFUNDHASH, erste_16);
+    assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
+    let aus = ohne_frage(9);
+    assert_eq!(json_von(&aus)["lage"], "bereit", "{aus}");
+    ohne_frage(10);
+
+    let e = gespraech(befehl(11), LISTENHASH, |h| {
+        let folge = antworten_a01_d01_e01(&f, "probe1");
+        f.server.aendern(|sk| sk.folge = folge.into());
+        erste_16(h)
+    });
+    assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
+    laeufe_a01_d01_e01(&f, "probe1");
+    let aus = ohne_frage(12);
+    assert!(aus.contains("probe1-ergebnis.zip"), "{aus}");
+    // Der Schlüssel steht in keiner Datei des Blocks (das ZIP enthält genau diesen Ordner)
+    let mut offen = vec![basis.join("probe1")];
+    while let Some(o) = offen.pop() {
+        for e in std::fs::read_dir(&o).expect("lesen") {
+            let e = e.expect("eintrag");
+            if e.file_type().expect("art").is_dir() {
+                offen.push(e.path());
+                continue;
+            }
+            let t = std::fs::read(e.path()).expect("datei");
+            let gefunden = t
+                .windows(schluessel.len())
+                .any(|w| w == schluessel.as_bytes());
+            assert!(!gefunden, "Schlüssel in {}", e.path().display());
+        }
+    }
+    f.aufheben("probe1");
+    println!("K2-20 ok: Anleitung Schritt 1 bis 12 nachgestellt");
 }
