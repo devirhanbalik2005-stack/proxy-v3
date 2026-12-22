@@ -14,8 +14,8 @@ use gemeinsam::pruefaufbau::{aufbau, client_von, gelesen, real, rufen, s, schrei
 use gemeinsam::{anfrage, erlaubt, pruefen};
 use proxy_goose_bridge::lesewerkzeuge::{
     ARTEFAKT, AUFRUFER, AUFRUFER_VOLL, BESCHREIBEN, FINDEN, INCLUDES, INCLUDES_VOLL, INDEX, LESEN,
-    LESEN_VOLL, MAX_VERWEIGERT, NUTZUNG, NUTZUNG_VOLL, SUCHEN, SUCHEN_VOLL, SYMBOLE, SYMBOLE_VOLL,
-    VERTRAG, WISSEN,
+    LESEN_VOLL, MAX_VERWEIGERT, MEMORY, NUTZUNG, NUTZUNG_VOLL, SUCHEN, SUCHEN_VOLL, SYMBOLE,
+    SYMBOLE_VOLL, VERTRAG, WISSEN,
 };
 use proxy_goose_bridge::umgebung::STANDARD_KONTEXT;
 use proxy_policy::fs::RealFs;
@@ -516,7 +516,9 @@ async fn wissen_mit_registry() {
         .into_iter()
         .map(|t| t.name.to_string())
         .collect();
-    assert_eq!(namen, vec![FINDEN, BESCHREIBEN, VERTRAG, NUTZUNG]);
+    // AP 4.J-b, J-V8: dazu `memory`; ein Zug bietet es nur mit Regel und Einträgen an
+    // (`tests/gedaechtnis_abruf.rs`, KJ-8.4 und KJ-8.6)
+    assert_eq!(namen, vec![FINDEN, BESCHREIBEN, VERTRAG, NUTZUNG, MEMORY]);
 
     let r = rufen(
         &c,

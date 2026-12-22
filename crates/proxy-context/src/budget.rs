@@ -16,7 +16,7 @@ pub const GESAMT_MAX: usize = 48_000;
 pub const MIN_SCHICHT: usize = 200;
 
 /// Budget in Zeichen: gesamt und je Schicht. Die Summe der Schichten und des Rahmens ist nie
-/// größer als `gesamt`; jede Schicht hat mindestens [`MIN_SCHICHT`].
+/// größer als `gesamt`; jede Schicht mit Anteil hat mindestens [`MIN_SCHICHT`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Budget {
     gesamt: usize,
@@ -45,16 +45,26 @@ impl Budget {
             zeichen: gesamt,
             mindestens: mindestens_zeichen(),
         };
-        let verfuegbar = gesamt.checked_sub(RAHMEN).ok_or_else(zu_klein)?;
+        if gesamt < mindestens_zeichen() {
+            return Err(zu_klein());
+        }
+        Ok(Self::verteilen(gesamt, Art::anteil))
+    }
+
+    /// Dasselbe `gesamt`, verteilt nach [`Art::anteil_mit_wissen`] (AP 4.J-b, F-M5): für eine
+    /// Nachricht mit Memory-Einträgen. Der kleinste Anteil ist derselbe wie ohne sie, also hat
+    /// auch hier jede Schicht mindestens [`MIN_SCHICHT`] und der kleinste Kontext bleibt gleich.
+    pub fn mit_wissen(&self) -> Budget {
+        Self::verteilen(self.gesamt, Art::anteil_mit_wissen)
+    }
+
+    fn verteilen(gesamt: usize, anteil: fn(Art) -> usize) -> Budget {
+        let verfuegbar = gesamt.saturating_sub(RAHMEN);
         let mut schichten = [0; Art::ALLE.len()];
         for art in Art::ALLE {
-            let b = verfuegbar.saturating_mul(art.anteil()) / 1000;
-            if b < MIN_SCHICHT {
-                return Err(zu_klein());
-            }
-            schichten[art.index()] = b;
+            schichten[art.index()] = verfuegbar.saturating_mul(anteil(art)) / 1000;
         }
-        Ok(Budget { gesamt, schichten })
+        Budget { gesamt, schichten }
     }
 
     /// Zeichen für die ganze Nachricht.
@@ -62,7 +72,8 @@ impl Budget {
         self.gesamt
     }
 
-    /// Zeichen für die Schicht `art` (Kopfzeile, Inhalt und Kürzungsvermerk).
+    /// Zeichen für die Schicht `art` (Kopfzeile, Inhalt und Kürzungsvermerk); [`Art::Wissen`] hat
+    /// nur nach [`Budget::mit_wissen`] welche.
     pub fn schicht(&self, art: Art) -> usize {
         self.schichten[art.index()]
     }
@@ -72,6 +83,7 @@ impl Budget {
 pub fn mindestens_zeichen() -> usize {
     let verfuegbar = Art::ALLE
         .iter()
+        .filter(|a| a.anteil() > 0)
         .map(|a| (MIN_SCHICHT * 1000).div_ceil(a.anteil()))
         .max()
         .unwrap_or(0);
@@ -90,6 +102,35 @@ mod tests {
     #[test]
     fn anteile_ergeben_tausend() {
         assert_eq!(Art::ALLE.iter().map(|a| a.anteil()).sum::<usize>(), 1000);
+        assert_eq!(
+            Art::ALLE
+                .iter()
+                .map(|a| a.anteil_mit_wissen())
+                .sum::<usize>(),
+            1000
+        );
+    }
+
+    /// AP 4.J-b, KJ-8.2 und KJ-8.4 (F-M5): Ohne Einträge gelten die Werte aus AP 4.H, mit Einträgen
+    /// geben nur Ausschnitte und Diagnosen ab.
+    #[test]
+    fn anteile_mit_und_ohne_wissen() {
+        let ohne = Budget::fuer_kontext(32_768).expect("budget");
+        let mit = ohne.mit_wissen();
+        let werte = |b: &Budget| Art::ALLE.map(|a| b.schicht(a));
+        // Auftrag, Plan, Wissen, Dateien, Ausschnitte, Verträge, Diagnosen
+        assert_eq!(werte(&ohne), [1_451, 967, 0, 967, 2_419, 1_451, 2_419]);
+        assert_eq!(werte(&mit), [1_451, 967, 967, 967, 1_935, 1_451, 1_935]);
+        assert_eq!(mit.gesamt(), ohne.gesamt());
+        assert_eq!(mit.mit_wissen(), mit);
+        for t in [mindestens_tokens(), 16_384, usize::MAX] {
+            let b = Budget::fuer_kontext(t).expect("budget").mit_wissen();
+            assert!(
+                Art::ALLE.iter().all(|&a| b.schicht(a) >= MIN_SCHICHT),
+                "{t}: {b:?}"
+            );
+            assert!(werte(&b).iter().sum::<usize>() + RAHMEN <= b.gesamt());
+        }
     }
 
     #[test]
@@ -98,7 +139,11 @@ mod tests {
         assert_eq!(b.gesamt(), 9_830);
         let summe: usize = Art::ALLE.iter().map(|&a| b.schicht(a)).sum();
         assert!(summe + RAHMEN <= b.gesamt());
-        assert!(Art::ALLE.iter().all(|&a| b.schicht(a) >= MIN_SCHICHT));
+        // jede Schicht außer `wissen`, die ohne Einträge keinen Anteil hat (AP 4.J-b)
+        assert!(Art::ALLE
+            .iter()
+            .filter(|&&a| a != Art::Wissen)
+            .all(|&a| b.schicht(a) >= MIN_SCHICHT));
     }
 
     #[test]

@@ -66,6 +66,13 @@
 //! erwartete Dateien, erledigte Schritte mit der Kurzform ihres Nachweises; [`Zugquellen::plan`]).
 //! Sie steht in der Schicht zu Zugbeginn (dann gibt es in einem Schritt-Zug immer eine) und nach
 //! jeder Verdichtung; ihr Text ist wie jede Schicht als Daten gekennzeichnet.
+//!
+//! **AP 4.J-b, J-V8, Schicht `wissen`:** die Titel der gültigen Memory-Einträge des Arbeitsordners
+//! ([`crate::gedaechtnis`]), zu Zugbeginn und nach jeder Verdichtung, auch im PLAN-Zug. Gebundene
+//! Dateien prüft die Bridge wie alle Dateien der Schicht höchstens einmal (Richtlinie, Ereignis).
+//! Ohne Einträge oder ohne Regel für `proxy_knowledge__memory` bleibt die Schicht, wie sie war; mit
+//! Einträgen gilt die Verteilung [`proxy_context::Budget::mit_wissen`]. [`EREIGNIS_KONTEXT`] nennt
+//! dann die Ids (`wissen`), nie die Titel.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
@@ -636,6 +643,8 @@ pub fn letzte_diagnose<F: FsCheck + Send + Sync + 'static>(
 /// H-V7, H-V8: Ausschnitte, Zusammenfassungen und Verträge einer Schicht.
 #[derive(Debug, Default)]
 struct Teile {
+    /// AP 4.J-b: gültige Memory-Einträge.
+    wissen: Vec<proxy_context::Wissenszeile>,
     ausschnitte: Vec<proxy_context::Ausschnitt>,
     zusammenfassungen: Vec<proxy_context::Zusammenfassung>,
     vertraege: Vec<proxy_context::Vertrag>,
@@ -805,7 +814,7 @@ fn symbolbedarf(rel: &str, datei: &proxy_index::Datei, zeilen: &[&str]) -> usize
 }
 
 /// H-V7, H-V8: Ausschnitte (Orte der Diagnose, Symbole der geänderten Dateien oder ihre
-/// Zusammenfassung) und Verträge.
+/// Zusammenfassung) und Verträge; AP 4.J-b: die Titel der gültigen Memory-Einträge.
 fn teile<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     session_id: &str,
@@ -815,26 +824,47 @@ fn teile<F: FsCheck + Send + Sync + 'static>(
     zug: &Zugdaten,
     handle: &tokio::runtime::Handle,
 ) -> Result<Teile, String> {
-    let platz = zug.budget.schicht(proxy_context::Art::Ausschnitte);
+    let zustand = task_zustand(bridge, &sitzung.task_id)?;
+    let mut geprueft: crate::gedaechtnis::Geprueft = dateien
+        .liste
+        .iter()
+        .map(|d| (d.pfad.clone(), d.zustand.clone()))
+        .collect();
+    let mut teile = Teile {
+        wissen: crate::gedaechtnis::index(
+            bridge,
+            session_id,
+            sitzung,
+            &zustand,
+            NAME,
+            &mut geprueft,
+        )?,
+        ..Teile::default()
+    };
+    let platz = if teile.wissen.is_empty() {
+        zug.budget.schicht(proxy_context::Art::Ausschnitte)
+    } else {
+        zug.budget
+            .mit_wissen()
+            .schicht(proxy_context::Art::Ausschnitte)
+    };
     let mut zusammengefasst = 0usize;
     let mut leser = Leser {
         bridge,
         sitzung,
-        zustand: task_zustand(bridge, &sitzung.task_id)?,
+        zustand,
         goose: json!({ "session_id": session_id, "werkzeug": NAME }),
         ao: arbeitsordner(sitzung)?,
         index: proxy_index::Index::neu(),
-        erlaubt: dateien
-            .liste
-            .iter()
-            .filter_map(|d| match d.zustand {
-                Dateizustand::Hash(_) => Some((d.pfad.clone(), true)),
-                Dateizustand::Verweigert => Some((d.pfad.clone(), false)),
+        erlaubt: geprueft
+            .into_iter()
+            .filter_map(|(pfad, z)| match z {
+                Dateizustand::Hash(_) => Some((pfad, true)),
+                Dateizustand::Verweigert => Some((pfad, false)),
                 _ => None,
             })
             .collect(),
     };
-    let mut teile = Teile::default();
     let mut gezeigt: HashSet<(String, usize)> = HashSet::new();
     let mut aufrufe: Vec<String> = Vec::new();
     for (pfad, zeile) in diagnose_orte(diagnose) {
@@ -944,6 +974,7 @@ fn eingabe(
     proxy_context::Eingabe {
         auftrag: auftrag.to_owned(),
         plan: plan.cloned(),
+        wissen: teile.wissen,
         dateien: liste,
         ausschnitte: teile.ausschnitte,
         zusammenfassungen: teile.zusammenfassungen,
@@ -981,6 +1012,9 @@ fn schicht_festhalten<F: FsCheck + Send + Sync + 'static>(
     payload["budget"] = json!(budget.gesamt());
     payload["sha256"] = json!(kontext.sha256());
     payload["schichten"] = json!(schichten);
+    if !e.wissen.is_empty() {
+        payload["wissen"] = json!(e.wissen.iter().map(|w| w.id.as_str()).collect::<Vec<_>>());
+    }
     aufzeichnen(bridge, &sitzung.task_id, EREIGNIS_KONTEXT, &payload)?;
     Ok(Some(kontext.text))
 }

@@ -717,7 +717,12 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
         kontext,
     ));
     let services = StateMachineServices::with_config(bridge.dienste(config));
-    let erweiterungen = teile.erweiterungen;
+    // AP 4.J-b, J-V8 (F-M6): `memory` nur mit Regel und Einträgen in diesem Arbeitsordner
+    let mut erweiterungen = teile.erweiterungen;
+    let task_zustand = zustand(bridge, &angaben.task_id)?;
+    if crate::gedaechtnis::angeboten(bridge, sitzung, task_zustand.as_str())? {
+        crate::lesewerkzeuge::memory_anbieten(&mut erweiterungen);
+    }
     sm.update_enabled_extensions(&angaben.session_id, |gewaehlt| {
         *gewaehlt = erweiterungen;
     })

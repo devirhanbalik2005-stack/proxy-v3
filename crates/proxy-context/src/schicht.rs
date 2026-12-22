@@ -10,6 +10,8 @@ pub enum Art {
     Auftrag,
     /// Aktueller Schritt des Arbeitsplans (leer bis AP 4.I).
     Plan,
+    /// Gültige Memory-Einträge des Arbeitsordners, je Eintrag eine Zeile (AP 4.J-b).
+    Wissen,
     /// Geänderte Dateien mit SHA-256 oder Zustand.
     Dateien,
     /// Betroffene Symbole und Ausschnitte (H-V7).
@@ -22,9 +24,10 @@ pub enum Art {
 
 impl Art {
     /// Alle Schichten in der Reihenfolge der Nachricht.
-    pub const ALLE: [Art; 6] = [
+    pub const ALLE: [Art; 7] = [
         Art::Auftrag,
         Art::Plan,
+        Art::Wissen,
         Art::Dateien,
         Art::Ausschnitte,
         Art::Vertraege,
@@ -36,6 +39,7 @@ impl Art {
         match self {
             Art::Auftrag => "auftrag",
             Art::Plan => "plan",
+            Art::Wissen => "wissen",
             Art::Dateien => "dateien",
             Art::Ausschnitte => "ausschnitte",
             Art::Vertraege => "vertraege",
@@ -43,15 +47,27 @@ impl Art {
         }
     }
 
-    /// Anteil am verfügbaren Budget in Promille (Annahme); die Summe ist 1000.
+    /// Anteil am verfügbaren Budget in Promille ohne Memory-Einträge (Annahme); die Summe ist
+    /// 1000, [`Art::Wissen`] hat dann keinen Anteil.
     pub fn anteil(self) -> usize {
         match self {
             Art::Auftrag => 150,
             Art::Plan => 100,
+            Art::Wissen => 0,
             Art::Dateien => 100,
             Art::Ausschnitte => 250,
             Art::Vertraege => 150,
             Art::Diagnosen => 250,
+        }
+    }
+
+    /// Anteil in Promille, wenn es Memory-Einträge gibt (AP 4.J-b, F-M5): [`Art::Wissen`] bekommt
+    /// 100, die Ausschnitte und die Diagnosen geben je 50 ab; die Summe bleibt 1000.
+    pub fn anteil_mit_wissen(self) -> usize {
+        match self {
+            Art::Wissen => 100,
+            Art::Ausschnitte | Art::Diagnosen => self.anteil() - 50,
+            _ => self.anteil(),
         }
     }
 
@@ -69,6 +85,22 @@ pub struct PlanSchritt {
     pub gesamt: u32,
     /// Beschreibung des Schritts.
     pub text: String,
+}
+
+/// Ein gültiger Memory-Eintrag, wie ihn der Index zeigt (AP 4.J-b): nur der Titel, den Text liest
+/// ein Werkzeug der Bridge. Reihenfolge, Höchstzahl und Gültigkeit bestimmt die Bridge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wissenszeile {
+    /// Id des Eintrags (etwa `w7`).
+    pub id: String,
+    /// Quelle für das Modell (`human` oder `proxy`).
+    pub quelle: String,
+    /// Tag des Eintrags (`JJJJ-MM-TT`).
+    pub datum: String,
+    /// Titel.
+    pub titel: String,
+    /// An Dateien gebunden? Sonst trägt die Zeile den Zusatz `(not bound to files)`.
+    pub gebunden: bool,
 }
 
 /// Eine geänderte Datei.
@@ -121,6 +153,8 @@ pub struct Eingabe {
     pub auftrag: String,
     /// Aktueller Schritt des Arbeitsplans.
     pub plan: Option<PlanSchritt>,
+    /// Gültige Memory-Einträge (AP 4.J-b); leer: es gelten die Anteile ohne sie.
+    pub wissen: Vec<Wissenszeile>,
     /// Geänderte Dateien.
     pub dateien: Vec<Datei>,
     /// Ausschnitte.
@@ -146,6 +180,19 @@ pub(crate) fn rohzeilen(e: &Eingabe, art: Art) -> Vec<String> {
             if let Some(p) = &e.plan {
                 aus.push(format!("step {} of {}", p.nummer, p.gesamt));
                 mit_einzug(&mut aus, &p.text);
+            }
+        }
+        Art::Wissen => {
+            for w in &e.wissen {
+                let zusatz = if w.gebunden {
+                    ""
+                } else {
+                    " (not bound to files)"
+                };
+                aus.push(format!(
+                    "{} {} {} {}{zusatz}",
+                    w.id, w.quelle, w.datum, w.titel
+                ));
             }
         }
         Art::Dateien => {

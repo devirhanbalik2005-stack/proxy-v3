@@ -22,6 +22,7 @@ mod gemeinsam;
 use gemeinsam::ablaufhilfe::{plan_mit, schritt_json, w, Ablauf};
 use gemeinsam::skriptserver::{props_json, Props, Skriptserver};
 use gemeinsam::strangdateien::relativ;
+use gemeinsam::wissenhilfe::{anlegen, anlegen_ok, eintraege, wissen, wissen_ok, zeigen};
 use gemeinsam::zugaufbau::{nacheinander, Zugaufbau};
 use gemeinsam::zughilfe::{
     json_von, laufzeit, pfad, profiltext, rufen, skript, text, ALIAS, KONTEXT, MODELL,
@@ -40,56 +41,6 @@ fn plan2() -> Value {
         schritt_json("s1", "Declare c", "include/c.h", &[]),
         schritt_json("s2", "Implement c", "src/c.c", &["s1"]),
     ])
-}
-
-/// Ereignisse `goose.wissen` am System-Task.
-fn eintraege(a: &Zugaufbau) -> Vec<Value> {
-    a.ereignisse(EREIGNIS)
-}
-
-/// `wissen <befehl> --db … rest`.
-fn wissen(a: &Zugaufbau, befehl: &str, rest: &[&str]) -> (i32, String, String) {
-    let mut v = vec!["wissen", befehl, "--db", a.db.as_str()];
-    v.extend_from_slice(rest);
-    rufen(&v)
-}
-
-fn wissen_ok(a: &Zugaufbau, befehl: &str, rest: &[&str]) -> Value {
-    let (code, out, err) = wissen(a, befehl, rest);
-    assert_eq!(code, 0, "{befehl} {rest:?}: {err}\n{out}");
-    json_von(&out)
-}
-
-/// Eintrag `id` mit Text und Lage, wie ein Mensch ihn sieht.
-fn zeigen(a: &Zugaufbau, id: &str) -> Value {
-    wissen_ok(
-        a,
-        "zeigen",
-        &["--arbeitsordner", &pfad(&a.proj), "--id", id],
-    )
-}
-
-/// `wissen anlegen` mit Titel, Text und weiteren Angaben (`--dateien …` oder `--ohne-dateien`).
-fn anlegen(a: &Zugaufbau, titel: &str, inhalt: &str, rest: &[&str]) -> (i32, String, String) {
-    let datei = a.wurzel.join("notiz.txt");
-    std::fs::write(&datei, inhalt).expect("notiz");
-    let (ordner, datei) = (pfad(&a.proj), pfad(&datei));
-    let mut v = vec![
-        "--arbeitsordner",
-        &ordner,
-        "--titel",
-        titel,
-        "--datei",
-        &datei,
-    ];
-    v.extend_from_slice(rest);
-    wissen(a, "anlegen", &v)
-}
-
-fn anlegen_ok(a: &Zugaufbau, titel: &str, inhalt: &str, dateien: &str) -> Value {
-    let (code, out, err) = anlegen(a, titel, inhalt, &["--von", "alice", "--dateien", dateien]);
-    assert_eq!(code, 0, "{err}\n{out}");
-    json_von(&out)
 }
 
 // ---------------------------------------------------------------------------------------------
