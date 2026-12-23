@@ -802,7 +802,10 @@
   Zeilenumbruch, der vor der Frage im Fenster ankam, als Antwort (drei Versuche auf dem Messrechner,
   jedes Mal nichts angelegt). `proxy-goose` ist unverändert. K2-22 tippt Schritt 8 in ein echtes
   Konsolenfenster (`bench/k2/test/konsole.ps1`), auch Strg+C; K2-23 prüft Event Store und Journal nach
-  ungültigen Eingaben.
+  ungültigen Eingaben. Der erste Lauf damit zeigte: Auf Codepage 65001 schreibt Windows PowerShell 5.1
+  eine Bytemarke vor weitergereichte Eingaben, `broker einrichten` lehnte die richtigen Zeichen ab; der
+  Block setzt die Kodierung für diesen Aufruf. K2-03 verlor je nach Zeitpunkt des harten Endes eine
+  Datei des Skript-Servers (E02 `FAIL` in der Auswertung); die Fortsetzung schreibt sie neu.
 
 ### Sicherheit
 - AP 4.J-b, F-M7 (Verschärfung, freigegeben am 22.12.2026, 01:34): Die Werkzeuge der

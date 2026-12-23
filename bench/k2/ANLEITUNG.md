@@ -146,7 +146,9 @@ Der Block liest zuerst nur die Lage des Brokers und zeigt den Befund als `findin
 Bestätigen dessen erste 16 Zeichen eintippen; bei leeren oder anderen Eingaben fragt er noch einmal,
 höchstens fünfmal. Strg+C bricht ab. Bis dahin ist nichts angelegt und im Event Store steht nichts
 Neues. Erst mit den richtigen Zeichen startet `broker einrichten`, zeigt den Befund noch einmal und
-vergleicht ihn selbst mit Ihrer Eingabe. Erwartet: `Exit: 0`.
+vergleicht ihn selbst mit Ihrer Eingabe. Erwartet: `Exit: 0`. Die Kodierung der Eingabe gilt nur für
+diesen Aufruf: Steht das Fenster auf UTF-8, setzt Windows PowerShell 5.1 sonst drei unsichtbare Bytes
+vor die Zeichen und der Proxy lehnt sie ab.
 
 ```powershell
 & {
@@ -163,7 +165,11 @@ vergleicht ihn selbst mit Ihrer Eingabe. Erwartet: `Exit: 0`.
         if ($e -ceq $soll) { break }
     }
     if ($e -cne $soll) { throw 'nicht bestaetigt, nichts angelegt' }
-    $e | & $ProxyGoose broker einrichten $a --von $Von --grund "measurement K2"
+    $k = [Console]::InputEncoding
+    try {
+        [Console]::InputEncoding = New-Object Text.UTF8Encoding $false
+        $e | & $ProxyGoose broker einrichten $a --von $Von --grund "measurement K2"
+    } finally { [Console]::InputEncoding = $k }
     "Exit: $LASTEXITCODE"
     if ($LASTEXITCODE -ne 0) { throw 'nicht eingerichtet' }
 }

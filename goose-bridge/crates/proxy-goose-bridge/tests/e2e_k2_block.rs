@@ -501,8 +501,10 @@ fn k2_ohne_broker() {
             w("docs/ARCHITECTURE.md", "SCHRITT 2 ERLEDIGT"),
             haengt(),
         ];
-        // eigene Folge: Das harte Ende kann vor der hängenden Anfrage liegen
+        // eigene Folge: Das harte Ende kann vor der hängenden Anfrage liegen, auch bevor der Zug die
+        // Datei zur Meldung von Schritt 2 geschrieben hat. Darum schreibt die Fortsetzung sie neu.
         let danach = vec![
+            w("docs/ARCHITECTURE.md", ""),
             w("README.md", ""),
             w("CHANGELOG.md", "SCHRITT 3 ERLEDIGT"),
             text("SCHRITT 4 ERLEDIGT"),
@@ -535,7 +537,7 @@ fn k2_ohne_broker() {
     assert_eq!(k["zuege"]["ohne_ende"], 1, "{k}");
     assert_eq!(k["ausgang"], "ungeprueft", "{k}");
     let gesamt = k["modellaufrufe"]["gesamt"].as_u64().expect("gesamt");
-    assert_eq!(gesamt, 6, "ohne den abgebrochenen Aufruf: {k}");
+    assert_eq!(gesamt, 7, "ohne den abgebrochenen Aufruf: {k}");
     assert_eq!(aufrufe[1]["max_schritte"], 60 - 3, "Rest der Züge: {e02}");
     let letzte = chat_anfragen(&f.server).pop().expect("anfrage");
     assert!(letzte.to_string().contains(FORTSETZEN), "{letzte}");
@@ -1306,10 +1308,11 @@ fn k2_anleitung() {
         gut,
         "Ursache nachgestellt, die Freigabe ist zurückgezogen",
     );
+    // Deutsche Codepage; über die Standardeingabe (K2-23) steht die Konsole der CI auf UTF-8
     let name = "leer-falsch-richtig";
     let (_, fehler) = fenster(
         name,
-        schritt8,
+        &format!("chcp.com 850\n{schritt8}"),
         vec![
             start,
             tippen("\r"),
