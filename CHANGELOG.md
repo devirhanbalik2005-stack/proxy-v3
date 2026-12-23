@@ -797,10 +797,12 @@
   darf (bekannt seit der Abnahme von AP 3, D-1 und D-2); Ordner für das Testprogramm unter
   `abnahme-9a18fea`, weil der Container direkt unter `E:\ProxySandbox` nicht lesen darf. Blöcke mit `throw`
   stehen in `& { }`, sonst liefen eingefügte Zeilen nach einem Fehler weiter; der Test
-  `anleitung_hat_zwoelf_schritte` prüft das. Schritt 8 fragt die Bestätigung selbst ab, wiederholt die
-  Frage bei leeren Zeilen und reicht die Eingabe an `broker einrichten` weiter; vorher zählte ein
+  `anleitung_hat_zwoelf_schritte` prüft das. Schritt 8 fragt die Bestätigung selbst ab, höchstens
+  fünfmal, und startet `broker einrichten` erst mit den richtigen 16 Zeichen; vorher zählte ein
   Zeilenumbruch, der vor der Frage im Fenster ankam, als Antwort (drei Versuche auf dem Messrechner,
-  jedes Mal nichts angelegt). `proxy-goose` ist unverändert.
+  jedes Mal nichts angelegt). `proxy-goose` ist unverändert. K2-22 tippt Schritt 8 in ein echtes
+  Konsolenfenster (`bench/k2/test/konsole.ps1`), auch Strg+C; K2-23 prüft Event Store und Journal nach
+  ungültigen Eingaben.
 
 ### Sicherheit
 - AP 4.J-b, F-M7 (Verschärfung, freigegeben am 22.12.2026, 01:34): Die Werkzeuge der

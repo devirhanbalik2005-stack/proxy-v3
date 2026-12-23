@@ -21,6 +21,10 @@
 //! Mit dem Programmpaket (nur Windows-CI, Job `k2-programme`):
 //! - K2-20 KK-5.2: `bench/k2/ANLEITUNG.md`, jeder Schritt mit genau dem Befehl aus der Anleitung, in
 //!   einem eigenen Prozess; nur die sieben Angaben aus Schritt 1 sind die des Runners.
+//! - K2-22 (K-V6b) Schritt 8 im echten Konsolenfenster (`bench/k2/test/konsole.ps1`): Zeilenumbruch vor
+//!   der Frage, falsche Zeichen, Strg+C, richtige Bestätigung.
+//! - K2-23 (K-V6b) Schritt 8 über die Standardeingabe: ohne gültige Bestätigung weder Journal noch
+//!   neues Ereignis im Event Store.
 //!
 //! Umgebung: `PSB_K2_PAKET` (ausgepackter Ordner `k2-messpaket`), `PSB_K2_SHELL` (`powershell.exe`
 //! oder `pwsh`), `PSB_K2_PROXY` (`proxy`), optional `PSB_K2_PROXY_GOOSE` (unter Windows das Beispiel
@@ -44,7 +48,7 @@ use gemeinsam::zughilfe::{
     chat_anfragen, json_von, laufzeit, pfad, profiltext, schreibaufruf, skript, text, ALIAS,
     KONTEXT, MODELL,
 };
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// Zeile, nach der der Messablauf auf die Bestätigung wartet.
 const LISTENHASH: &str = "SHA-256 dieser Liste: ";
@@ -755,6 +759,53 @@ fn schritte(anleitung: &str) -> Vec<String> {
         .collect()
 }
 
+/// Was `broker einrichten` hinterlässt: Ereignisse des Event Store der Reihe nach, bei Entscheidungen
+/// mit Namen und Ergebnis, und das Journal des Brokers.
+#[derive(Clone, Debug, PartialEq)]
+struct Stand {
+    ereignisse: Vec<String>,
+    journal: Option<Vec<u8>>,
+}
+
+impl Stand {
+    fn von(basis: &Path) -> Stand {
+        let store = proxy_store::Store::open_read_only(&basis.join("events.db")).expect("store");
+        let ereignisse = store
+            .events()
+            .expect("ereignisse")
+            .iter()
+            .map(|e| {
+                let p = e.payload_value().expect("payload");
+                match e.kind.as_str() {
+                    "approval.decided" => {
+                        format!("{} {} {}", e.kind, p["granted"], p["by"]["name"])
+                    }
+                    k => k.to_owned(),
+                }
+            })
+            .collect();
+        Stand {
+            ereignisse,
+            journal: std::fs::read(basis.join("zustand").join("jobs.log")).ok(),
+        }
+    }
+
+    fn zahl(&self, art: &str) -> usize {
+        self.ereignisse
+            .iter()
+            .filter(|e| e.starts_with(art))
+            .count()
+    }
+
+    /// Angelegt mit genau einer erteilten Freigabe von alice
+    fn eingerichtet(&self) {
+        assert_eq!(self.zahl("approval.decided"), 1, "{self:?}");
+        assert_eq!(self.zahl("approval.decided true \"alice\""), 1, "{self:?}");
+        let j = String::from_utf8_lossy(self.journal.as_ref().expect("jobs.log")).into_owned();
+        assert!(j.lines().next().expect("zeile").contains("\"genesis\""));
+    }
+}
+
 /// Der eine Befehlsblock unter einer Überschrift außerhalb der Schritte (`### M4: `, `### Messblock`).
 fn block_nach(anleitung: &str, titel: &str) -> String {
     let (_, t) = anleitung.split_once(titel).expect("Überschrift");
@@ -969,13 +1020,70 @@ fn k2_anleitung() {
         "kein Journal"
     );
     std::fs::copy(pflicht("PSB_K2_PROXY_GOOSE"), &f.u.proxy_goose).expect("tauschen");
-    // Zuerst leere und falsche Zeilen, wie sie beim Einfügen im Fenster ankommen
+    // K2-23: ohne gültige Bestätigung startet `broker einrichten` nicht einmal
+    let leer = Stand::von(&basis);
+    assert_eq!(leer.journal, None);
+    let falsch = |h: &str| {
+        let ende = if h.as_bytes()[15] == b'0' { '1' } else { '0' };
+        format!("{}{ende}", &h[..15])
+    };
+    type Antwort<'a> = &'a dyn Fn(&str) -> Option<String>;
+    let ungueltig: [(&str, Antwort<'_>); 5] = [
+        ("Ende der Eingabe", &|_| None),
+        ("fünf leere Zeilen", &|_| Some("\n\n\n\n".into())),
+        ("falsches letztes Zeichen, fünfmal", &|h| {
+            Some(vec![falsch(h); 5].join("\n"))
+        }),
+        ("zu kurz, zu lang, fremd, Wort, leer", &|h| {
+            let (kurz, lang) = (&h[..15], &h[..17]);
+            Some(format!("{kurz}\n{lang}\n{}\nExit\n", "0".repeat(16)))
+        }),
+        ("richtig erst nach der fünften Frage", &|h| {
+            Some(format!("\n\n\n\n\n{}", erste_16(h)?))
+        }),
+    ];
+    for (name, antwort) in ungueltig {
+        let e = gespraech(befehl(8), BEFUNDHASH, antwort);
+        assert_ne!(e.code, 0, "{name}: {}\n{}", e.aus, e.err);
+        assert!(
+            e.err.contains("nicht bestaetigt, nichts angelegt"),
+            "{name}: {}",
+            e.err
+        );
+        assert!(!format!("{}{}", e.aus, e.err).contains("approval "));
+        assert_eq!(Stand::von(&basis), leer, "{name}");
+        println!("K2-23 ok: {name}: abgelehnt, kein Journal, kein Ereignis");
+    }
+    // Der Befehl selbst, ohne den Block davor: Anfrage und Rücknahme stehen im Event Store, eine
+    // erteilte Freigabe und ein Journal nicht.
+    let direkt = "& $ProxyGoose broker einrichten --db $Db --von $Von --grund \"measurement K2\" \
+                  --broker $Broker --broker-konfig $BrokerKonfig\n";
+    let direkte: [(&str, Antwort<'_>); 2] = [
+        ("leere Zeile", &|_| Some(String::new())),
+        ("falsches letztes Zeichen", &|h| Some(falsch(h))),
+    ];
+    for (i, (name, antwort)) in direkte.into_iter().enumerate() {
+        let e = gespraech(mit("8-direkt", &kopf, direkt), BEFUNDHASH, antwort);
+        assert_eq!(e.code, 1, "{name}: {}\n{}", e.aus, e.err);
+        assert!(e.err.contains("withdrawn, nothing created"), "{}", e.err);
+        let s = Stand::von(&basis);
+        assert_eq!(s.journal, None, "{name}");
+        assert_eq!(s.zahl("approval.requested"), i + 1, "{name}: {s:?}");
+        assert_eq!(s.zahl("approval.cancelled"), i + 1, "{name}: {s:?}");
+        assert_eq!(s.zahl("approval.decided"), 0, "{name}: {s:?}");
+        println!("K2-23 ok: direkt, {name}: zurückgezogen, kein Journal, nichts erteilt");
+    }
+    // Wiederholt: leer, falsch, dann richtig
     let e = gespraech(befehl(8), BEFUNDHASH, |h| {
-        Some(format!("\n\nExit\n{}", erste_16(h)?))
+        Some(format!("\n{}\nExit\n{}", falsch(h), erste_16(h)?))
     });
     assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
     assert!(e.aus.contains("Exit: 0"), "{}", e.aus);
     println!("--- Schritt 8\n{}\n{}", e.aus, e.err);
+    Stand::von(&basis).eingerichtet();
+    println!(
+        "K2-23 ok: leer, falsch, Wort, dann richtig: genau eine Freigabe von alice, Journal da"
+    );
     let aus = ohne_frage(9);
     assert_eq!(json_von(&aus)["lage"], "bereit", "{aus}");
     // M2 und M4, soweit ohne VM möglich: Archiv über die Umleitung von cmd, nur lokal erreichbar
@@ -1083,4 +1191,141 @@ fn k2_anleitung() {
     );
     assert!(!basis2.join("k2-w1/laeufe/A01-1/lauf.json").exists());
     println!("K2-21 ok: Messblock mit 30 Aufgaben bis zur Freigabeliste, kein Lauf");
+
+    // K2-22: Schritt 8 im Konsolenfenster, eingefügt und getippt wie von einem Menschen
+    let basis3 = basis.with_file_name("proxy-k2-konsole");
+    assert!(!basis3.exists(), "{} ist neu", basis3.display());
+    let kopf3 = angaben(&befehle[0], |n| match n {
+        "Basis" => pfad(&basis3),
+        n => wert(n),
+    });
+    for n in [3, 4, 6, 7] {
+        ohne_fehler(
+            &format!("{n} (Konsole)"),
+            mit(&format!("k{n}"), &kopf3, block(n)),
+        );
+    }
+    let programme_des_blocks = json!(["proxy-goose", "proxy-sandbox-broker"]);
+    // Einfügen: jede Zeile endet mit Enter, dahinter noch eines zu viel
+    let einfuegen = |t: &str| t.replace('\n', "\r");
+    let fenster = |name: &str, befehl: &str, schritte: Vec<Value>| {
+        let mut alle = vec![
+            json!({"warte": "PS [^\n]*> ?", "ruhe": 1000, "sende": einfuegen(&kopf3)}),
+            json!({"ruhe": 1500, "sende": einfuegen(befehl)}),
+        ];
+        alle.extend(schritte);
+        // Das Fenster lebt noch und nichts läuft weiter
+        alle.push(json!({"ruhe": 1500, "keine": programme_des_blocks}));
+        alle.push(json!({"sende": "\"lebt $(40+2)\"\r"}));
+        alle.push(json!({"warte": "lebt 42", "ruhe": 500}));
+        let plan = f._ordner.path().join(format!("{name}.json"));
+        let ausgabe = f._ordner.path().join(format!("{name}.txt"));
+        std::fs::write(&plan, Value::from(alle).to_string()).expect("plan");
+        let mut c = Command::new(&f.u.shell);
+        c.args(["-NoProfile", "-ExecutionPolicy", "Bypass", "-File"])
+            .arg(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../bench/k2/test/konsole.ps1"))
+            .arg("-Schritte")
+            .arg(&plan)
+            .arg("-Ausgabe")
+            .arg(&ausgabe)
+            .env_remove("PSModulePath");
+        let e = gespraech(c, "\u{0}", |_| None);
+        let t = std::fs::read_to_string(&ausgabe).unwrap_or_default();
+        println!("--- Fenster {name}\n{t}\n---");
+        let fehler = (e.code != 0).then(|| format!("{}{}", e.aus, e.err));
+        (t, fehler)
+    };
+    // Alle Fälle laufen, auch nach einem Mangel; am Ende muss die Liste leer sein
+    let mut maengel: Vec<String> = Vec::new();
+    let mut werten = |name: &str, fehler: Option<String>, gut: bool, satz: &str| {
+        if fehler.is_none() && gut {
+            println!("K2-22 ok: {name}: {satz}");
+        } else {
+            let s = Stand::von(&basis3);
+            maengel.push(format!("{name}: {fehler:?}, Bedingung {gut}, {s:?}"));
+        }
+    };
+    let start = json!({"prozess": "proxy-goose"});
+    let frage = json!({"warte": "\\([1-5]/5\\)", "ruhe": 1500});
+    let tippen = |t: &str| json!({ "sende": t });
+    let schritt8 = block(8);
+    let leer = Stand::von(&basis3);
+    assert_eq!(leer.journal, None);
+    for (name, eingaben) in [
+        (
+            "strg-c-an-der-frage",
+            vec![
+                start.clone(),
+                tippen("\r"),
+                frage.clone(),
+                tippen("{FALSCH}\r"),
+                frage.clone(),
+                tippen("\u{3}"),
+            ],
+        ),
+        (
+            "strg-c-beim-start-des-brokers",
+            vec![start.clone(), tippen("\u{3}")],
+        ),
+        (
+            "fuenfmal-falsch",
+            [tippen("\r"), frage.clone()]
+                .into_iter()
+                .chain((0..5).flat_map(|_| [json!({"ruhe": 500, "sende": "{FALSCH}\r"})]))
+                .collect(),
+        ),
+    ] {
+        let (t, fehler) = fenster(name, schritt8, eingaben);
+        let gut = !t.contains("Exit: 0") && !t.contains("approval ") && Stand::von(&basis3) == leer;
+        werten(
+            name,
+            fehler,
+            gut,
+            "kein Journal, kein Ereignis, kein Programm übrig",
+        );
+    }
+    // Ursache auf dem Messrechner: beim direkten Befehl zählt ein Enter während des Starts als Antwort
+    let name = "enter-vor-der-frage-direkt";
+    let (t, fehler) = fenster(
+        name,
+        direkt,
+        vec![
+            start.clone(),
+            tippen("\r"),
+            json!({"warte": "withdrawn, nothing created"}),
+        ],
+    );
+    let s = Stand::von(&basis3);
+    let gut = t.contains("does not match the finding")
+        && s.journal.is_none()
+        && s.zahl("approval.cancelled") == 1
+        && s.zahl("approval.decided") == 0;
+    werten(
+        name,
+        fehler,
+        gut,
+        "Ursache nachgestellt, die Freigabe ist zurückgezogen",
+    );
+    let name = "leer-falsch-richtig";
+    let (_, fehler) = fenster(
+        name,
+        schritt8,
+        vec![
+            start,
+            tippen("\r"),
+            frage.clone(),
+            tippen("{FALSCH}\r"),
+            frage,
+            tippen("{HASH16}\r"),
+            json!({"warte": "Exit: 0"}),
+        ],
+    );
+    werten(name, fehler, true, "bestätigt, Exit: 0");
+    assert!(maengel.is_empty(), "{}", maengel.join("\n"));
+    Stand::von(&basis3).eingerichtet();
+    let aus = ohne_fehler("9 (Konsole)", mit("k9", &kopf3, block(9)));
+    assert_eq!(json_von(&aus)["lage"], "bereit", "{aus}");
+    println!(
+        "K2-22 ok: im Konsolenfenster bestätigt, genau eine Freigabe von alice, Broker bereit"
+    );
 }

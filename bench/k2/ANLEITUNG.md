@@ -143,9 +143,10 @@ Der Befehl lehnt ab, wenn andere Benutzer in den Ordner schreiben dürfen.
 ### Schritt 8: Broker einrichten
 
 Der Block liest zuerst nur die Lage des Brokers und zeigt den Befund als `finding sha256`. Zum
-Bestätigen dessen erste 16 Zeichen eintippen; leere oder andere Eingaben fragt er noch einmal,
-Strg+C bricht ab. Erst danach startet `broker einrichten`, zeigt den Befund noch einmal und vergleicht
-ihn selbst mit Ihrer Eingabe. Passt sie nicht, legt der Befehl nichts an. Erwartet: `Exit: 0`.
+Bestätigen dessen erste 16 Zeichen eintippen; bei leeren oder anderen Eingaben fragt er noch einmal,
+höchstens fünfmal. Strg+C bricht ab. Bis dahin ist nichts angelegt und im Event Store steht nichts
+Neues. Erst mit den richtigen Zeichen startet `broker einrichten`, zeigt den Befund noch einmal und
+vergleicht ihn selbst mit Ihrer Eingabe. Erwartet: `Exit: 0`.
 
 ```powershell
 & {
@@ -156,11 +157,15 @@ ihn selbst mit Ihrer Eingabe. Passt sie nicht, legt der Befehl nichts an. Erwart
     $l = ConvertFrom-Json $l
     if ($l.lage -cne 'ohne_journal') { throw "Lage des Brokers: $($l.lage)" }
     "finding sha256: $($l.befund_sha256)"
-    do { $e = "$(Read-Host 'Zum Bestaetigen die ersten 16 Zeichen eintippen')".Trim() }
-    until ($e -cmatch '^[0-9a-f]{16}$')
+    $soll = $l.befund_sha256.Substring(0, 16)
+    foreach ($i in 1..5) {
+        $e = "$(Read-Host "Zum Bestaetigen die ersten 16 Zeichen eintippen ($i/5)")".Trim()
+        if ($e -ceq $soll) { break }
+    }
+    if ($e -cne $soll) { throw 'nicht bestaetigt, nichts angelegt' }
     $e | & $ProxyGoose broker einrichten $a --von $Von --grund "measurement K2"
     "Exit: $LASTEXITCODE"
-    if ($LASTEXITCODE -ne 0) { throw 'nichts angelegt' }
+    if ($LASTEXITCODE -ne 0) { throw 'nicht eingerichtet' }
 }
 ```
 

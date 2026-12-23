@@ -892,7 +892,7 @@ jobs:
           cd goose-bridge
           cargo test -p proxy-goose-bridge --release --locked --target $env:ZIEL --test e2e_k2_block -- --ignored --exact k2_anleitung --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($k in @('K2-20 ok', 'K2-21 ok')) { if (-not ($aus | Select-String $k)) { throw "$k fehlt" } }
+          foreach ($k in @('K2-20 ok', 'K2-21 ok', 'K2-22 ok: im Konsolenfenster', 'K2-23 ok: leer, falsch')) { if (-not ($aus | Select-String $k)) { throw "$k fehlt" } }
       - name: Aufraeumen
         if: always()
         run: |
