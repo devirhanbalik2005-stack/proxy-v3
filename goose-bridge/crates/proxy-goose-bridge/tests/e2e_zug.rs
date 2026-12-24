@@ -38,7 +38,7 @@ use gemeinsam::skriptserver::Skriptserver;
 use gemeinsam::zugaufbau::goose_ordner_setzen;
 use gemeinsam::zughilfe::{
     bauaufruf, chat_anfragen, json_von, laufzeit, pfad, plan_freigeben, profiltext, regeln_text,
-    rufen_mit, sitzung_starten, skript, text, ALIAS,
+    rufen_mit, schreibaufruf, sitzung_starten, skript, text, ALIAS,
 };
 use proxy_goose_bridge::modell::EREIGNIS_AUFRUF;
 use proxy_goose_bridge::pruefung::EREIGNIS_TOR;
@@ -131,6 +131,9 @@ fn journal_mit_freigabe(db: &Path, u: &Umgebung) -> (BrokerInfo, u32) {
     (info, tabelle)
 }
 
+/// `src/a.c`, wie das Modell sie in ZUG-01 ändert (baut wie die ursprüngliche Datei).
+const A_NEU: &str = "#include \"a.h\"\nint a(void){return 3;}\n";
+
 /// Projekt mit zwei Quellen und einem Header (baut mit `-std=c11 -Wall -Iinclude`).
 fn projekt(wurzel: &Path) -> PathBuf {
     let proj = wurzel.join("proj");
@@ -152,10 +155,7 @@ fn zug_e2e_mit_echtem_broker() {
         return;
     };
     let rt = laufzeit();
-    let server = rt.block_on(Skriptserver::starten(skript(
-        ALIAS,
-        vec![bauaufruf(), text("The library builds. Done.")],
-    )));
+    let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
 
     // Event Store, Task, Journal (Genesis mit Freigabe), Sitzung, Prüfplan über die Befehlszeile
     let ordner = tempfile::tempdir().expect("tempdir");
@@ -173,7 +173,15 @@ fn zug_e2e_mit_echtem_broker() {
     let jetzt = tm(&db, |tm| tm.store().now_ms());
     plan_freigeben(&db_text, &wurzel, "t1", &proj, &info, tabelle, jetzt);
     let regeln = wurzel.join("regeln.toml");
-    std::fs::write(&regeln, regeln_text(&proj)).expect("regeln");
+    std::fs::write(
+        &regeln,
+        format!(
+            "{}\n[[rule]]\nid = \"werkzeuge\"\neffect = \"allow\"\ncategories = [\"mcp\"]\n\
+             tools = [\"write\"]\n",
+            regeln_text(&proj)
+        ),
+    )
+    .expect("regeln");
     let profile = wurzel.join("profile.toml");
     std::fs::write(&profile, profiltext(server.port, 1, true)).expect("profile");
     let (regeln, profile, proj_text) = (pfad(&regeln), pfad(&profile), pfad(&proj));
@@ -214,23 +222,40 @@ fn zug_e2e_mit_echtem_broker() {
         )
     };
 
-    // ZUG-01: der Zug startet den Broker über den Launcher, baut im Container, das Gate findet
-    // den bestandenen Lauf, der Task schließt mit Nachweis ab.
+    // ZUG-01: der Zug startet den Broker über den Launcher, das Modell ändert eine Quelle (ohne
+    // Änderung schließt seit AP 4.K-d, V3 kein Task ab) und baut im Container, das Gate findet den
+    // bestandenen Lauf, der Task schließt mit Nachweis ab.
+    let quelltext = proj.join("src").join("a.c");
+    server.aendern(|sk| {
+        sk.folge = vec![
+            schreibaufruf(&quelltext, A_NEU, 42),
+            bauaufruf(),
+            text("The library builds. Done."),
+        ]
+        .into()
+    });
     let (code, out, err) = zug(&db_text, &session, &exe);
     assert_eq!(code, 0, "{err}\n{out}");
     let e = json_von(&out);
     assert_eq!(e["stop_gate"]["ergebnis"], "PASS", "{e}");
     assert_eq!(e["zustand"], "COMPLETED", "{e}");
     assert_eq!(e["abgeschlossen"], true, "{e}");
-    assert_eq!(e["modell_aufrufe"], 2, "{e}");
-    assert_eq!(chat_anfragen(&server).len(), 2);
+    assert_eq!(e["modell_aufrufe"], 3, "{e}");
+    assert_eq!(chat_anfragen(&server).len(), 3);
+    assert_eq!(
+        std::fs::read_to_string(&quelltext).expect("a.c"),
+        A_NEU,
+        "die Änderung des Modells steht in der Datei"
+    );
     assert_eq!(
         tm(&db, |tm| tm.get("t1").expect("t1").state),
         TaskState::Completed
     );
     let tor = ereignisse(&db, EREIGNIS_TOR);
-    let nachweise = tor.last().expect("tor")["nachweise"].clone();
-    assert_eq!(ereignisse(&db, EREIGNIS_AUFRUF).len(), 2);
+    assert_eq!(tor.len(), 1, "keine Rückfrage: {tor:?}");
+    assert_eq!(tor[0]["geaendert"], 1, "{tor:?}");
+    let nachweise = tor[0]["nachweise"].clone();
+    assert_eq!(ereignisse(&db, EREIGNIS_AUFRUF).len(), 3);
     println!(
         "ZUG-01 ok: Zug mit echtem Broker, Stop-Gate PASS, Task COMPLETED, Nachweise {nachweise}"
     );
@@ -245,7 +270,7 @@ fn zug_e2e_mit_echtem_broker() {
     let (code, out, err) = zug(&db2_text, &session2, &exe);
     assert_eq!(code, 1, "{out}");
     assert!(err.contains("sandbox broker"), "{err}");
-    assert_eq!(chat_anfragen(&server).len(), 2);
+    assert_eq!(chat_anfragen(&server).len(), 3);
     assert_eq!(
         tm(&db2, |tm| tm.get("t1").expect("t1").state),
         TaskState::Running
