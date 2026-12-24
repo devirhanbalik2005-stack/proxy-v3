@@ -212,15 +212,19 @@ Zeilen von `server.log` in `vorpruefung.log`.
 
 `bench/k2/` liegt neben dem eingefrorenen Aufgabenpaket und ändert es nicht.
 
-- `vorlage-core.json`, `vorlage-meta.json`: Prüfplan-Vorlagen (Version 3, ADR-028) für die 17 Aufgaben
-  mit Prüfplan. `core` baut Bibliothek, Testrahmen, die sichtbaren Tests und die Beispiele von
+- `vorlage-core.json` (Version 4, ADR-030), `vorlage-meta.json` (Version 3, ADR-028): Prüfplan-Vorlagen
+  für die 17 Aufgaben mit Prüfplan. `core` baut Bibliothek, Testrahmen, die sichtbaren Tests und die Beispiele von
   `libs/core` als ein Programm und lässt es im Container laufen; `meta` baut `clib_meta` (B05), ohne
-  es zu testen, weil seine Tests Dateien lesen.
+  es zu testen, weil seine Tests Dateien lesen. Seit AP 4.K-d vergleicht `core` außerdem
+  `libs/core/library.json` mit den Headern (mit dem Vergleich aus `tools/clib_meta`) und führt den
+  Selbsttest des Testrahmens aus. Das Programm der Vorlage braucht dafür GCC 15 (`#embed`).
 - `vorlagen_bauen.sh <klon-von-clib> <ausgabe>` erzeugt beide aus `clib` am festen Commit. Die CI
   vergleicht das Ergebnis mit den eingecheckten Dateien.
 - `vorlagen_pruefen.sh <klon-von-clib>` baut für jede dieser Aufgaben Ausgangsstand und
   Referenzlösung mit der Vorlage (GCC des Systems, nur in einer Wegwerf-Umgebung). Erwartet:
-  Ausgangsstand rot nur bei B01 und B06, jede Referenzlösung grün.
+  Ausgangsstand rot nur bei B01 und B06, jede Referenzlösung grün; dazu zwei Gegenproben (ein Eintrag fehlt
+  in `library.json`, der Testrahmen meldet nichts). Kennt das GCC des Systems `#embed` nicht, setzt das
+  Skript die Bytes als Zahlen ein.
 
 Unterschied zu K1: Dort baut das Modell selbst mit CMake; hier baut der Proxy die Kette aus der
 Vorlage. Keine Vorlage enthält Wissen aus `pruefung/`.

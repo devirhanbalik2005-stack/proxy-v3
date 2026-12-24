@@ -76,6 +76,37 @@ fn malformed(what: &str) -> TaskError {
     )
 }
 
+/// The draw from a work-plan approval recorded on this task, if any (from events).
+fn latest_plan_draw(conn: &rusqlite::Connection, task_id: &str) -> Result<Option<PlanDraw>> {
+    let rows = task_event_rows(conn, task_id)?;
+    let Some((_, p)) = rows.iter().rev().find(|(k, _)| k == PLAN_DRAWN) else {
+        return Ok(None);
+    };
+    let parsed = (|| {
+        Some(PlanDraw {
+            approval_id: p["approval_id"].as_i64()?,
+            workflow: p["workflow"].as_str()?.to_owned(),
+            step: p["schritt"].as_str().map(str::to_owned),
+            k: u32::try_from(p["k"].as_u64()?).ok()?,
+            plan_sha256: p["arbeitsplan_sha256"].as_str()?.to_owned(),
+        })
+    })();
+    parsed.map(Some).ok_or_else(|| malformed(PLAN_DRAWN))
+}
+
+/// AP 4.K-d, V5: whether `task_id` is a step task of the workflow `workflow` (it was drawn from the
+/// work-plan approval of that workflow for a step).
+pub(crate) fn is_step_of(
+    conn: &rusqlite::Connection,
+    task_id: &str,
+    workflow: &str,
+) -> Result<bool> {
+    Ok(
+        latest_plan_draw(conn, task_id)?
+            .is_some_and(|d| d.workflow == workflow && d.step.is_some()),
+    )
+}
+
 /// Latest `arbeitsplan.vorgelegt` of a task, read again with `proxy_plan::lesen` (from events).
 pub(crate) fn latest_work_plan(
     conn: &rusqlite::Connection,
@@ -829,19 +860,6 @@ impl TaskManager {
 
     /// The draw from a work-plan approval recorded on this task, if any.
     pub fn plan_draw(&self, task_id: &str) -> Result<Option<PlanDraw>> {
-        let rows = task_event_rows(self.store.conn(), task_id)?;
-        let Some((_, p)) = rows.iter().rev().find(|(k, _)| k == PLAN_DRAWN) else {
-            return Ok(None);
-        };
-        let parsed = (|| {
-            Some(PlanDraw {
-                approval_id: p["approval_id"].as_i64()?,
-                workflow: p["workflow"].as_str()?.to_owned(),
-                step: p["schritt"].as_str().map(str::to_owned),
-                k: u32::try_from(p["k"].as_u64()?).ok()?,
-                plan_sha256: p["arbeitsplan_sha256"].as_str()?.to_owned(),
-            })
-        })();
-        parsed.map(Some).ok_or_else(|| malformed(PLAN_DRAWN))
+        latest_plan_draw(self.store.conn(), task_id)
     }
 }

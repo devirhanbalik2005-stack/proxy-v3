@@ -15,19 +15,23 @@ use gemeinsam::pruefaufbau::{
     abschliessen, aufbau, bauen, client, gelesen, kinder, rezept, s, schreiben, Aufbau,
 };
 use gemeinsam::torlauf::{
-    ende, ereignisse, nachweis_not_verified, runde, runde_mit, stand_von, weiter, zugende, zustand,
-    Ausgang,
+    ende, ereignisse, nachweis_not_verified, runde, runde_mit, stand_von, weiter, zugende,
+    zugende_mit, zugende_ohne_aenderung, zustand, Ausgang,
 };
+use goose::agents::state_machine::{Emitter, Operation, OperationResult};
 use goose::conversation::message::Message;
+use goose::conversation::Conversation;
+use goose::session::Session;
+use proxy_goose_bridge::aenderungen::{AenderungsOperation, EREIGNIS_GEAENDERT};
 use proxy_goose_bridge::pruefung::{
-    KeinBroker, EREIGNIS_LAGE, EREIGNIS_TOR, MAX_OHNE_ZIEHUNG, STILLSTAND_LAEUFE, TOR_PRAEFIX,
-    TOR_WERKZEUG,
+    KeinBroker, EREIGNIS_LAGE, EREIGNIS_TOR, MAX_OHNE_ZIEHUNG, NACHFRAGE, STILLSTAND_LAEUFE,
+    TOR_PRAEFIX, TOR_WERKZEUG,
 };
 use proxy_policy::fs::FakeFs;
 use proxy_sandbox::prueflauf::Fristen;
 use proxy_sandbox::testbroker::{gcc_modell, TestBroker};
 use proxy_tasks::{CheckStatus, Evidence, TaskState, MAX_CHECK_RUNS};
-use rmcp::model::CallToolRequestParams;
+use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use serde_json::{json, Value};
 
 // ---------------------------------------------------------------------------------------------
@@ -120,7 +124,7 @@ async fn greift_nur_am_zugende_eines_task_mit_pruefplan() {
     // mit Plan, aber kein Zugende (Werkzeugaufruf offen): nicht zuständig
     let (a, _p) = mit_plan("gate-kein-zugende", 8);
     let mut n = zugende();
-    n[1] = Message::assistant()
+    *n.last_mut().expect("Zugende") = Message::assistant()
         .with_tool_request("r1", Ok(CallToolRequestParams::new("proxy_verify__build")));
     assert!(matches!(runde_mit(&a, n).await, Ausgang::Nicht));
     assert!(kinder(&a).is_empty());
@@ -521,4 +525,158 @@ async fn lagemeldung_zur_rundengrenze_ist_keine_zum_stillstand() {
     );
     assert!(!r.text.contains("no further builds"), "{}", r.text);
     c.cancel().await.expect("schliessen");
+}
+
+// ---------------------------------------------------------------------------------------------
+// AP 4.K-d, V3: nichts geändert, nicht geprüfte Dateien
+
+/// D-V2: Die Dateien bauen, aber das Modell hat nichts geändert: eine Rückfrage, danach
+/// `NOT_VERIFIED` statt PASS. Nur der erste Lauf wird gezogen.
+#[tokio::test]
+async fn ohne_aenderung_eine_rueckfrage_dann_not_verified() {
+    let (a, _p) = mit_plan("gate-nichts-geaendert", 8);
+    let t = weiter(runde_mit(&a, zugende_ohne_aenderung()).await);
+    assert!(t.contains("no file was changed in this task"), "{t}");
+    assert!(t.contains("make it now with edit or write"), "{t}");
+    let tore = ereignisse(&a, EREIGNIS_TOR);
+    assert_eq!(tore.len(), 1);
+    assert_eq!(tore[0]["ergebnis"], NACHFRAGE);
+    assert_eq!(zustand(&a), TaskState::Running);
+
+    let t = ende(runde_mit(&a, zugende_ohne_aenderung()).await);
+    assert!(
+        t.contains("NOT VERIFIED") && t.contains("no file was changed"),
+        "{t}"
+    );
+    assert_eq!(zustand(&a), TaskState::NotVerified);
+    assert_eq!(nachweis_not_verified(&a).status, CheckStatus::NotExecuted);
+    assert_eq!(kinder(&a).len(), 1, "ein Lauf, danach gilt er weiter");
+    assert!(ereignisse(&a, EREIGNIS_GEAENDERT).is_empty());
+}
+
+/// Gegenprobe: Ändert das Modell nach der Rückfrage etwas, endet der Zug mit PASS.
+#[tokio::test]
+async fn aenderung_nach_der_rueckfrage_besteht() {
+    let (a, _p) = mit_plan("gate-doch-geaendert", 8);
+    weiter(runde_mit(&a, zugende_ohne_aenderung()).await);
+    aendern(&a, 1, None);
+    let t = ende(runde_mit(&a, zugende()).await);
+    assert!(
+        t.starts_with("Proxy check passed") && !t.contains("Warning"),
+        "{t}"
+    );
+    let tore = ereignisse(&a, EREIGNIS_TOR);
+    assert_eq!(tore.len(), 2);
+    assert_eq!(tore[1]["ergebnis"], "PASS");
+    assert_eq!(tore[1]["geaendert"], 1);
+    assert_eq!(tore[1]["warnungen"], json!([]));
+}
+
+/// Ein `edit`, das scheiterte (etwa ohne Treffer), ist keine Änderung; ein anderes Werkzeug auch
+/// nicht.
+#[tokio::test]
+async fn gescheiterter_schreibaufruf_zaehlt_nicht() {
+    for (i, n) in [
+        zugende_mit("edit", "src/a.c", false),
+        zugende_mit("proxy_index__read", "src/a.c", true),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (a, _p) = mit_plan(&format!("gate-gescheitert-{i}"), 8);
+        weiter(runde_mit(&a, n).await);
+        assert_eq!(ereignisse(&a, EREIGNIS_TOR)[0]["ergebnis"], NACHFRAGE);
+        assert!(ereignisse(&a, EREIGNIS_GEAENDERT).is_empty());
+    }
+}
+
+/// V2 (AD-12): Auch wenn ein `edit` ohne Treffer bis hierher kommt, liest die Hilfe nur mit
+/// Entscheidung der Richtlinie: zu einer gesperrten Datei gibt es keine, zur erlaubten schon.
+#[tokio::test]
+async fn hilfe_nur_mit_leserecht() {
+    for (i, (datei, erlaubt)) in [("src/neu.c", true), ("geheim/x.txt", false)]
+        .into_iter()
+        .enumerate()
+    {
+        let (a, _p) = mit_plan(&format!("hilfe-{i}"), 8);
+        schreiben(&a.proj, datei, "eins\nzwei\ndrei\n");
+        let mut args = serde_json::Map::new();
+        args.insert("path".into(), json!(datei));
+        args.insert("before".into(), json!(" zwei"));
+        args.insert("after".into(), json!("neu"));
+        let n = vec![
+            Message::user().with_text("Fix the build of the library"),
+            Message::assistant().with_tool_request(
+                "e1",
+                Ok(CallToolRequestParams::new("edit").with_arguments(args)),
+            ),
+            Message::user().with_tool_response(
+                "e1",
+                Ok(CallToolResult::error(vec![ContentBlock::text(
+                    "No match found for the specified text.",
+                )])),
+            ),
+        ];
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        let emit = Emitter::new(tx, tokio_util::sync::CancellationToken::new());
+        let session = Session {
+            id: a.sitzung.clone(),
+            ..Session::default()
+        };
+        let r = AenderungsOperation::new(a.bridge.clone())
+            .run(&session, &Conversation::new_unvalidated(n), &emit)
+            .await
+            .expect("run");
+        assert_eq!(
+            matches!(r, OperationResult::Applied(_)),
+            erlaubt,
+            "Hilfe zu {datei}"
+        );
+        assert_eq!(
+            gelesen(&a, proxy_goose_bridge::aenderungen::NAME),
+            [(s(datei), s(if erlaubt { "allow" } else { "deny" }))]
+        );
+    }
+}
+
+/// Bauen die unveränderten Dateien nicht, bekommt das Modell zuerst die Fehler, nicht die
+/// Rückfrage.
+#[tokio::test]
+async fn ohne_aenderung_zuerst_die_fehler() {
+    let f = folge("A03-3");
+    let k = f.iter().flatten().next().expect("Ausgabe");
+    let (a, _p) = mit_plan("gate-rot-ohne-aenderung", 8);
+    aendern(&a, 0, Some(k));
+    let t = weiter(runde_mit(&a, zugende_ohne_aenderung()).await);
+    assert!(t.contains("the build of the current files failed"), "{t}");
+    assert_eq!(ereignisse(&a, EREIGNIS_TOR)[0]["ergebnis"], "FAIL");
+}
+
+/// V3 (c): Dateien, die kein Rezept liest, stehen als Warnung in der Notiz und im Ereignis. Jeder
+/// Schreibaufruf steht einmal im Event Store, auch wenn das Gate mehrmals läuft.
+#[tokio::test]
+async fn nicht_gepruefte_dateien_werden_genannt() {
+    let (a, _p) = mit_plan("gate-nicht-geprueft", 8);
+    let mut n = zugende_mit("write", "docs/a.md", true);
+    n.splice(1..1, zugende_mit("edit", "src/a.c", true).drain(1..3));
+    // gleiche Kennung wie der erste Aufruf (manche Server zählen je Antwort): beide gelten
+    let t = ende(runde_mit(&a, n.clone()).await);
+    assert!(
+        t.ends_with("Warning: changed files that no recipe of the check plan reads: docs/a.md."),
+        "{t}"
+    );
+    let dateien = |a: &Aufbau| -> Vec<Value> {
+        ereignisse(a, EREIGNIS_GEAENDERT)
+            .iter()
+            .map(|p| p["datei"].clone())
+            .collect()
+    };
+    assert_eq!(dateien(&a), [json!("src/a.c"), json!("docs/a.md")]);
+    ende(runde_mit(&a, n).await);
+    assert_eq!(dateien(&a).len(), 2);
+    let tore = ereignisse(&a, EREIGNIS_TOR);
+    assert_eq!(
+        tore[1]["warnungen"],
+        json!(["changed files that no recipe of the check plan reads: docs/a.md"])
+    );
 }

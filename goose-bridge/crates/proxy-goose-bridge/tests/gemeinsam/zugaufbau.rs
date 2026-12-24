@@ -127,6 +127,22 @@ impl Zugaufbau {
         std::fs::write(&self.regeln, r).expect("regeln");
     }
 
+    /// Das Modell hat in einem früheren Zug `src/a.c` geändert, so festgehalten wie in der Bridge
+    /// (`aenderungen::EREIGNIS_GEAENDERT`). Für Züge, die nur bauen: ohne jede Änderung fragt das
+    /// Stop-Gate seit 4.K-d, V3 nach.
+    pub fn frueher_geaendert(&self) {
+        self.tm(|tm| {
+            tm.record_goose(
+                "t1",
+                proxy_goose_bridge::aenderungen::EREIGNIS_GEAENDERT,
+                serde_json::json!({ "datei": "src/a.c", "werkzeug": "edit",
+                    "goose": { "session_id": self.session, "tool_request_id": "frueher" } }),
+                &proxy_tasks::Principal::System,
+            )
+            .expect("ereignis")
+        });
+    }
+
     /// Goose-Ordner dieses Event Store (`<Ordner>/goose`).
     pub fn goose_wurzel(&self) -> PathBuf {
         umgebung::goose_wurzel(Path::new(&self.db)).expect("goose-wurzel")

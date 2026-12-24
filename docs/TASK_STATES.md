@@ -73,13 +73,16 @@ Freigegeben am 11.12.2026 (F-E1 bis F-E4). Code: `crates/proxy-tasks/src/check_p
    `Principal::System`): Ereignis `pruefplan.vorgelegt` mit Plan und SHA-256 und im selben
    Schritt eine Freigabe mit dem Gegenstand `pruefplan:<sha256>`. Der Hash muss der SHA-256 der
    kanonischen Form des Plans sein (`check_plan_sha256`). Der Plan nennt
-   `max_laeufe` (1 bis 8) und `gueltig_bis_ms` (höchstens 24 Stunden nach dem Vorlegen) und
+   `max_laeufe` (1 bis 8; für einen Task mit vorgelegtem Arbeitsplan 1 bis 8 je Schritt, zusammen
+   höchstens 32, AP 4.K-d V5) und `gueltig_bis_ms` (höchstens 24 Stunden nach dem Vorlegen) und
    mindestens ein Rezept. Andere Wege zu so einem Gegenstand (`request_approval`) sind gesperrt.
 2. Ein Mensch erteilt die Freigabe wie jede andere. Sie ist ein Kontingent von `max_laeufe`
    Prüfläufen; zurückziehen geht jederzeit (`cancel_approval`).
 3. Je Prüflauf legt das System einen Kind-Task an (Prüf-Task) und führt ihn mit
    `draw_check_run` nach `READY` (Ziehung, Ereignis `approval.drawn` mit `k`). Die letzte Ziehung
    verbraucht die Freigabe (`approval.consumed`).
+   Für einen Schritt eines Arbeitsplans nennt die Ziehung den Schritt-Task (`draw_check_run_for`,
+   Felder `schritt_task` und `schritt_k`); erlaubt die Freigabe mehr als 8 Läufe, ist das Pflicht (W-9).
 4. Eine Ziehung trägt genau eine GCC-Kette eines Rezepts des Plans; Einzelläufe
    (`im_sandbox_ausfuehren`) sind damit nicht zulässig.
 5. `proxy_sandbox::prueflauf` (Werkzeug `build` und Stop-Gate) prüft Rezept, Auftrag und
@@ -94,6 +97,10 @@ Freigegeben am 11.12.2026 (F-E1 bis F-E4). Code: `crates/proxy-tasks/src/check_p
    abgelaufen, kein Broker, dieselben Fehler nach der Lagemeldung, zu oft ohne Ziehung
    angehalten), führt das System den Task über `VALIDATING` nach `NOT_VERIFIED`, mit Nachweis
    `pruefplan` (`FAILED` mit `<prüf-task>:<dateistand>` oder `NOT_EXECUTED` mit dem Plan-Hash).
+   Seit AP 4.K-d (V3, ADR-030): Hat das Modell bis zum bestandenen Prüflauf keine Datei geändert, kommt
+   einmal eine Rückfrage (`NACHFRAGE`), beim zweiten Mal endet der Task mit `NOT_VERIFIED`. Geänderte
+   Dateien, die kein Rezept liest, stehen als `warnungen` im `PASS`; der Abschluss ist dann
+   `COMPLETED_WITH_WARNINGS`.
 7. Context Engine (AP 4.H, H-V5, `proxy-goose-bridge::kontext`): Folgen drei Verdichtungen
    eines Task in `RUNNING` aufeinander, ohne dass sich dazwischen der Dateistand oder die letzte
    Entscheidung des Stop-Gate geändert hat, führt das System den Task mit derselben Funktion wie
@@ -111,6 +118,7 @@ Freigegeben am 11.12.2026 (F-E1 bis F-E4). Code: `crates/proxy-tasks/src/check_p
 | W-6 | Eltern-Task ist `RUNNING` oder `VALIDATING` |
 | W-7 | Prüf-Task vom System angelegt, ohne Abhängigkeiten, nur `CREATED` → `ANALYZING` → `PLANNING` → `AWAITING_APPROVAL`, keine frühere Ziehung |
 | W-8 | Beim Lauf (`gcc_kette_ausfuehren`): der gezogene Plan ist noch der zuletzt vorgelegte, sein Hash stimmt, Broker-Version, Konfigurations-Hash und Version der Garantietabelle wie im Plan, der Auftrag ist ein Lauf eines Rezepts; sonst kein Schritt |
+| W-9 | AP 4.K-d, V5: Eine Ziehung für einen Schritt gehört zu einem Schritt-Task dieses Workflow und dessen bisherige Ziehungen sind weniger als 8; ohne Schritt nur, wenn `max_laeufe` höchstens 8 ist |
 
 `sandbox.kette_begonnen` hält bei einer Ziehung zusätzlich `pruefplan` fest: Freigabe-ID, `k`,
 `max_laeufe`, Plan-Hash, Rezept und Dateistand (SHA-256 über Namen und SHA-256 der Dateien).
@@ -121,8 +129,8 @@ Spezifikation freigegeben am 11.12.2026, 17:42 (F-B1 A, F-B2, F-B3, F-B4). Code:
 `crates/proxy-tasks/src/check_plan.rs` (`draw_test_run`), `crates/proxy-sandbox/src/prueflauf.rs`,
 `pruefling.rs`, `harness.rs` (`pruefling_starten`).
 
-1. Ein Rezept mit Ziel `programm` darf in einem Plan der Version 2 oder 3 (Version 3: Abbildung und
-   Beigaben, AP 4.K-a, ADR-028) einen Testschritt tragen
+1. Ein Rezept mit Ziel `programm` darf in einem Plan der Version 2 bis 4 (Version 3: Abbildung und
+   Beigaben, AP 4.K-a, ADR-028; Version 4: einzelne Dateien, AP 4.K-d, ADR-030) einen Testschritt tragen
    (Argumente aus dem Plan, Wandzeit 1 bis 300 s). Nach bestandener Kette legt `prueflauf` das
    gelinkte Programm unter dem Pfad des Allowlist-Eintrags `programm.pruefling` ab, liest es zurück
    und vergleicht den SHA-256 mit dem der Kette (Ereignis `sandbox.pruefling_abgelegt` am
@@ -318,14 +326,15 @@ Ereignissen neu auf und vergleicht.
 | `approval.cancelled` | Freigabe-ID, Auslöser |
 | `approval.consumed` | Freigabe-ID, Auslöser |
 | `pruefplan.vorgelegt` | SHA-256, `max_laeufe`, `gueltig_bis_ms`, Plan, Auslöser (AP 4.E-1) |
-| `approval.drawn` | Freigabe-ID, Eltern-Task, `k`, `max_laeufe`, Plan-Hash, Auslöser; am Prüf-Task (AP 4.E-1) |
+| `approval.drawn` | Freigabe-ID, Eltern-Task, `k`, `max_laeufe`, Plan-Hash, Auslöser, bei einem Schritt `schritt_task` und `schritt_k` (AP 4.K-d, V5); am Prüf-Task (AP 4.E-1) |
 | `approval.test_drawn` | Freigabe-ID, Prüf-Task, Haupt-Task, Rezept, `k`, Plan-Hash, SHA-256 des Programms, Auslöser; am Test-Task (AP 4.E-b) |
 | `arbeitsplan.vorgelegt` | SHA-256, Version, Vorgänger, Plan (vollständige Form), Auslöser; am Workflow-Task (AP 4.I, I-V3) |
 | `approval.plan_drawn` | Freigabe-ID, Workflow, Schritt (leer bei der Start-Ziehung), `k`, Plan-Hash, Auslöser; am gezogenen Task (AP 4.I, I-V3) |
 | `sandbox.pruefling_abgelegt` | Plan-Hash, `k`, Rezept, Programmname, SHA-256, Größe; am Prüf-Task (AP 4.E-b) |
 | `sandbox.test_ausgabe` | Test-Task, Auftrag, Ende, Exit-Code, Auszug der Ausgabe (Ende, höchstens 4 KiB), SHA-256 der Ausgabe, gekürzt; am Prüf-Task (AP 4.E-b) |
 | `policy.decision` | Aktion und Entscheidung der Policy Engine (`crates/proxy-policy`) |
-| `goose.stop_gate` | Entscheidung des Stop-Gate: `ergebnis` (`PASS` mit Nachweisen, `FAIL`, `ANGEHALTEN` mit `ziehung`, `NOT_VERIFIED` mit Grund und Nachweis, auch Grund `kontext_erschoepft` aus AP 4.H H-V5), Sitzung (AP 4.E-a, V-5); bei `FAIL` zusätzlich `diagnosen`: Kopf `FAIL: …` und Bericht wie an das Modell, höchstens 40 Zeilen (AP 4.H, H-V4) |
+| `goose.datei_geaendert` | Ein erfolgreiches `write` oder `edit` des Modells: `datei` (relativ zum Arbeitsordner), `werkzeug` (AP 4.K-d, V2/V3) |
+| `goose.stop_gate` | Entscheidung des Stop-Gate: `ergebnis` (`PASS` mit Nachweisen, seit AP 4.K-d mit `geaendert` und `warnungen`, `NACHFRAGE` bei einem bestandenen Lauf ohne Änderung, `FAIL`, `ANGEHALTEN` mit `ziehung`, `NOT_VERIFIED` mit Grund und Nachweis, auch Grund `kontext_erschoepft` aus AP 4.H H-V5), Sitzung (AP 4.E-a, V-5); bei `FAIL` zusätzlich `diagnosen`: Kopf `FAIL: …` und Bericht wie an das Modell, höchstens 40 Zeilen (AP 4.H, H-V4) |
 | `goose.lagemeldung` | Lagemeldung an das Modell (IK-2): `anlass` (`stillstand`, `rundengrenze`), Fingerabdruck, Prüf-Task, Läufe in Folge (AP 4.E-a, V-5) |
 | `goose.routing` | Wahl der Stufe für einen Zug: Rolle, Stufe, Profil, Server, `herkunft` (`rule`, `decider`, `default` mit Grund) (AP 4.G, D-G7) |
 | `goose.modell_aufruf` | ein Modellaufruf: Profil, Server, Stufe, Slot-Anfrage, Wartezeit und Dauer in ms, Eingabe- und Ausgabe-Tokens, `ergebnis` (`ok`, `fehler`, `abgebrochen`, `kein_slot`), gekürzter Fehlertext; nie ein Schlüssel (AP 4.G, D-G8) |

@@ -1,0 +1,333 @@
+//! AP 4.K-d, V2 und V3 (Messung K2): was die Schreibaufrufe des Modells bewirkt haben.
+//!
+//! [`AenderungsOperation`] (P-B, wie [`crate::hinweis::HinweisOperation`]) sieht die Antworten auf
+//! `write` und `edit` und tut zwei Dinge:
+//!
+//! 1. **Festhalten.** Jeder erfolgreiche Aufruf steht einmal als [`EREIGNIS_GEAENDERT`] im Event
+//!    Store des Task. Eine erlaubte Entscheidung der Richtlinie sagt nur, dass geschrieben werden
+//!    durfte. Das Stop-Gate braucht die Änderungen selbst: Hat das Modell überhaupt etwas geändert,
+//!    und deckt der Prüfplan die geänderten Dateien ab ([`crate::pruefung`])?
+//! 2. **Helfen.** Steht der gesuchte Text eines `edit` nicht in der Datei, antwortet Goose mit „No
+//!    match found for the specified text.“ und zeigt die ersten 20 Zeilen der Datei, bei langen
+//!    Dateien also nicht die gemeinte Stelle. In der Messung wiederholten die Modelle deshalb oft
+//!    denselben Aufruf. Die Operation spielt eine Nachricht nur für das Modell ein (`agent_only`):
+//!    die nächstliegenden Zeilen mit Nummer und worin sich der gesuchte Text unterscheidet
+//!    ([`proxy_index::naechste`]). Gelesen wird wie mit `proxy_index__read`: erst die Entscheidung
+//!    der Richtlinie (Aktion `read`, Werkzeug [`NAME`], im Event Store), dann ohne Links und mit
+//!    denselben Grenzen. Ist das Lesen nicht erlaubt oder nicht möglich, gibt es keine Hilfe. Sie
+//!    ändert keine Datei und wiederholt keinen Aufruf.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+
+use anyhow::{anyhow, Result};
+use async_trait::async_trait;
+use goose::agents::state_machine::{
+    applied, ends_turn, last_effective_role, messages_since_kickoff, not_applicable, Emitter,
+    GooseEffect, Operation, OperationResult,
+};
+use goose::conversation::message::{Message, MessageContent};
+use goose::conversation::{effective_role, Conversation, EffectiveRole};
+use goose::session::Session;
+use proxy_index::Grenzen;
+use proxy_policy::fs::FsCheck;
+use proxy_tasks::TaskManager;
+use rmcp::model::CallToolRequestParams;
+use serde_json::json;
+
+use crate::Bridge;
+
+/// Name der Operation und Werkzeug ihrer Leseentscheidungen im Event Store.
+pub const NAME: &str = "proxy_aenderungen";
+/// Ein erfolgreicher Schreibaufruf des Modells: `datei` (relativ zum Arbeitsordner), `werkzeug`.
+pub const EREIGNIS_GEAENDERT: &str = "goose.datei_geaendert";
+/// Anfang jeder Nachricht der Operation.
+pub const PRAEFIX: &str = "[proxy edit]";
+/// Höchstens so viele Aufrufe je Nachricht des Modells bekommen Hilfe.
+pub const MAX_JE_NACHRICHT: usize = 3;
+
+/// Anfang der Antwort von Goose auf ein `edit` ohne Treffer (`developer/edit.rs`).
+const OHNE_TREFFER: &str = "No match found for the specified text.";
+
+/// Ein `edit` ohne Treffer.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ersetzung {
+    pub aufruf: String,
+    pub pfad: String,
+    pub vorher: String,
+    pub nachher: String,
+}
+
+fn text_arg(call: &CallToolRequestParams, feld: &str) -> Option<String> {
+    call.arguments
+        .as_ref()
+        .and_then(|a| a.get(feld))
+        .and_then(|v| v.as_str())
+        .map(str::to_owned)
+}
+
+/// `write` oder `edit` von Goose, sonst `None`.
+fn schreibwerkzeug(name: &str) -> Option<&'static str> {
+    match name {
+        "write" | "developer__write" => Some("write"),
+        "edit" | "developer__edit" => Some("edit"),
+        _ => None,
+    }
+}
+
+/// Ein erfolgreicher Schreibaufruf im Gespräch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Schreibaufruf {
+    pub aufruf: String,
+    pub werkzeug: &'static str,
+    pub pfad: String,
+}
+
+/// Alle erfolgreichen Aufrufe von `write` und `edit` im ganzen Gespräch (auch vor einer
+/// Verdichtung und aus früheren Zügen: nach einer Unterbrechung werden sie nachgetragen). Eine
+/// Antwort gehört zum letzten Aufruf mit ihrer Kennung.
+pub fn erfolgreiche(nachrichten: &[Message]) -> Vec<Schreibaufruf> {
+    let mut offen: HashMap<&str, Schreibaufruf> = HashMap::new();
+    let mut aus = Vec::new();
+    for c in nachrichten.iter().flat_map(|m| &m.content) {
+        match c {
+            MessageContent::ToolRequest(r) => {
+                offen.remove(r.id.as_str());
+                if let Ok(call) = &r.tool_call {
+                    if let Some((werkzeug, pfad)) =
+                        schreibwerkzeug(&call.name).zip(text_arg(call, "path"))
+                    {
+                        offen.insert(
+                            &r.id,
+                            Schreibaufruf {
+                                aufruf: r.id.clone(),
+                                werkzeug,
+                                pfad,
+                            },
+                        );
+                    }
+                }
+            }
+            MessageContent::ToolResponse(a) => {
+                if let Some(s) = offen.remove(a.id.as_str()) {
+                    if a.tool_result
+                        .as_ref()
+                        .is_ok_and(|r| r.is_error != Some(true))
+                    {
+                        aus.push(s);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    aus
+}
+
+/// Hält neue erfolgreiche Schreibaufrufe der Sitzung fest (je Aufruf und Datei einmal).
+fn festhalten<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    aufrufe: &[Schreibaufruf],
+) -> Result<(), String> {
+    let Some(sitzung) = bridge.innen.sitzung(session_id) else {
+        return Ok(());
+    };
+    if aufrufe.is_empty() {
+        return Ok(());
+    }
+    let mut schon: HashSet<(String, String)> =
+        crate::kontext::ereignisse(bridge, &sitzung.task_id, EREIGNIS_GEAENDERT)?
+            .iter()
+            .filter(|(_, p)| p["goose"]["session_id"] == session_id)
+            .filter_map(|(_, p)| {
+                Some((
+                    p["goose"]["tool_request_id"].as_str()?.to_owned(),
+                    p["datei"].as_str()?.to_owned(),
+                ))
+            })
+            .collect();
+    let ao = crate::kontext::arbeitsordner(&sitzung)?;
+    for a in aufrufe {
+        let datei = ao
+            .aufloesen(&a.pfad)
+            .map(|p| p.relativ)
+            .unwrap_or_else(|_| a.pfad.clone());
+        if !schon.insert((a.aufruf.clone(), datei.clone())) {
+            continue;
+        }
+        crate::kontext::aufzeichnen(
+            bridge,
+            &sitzung.task_id,
+            EREIGNIS_GEAENDERT,
+            &json!({
+                "datei": datei,
+                "werkzeug": a.werkzeug,
+                "goose": { "session_id": session_id, "tool_request_id": a.aufruf },
+            }),
+        )?;
+    }
+    Ok(())
+}
+
+/// Vom Modell geänderte Dateien des Task `task_id` (relativ zum Arbeitsordner), nach
+/// [`EREIGNIS_GEAENDERT`].
+pub(crate) fn geaenderte(tm: &TaskManager, task_id: &str) -> Result<BTreeSet<String>, String> {
+    Ok(tm
+        .store()
+        .task_events(task_id)
+        .map_err(|e| e.to_string())?
+        .into_iter()
+        .filter(|e| e.kind == EREIGNIS_GEAENDERT)
+        .filter_map(|e| e.payload_value().ok())
+        .filter_map(|p| p["datei"].as_str().map(str::to_owned))
+        .collect())
+}
+
+/// Die Aufrufe von `edit` der letzten Assistenten-Nachricht, die ohne Treffer endeten und noch
+/// keine Hilfe bekamen.
+pub fn ohne_treffer(nachrichten: &[Message]) -> Vec<Ersetzung> {
+    let Some(start) = nachrichten
+        .iter()
+        .rposition(|m| effective_role(m) == EffectiveRole::Assistant)
+    else {
+        return Vec::new();
+    };
+    let danach = &nachrichten[start + 1..];
+    if danach
+        .iter()
+        .any(|m| !m.is_user_visible() && m.as_concat_text().starts_with(PRAEFIX))
+    {
+        return Vec::new();
+    }
+    let gescheitert: Vec<&str> = danach
+        .iter()
+        .filter(|m| m.is_agent_visible())
+        .flat_map(|m| &m.content)
+        .filter_map(|c| match c {
+            MessageContent::ToolResponse(a) => Some(a),
+            _ => None,
+        })
+        .filter(|a| {
+            a.tool_result.as_ref().is_ok_and(|r| {
+                r.is_error == Some(true)
+                    && r.content.iter().any(|b| {
+                        b.as_text()
+                            .is_some_and(|t| t.text.starts_with(OHNE_TREFFER))
+                    })
+            })
+        })
+        .map(|a| a.id.as_str())
+        .collect();
+    nachrichten[start]
+        .content
+        .iter()
+        .filter_map(|c| match c {
+            MessageContent::ToolRequest(r) if gescheitert.contains(&r.id.as_str()) => {
+                let call = r.tool_call.as_ref().ok()?;
+                if schreibwerkzeug(&call.name) != Some("edit") {
+                    return None;
+                }
+                Some(Ersetzung {
+                    aufruf: r.id.clone(),
+                    pfad: text_arg(call, "path")?,
+                    vorher: text_arg(call, "before")?,
+                    nachher: text_arg(call, "after").unwrap_or_default(),
+                })
+            }
+            _ => None,
+        })
+        .take(MAX_JE_NACHRICHT)
+        .collect()
+}
+
+/// Die Operation einer Bridge (siehe Modul).
+pub struct AenderungsOperation<F: FsCheck> {
+    bridge: Bridge<F>,
+}
+
+impl<F: FsCheck> AenderungsOperation<F> {
+    pub fn new(bridge: Bridge<F>) -> Self {
+        AenderungsOperation { bridge }
+    }
+}
+
+/// Hilfe zu einer Ersetzung; `Ok(None)`: Lesen nicht erlaubt oder nicht möglich.
+fn hilfe<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    e: &Ersetzung,
+) -> Result<Option<String>, String> {
+    let Some(sitzung) = bridge.innen.sitzung(session_id) else {
+        return Ok(None);
+    };
+    let ao = crate::kontext::arbeitsordner(&sitzung)?;
+    let Ok(p) = ao.aufloesen(&e.pfad) else {
+        return Ok(None);
+    };
+    let zustand = crate::kontext::task_zustand(bridge, &sitzung.task_id)?;
+    let goose = json!({
+        "session_id": session_id,
+        "tool_request_id": e.aufruf,
+        "werkzeug": NAME,
+    });
+    let (erlaubt, _) = bridge.lesen_pruefen(&sitzung, &zustand, NAME, &goose, &p)?;
+    if !erlaubt {
+        return Ok(None);
+    }
+    Ok(
+        proxy_index::naechste(&ao, &p, &e.vorher, &e.nachher, &Grenzen::default())
+            .ok()
+            .map(|b| b.text()),
+    )
+}
+
+#[async_trait]
+impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect>
+    for AenderungsOperation<F>
+{
+    fn name(&self) -> &'static str {
+        NAME
+    }
+
+    async fn run(
+        &self,
+        session: &Session,
+        conversation: &Conversation,
+        emit: &Emitter,
+    ) -> Result<OperationResult<GooseEffect>> {
+        let seit_auftrag = messages_since_kickoff(conversation)?;
+        // Nach Werkzeugantworten und am Zugende (vor dem Stop-Gate), nicht nach eigenen Nachrichten
+        if last_effective_role(seit_auftrag)? != EffectiveRole::Tool && !ends_turn(seit_auftrag) {
+            return not_applicable();
+        }
+        let aufrufe = erfolgreiche(conversation.messages());
+        let liste = ohne_treffer(seit_auftrag);
+        if aufrufe.is_empty() && liste.is_empty() {
+            return not_applicable();
+        }
+        // Event Store und Dateien blockieren: eigener Thread
+        let texte = tokio::task::spawn_blocking({
+            let bridge = self.bridge.clone();
+            let id = session.id.clone();
+            move || {
+                festhalten(&bridge, &id, &aufrufe)?;
+                Ok::<_, String>(
+                    liste
+                        .iter()
+                        // Ohne Event Store wird nicht gelesen, dann bleibt es bei der Antwort von
+                        // Goose
+                        .filter_map(|e| hilfe(&bridge, &id, e).unwrap_or_default())
+                        .map(|t| format!("{PRAEFIX} {t}"))
+                        .collect::<Vec<_>>(),
+                )
+            }
+        })
+        .await?
+        .map_err(|e| anyhow!("changed files not recorded: {e}"))?;
+        if texte.is_empty() {
+            return not_applicable();
+        }
+        let nachricht = Message::user().with_text(texte.join("\n\n")).agent_only();
+        applied([GooseEffect::from(emit.message(nachricht))])
+    }
+}

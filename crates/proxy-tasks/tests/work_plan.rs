@@ -9,8 +9,8 @@ use proxy_plan::{Belegung, Plan};
 use proxy_store::{Clock, Store};
 use proxy_tasks::{
     check_plan_sha256, ApprovalStatus, CheckStatus, Evidence, Principal, TaskError, TaskManager,
-    TaskState, TransitionInput, CHECK_PLAN_EVIDENCE, FILE_STATE_EVIDENCE, RECIPE_EVIDENCE,
-    STEP_EVIDENCE, WORK_PLAN_EVIDENCE,
+    TaskState, TransitionInput, CHECK_PLAN_EVIDENCE, FILE_STATE_EVIDENCE, MAX_CHECK_RUNS,
+    MAX_CHECK_RUNS_TOTAL, RECIPE_EVIDENCE, STEP_EVIDENCE, WORK_PLAN_EVIDENCE,
 };
 use serde_json::{json, Value};
 
@@ -964,4 +964,140 @@ fn ki_12_2_z8_strich_hoechstens_k_aktive_schritte() {
         .expect("nach a");
     assert_eq!((t.state, d.k), (TaskState::Ready, 3));
     assert!(m.projection_matches_events().expect("projektion"));
+}
+
+// --- AP 4.K-d, V5 (D-V1): Prüfläufe je Schritt ------------------------------------------------
+
+/// Prüfplan mit `max` Läufen für `wf` vorlegen.
+fn pruefplan_mit(m: &mut TaskManager, wf: &str, max: u32) -> Result<i64, TaskError> {
+    let p = json!({ "version": 1, "projekt": "clib", "rezepte": [{ "name": "lib" }],
+                    "max_laeufe": max, "gueltig_bis_ms": T0 + 4 * STUNDE });
+    m.present_check_plan(wf, &check_plan_sha256(&p), &p, &sys())
+        .map(|a| a.id)
+}
+
+/// Prüf-Task `<wf>.pruef-<n>` anlegen und für `schritt` ziehen; danach abbrechen, damit der nächste
+/// folgen kann.
+fn ziehen_fuer(
+    m: &mut TaskManager,
+    wf: &str,
+    n: u32,
+    aid: i64,
+    schritt: Option<&str>,
+) -> Result<proxy_tasks::CheckDraw, TaskError> {
+    let id = format!("{wf}.pruef-{n}");
+    kind(m, wf, &id, &[], &sys());
+    let d = m
+        .draw_check_run_for(&id, aid, schritt, "Pruefung", &sys())
+        .map(|(_, d)| d);
+    m.transition(&id, TaskState::Cancelled, ein("test"), &sys())
+        .expect("abbrechen");
+    d
+}
+
+/// Die Grenze je Freigabe: 8 ohne Arbeitsplan und bei einem Schritt, sonst 8 je Schritt, höchstens
+/// 32. Mehr legt auch das System nicht vor.
+#[test]
+fn v5_grenze_je_freigabe_folgt_dem_arbeitsplan() {
+    assert_eq!((MAX_CHECK_RUNS, MAX_CHECK_RUNS_TOTAL), (8, 32));
+    for (n, soll) in [(0, 8), (1, 8), (2, 16), (4, 32), (6, 32)] {
+        let mut u = umgebung();
+        let m = &mut u.m;
+        workflow(m, "wf");
+        if n > 0 {
+            let schritte = (1..=n).map(|i| schritt(&format!("s{i}"), &[])).collect();
+            vorlegen(m, "wf", &einreichung("wf", schritte)).expect("arbeitsplan");
+        }
+        assert_eq!(m.check_run_limit("wf").expect("grenze"), soll, "{n}");
+        guard(pruefplan_mit(m, "wf", 0), "max_laeufe must be 1..");
+        guard(
+            pruefplan_mit(m, "wf", soll + 1),
+            &format!("max_laeufe must be 1..{soll} (8 per step"),
+        );
+        let aid = pruefplan_mit(m, "wf", soll).expect("genau die Grenze");
+        // der Mensch sieht die Gesamtzahl in dem Plan, den er freigibt
+        let cp = m.check_plan("wf").expect("lesen").expect("plan");
+        assert_eq!((cp.max_runs, &cp.plan["max_laeufe"]), (soll, &json!(soll)));
+        assert_eq!(m.approval(aid).expect("a").status, ApprovalStatus::Pending);
+    }
+}
+
+/// W-9: Ein Schritt bekommt höchstens 8 Läufe, auch wenn die Freigabe mehr hat; der andere Schritt
+/// hat danach noch seine eigenen, und mit dem letzten Lauf ist die Freigabe verbraucht. Ohne Angabe
+/// des Schritts, für den Workflow selbst, einen Prüf-Task oder den Schritt eines anderen Workflow
+/// wird nichts gezogen.
+#[test]
+fn v5_w9_hoechstens_acht_laeufe_je_schritt() {
+    let mut u = umgebung();
+    let m = &mut u.m;
+    workflow(m, "wx");
+    let ax = gestartet(m, "wx", &zwei_schritte("wx"));
+    let fremd = schritt_ziehen(m, "wx", "s1", &[], ax);
+
+    workflow(m, "wf");
+    let p = proxy_plan::pruefen(
+        &json!({ "format": 1, "task": "wf", "ziel": "Ziel", "parallel": 2,
+                 "schritte": [schritt("a", &[]), schritt("b", &[])] }),
+        "wf",
+        &rollen(),
+    )
+    .expect("plan");
+    let aid = gestartet(m, "wf", &p);
+    let pa = pruefplan_mit(m, "wf", 16).expect("pruefplan");
+    m.decide(pa, true, &user()).expect("freigeben");
+    let a = schritt_ziehen(m, "wf", "a", &[], aid);
+    let b = schritt_ziehen(m, "wf", "b", &[], aid);
+
+    guard(ziehen_fuer(m, "wf", 90, pa, None), "must name the step");
+    for (n, t) in [
+        (91, "wf"),
+        (92, "wf.pruef-90"),
+        (93, "wf.schritt-c"),
+        (94, fremd.as_str()),
+    ] {
+        guard(
+            ziehen_fuer(m, "wf", n, pa, Some(t)),
+            "is not a step task of wf",
+        );
+    }
+    assert_eq!(m.step_check_runs(pa, &a).expect("zahl"), 0);
+
+    for n in 1..=8 {
+        let d = ziehen_fuer(m, "wf", n, pa, Some(&a)).expect("ziehung");
+        assert_eq!((d.k, d.max_runs, d.step_k), (n, 16, Some(n)));
+        assert_eq!(d.remaining(), 8 - n);
+    }
+    guard(
+        ziehen_fuer(m, "wf", 95, pa, Some(&a)),
+        "all 8 check runs of step wf.schritt-a",
+    );
+    assert_eq!(m.approval(pa).expect("a").status, ApprovalStatus::Granted);
+
+    for n in 1..=8 {
+        let d = ziehen_fuer(m, "wf", 8 + n, pa, Some(&b)).expect("ziehung");
+        assert_eq!((d.k, d.step_k), (8 + n, Some(n)));
+    }
+    assert_eq!(m.step_check_runs(pa, &a).expect("zahl"), 8);
+    assert_eq!(m.step_check_runs(pa, &b).expect("zahl"), 8);
+    assert_eq!(m.approval(pa).expect("a").status, ApprovalStatus::Consumed);
+    assert!(ziehen_fuer(m, "wf", 17, pa, Some(&b)).is_err());
+    assert!(m.projection_matches_events().expect("proj"));
+}
+
+/// Mit höchstens 8 Läufen bleibt alles wie bisher: Die Angabe des Schritts ist frei, gezählt wird
+/// über alle Schritte zusammen.
+#[test]
+fn v5_kleine_freigabe_wie_bisher() {
+    let mut u = umgebung();
+    let m = &mut u.m;
+    workflow(m, "wf");
+    let aid = gestartet(m, "wf", &zwei_schritte("wf"));
+    let pa = pruefplan_mit(m, "wf", 2).expect("pruefplan");
+    m.decide(pa, true, &user()).expect("freigeben");
+    let s1 = schritt_ziehen(m, "wf", "s1", &[], aid);
+    let d = ziehen_fuer(m, "wf", 1, pa, None).expect("ohne Schritt");
+    assert_eq!((d.k, d.step_k, d.remaining()), (1, None, 1));
+    let d = ziehen_fuer(m, "wf", 2, pa, Some(&s1)).expect("mit Schritt");
+    assert_eq!((d.k, d.step_k, d.remaining()), (2, Some(1), 0));
+    assert_eq!(m.approval(pa).expect("a").status, ApprovalStatus::Consumed);
 }

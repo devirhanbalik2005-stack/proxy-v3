@@ -8,6 +8,13 @@
 //! den Werkzeugantworten und vor der nächsten Inferenz eine Nachricht nur für
 //! das Modell ein (`agent_only`), mit dem Hinweis, was stattdessen geht.
 //!
+//! AP 4.K-d, V2 (Messung K2): Zwei weitere Fälle bekommen einen Hinweis.
+//! - Ein abgelehntes Dateiwerkzeug, dessen Pfad mit einem Schrägstrich beginnt (`/libs/…` statt
+//!   `libs/…`, [`crate::abbildung::pfadhinweis`]). Der Hinweis nennt nur die Schreibweise, nicht den
+//!   Grund der Richtlinie; für andere Ablehnungen der Richtlinie gibt es weiter keinen.
+//! - Ein gesperrtes Werkzeug, das die Sitzung gar nicht anbietet: Goose antwortet dann selbst
+//!   „Tool '…' was not available in this request“, noch vor den Inspectors.
+//!
 //! Die Operation hat keinen eigenen Zustand: Sie leitet die Hinweise aus dem
 //! Gespräch ab (Aufrufe der letzten Assistenten-Nachricht, deren Antwort die
 //! Ablehnung von Goose ist) und greift nach ihrer eigenen Nachricht nicht
@@ -24,12 +31,23 @@ use goose::conversation::message::{Message, MessageContent};
 use goose::conversation::{effective_role, Conversation, EffectiveRole};
 use goose::session::Session;
 
-use crate::abbildung::werkzeugregel;
+use crate::abbildung::{pfadhinweis, werkzeugregel};
 
 /// Name der Operation.
 pub const NAME: &str = "proxy_hinweise";
 /// Anfang jeder Hinweis-Nachricht.
 pub const PRAEFIX: &str = "[proxy policy]";
+
+/// Antwort von Goose auf ein Werkzeug, das die Anfrage nicht anbot (Anfang und Ende um den Namen).
+const NICHT_ANGEBOTEN: (&str, &str) = ("Tool '", "' was not available in this request");
+
+/// Hat Goose den Aufruf nicht ausgeführt, weil er abgelehnt oder gar nicht angeboten war?
+fn nicht_ausgefuehrt(text: &str) -> bool {
+    text == DECLINED_RESPONSE
+        || text
+            .strip_prefix(NICHT_ANGEBOTEN.0)
+            .is_some_and(|t| t.contains(NICHT_ANGEBOTEN.1))
+}
 
 /// Spielt Hinweise zu abgelehnten Aufrufen ein (siehe Modul).
 pub struct HinweisOperation;
@@ -64,7 +82,7 @@ pub fn hinweise(nachrichten: &[Message]) -> Vec<String> {
             r.is_error == Some(true)
                 && r.content
                     .iter()
-                    .any(|b| b.as_text().is_some_and(|t| t.text == DECLINED_RESPONSE))
+                    .any(|b| b.as_text().is_some_and(|t| nicht_ausgefuehrt(&t.text)))
         });
         if !abgelehnt {
             continue;
@@ -72,10 +90,11 @@ pub fn hinweise(nachrichten: &[Message]) -> Vec<String> {
         let Some((_, call)) = aufrufe.iter().find(|(id, _)| **id == antwort.id) else {
             continue;
         };
-        if let Some(regel) = werkzeugregel(&call.name, call.arguments.as_ref()) {
-            if !ergebnis.contains(&regel.hinweis) {
-                ergebnis.push(regel.hinweis);
-            }
+        let hinweis = werkzeugregel(&call.name, call.arguments.as_ref())
+            .map(|regel| regel.hinweis)
+            .or_else(|| pfadhinweis(&call.name, call.arguments.as_ref()));
+        if let Some(h) = hinweis.filter(|h| !ergebnis.contains(h)) {
+            ergebnis.push(h);
         }
     }
     ergebnis

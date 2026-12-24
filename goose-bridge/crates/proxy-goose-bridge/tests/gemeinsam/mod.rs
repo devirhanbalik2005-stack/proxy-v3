@@ -90,8 +90,16 @@ id = "secrets-deny"
 effect = "deny"
 categories = ["read", "write"]
 paths = ['{secrets}']
+
+# AP 4.K-d: schreiben erlaubt (proj-write), lesen nicht
+[[rule]]
+id = "ablage-read-deny"
+effect = "deny"
+categories = ["read"]
+paths = ['{ablage}']
 "#,
         git = unter(".git"),
+        ablage = unter("ablage"),
         secrets = unter("secrets"),
     )
 }

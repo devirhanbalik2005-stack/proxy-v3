@@ -31,6 +31,12 @@
 //! genau dann Version 3, wenn ein Rezept eines der Felder benutzt; Pläne der Versionen 1 und 2
 //! behalten ihre Form und ihren Hash.
 //!
+//! **Version 4 (AP 4.K-d, V4, entschieden am 24.12.2026):** Ein Rezept darf zusätzlich einzelne
+//! Dateien des Arbeitsordners nennen, die keine Quellen sind ([`Einzeldatei`], etwa `library.json`).
+//! In der Kette tragen sie einen Namen mit der Endung `.inc`; die Regel P-1 des Brokers (nur Namen
+//! von Quellen und Headern) bleibt. Übersetzt werden sie nicht: Eine Quelle liest sie mit `#embed`.
+//! Ein Plan hat genau dann Version 4, wenn ein Rezept das Feld benutzt.
+//!
 //! Das Einlesen der Dateien aus dem Arbeitsordner (Links, Grenzen beim Lesen) gehört nicht hierher:
 //! der Aufrufer übergibt die gefundenen Dateien, [`Rezept::auftrag`] wählt nach den Mustern aus, und
 //! [`crate::gcc::auftrag_pruefen`] prüft den Auftrag vor jeder Kette wie bisher.
@@ -47,7 +53,7 @@ use crate::protokoll::{dateiname_gueltig, eingabename_gueltig, Programmname, Sha
 
 pub use proxy_tasks::{
     CHECK_PLAN_SUBJECT_PREFIX as GEGENSTAND_PRAEFIX,
-    MAX_CHECK_PLAN_VALIDITY_MS as MAX_GUELTIGKEIT_MS, MAX_CHECK_RUNS as MAX_LAEUFE,
+    MAX_CHECK_PLAN_VALIDITY_MS as MAX_GUELTIGKEIT_MS, MAX_CHECK_RUNS_TOTAL as MAX_LAEUFE,
 };
 
 /// Version des Planformats ohne Testschritt (nur Bauen).
@@ -56,6 +62,12 @@ pub const PLAN_VERSION: u32 = 1;
 pub const PLAN_VERSION_TEST: u32 = 2;
 /// Version des Planformats mit Abbildung oder Beigaben (AP 4.K-a), mit oder ohne Testschritt.
 pub const PLAN_VERSION_ABBILDUNG: u32 = 3;
+/// Version des Planformats mit einzelnen Dateien (AP 4.K-d, V4); alles aus Version 3 bleibt erlaubt.
+pub const PLAN_VERSION_EINZELDATEI: u32 = 4;
+/// Einzelne Dateien je Rezept.
+pub const MAX_EINZELDATEIEN: usize = 4;
+/// Endung einer einzelnen Datei in der Kette: keine Quelle, wird nie für sich übersetzt.
+pub const ENDUNG_EINZELDATEI: &str = ".inc";
 /// Abbildungen je Rezept.
 pub const MAX_ABBILDUNGEN: usize = 8;
 /// Ebenen eines abgebildeten Ordners (`von`).
@@ -132,10 +144,14 @@ pub struct Rezept {
     #[serde(default)]
     pub link_optionen: Vec<String>,
     pub ziel: PlanZiel,
-    /// Abgebildete Ordner (nur Version 3); leer bleibt die kanonische Form wie bisher.
+    /// Abgebildete Ordner (ab Version 3); leer bleibt die kanonische Form wie bisher.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub abbildung: Vec<Abbildung>,
-    /// Feste Dateien des Plans (nur Version 3); leer bleibt die kanonische Form wie bisher.
+    /// Einzelne Dateien des Arbeitsordners, die keine Quellen sind (nur Version 4); leer bleibt die
+    /// kanonische Form wie bisher.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub einzeldateien: Vec<Einzeldatei>,
+    /// Feste Dateien des Plans (ab Version 3); leer bleibt die kanonische Form wie bisher.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub beigaben: Vec<Beigabe>,
     /// Testschritt (ab Version 2, nur mit Ziel `programm`). Fehlt er, bleibt die kanonische Form
@@ -153,6 +169,19 @@ pub struct Abbildung {
     pub von: String,
     /// Erster Ordner des Namens in der Kette: `[A-Za-z0-9_-]`, höchstens
     /// [`MAX_ABBILDUNG_NACH`] Zeichen.
+    pub nach: String,
+}
+
+/// Eine einzelne Datei des Arbeitsordners, die keine Quelle ist, unter einem Namen, den der Broker als
+/// Eingabe annimmt (AP 4.K-d, V4). Beispiel: `libs/core/library.json` heißt im Bau
+/// `daten/library.inc`, und ein Prüfprogramm aus dem Plan liest sie beim Übersetzen mit `#embed`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Einzeldatei {
+    /// Datei relativ zum Arbeitsordner, 1 bis [`MAX_ABBILDUNG_EBENEN`] Ebenen, keine Quelle und kein
+    /// Header (die nennt `dateien`).
+    pub von: String,
+    /// Name in der Kette mit der Endung [`ENDUNG_EINZELDATEI`]; er steht wörtlich in `dateien`.
     pub nach: String,
 }
 
@@ -403,9 +432,16 @@ fn beigabe_text_gueltig(t: &str) -> bool {
 }
 
 impl Rezept {
-    /// Das Rezept benutzt Felder der Planversion 3.
+    /// Das Rezept benutzt Felder ab Planversion 3.
     pub fn erweitert(&self) -> bool {
-        !self.abbildung.is_empty() || !self.beigaben.is_empty()
+        !self.abbildung.is_empty() || !self.beigaben.is_empty() || !self.einzeldateien.is_empty()
+    }
+
+    /// Die einzelne Datei mit diesem Namen in der Kette (Groß-/Kleinschreibung egal, Windows).
+    pub fn einzeldatei(&self, name: &str) -> Option<&Einzeldatei> {
+        self.einzeldateien
+            .iter()
+            .find(|e| e.nach.eq_ignore_ascii_case(name))
     }
 
     /// Ist `name` (Name in der Kette) eine Beigabe? Groß-/Kleinschreibung egal (Windows).
@@ -416,8 +452,11 @@ impl Rezept {
     }
 
     /// Name im Arbeitsordner zu einem Namen in der Kette (Datei oder Ordner): der erste Ordner wird
-    /// nach `abbildung` ersetzt, sonst bleibt der Name.
+    /// nach `abbildung` ersetzt, eine einzelne Datei nach `einzeldateien`, sonst bleibt der Name.
     pub fn echter_name(&self, name: &str) -> String {
+        if let Some(e) = self.einzeldatei(name) {
+            return e.von.clone();
+        }
         let (erster, rest) = name
             .split_once('/')
             .map_or((name, None), |(o, r)| (o, Some(r)));
@@ -428,22 +467,45 @@ impl Rezept {
         }
     }
 
+    /// Liest das Rezept diese Datei? `pfad` ist der Name im Arbeitsordner (mit `/`). Eine Beigabe
+    /// zählt nicht: Eine Datei gleichen Namens im Arbeitsordner wird nicht gelesen (und kein
+    /// anderes Muster darf sie treffen, siehe Prüfung des Plans). `gross_klein_egal`: für Windows,
+    /// dort ist `Src/a.c` dieselbe Datei wie `src/a.c`. Ob GCC die Datei beim Bauen wirklich
+    /// benutzt, sagt das nicht.
+    pub fn deckt_pfad(&self, pfad: &str, gross_klein_egal: bool) -> bool {
+        let gleich = |t: &str| {
+            if gross_klein_egal {
+                t.to_ascii_lowercase()
+            } else {
+                t.to_owned()
+            }
+        };
+        let pfad = gleich(pfad);
+        self.dateien
+            .iter()
+            .filter(|m| !self.ist_beigabe(m))
+            .any(|m| muster_passt(&gleich(&self.echter_name(m)), &pfad))
+    }
+
     /// Text für das Modell: Namen von Dateien der Kette (`dateien`) durch die Namen im Arbeitsordner
     /// ersetzt, Beigaben mit [`BEIGABE_ZUSATZ`]. Ersetzt werden nur ganze Namen, die in der Kette
-    /// waren; ohne Abbildung und Beigaben bleibt der Text, wie er ist.
+    /// waren, und die einzelnen Dateien des Plans (auch wenn eine fehlt und GCC das meldet); ohne
+    /// Abbildung, einzelne Dateien und Beigaben bleibt der Text, wie er ist.
     pub fn echte_pfade(&self, text: &str, dateien: &[(String, Vec<u8>)]) -> String {
         if !self.erweitert() {
             return text.to_owned();
         }
         let namen: BTreeMap<&str, String> = dateien
             .iter()
-            .filter_map(|(n, _)| {
+            .map(|(n, _)| n.as_str())
+            .chain(self.einzeldateien.iter().map(|e| e.nach.as_str()))
+            .filter_map(|n| {
                 let e = if self.ist_beigabe(n) {
                     format!("{n} {BEIGABE_ZUSATZ}")
                 } else {
                     self.echter_name(n)
                 };
-                (e != *n).then_some((n.as_str(), e))
+                (e != n).then_some((n, e))
             })
             .collect();
         let im_namen =
@@ -519,6 +581,7 @@ impl Rezept {
             return Err(format!("Rezept {n}: hoechstens {MAX_BEIGABEN} Beigaben"));
         }
         let mut namen = BTreeSet::new();
+        self.einzeldateien_pruefen(&nach, &mut namen)?;
         for b in &self.beigaben {
             if !eingabename_gueltig(&b.name) {
                 return Err(format!(
@@ -546,14 +609,7 @@ impl Rezept {
                     b.name
                 ));
             }
-            // genau ein Muster trifft sie, sonst waere unklar, welche Datei gemeint ist
-            if self
-                .dateien
-                .iter()
-                .filter(|m| muster_passt(&m.to_ascii_lowercase(), &klein))
-                .count()
-                > 1
-            {
+            if self.mehrere_muster(&klein) {
                 return Err(format!(
                     "Rezept {n}: ein weiteres Muster in dateien trifft die Beigabe {}",
                     b.name
@@ -561,6 +617,80 @@ impl Rezept {
             }
             if !namen.insert(klein) {
                 return Err(format!("Rezept {n}: Beigabe {} doppelt", b.name));
+            }
+        }
+        Ok(())
+    }
+
+    /// Mehr als ein Muster in `dateien` trifft diesen Namen (klein geschrieben): dann wäre unklar,
+    /// welche Datei gemeint ist.
+    fn mehrere_muster(&self, klein: &str) -> bool {
+        self.dateien
+            .iter()
+            .filter(|m| muster_passt(&m.to_ascii_lowercase(), klein))
+            .count()
+            > 1
+    }
+
+    /// Regeln für `einzeldateien` (Version 4). `ordner`: Namen der abgebildeten Ordner in der Kette;
+    /// `namen`: sammelt die festen Namen, eine Beigabe darf keinen davon tragen.
+    fn einzeldateien_pruefen(
+        &self,
+        ordner: &BTreeSet<String>,
+        namen: &mut BTreeSet<String>,
+    ) -> Result<(), String> {
+        let n = &self.name;
+        if self.einzeldateien.len() > MAX_EINZELDATEIEN {
+            return Err(format!(
+                "Rezept {n}: hoechstens {MAX_EINZELDATEIEN} einzelne Dateien"
+            ));
+        }
+        let mut von = BTreeSet::new();
+        for e in &self.einzeldateien {
+            if !von_gueltig(&e.von) {
+                return Err(format!(
+                    "Rezept {n}: Datei {:?} in einzeldateien ungueltig (relativ, 1..\
+                     {MAX_ABBILDUNG_EBENEN} Ebenen, ohne `..`)",
+                    e.von
+                ));
+            }
+            if eingabename_gueltig(e.von.rsplit('/').next().unwrap_or_default()) {
+                return Err(format!(
+                    "Rezept {n}: {} ist eine Quelle oder ein Header und gehoert in dateien",
+                    e.von
+                ));
+            }
+            let klein = e.nach.to_ascii_lowercase();
+            if !eingabename_gueltig(&e.nach) || !klein.ends_with(ENDUNG_EINZELDATEI) {
+                return Err(format!(
+                    "Rezept {n}: Name {:?} in einzeldateien ungueltig (Name in der Kette mit der \
+                     Endung {ENDUNG_EINZELDATEI})",
+                    e.nach
+                ));
+            }
+            if erster_ordner(&klein).is_some_and(|o| ordner.contains(o)) {
+                return Err(format!(
+                    "Rezept {n}: einzelne Datei {} liegt in einem abgebildeten Ordner",
+                    e.nach
+                ));
+            }
+            if !self.dateien.contains(&e.nach) {
+                return Err(format!(
+                    "Rezept {n}: einzelne Datei {} steht nicht woertlich in dateien",
+                    e.nach
+                ));
+            }
+            if self.mehrere_muster(&klein) {
+                return Err(format!(
+                    "Rezept {n}: ein weiteres Muster in dateien trifft die einzelne Datei {}",
+                    e.nach
+                ));
+            }
+            if !von.insert(e.von.to_ascii_lowercase()) || !namen.insert(klein) {
+                return Err(format!(
+                    "Rezept {n}: einzelne Datei {} -> {} doppelt",
+                    e.von, e.nach
+                ));
             }
         }
         Ok(())
@@ -731,7 +861,19 @@ fn kopf_pruefen(
 ) -> Result<(), String> {
     let tests = rezepte.iter().filter(|r| r.test.is_some()).count();
     let erweitert = rezepte.iter().any(Rezept::erweitert);
+    let einzeln = rezepte.iter().any(|r| !r.einzeldateien.is_empty());
     match version {
+        PLAN_VERSION | PLAN_VERSION_TEST | PLAN_VERSION_ABBILDUNG if einzeln => {
+            return Err(format!(
+                "einzeldateien erst ab Planversion {PLAN_VERSION_EINZELDATEI}"
+            ))
+        }
+        PLAN_VERSION_EINZELDATEI if !einzeln => {
+            return Err(format!(
+                "Planversion {PLAN_VERSION_EINZELDATEI} braucht mindestens eine einzelne Datei \
+                 (sonst Version {PLAN_VERSION} bis {PLAN_VERSION_ABBILDUNG})"
+            ))
+        }
         PLAN_VERSION | PLAN_VERSION_TEST if erweitert => {
             return Err(format!(
                 "abbildung und beigaben erst ab Planversion {PLAN_VERSION_ABBILDUNG}"
@@ -754,11 +896,11 @@ fn kopf_pruefen(
                  (sonst Version {PLAN_VERSION})"
             ))
         }
-        PLAN_VERSION | PLAN_VERSION_TEST | PLAN_VERSION_ABBILDUNG => {}
+        PLAN_VERSION..=PLAN_VERSION_EINZELDATEI => {}
         _ => {
             return Err(format!(
-                "Planversion {version} unbekannt (erwartet {PLAN_VERSION}, {PLAN_VERSION_TEST} \
-                 oder {PLAN_VERSION_ABBILDUNG})"
+                "Planversion {version} unbekannt (erwartet {PLAN_VERSION} bis \
+                 {PLAN_VERSION_EINZELDATEI})"
             ))
         }
     }
@@ -907,6 +1049,12 @@ impl Pruefplan {
             for a in &r.abbildung {
                 t.push_str(&format!("\n  Ordner {} heisst im Bau {}", a.von, a.nach));
             }
+            for e in &r.einzeldateien {
+                t.push_str(&format!(
+                    "\n  einzelne Datei {} kommt als Daten in den Bau und heisst dort {}",
+                    e.von, e.nach
+                ));
+            }
             for b in &r.beigaben {
                 t.push_str(&format!(
                     "\n  feste Datei aus dem Plan: {} ({} Bytes, SHA-256 {})",
@@ -955,7 +1103,8 @@ impl PlanVorlage {
         serde_json::from_str(text).map_err(|e| format!("Vorlage ungueltig: {e}"))
     }
 
-    /// Plan zur Vorlage beim Anfordern der Freigabe (`jetzt_ms`): Standard 8 Läufe und 4 Stunden,
+    /// Plan zur Vorlage beim Anfordern der Freigabe (`jetzt_ms`): Standard 8 Läufe
+    /// (`proxy-goose plan vorlegen` setzt vorher 8 je Schritt ein, AP 4.K-d V5) und 4 Stunden,
     /// gebunden an den verbundenen Broker und die Version der Garantietabelle. Der Plan ist geprüft,
     /// auch gegen die Allowlist `programme` aus dem `hello` des Brokers (B-12).
     pub fn plan(
@@ -1302,7 +1451,9 @@ mod tests {
 
     #[test]
     fn grenzen_fuer_laeufe_und_gueltigkeit() {
-        for (n, ok) in [(0, false), (1, true), (8, true), (9, false)] {
+        // AP 4.K-d, V5: mehr als 8 nur mit einem Arbeitsplan (8 je Schritt), das prüft proxy-tasks beim
+        // Vorlegen; hier gilt die Obergrenze von 32
+        for (n, ok) in [(0, false), (1, true), (8, true), (32, true), (33, false)] {
             let mut p = beispiel();
             p.max_laeufe = n;
             assert_eq!(p.pruefen(JETZT).is_ok(), ok, "max_laeufe {n}");
@@ -1510,7 +1661,7 @@ mod tests {
         v2.gueltigkeit_minuten = Some(0);
         assert!(v2.plan(JETZT, &broker(), 1, &[]).is_err());
         let mut v3 = v.clone();
-        v3.max_laeufe = Some(9);
+        v3.max_laeufe = Some(33);
         assert!(v3.plan(JETZT, &broker(), 1, &[]).is_err());
         assert!(
             v.plan(JETZT, &broker(), 0, &[]).is_err(),
@@ -1608,7 +1759,7 @@ mod tests {
             .contains("mindestens einen Testschritt"));
         // unbekannte Version
         let mut p = beispiel_v2();
-        p.version = 4;
+        p.version = 5;
         assert!(p
             .pruefen(JETZT)
             .expect_err("abgelehnt")
@@ -2077,6 +2228,226 @@ mod tests {
             assert!(z.contains(teil), "{teil:?} fehlt in {z}");
         }
         assert!(!beispiel_v2().zusammenfassung().contains("feste Datei"));
+    }
+
+    // --- AP 4.K-d, V4: Version 4 mit einzelnen Dateien ---------------------------------------
+
+    /// Das Beispiel der Version 3, dazu `libs/core/library.json` als `daten/library.inc`.
+    fn beispiel_v4() -> Pruefplan {
+        let mut p = beispiel_v3();
+        p.version = PLAN_VERSION_EINZELDATEI;
+        let r = &mut p.rezepte[0];
+        r.dateien.push(s("daten/library.inc"));
+        r.einzeldateien = vec![Einzeldatei {
+            von: s("libs/core/library.json"),
+            nach: s("daten/library.inc"),
+        }];
+        p
+    }
+
+    /// Version und Feld passen zusammen; die Hashes der älteren Versionen bleiben (siehe
+    /// `kk_2_2_feste_hashes_je_version`), auch ihre kanonische Form nennt das Feld nicht.
+    #[test]
+    fn v4_version_und_einzeldateien_passen_zusammen() {
+        let p = beispiel_v4();
+        p.pruefen(JETZT).expect("gueltig");
+        let k = p.kanonisch();
+        assert!(
+            k.contains(
+                r#""einzeldateien":[{"nach":"daten/library.inc","von":"libs/core/library.json"}]"#
+            ),
+            "{k}"
+        );
+        assert_eq!(Pruefplan::aus_json(&k).expect("lesbar"), p);
+        for v in [PLAN_VERSION, PLAN_VERSION_TEST, PLAN_VERSION_ABBILDUNG] {
+            let mut alt = p.clone();
+            alt.version = v;
+            let g = alt.pruefen(JETZT).expect_err("alte Version");
+            assert!(g.contains("einzeldateien erst ab Planversion 4"), "{g}");
+        }
+        for mut alt in [beispiel(), beispiel_v2(), beispiel_v3()] {
+            assert!(!alt.kanonisch().contains("einzeldateien"));
+            alt.version = PLAN_VERSION_EINZELDATEI;
+            let g = alt.pruefen(JETZT).expect_err("ohne einzelne Datei");
+            assert!(g.contains("mindestens eine einzelne Datei"), "{g}");
+        }
+        let mut neu = p.clone();
+        neu.version = 5;
+        assert!(neu
+            .pruefen(JETZT)
+            .expect_err("unbekannt")
+            .contains("Planversion 5"));
+        // der Mensch sieht jede einzelne Datei, und jede Änderung ergibt einen anderen Hash
+        let z = p.zusammenfassung();
+        assert!(
+            z.contains(
+                "einzelne Datei libs/core/library.json kommt als Daten in den Bau und heisst dort \
+                 daten/library.inc"
+            ),
+            "{z}"
+        );
+        let mut anders = p.clone();
+        anders.rezepte[0].einzeldateien[0].von = s("libs/core/andere.json");
+        assert_ne!(anders.sha256().as_str(), p.sha256().as_str());
+    }
+
+    /// Nichts außerhalb des Arbeitsordners, kein Name, der übersetzt würde oder den der Broker
+    /// ablehnt, und nie unklar, welche Datei gemeint ist.
+    #[test]
+    fn v4_einzeldateien_bleiben_im_arbeitsordner_und_sind_daten() {
+        fn abgelehnt(teil: &str, aendern: impl FnOnce(&mut Rezept)) {
+            let mut p = beispiel_v4();
+            aendern(&mut p.rezepte[0]);
+            let g = p.pruefen(JETZT).expect_err(teil);
+            assert!(g.contains(teil), "{teil:?} fehlt in {g:?}");
+        }
+        for von in [
+            "",
+            "/etc/passwd",
+            "../library.json",
+            "libs/../../x.json",
+            "libs//x.json",
+            "libs\\x.json",
+            "C:/x.json",
+            ".env",
+            "libs/.git/config",
+            "nul.json",
+            "a/b/c/d/e/f/g/h/i.json",
+        ] {
+            abgelehnt("in einzeldateien ungueltig", |r| {
+                r.einzeldateien[0].von = s(von)
+            });
+        }
+        for von in ["libs/core/src/a.c", "include/clib/core.h", "x.INC"] {
+            abgelehnt("ist eine Quelle oder ein Header", |r| {
+                r.einzeldateien[0].von = s(von)
+            });
+        }
+        for nach in [
+            "",
+            "daten/library.json",
+            "daten/library.c",
+            "daten/library.h",
+            "daten/library.dll",
+            "library.inc.exe",
+            "../library.inc",
+            "a.b/library.inc",
+            "a/b/c/d/library.inc",
+        ] {
+            abgelehnt("Name", |r| {
+                r.dateien.pop();
+                r.dateien.push(s("fest.h"));
+                r.einzeldateien[0].nach = s(nach);
+            });
+        }
+        abgelehnt("steht nicht woertlich in dateien", |r| {
+            r.dateien.pop();
+        });
+        abgelehnt("ein weiteres Muster in dateien", |r| {
+            r.dateien.push(s("daten/*.inc"))
+        });
+        abgelehnt("in einem abgebildeten Ordner", |r| {
+            r.dateien.push(s("src/library.inc"));
+            r.einzeldateien[0].nach = s("src/library.inc");
+        });
+        let zweite = |von: &str, nach: &str| Einzeldatei {
+            von: s(von),
+            nach: s(nach),
+        };
+        abgelehnt("doppelt", |r| {
+            r.dateien.push(s("daten/zwei.inc"));
+            r.einzeldateien
+                .push(zweite("Libs/core/library.json", "daten/zwei.inc"));
+        });
+        abgelehnt("doppelt", |r| {
+            r.einzeldateien
+                .push(zweite("libs/core/zwei.json", "daten/library.inc"))
+        });
+        // derselbe Name wie eine Beigabe
+        abgelehnt("doppelt", |r| {
+            r.beigaben.push(Beigabe {
+                name: s("daten/library.inc"),
+                inhalt: s("1"),
+            })
+        });
+        abgelehnt("hoechstens 4 einzelne Dateien", |r| {
+            for i in 0..MAX_EINZELDATEIEN {
+                r.dateien.push(format!("daten/x{i}.inc"));
+                r.einzeldateien
+                    .push(zweite(&format!("x{i}.json"), &format!("daten/x{i}.inc")));
+            }
+        });
+        abgelehnt("passt nicht zur Sprache", |r| {
+            r.quellen.push(s("daten/library.inc"))
+        });
+    }
+
+    /// Namen in beide Richtungen, auch in den Meldungen an das Modell und wenn die Datei fehlt; der
+    /// Kern nimmt den Auftrag nur mit den Dateien des Plans an.
+    #[test]
+    fn v4_einzeldatei_im_auftrag_und_in_den_meldungen() {
+        let p = beispiel_v4();
+        let r = &p.rezepte[0];
+        assert_eq!(r.echter_name("daten/library.inc"), "libs/core/library.json");
+        assert!(r.deckt_pfad("libs/core/library.json", false));
+        assert!(r.deckt_pfad("libs/core/Library.json", true));
+        assert!(!r.deckt_pfad("libs/core/anderes.json", true));
+        assert!(!r.deckt_pfad("daten/library.inc", true));
+        let vorhanden = |mit: bool| {
+            let mut d = vec![(s("src/a.c"), b"int a;".to_vec())];
+            if mit {
+                d.push((s("daten/library.inc"), b"{}".to_vec()));
+            }
+            d
+        };
+        for mit in [true, false] {
+            assert_eq!(
+                r.echte_pfade("alle.c:3: daten/library.inc: No such file", &vorhanden(mit)),
+                "alle.c:3: libs/core/library.json: No such file"
+            );
+        }
+        let a = r
+            .auftrag(&vorhanden(true), Duration::from_secs(1), None)
+            .expect("auftrag");
+        assert!(a
+            .dateien
+            .iter()
+            .any(|(n, d)| n == "daten/library.inc" && d == b"{}"));
+        assert!(!a.quellen.contains(&s("daten/library.inc")));
+        assert!(r.deckt(&a));
+        let mut fremd = a.clone();
+        fremd.dateien.push((s("daten/fremd.inc"), b"{}".to_vec()));
+        assert!(!r.deckt(&fremd));
+    }
+
+    /// AP 4.K-d, V3: Welche Dateien des Arbeitsordners ein Rezept liest: über die Abbildung, ohne
+    /// Beigaben; unter Windows ohne Unterschied zwischen Groß- und Kleinschreibung.
+    #[test]
+    fn deckt_pfad_ueber_die_abbildung() {
+        let p = beispiel_v3();
+        let r = &p.rezepte[0];
+        assert!(r.deckt_pfad("libs/core/src/a.c", false));
+        for pfad in [
+            // Name in der Kette, nicht im Arbeitsordner
+            "src/a.c",
+            "libs/core/src/tief/a.c",
+            "libs/core/src/a.txt",
+            "libs/core/library.json",
+            // Beigabe: eine Datei gleichen Namens wird nicht gelesen
+            "alle.c",
+            "Libs/core/src/a.c",
+            "",
+        ] {
+            assert!(!r.deckt_pfad(pfad, false), "{pfad}");
+        }
+        assert!(r.deckt_pfad("Libs/Core/SRC/A.c", true));
+        assert!(!r.deckt_pfad("libs/core/library.json", true));
+        // ohne Abbildung: die Muster selbst
+        let p = beispiel_v2();
+        let r = &p.rezepte[0];
+        for m in r.dateien.iter().map(|m| m.replace('*', "x")) {
+            assert!(r.deckt_pfad(&m, false), "{m}");
+        }
     }
 
     /// KK-2.3, AK-6: Ersetzt werden nur ganze Namen, die wirklich in der Kette waren.

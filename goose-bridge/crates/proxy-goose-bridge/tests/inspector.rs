@@ -205,6 +205,18 @@ fn faelle() -> Vec<(&'static str, &'static str, Value, bool)> {
             json!({"name": "review"}),
             false,
         ),
+        (
+            "GB-32 edit ohne Leserecht",
+            "edit",
+            json!({"path": "ablage/x.txt", "before": "a", "after": "b"}),
+            false,
+        ),
+        (
+            "GB-33 write ohne Leserecht",
+            "write",
+            json!({"path": "ablage/x.txt", "content": "b"}),
+            true,
+        ),
     ];
     if cfg!(windows) {
         f.extend([

@@ -1894,6 +1894,7 @@ pub(crate) mod tests {
             link_optionen: vec![s("-lm")],
             ziel: PlanZiel::Programm(s("p1.exe")),
             abbildung: Vec::new(),
+            einzeldateien: Vec::new(),
             beigaben: Vec::new(),
             test: None,
         }

@@ -7,11 +7,13 @@ use goose::agents::AgentEvent;
 use goose::conversation::message::{Message, MessageContent};
 use goose::conversation::Conversation;
 use goose::session::Session;
+use proxy_goose_bridge::aenderungen::AenderungsOperation;
 use proxy_goose_bridge::pruefung::TOR_PRAEFIX;
 use proxy_goose_bridge::stopgate::{StopGate, NAME, NOTIZ_ANGEHALTEN};
 use proxy_policy::fs::FsCheck;
 use proxy_sandbox::prueflauf;
 use proxy_tasks::{Evidence, TaskState};
+use rmcp::model::{CallToolRequestParams, CallToolResult, ContentBlock};
 use serde_json::Value;
 
 use super::pruefaufbau::Aufbau;
@@ -37,7 +39,41 @@ pub fn notiz(m: &Message) -> String {
         .collect()
 }
 
+/// Zugende nach einer Änderung: Das Modell hat `src/a.c` geschrieben (seit 4.K-d, V3 fragt das Gate
+/// sonst nach). Was in der Datei steht, bestimmt der Test auf der Platte.
 pub fn zugende() -> Vec<Message> {
+    zugende_mit("write", "src/a.c", true)
+}
+
+/// Zugende nach einem Aufruf von `werkzeug` auf `pfad`, der gelang oder scheiterte.
+pub fn zugende_mit(werkzeug: &str, pfad: &str, gelungen: bool) -> Vec<Message> {
+    let mut args = serde_json::Map::new();
+    args.insert("path".into(), Value::String(pfad.to_owned()));
+    let inhalt = vec![ContentBlock::text(if gelungen {
+        "Wrote"
+    } else {
+        "Failed"
+    })];
+    vec![
+        Message::user().with_text("Fix the build of the library"),
+        Message::assistant().with_tool_request(
+            "w1",
+            Ok(CallToolRequestParams::new(werkzeug.to_owned()).with_arguments(args)),
+        ),
+        Message::user().with_tool_response(
+            "w1",
+            Ok(if gelungen {
+                CallToolResult::success(inhalt)
+            } else {
+                CallToolResult::error(inhalt)
+            }),
+        ),
+        Message::assistant().with_text("I fixed the code. Done."),
+    ]
+}
+
+/// Zugende, ohne dass das Modell etwas geschrieben hat.
+pub fn zugende_ohne_aenderung() -> Vec<Message> {
     vec![
         Message::user().with_text("Fix the build of the library"),
         Message::assistant().with_text("I fixed the code. Done."),
@@ -55,6 +91,12 @@ pub async fn runde_mit<F: FsCheck + Send + Sync + 'static>(
         id: a.sitzung.clone(),
         ..Session::default()
     };
+    // Wie im Zug (`Bridge::operationen`): Änderungen festhalten, dann das Gate
+    let r = AenderungsOperation::new(a.bridge.clone())
+        .run(&session, &conv, &emit)
+        .await
+        .expect("run");
+    assert!(matches!(r, OperationResult::NotApplicable));
     let r = StopGate::new(a.bridge.clone())
         .run(&session, &conv, &emit)
         .await

@@ -778,7 +778,12 @@ fn plan_vorlegen(
     tm.get(task_id).map_err(|e| e.to_string())?;
     let plan = match (fertig, vorlage) {
         (Some(p), _) => p,
-        (None, Some((v, angaben))) => {
+        (None, Some((mut v, angaben))) => {
+            // AP 4.K-d, V5: ohne Angabe 8 Läufe je Schritt des vorgelegten Arbeitsplans, höchstens
+            // 32; die Zahl steht im Plan, den der Mensch freigibt
+            if v.max_laeufe.is_none() {
+                v.max_laeufe = Some(tm.check_run_limit(task_id).map_err(|e| e.to_string())?);
+            }
             let mut zugang = quelle.starten(&angaben, tm)?;
             let (info, tabelle, programme) = {
                 let c = zugang.verbinden(tm)?;

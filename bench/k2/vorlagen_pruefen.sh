@@ -5,8 +5,12 @@
 #
 # Baut für jede Aufgabe mit Prüfplan die Kette der Vorlage mit dem GCC des Systems nach: am
 # Ausgangsstand sind genau die Aufgaben rot, deren Fehler ein sichtbarer Test zeigt (B01, B06),
-# mit der Referenzlösung ist jede grün. Nur in einer Wegwerf-Umgebung (CI, Cloud): führt den
+# mit der Referenzlösung ist jede grün. Zwei Gegenproben zeigen, dass ein fehlender Eintrag in
+# library.json und ein kaputter Testrahmen auffallen (AP 4.K-d, V4). Nur in einer Wegwerf-Umgebung (CI, Cloud): führt den
 # gebauten Code ohne Sandbox aus und liest die Prüfsätze. Braucht git, gcc und jq.
+#
+# Der Prüfplan liest Dateien mit #embed; das kann GCC erst ab Version 15 (im Container läuft 15.2). Ein
+# älteres GCC bekommt hier dieselben Bytes als Zahlen (AP 4.K-d, V4).
 set -euo pipefail
 
 hier=$(cd "$(dirname "$0")" && pwd)
@@ -17,7 +21,27 @@ aufgaben="A01 A02 A03 A04 A05 A06 A07 A08 B01 B02 B03 B04 B05 B06 E01 E03 F01"
 arbeit=$(mktemp -d)
 trap 'rm -rf "$arbeit"' EXIT
 
-# Kette der Vorlage: abgebildete Ordner (nur ihre eigenen Dateien) und Beigaben
+embed=nein
+if printf '#ifndef __has_embed\n#error\n#endif\n' | gcc -std=c11 -fsyntax-only -xc - 2>/dev/null; then embed=ja; fi
+
+# Zeilen #embed "datei" in $2 (Ordner $1) durch die Bytes der Datei ersetzen
+einbetten() {
+    local zeile datei
+    while IFS= read -r zeile || [ -n "$zeile" ]; do
+        case $zeile in
+            '#embed "'*'"')
+                datei=${zeile#*\"}
+                if [ -f "$1/${datei%\"}" ]; then
+                    od -An -v -tu1 "$1/${datei%\"}" | sed 's/  */,/g;s/^,//;s/$/,/'
+                fi
+                ;;
+            *) printf '%s\n' "$zeile" ;;
+        esac
+    done < "$2" > "$2.neu"
+    mv "$2.neu" "$2"
+}
+
+# Kette der Vorlage: abgebildete Ordner, einzelne Dateien und Beigaben
 kette() {
     local quelle=$1 ziel=$2 vorlage=$3 von nach name
     mkdir -p "$ziel"
@@ -25,11 +49,19 @@ kette() {
         mkdir -p "$ziel/$nach"
         if [ -d "$quelle/$von" ]; then cp -r "$quelle/$von/." "$ziel/$nach/"; fi
     done < <(jq -r '.rezepte[0].abbildung[] | "\(.von) \(.nach)"' "$vorlage")
-    rm -rf "$ziel/fw/selftest"
+    while read -r von nach; do
+        mkdir -p "$ziel/$(dirname "$nach")"
+        cp "$quelle/$von" "$ziel/$nach"
+    done < <(jq -r '.rezepte[0].einzeldateien // [] | .[] | "\(.von) \(.nach)"' "$vorlage")
     for name in $(jq -r '.rezepte[0].beigaben // [] | .[].name' "$vorlage"); do
         mkdir -p "$ziel/$(dirname "$name")"
         jq -j --arg n "$name" '.rezepte[0].beigaben[] | select(.name == $n).inhalt' "$vorlage" > "$ziel/$name"
     done
+    if [ "$embed" = nein ]; then
+        for name in $(jq -r '.rezepte[0].beigaben // [] | .[].name' "$vorlage"); do
+            einbetten "$ziel" "$ziel/$name"
+        done
+    fi
 }
 
 # gruen, bau-rot oder test-rot; ohne Testschritt genügt der Bau
@@ -68,5 +100,27 @@ for id in $aufgaben; do
     fi
     echo "$id Ausgangsstand=$basis (erwartet $soll) Referenz=$referenz $urteil"
 done
+
+# Gegenproben: <name> <befehl, der den Baum der Referenzlösung von A06 verändert>
+gegenprobe() {
+    local name=$1 baum="$arbeit/gegen/$1/baum" ergebnis urteil=ok
+    shift
+    mkdir -p "$(dirname "$baum")"
+    cp -r "$arbeit/A06/baum" "$baum"
+    (cd "$baum" && "$@")
+    kette "$baum" "$arbeit/gegen/$name/kette" "$hier/vorlage-core.json"
+    ergebnis=$(bauen "$arbeit/gegen/$name/kette" "$hier/vorlage-core.json")
+    if [ "$ergebnis" != test-rot ] || ! grep -q "$muster" "$arbeit/gegen/$name/kette/test.txt"; then
+        urteil=FEHLER
+        fehler=1
+    fi
+    echo "Gegenprobe $name=$ergebnis (erwartet test-rot) $urteil"
+}
+muster='META-MISSING-IN-JSON'
+alte_library_json() { git -C "$klon" show "$commit:libs/core/library.json" > libs/core/library.json; }
+gegenprobe eintrag-fehlt alte_library_json
+muster='selftest/test_failure reports no failure'
+rahmen_stumm() { sed -i 's/_INT(1, 2)/_INT(1, 1)/;s/_TRUE(0)/_TRUE(1)/;/exit(0)/d' tests/framework/selftest/test_failure.c; }
+gegenprobe rahmen-stumm rahmen_stumm
 [ "$fehler" = 0 ] && echo "K2-VORLAGEN ok"
 exit "$fehler"

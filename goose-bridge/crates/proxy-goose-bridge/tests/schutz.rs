@@ -48,6 +48,7 @@ fn zug(folge: impl FnOnce(&Zugaufbau) -> Vec<Chat>) -> (Zugaufbau, Value, usize)
     let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
     let a = Zugaufbau::neu(server.port, true);
     a.plan_freigeben("t1", &a.proj);
+    a.frueher_geaendert();
     a.schreiben_erlauben();
     server.skript.lock().expect("skript").folge = folge(&a).into();
     let (code, out, err) = a.zug_mit_broker("t1", &a.session, &pfad(&a.proj));

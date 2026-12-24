@@ -72,6 +72,7 @@ fn zug_mit(eingabe: i64, mit_zusammenfassung: bool) -> (Zugaufbau, Vec<Value>, V
     let server = rt.block_on(Skriptserver::starten(skript(ALIAS, folge)));
     let a = Zugaufbau::neu(server.port, true);
     a.plan_freigeben("t1", &a.proj);
+    a.frueher_geaendert();
     let ordner = pfad(&a.proj);
     let (code, out, err) = a.zug_mit_broker("t1", &a.session, &ordner);
     assert_eq!(code, 0, "{err}\n{out}");
@@ -293,7 +294,13 @@ fn kf_2_1_verdichtung_steht_einmal_im_event_store() {
     let (code, out, err) = a.zug_mit_broker("t1", &a.session, &ordner);
     assert_eq!(code, 0, "{err}\n{out}");
     let e = json_von(&out);
-    assert_eq!(e["zustand"], "COMPLETED", "{e}");
+    // 4.K-d, V3: `geheim/x.txt` liest kein Rezept, das steht als Warnung dabei
+    assert_eq!(e["zustand"], "COMPLETED_WITH_WARNINGS", "{e}");
+    assert_eq!(
+        e["stop_gate"]["warnungen"],
+        json!(["changed files that no recipe of the check plan reads: geheim/x.txt"]),
+        "{e}"
+    );
     assert_eq!(e["modell_aufrufe"], 6, "{e}");
 
     assert_eq!(

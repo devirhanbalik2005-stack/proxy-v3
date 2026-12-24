@@ -14,7 +14,7 @@
 //! presented plan completes only with a passed check run of its latest plan for every recipe, at
 //! the file state named in the evidence (F-E4, A-11).
 //!
-//! AP 4.E-b (specification 4.E-b, approved 2026-12-11): a recipe with a test step (plan version 2 or 3)
+//! AP 4.E-b (specification 4.E-b, approved 2026-12-11): a recipe with a test step (plan version 2 to 4)
 //! also runs the program it links, once, as a *test task* (child of the check task). A *test draw*
 //! (`approval.test_drawn`) moves it into `READY` through the draw of its parent check task, without
 //! using the quota (guards WT-1 to WT-6 in [`TaskTx::draw_test_run`]). For such a recipe, F-E4 also
@@ -24,8 +24,11 @@ use sha2::{Digest, Sha256};
 
 use super::*;
 
-/// F-E2: at most 8 check runs per check-plan approval.
+/// F-E2: at most 8 check runs per check-plan approval. AP 4.K-d, V5 (D-V1): for a task with an
+/// approved work plan, at most 8 per step; a task without steps keeps 8 in total.
 pub const MAX_CHECK_RUNS: u32 = 8;
+/// AP 4.K-d, V5 (D-V1): at most 32 check runs per check-plan approval, whatever the number of steps.
+pub const MAX_CHECK_RUNS_TOTAL: u32 = 32;
 /// F-E2: a check plan is valid for at most 24 hours after it was presented.
 pub const MAX_CHECK_PLAN_VALIDITY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Subject prefix of a check-plan approval (`pruefplan:<sha256>`).
@@ -43,6 +46,11 @@ pub const TEST_EVIDENCE: &str = "test";
 /// (payload: `pruefplan_sha256`, `k`, `rezept`, `programm`, `sha256`, `groesse`). Recorded by the
 /// sandbox harness through [`crate::TaskManager::record`]; `draw_test_run` requires it (WT-3, WT-5).
 pub const PROGRAM_STORED_EVENT: &str = "sandbox.pruefling_abgelegt";
+
+/// Field of `approval.drawn`: the step task this check run was drawn for (AP 4.K-d, V5).
+const STEP_TASK: &str = "schritt_task";
+/// Field of `approval.drawn`: number of this draw within the step.
+const STEP_K: &str = "schritt_k";
 
 /// The latest check plan presented for a task.
 #[derive(Debug, Clone, PartialEq)]
@@ -62,7 +70,19 @@ pub struct CheckDraw {
     /// 1-based number of this draw.
     pub k: u32,
     pub max_runs: u32,
+    /// AP 4.K-d, V5: number of this draw within its step of the work plan (1 = first), if it was
+    /// drawn for a step.
+    pub step_k: Option<u32>,
     pub plan_sha256: String,
+}
+
+impl CheckDraw {
+    /// Draws left after this one: of the approval and, for a step, of the step.
+    pub fn remaining(&self) -> u32 {
+        let all = self.max_runs.saturating_sub(self.k);
+        self.step_k
+            .map_or(all, |n| all.min(MAX_CHECK_RUNS.saturating_sub(n)))
+    }
 }
 
 /// AP 4.E-b: a test draw, a test task in `READY` through the draw of its parent check task.
@@ -124,7 +144,7 @@ fn recipe_names(plan: &serde_json::Value) -> Option<Vec<String>> {
 }
 
 /// Names of the recipes with a test step (AP 4.E-b): the plan runs the program such a recipe
-/// links once inside the container. Only plan versions 2 and 3 have test steps.
+/// links once inside the container. Only plan versions 2 to 4 have test steps.
 pub(crate) fn test_recipes(plan: &serde_json::Value) -> Vec<String> {
     plan.get("rezepte")
         .and_then(|r| r.as_array())
@@ -162,6 +182,31 @@ fn parse_plan_event(p: &serde_json::Value) -> Option<CheckPlan> {
         valid_until_ms: p.get("gueltig_bis_ms")?.as_i64()?,
         plan: p.get("plan")?.clone(),
     })
+}
+
+/// AP 4.K-d, V5: the most check runs one approval may allow for this task: [`MAX_CHECK_RUNS`] per
+/// step of its latest work plan (1 without a work plan), at most [`MAX_CHECK_RUNS_TOTAL`].
+pub(crate) fn run_limit(conn: &rusqlite::Connection, task_id: &str) -> Result<u32> {
+    let steps = crate::work_plan::latest_work_plan(conn, task_id)?
+        .map_or(1, |w| w.plan.schritte.len().max(1));
+    Ok(u32::try_from(steps)
+        .unwrap_or(u32::MAX)
+        .saturating_mul(MAX_CHECK_RUNS)
+        .min(MAX_CHECK_RUNS_TOTAL))
+}
+
+/// Draws of this approval for the step task `step` (from the events).
+fn step_draws(conn: &rusqlite::Connection, approval_id: i64, step: &str) -> Result<u32> {
+    let mut stmt = conn.prepare("SELECT payload FROM events WHERE kind = 'approval.drawn'")?;
+    let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+    let mut n = 0;
+    for r in rows {
+        let p: serde_json::Value = serde_json::from_str(&r?).map_err(json_err)?;
+        if p["approval_id"].as_i64() == Some(approval_id) && p[STEP_TASK].as_str() == Some(step) {
+            n += 1;
+        }
+    }
+    Ok(n)
 }
 
 /// Latest `pruefplan.vorgelegt` of a task (from events).
@@ -496,7 +541,8 @@ impl TaskTx<'_, '_> {
     /// Presents a check plan for `task_id` (event `pruefplan.vorgelegt` with the plan) and
     /// requests the approval `pruefplan:<sha256>`. Only [`Principal::System`]. `sha256` must be
     /// the hash of the canonical plan ([`check_plan_sha256`]); the plan must name
-    /// `max_laeufe` (1 to 8), `gueltig_bis_ms` (in the future, at most 24 hours from now) and at
+    /// `max_laeufe` (1 to 8; with a work plan 1 to 8 per step, at most 32, AP 4.K-d V5),
+    /// `gueltig_bis_ms` (in the future, at most 24 hours from now) and at
     /// least one recipe with a unique name. Recipes with a test step (AP 4.E-b) need plan version
     /// 2; the event then names them in `fuehrt_programme_aus` (the plan runs built programs).
     pub fn present_check_plan(
@@ -524,10 +570,19 @@ impl TaskTx<'_, '_> {
                 "check plan hash does not match the canonical plan",
             ));
         }
+        let limit = run_limit(self.sql(), task_id)?;
         let max_runs = plan["max_laeufe"]
             .as_u64()
-            .filter(|n| (1..=u64::from(MAX_CHECK_RUNS)).contains(n))
-            .ok_or_else(|| guard(to, format!("max_laeufe must be 1..{MAX_CHECK_RUNS}")))?;
+            .filter(|n| (1..=u64::from(limit)).contains(n))
+            .ok_or_else(|| {
+                guard(
+                    to,
+                    format!(
+                        "max_laeufe must be 1..{limit} ({MAX_CHECK_RUNS} per step of the work plan \
+                         presented before, at most {MAX_CHECK_RUNS_TOTAL})"
+                    ),
+                )
+            })?;
         let now = self.now_ms();
         let valid_until = plan["gueltig_bis_ms"]
             .as_i64()
@@ -544,11 +599,11 @@ impl TaskTx<'_, '_> {
         if recipe_names(plan).is_none() {
             return Err(guard(to, "a check plan needs recipes with unique names"));
         }
-        // AP 4.E-b: test steps only from plan version 2 on (version 3: AP 4.K-a, ADR-028); the event
-        // names them for the approver
+        // AP 4.E-b: test steps only from plan version 2 on (version 3: AP 4.K-a, ADR-028; version 4:
+        // AP 4.K-d); the event names them for the approver
         let tests = test_recipes(plan);
-        if !tests.is_empty() && !matches!(plan["version"].as_u64(), Some(2 | 3)) {
-            return Err(guard(to, "test steps need check plan version 2 or 3"));
+        if !tests.is_empty() && !matches!(plan["version"].as_u64(), Some(2..=4)) {
+            return Err(guard(to, "test steps need check plan version 2 to 4"));
         }
         let mut payload = json!({ "sha256": sha256, "max_laeufe": max_runs,
                                   "gueltig_bis_ms": valid_until, "plan": plan, "by": by });
@@ -560,13 +615,27 @@ impl TaskTx<'_, '_> {
         self.insert_approval_request(task_id, &format!("{CHECK_PLAN_SUBJECT_PREFIX}{sha256}"), by)
     }
 
-    /// Draws one check run: moves the check task `child_id` from `AWAITING_APPROVAL` into
-    /// `READY` with the check-plan approval `approval_id` of its parent (guards W-1 to W-7).
-    /// Records `approval.drawn` (`k`); the last draw also consumes the approval.
+    /// [`Self::draw_check_run_for`] without a step.
     pub fn draw_check_run(
         &mut self,
         child_id: &str,
         approval_id: i64,
+        reason: &str,
+        by: &Principal,
+    ) -> Result<(Task, CheckDraw)> {
+        self.draw_check_run_for(child_id, approval_id, None, reason, by)
+    }
+
+    /// Draws one check run: moves the check task `child_id` from `AWAITING_APPROVAL` into
+    /// `READY` with the check-plan approval `approval_id` of its parent (guards W-1 to W-7, W-9).
+    /// Records `approval.drawn` (`k`); the last draw also consumes the approval. `step`: the step
+    /// task of the parent's work plan the run is for (AP 4.K-d, V5); needed when the approval allows
+    /// more than [`MAX_CHECK_RUNS`] runs, so that no step uses more than that.
+    pub fn draw_check_run_for(
+        &mut self,
+        child_id: &str,
+        approval_id: i64,
+        step: Option<&str>,
         reason: &str,
         by: &Principal,
     ) -> Result<(Task, CheckDraw)> {
@@ -665,14 +734,46 @@ impl TaskTx<'_, '_> {
         }
         // W-7
         check_fresh_check_task(self.sql(), &child, &parent_id)?;
-
         let k = h.draws + 1;
-        self.tx.append(NewEvent::new(
-            Some(child_id),
-            "approval.drawn",
-            json!({ "approval_id": approval_id, "parent_id": parent_id, "k": k,
-                    "max_laeufe": plan.max_runs, "pruefplan_sha256": plan.sha256, "by": by }),
-        ))?;
+        // W-9 (AP 4.K-d, V5): at most MAX_CHECK_RUNS runs per step of the work plan
+        let step_k = match step {
+            None if plan.max_runs > MAX_CHECK_RUNS => {
+                return Err(guard(
+                    to,
+                    format!(
+                        "approval {approval_id} allows {} check runs, {MAX_CHECK_RUNS} per step: a \
+                         draw must name the step",
+                        plan.max_runs
+                    ),
+                ))
+            }
+            None => None,
+            Some(id) => {
+                if !crate::work_plan::is_step_of(self.sql(), id, &parent_id)? {
+                    return Err(guard(to, format!("{id} is not a step task of {parent_id}")));
+                }
+                let used = step_draws(self.sql(), approval_id, id)?;
+                if used >= MAX_CHECK_RUNS {
+                    return Err(guard(
+                        to,
+                        format!(
+                            "all {MAX_CHECK_RUNS} check runs of step {id} from approval \
+                             {approval_id} are used"
+                        ),
+                    ));
+                }
+                Some(used + 1)
+            }
+        };
+
+        let mut drawn = json!({ "approval_id": approval_id, "parent_id": parent_id, "k": k,
+                "max_laeufe": plan.max_runs, "pruefplan_sha256": plan.sha256, "by": by });
+        if let Some((id, n)) = step.zip(step_k) {
+            drawn[STEP_TASK] = json!(id);
+            drawn[STEP_K] = json!(n);
+        }
+        self.tx
+            .append(NewEvent::new(Some(child_id), "approval.drawn", drawn))?;
         if k == plan.max_runs {
             self.tx.append(NewEvent::new(
                 Some(child_id),
@@ -697,6 +798,7 @@ impl TaskTx<'_, '_> {
             parent_id,
             k,
             max_runs: plan.max_runs,
+            step_k,
             plan_sha256: plan.sha256,
         };
         Ok((self.get(child_id)?, draw))
@@ -919,6 +1021,30 @@ impl TaskManager {
         self.atomic(|t| t.draw_check_run(child_id, approval_id, reason, by))
     }
 
+    /// See [`TaskTx::draw_check_run_for`].
+    pub fn draw_check_run_for(
+        &mut self,
+        child_id: &str,
+        approval_id: i64,
+        step: Option<&str>,
+        reason: &str,
+        by: &Principal,
+    ) -> Result<(Task, CheckDraw)> {
+        self.atomic(|t| t.draw_check_run_for(child_id, approval_id, step, reason, by))
+    }
+
+    /// AP 4.K-d, V5: the largest `max_laeufe` a check plan of this task may name now
+    /// ([`MAX_CHECK_RUNS`] per step of its latest work plan, at most [`MAX_CHECK_RUNS_TOTAL`]).
+    pub fn check_run_limit(&self, task_id: &str) -> Result<u32> {
+        self.get(task_id)?;
+        run_limit(self.store.conn(), task_id)
+    }
+
+    /// AP 4.K-d, V5: check runs already drawn from `approval_id` for the step task `step`.
+    pub fn step_check_runs(&self, approval_id: i64, step: &str) -> Result<u32> {
+        step_draws(self.store.conn(), approval_id, step)
+    }
+
     /// Whether `reference` (`<check task>:<file state>`) names a passed check run of `recipe` from
     /// the check plan `sha256` of `parent`: the rule of the completion guard (F-E4), without a
     /// transition.
@@ -967,6 +1093,7 @@ impl TaskManager {
             parent_id: p["parent_id"].as_str().unwrap_or_default().to_owned(),
             k: field("k")?,
             max_runs: field("max_laeufe")?,
+            step_k: p.get(STEP_K).map(|_| field(STEP_K)).transpose()?,
             plan_sha256: p["pruefplan_sha256"]
                 .as_str()
                 .unwrap_or_default()

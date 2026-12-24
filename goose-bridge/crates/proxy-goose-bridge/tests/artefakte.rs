@@ -151,7 +151,7 @@ async fn alle_seiten(
             {
                 ab = n.trim_end_matches('.').parse().expect("zahl");
             } else {
-                let (_, inhalt) = z.split_once("| ").expect("Zeile mit Nummer");
+                let (_, inhalt) = z.split_once('|').expect("Zeile mit Nummer");
                 zeilen.push(inhalt.to_owned());
             }
         }

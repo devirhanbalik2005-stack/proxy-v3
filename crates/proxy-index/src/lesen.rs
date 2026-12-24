@@ -121,7 +121,7 @@ impl Seite {
         ));
         let breite = self.letzte.to_string().len();
         for (i, z) in self.zeilen.iter().enumerate() {
-            t.push_str(&format!("{:>breite$}| {z}\n", self.erste + i));
+            t.push_str(&zeile(self.erste + i, breite, z));
         }
         if self.utf8_fehler {
             t.push_str("(The file is not valid UTF-8; invalid bytes are shown as \u{FFFD}.)\n");
@@ -134,6 +134,15 @@ impl Seite {
         }
         t
     }
+}
+
+/// Eine gezeigte Zeile: Nummer, `|` und **unmittelbar** danach der Text der Zeile.
+///
+/// AP 4.K-d, V1: Bis zur Messung K2 stand nach dem Strich ein Leerzeichen. Das Modell übernahm es
+/// in den Suchtext von `edit`, und die Stelle wurde nicht gefunden (62 von 122 gescheiterten
+/// Ersetzungen). Was nach dem Strich steht, ist deshalb genau der Text der Datei.
+pub fn zeile(nummer: usize, breite: usize, text: &str) -> String {
+    format!("{nummer:>breite$}|{text}\n")
 }
 
 /// `read`: höchstens `max_zeilen` (≤ [`MAX_ZEILEN`]) Zeilen ab `ab_zeile` (ab 1), und nur so

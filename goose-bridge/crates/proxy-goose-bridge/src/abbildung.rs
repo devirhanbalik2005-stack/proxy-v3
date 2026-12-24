@@ -103,7 +103,8 @@ fn basisname(name: &str) -> &str {
 }
 
 /// Datei-Werkzeug der Erweiterungen `developer` und `analyze` (beide ohne
-/// Präfix, im Code-Modus mit): Kategorie und Argument mit dem Pfad.
+/// Präfix, im Code-Modus mit): Kategorie und Argument mit dem Pfad. `edit` braucht dazu das Recht
+/// zum Lesen ([`planen`]).
 fn datei_werkzeug(name: &str) -> Option<(Category, &'static str)> {
     let basis = basisname(name);
     let erweiterung = match basis {
@@ -132,7 +133,8 @@ const C_UND_CPP: [&str; 15] = [
 const HINWEIS_SHELL: &str = "The shell tool is not available in this session: the proxy \
 policy blocks it, so every further shell call is denied as well. Work with the other tools \
 in your tool list: read files with proxy_index__read, find text with proxy_index__search and \
-C/C++ functions and types with proxy_index__symbols, if these tools are in your tool list.";
+C/C++ functions and types with proxy_index__symbols, change files with edit or write, build and \
+test with proxy_verify__build, if these tools are in your tool list.";
 const HINWEIS_CODE_MODUS: &str = "execute_javascript is not available in this session: the \
 proxy policy blocks it. Call the tools directly instead.";
 const HINWEIS_ERWEITERUNGEN: &str = "manage_extensions is not available in this session: the \
@@ -281,6 +283,47 @@ pub fn werkzeugregel(name: &str, argumente: Option<&Map<String, Value>>) -> Opti
     }
 }
 
+/// Längster Pfad, den [`pfadhinweis`] wiederholt.
+const MAX_PFADVORSCHLAG: usize = 200;
+
+/// AP 4.K-d, V2: Hinweis zu einem abgelehnten Dateiwerkzeug, dessen Pfad mit genau einem
+/// Schrägstrich beginnt. In der Messung K2 schrieb das Modell 17-mal `/libs/core/…` und las danach
+/// nur, es solle den Aufruf nicht wiederholen.
+///
+/// Der Hinweis hängt nur vom Argument des Modells ab, nennt keinen Grund der Richtlinie und erlaubt
+/// nichts: Der neue Aufruf geht wieder durch den Inspector. Ein Vorschlag steht nur für einen
+/// einfachen Pfad (keine Steuerzeichen, kein `..`, keine Laufwerke oder Anführungszeichen).
+pub fn pfadhinweis(name: &str, argumente: Option<&Map<String, Value>>) -> Option<String> {
+    let (_, feld) = datei_werkzeug(name)?;
+    let roh = argumente
+        .and_then(|a| a.get(feld))
+        .and_then(Value::as_str)?;
+    let rest = roh.strip_prefix(['/', '\\'])?;
+    if rest.is_empty() || rest.starts_with(['/', '\\', '?']) {
+        return None;
+    }
+    let einfach = rest.chars().count() <= MAX_PFADVORSCHLAG
+        && !rest
+            .chars()
+            .any(|c| c.is_control() || matches!(c, ':' | '\'' | '"' | '`'))
+        && rest
+            .split(['/', '\\'])
+            .all(|t| !t.is_empty() && t != "." && t != "..");
+    let basis = basisname(name);
+    Some(if einfach {
+        format!(
+            "The {basis} call was not executed: its path starts with a slash. Paths are relative to \
+             the working directory and have no leading slash. Call {basis} again with the path \
+             '{rest}'."
+        )
+    } else {
+        format!(
+            "The {basis} call was not executed: its path starts with a slash. Paths are relative to \
+             the working directory and have no leading slash, for example libs/core/src/list.c."
+        )
+    })
+}
+
 /// Grund der Phasen-Invariante in `PLANNING`.
 pub const GRUND_PLAN_LESEND: &str =
     "invariant: phase PLAN is read-only (proxy_index, proxy_knowledge, tree, proxy_plan__submit_plan)";
@@ -395,8 +438,18 @@ pub fn planen(
         aktionen.push(Action {
             category: kategorie,
             path: Some(pfad.to_owned()),
-            ..grund
+            ..grund.clone()
         });
+        // AP 4.K-d (AD-13): `edit` zeigt dem Modell auch Text der Datei (ohne Treffer die ersten 20
+        // Zeilen und die ähnlichste Stelle) und verrät mit Treffer oder nicht, was darin steht.
+        // Darum braucht es zusätzlich das Recht zum Lesen; `write` gibt nichts zurück.
+        if basisname(name) == "edit" {
+            aktionen.push(Action {
+                category: Category::Read,
+                path: Some(pfad.to_owned()),
+                ..grund
+            });
+        }
     }
     Plan::Aktionen(aktionen)
 }
@@ -526,6 +579,25 @@ mod tests {
         assert_eq!(a[1].path.as_deref(), erwartet.to_str());
         assert_eq!(a[1].task_state.as_deref(), Some("RUNNING"));
         assert_eq!(a[1].principal, Principal::Agent("coder".into()));
+
+        // AP 4.K-d (AD-13): `edit` braucht Schreiben und Lesen, mit und ohne Präfix
+        for name in ["edit", "developer__edit"] {
+            let Plan::Aktionen(a) = planen(
+                name,
+                Some(&args(
+                    json!({"path": "src/main.c", "before": "a", "after": "b"}),
+                )),
+                &s,
+                Some("RUNNING"),
+            ) else {
+                panic!("Aktionen erwartet");
+            };
+            let k: Vec<Category> = a.iter().map(|x| x.category).collect();
+            assert_eq!(k, [Category::Mcp, Category::Write, Category::Read]);
+            assert_eq!(a[1].path, a[2].path);
+            assert_eq!(a[2].path.as_deref(), erwartet.to_str());
+            assert_eq!(a[2].task_state.as_deref(), Some("RUNNING"));
+        }
 
         let Plan::Aktionen(a) = planen(
             "developer__tree",

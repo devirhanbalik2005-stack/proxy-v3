@@ -825,14 +825,14 @@ fn test_laeuft(m: &mut TaskManager, test: &str, bestanden: bool) {
     }
 }
 
-/// AP 4.K-a (ADR-028): Testschritte gibt es in Version 2 und 3; das Ereignis nennt sie auch bei
-/// Version 3, und der Abschluss verlangt den Testlauf wie bei Version 2.
+/// AP 4.K-a (ADR-028) und AP 4.K-d (V4): Testschritte gibt es ab Version 2, bisher bis Version 4; das
+/// Ereignis nennt sie in jeder davon, und der Abschluss verlangt den Testlauf wie bei Version 2.
 #[test]
-fn testschritt_in_version_2_und_3() {
+fn testschritt_ab_version_2() {
     let mut u = umgebung();
     let m = &mut u.m;
     haupt(m, "h");
-    for (version, gut) in [(1, false), (2, true), (3, true), (4, false)] {
+    for (version, gut) in [(1, false), (2, true), (3, true), (4, true), (5, false)] {
         let mut p = plan_mit_test(2, T0 + 4 * STUNDE);
         p["version"] = json!(version);
         let r = vorlegen(m, "h", &p);
@@ -840,7 +840,7 @@ fn testschritt_in_version_2_und_3() {
             r.expect("vorlegen");
         } else {
             let e = r.expect_err("abgelehnt").to_string();
-            assert!(e.contains("version 2 or 3"), "{e}");
+            assert!(e.contains("version 2 to 4"), "{e}");
         }
     }
     let genannt: Vec<Value> = m
@@ -851,7 +851,7 @@ fn testschritt_in_version_2_und_3() {
         .filter(|e| e.kind == "pruefplan.vorgelegt")
         .map(|e| e.payload_value().expect("json")["fuehrt_programme_aus"].clone())
         .collect();
-    assert_eq!(genannt, vec![json!(["tests"]); 2]);
+    assert_eq!(genannt, vec![json!(["tests"]); 3]);
     let mut p = plan_mit_test(2, T0 + 4 * STUNDE);
     p["version"] = json!(3);
     let a = vorlegen(m, "h", &p).expect("v3");

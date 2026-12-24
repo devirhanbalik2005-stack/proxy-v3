@@ -1939,3 +1939,54 @@ nicht anders angegeben.
   Modell; `KS-5` mit `proxy-goose profil pruefen`), `K2-06` (falscher oder fehlender Seed), `K2-07`
   (C01) und `K2-20`, `K2-21` in `tests/e2e_k2_block.rs`. Gegenproben M-433 bis M-464. Die Weitergabe von
   Windows in die VM ist `NOT_EXECUTED`; sie zeigt erst der Probelauf auf dem Messrechner.
+
+## ADR-030: Abschluss nur mit Änderung, Prüfplan Version 4, Läufe je Planschritt (AP 4.K-d)
+
+- **Status:** Plan freigegeben am 24.12.2026, 22:17 (D-V1 bis D-V4; Projektdatei `ap4/AP4_4K_D_PLAN.md`),
+  Hilfe nach gescheiterten Änderungen am 24.12.2026, 22:50, Prüfplan Version 4 am 24.12.2026, 23:17
+  (Karte „Ja, einzelne Dateien erlauben“). Umgesetzt V1 bis V5 und V7; V6 (Rust) ist nur Spezifikation
+  (`ap4/AP4_4K_D_SPEZIFIKATION_RUST.md`). Noch nicht abgenommen; die Wirkung zeigt erst eine neue Messung
+  mit eigener Freigabe.
+- **Kontext:** Die Messung K2 (4.K-b, `64b2bae`) zeigte unter anderem diese Schwächen: Das Modell kopierte beim
+  Ersetzen das Leerzeichen aus der Zeilenanzeige mit (62 von 122 gescheiterten Ersetzungen), der Proxy
+  meldete PASS ohne jede Änderung (3 Läufe) und bei einer Datei, die kein Rezept liest (2 Läufe), ein
+  Werkzeugaufruf als Text beendete den Zug, und 8 Läufe galten für alle Schritte eines Plans zusammen.
+- **Entscheidung (Anzeige, V1):** Lesewerkzeuge und Artefakte zeigen `12|Text` statt `12| Text`. Was nach
+  dem Strich steht, ist Zeichen für Zeichen der Dateiinhalt.
+- **Entscheidung (Hilfen, V2):** `AenderungsOperation` zeigt nach einem `edit` ohne Treffer die
+  nächstliegenden Zeilen und nennt den Unterschied. Sie liest über die Richtlinie (Aktion `read`), ändert
+  keine Datei und wiederholt keinen Aufruf. Einen unscharfen Treffer automatisch anzuwenden ist verworfen:
+  Dann änderte der Proxy eine Stelle, die das Modell nicht genannt hat. Weitere Hinweise: Pfad mit
+  führendem Schrägstrich, nicht angebotenes Werkzeug, Namen der Rezepte in der Schrittnachricht.
+- **Entscheidung (Abschluss, V3):** Ein bestandener Prüflauf belegt nur, dass die Dateien gebaut und
+  getestet sind, nicht, dass etwas getan wurde. Ohne erfolgreichen Schreibaufruf (`goose.datei_geaendert`)
+  fragt das Stop-Gate einmal nach (`NACHFRAGE`), danach `NOT_VERIFIED`. Geänderte Dateien, die kein Rezept
+  liest, stehen als Warnung im Nachweis (`COMPLETED_WITH_WARNINGS`), auch am Workflow. Folge: Aufgaben, die
+  zusätzlich `README.md` oder `CHANGELOG.md` ändern, enden mit Warnung. Ein Werkzeugaufruf als Text wird
+  nie ausgeführt; das Modell wird höchstens zweimal um einen echten Aufruf gebeten.
+- **Entscheidung (Prüfplan Version 4, V4):** Ein Rezept darf bis zu 4 `einzeldateien` nennen (`von` im
+  Arbeitsordner, `nach` in der Kette mit Endung `.inc`). Die Eingaberegel P-1 der Kette bleibt, der Broker
+  ist unverändert: Die Datei kommt nur als Daten an, eine Beigabe liest sie mit `#embed` (ab GCC 15).
+  Quellen und Header sind dort verboten, damit nichts unter anderem Namen übersetzt wird. Richtlinie,
+  Links und Größe gelten für den echten Pfad. Ein Plan hat Version 4 genau dann, wenn ein Rezept das Feld
+  benutzt; Form und Hash der Versionen 1 bis 3 bleiben.
+- **Entscheidung (Vorlage für `clib`):** Ein einziges Rezept enthält Tests, Selbsttest des Testrahmens und
+  den Vergleich der Header mit `library.json`, mit dem Code von `clib_meta` selbst statt einer Nachbildung.
+  Folge: Bei Aufgaben in mehreren Schritten muss eine neue Funktion schon am Ende ihres Schritts in
+  `library.json` stehen.
+- **Entscheidung (Läufe, V5, D-V1):** 8 Prüfläufe je Schritt des Arbeitsplans, höchstens 32 je Freigabe
+  (vorher 8 je Freigabe, F-E2). Die Zahl steht im Plan, den der Mensch freigibt. Neuer Wächter W-9: Die
+  Ziehung nennt den Schritt-Task, und kein Schritt zieht mehr als 8.
+- **Nicht geändert:** Regeldateien und ihre Auswertung, Broker, Container, Garantietabelle, Sperre von `shell`,
+  Freigaben nur durch einen Menschen, das eingefrorene Aufgabenpaket und der Stand der Messung K2.
+- **Nachweis:** Fälle AD-1 bis AD-13 in `docs/POLICY_ATTACK_CASES.md`; die 122 gescheiterten Ersetzungen der
+  Messung nachgestellt (62 von 62 Fällen mit einem Leerzeichen zu viel treffen mit der neuen Anzeige, in
+  121 von 122 nennt die Hilfe eine Stelle); 49 gespeicherte Endstände der Messung mit der neuen Vorlage
+  gebaut (beide falschen PASS wegen `library.json` erkannt, kein richtiges PASS abgelehnt). Das belegt die
+  Prüfung, nicht das Verhalten des Modells.
+- **Entscheidung (`edit` braucht Leserecht, AD-13):** Verschärfung, freigegeben am 24.12.2026, 23:44 (Karte
+  „Erst Leselücke schließen, dann hoch“). Seit AP 4.C prüfte der Proxy für `edit` nur die Kategorie
+  `write`. Goose zeigt bei einem Aufruf ohne Treffer aber die ersten 20 Zeilen der Datei und die
+  ähnlichste Stelle; wer eine Datei schreiben, aber nicht lesen durfte, konnte so Teile davon lesen. Jetzt
+  prüft der Proxy für `edit` zusätzlich `read` mit demselben Pfad. `write` gibt keinen Inhalt zurück und
+  bleibt wie bisher. In der Messung K2 war Lesen und Schreiben gleich erlaubt, dort fiel nichts an.

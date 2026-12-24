@@ -573,19 +573,29 @@ fn plan_schicht(
 /// ([`crate::wiederaufnahme::Befund::hinweis`]), folgt nach dem Auftrag ein Block mit festem Text
 /// und Datenzeilen. Ohne Befund oder ohne Hinweis ist die Nachricht bitgleich zu der ohne J-V3
 /// (Anfang des Prompts stabil).
+///
+/// AP 4.K-d, V2: `rezepte` sind die Namen der Rezepte des freigegebenen Prüfplans
+/// ([`rezeptnamen`]); in der Messung K2 riet das Modell sonst Namen wie `linux-gcc`. Leer: die
+/// Nachricht nennt keine.
 pub fn nachricht(
     wf: &str,
     task_id: &str,
     schritt: &proxy_context::PlanSchritt,
     auftrag: &str,
+    rezepte: &[String],
     befund: Option<&crate::wiederaufnahme::Befund>,
 ) -> String {
+    let rezepte = match rezepte {
+        [] => String::new(),
+        [r] => format!(", recipe {r}"),
+        mehrere => format!(", recipes {}", mehrere.join(", ")),
+    };
     let mut text = format!(
         "{PRAEFIX} Step {k} of {n} of the approved work plan for task {wf} (step task {task_id}). \
          The proxy context below shows this step as data: title, description, criteria and \
          expected files, and the steps that are already done. Work only on this step; do not \
          repeat completed steps and do not start later ones. Before you finish, build with the \
-         approved check plan (proxy_verify__build): the proxy completes the step only after a \
+         approved check plan (proxy_verify__build{rezepte}): the proxy completes the step only after a \
          passing build of the current files. Writing that the step is done changes nothing. If \
          the approved plan cannot work, do not improvise: call proxy_plan__request_replan with \
          the reason; a human approves a new plan.\n\n\
@@ -598,6 +608,12 @@ pub fn nachricht(
         text.push_str(&h);
     }
     text
+}
+
+/// Namen der Rezepte des vorgelegten Prüfplans von `wf` (`[a-z0-9_-]`, vom Plan geprüft).
+fn rezeptnamen(tm: &TaskManager, wf: &str) -> Result<Vec<String>, String> {
+    let (plan, _) = prueflauf::vorgelegter_plan(tm, wf)?;
+    Ok(plan.rezepte.into_iter().map(|r| r.name).collect())
 }
 
 /// D-I6: Pfade (relativ zum Arbeitsordner), die der Schritt-Task geschrieben hat und die nicht in
@@ -669,15 +685,18 @@ fn schritt_abschliessen(
         status: CheckStatus::Passed,
         reference: n.clone(),
     }));
-    let warnungen = if abweichung.is_empty() {
-        Vec::new()
-    } else {
-        vec![format!(
+    // AP 4.K-d, V3: was das Stop-Gate nicht belegen konnte
+    let mut warnungen: Vec<String> = crate::pruefung::torwarnungen(tm, task_id)?
+        .iter()
+        .map(|w| format!("step {}: {w}", s.id))
+        .collect();
+    if !abweichung.is_empty() {
+        warnungen.push(format!(
             "step {} changed files outside its expected files: {}",
             s.id,
             abweichung.join(", ")
-        )]
-    };
+        ));
+    }
     let ziel = if warnungen.is_empty() {
         TaskState::Completed
     } else {
@@ -1097,7 +1116,15 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         .filter(|b| b.zu_melden())
         .map(|b| b.als_json(&session_id));
     // J-V3: Nachricht mit Hinweis aus dem Befund
-    let text = nachricht(wf, &task_id, &plan_schicht, &auftrag, befund.as_ref());
+    let rezepte = mit_tm(bridge, |tm| rezeptnamen(tm, wf))?;
+    let text = nachricht(
+        wf,
+        &task_id,
+        &plan_schicht,
+        &auftrag,
+        &rezepte,
+        befund.as_ref(),
+    );
     zangaben.auftrag = text.clone();
     let (nummer, gesamt) = (plan_schicht.nummer, plan_schicht.gesamt);
     // I-V7: `proxy_plan__request_replan` nur für diese Sitzung und diesen Schritt
@@ -1979,7 +2006,8 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
             .filter(|b| b.zu_melden())
             .map(|b| b.als_json(&session_id));
         // J-V3: Nachricht mit Hinweis aus dem Befund
-        let text = nachricht(wf, &task_id, &schicht, &auftrag, befund.as_ref());
+        let rezepte = mit_tm(bridge, |tm| rezeptnamen(tm, wf))?;
+        let text = nachricht(wf, &task_id, &schicht, &auftrag, &rezepte, befund.as_ref());
         zangaben.auftrag = text.clone();
         zuege.push(Strangzug {
             wiederaufnahme,

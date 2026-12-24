@@ -332,6 +332,7 @@ fn kf_4_8_ohne_verdichtung_keine_schicht() {
     )));
     let a = Zugaufbau::neu(server.port, true);
     a.plan_freigeben("t1", &a.proj);
+    a.frueher_geaendert();
     let (code, out, err) = a.zug_mit_broker("t1", &a.session, &pfad(&a.proj));
     assert_eq!(code, 0, "{err}\n{out}");
     let anfragen = chat_anfragen(&server);

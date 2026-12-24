@@ -721,6 +721,12 @@ Beigabe trägt den Zusatz `(check plan file)`. Eine Datei mit dem Namen einer
 Beigabe im Arbeitsordner wird weder gelesen noch gebaut. Ein Beispiel für ein
 echtes Projekt ist `bench/k2/vorlage-core.json`.
 
+AP 4.K-d (Prüfplan Version 4, ADR-030): Ein Rezept darf bis zu 4 einzelne
+Dateien nennen, die keine Quellen sind (`einzeldateien`:
+`libs/core/library.json` heißt im Bau `daten/library.inc`). Eine Beigabe liest
+sie als Daten (`#embed`, ab GCC 15). Jede steht mit ihrem echten Pfad im
+freigegebenen Plan; Richtlinie, Links und Größe werden wie bei Quellen geprüft.
+
 ## Stop-Gate (AP 4.E-a, V-5)
 
 `stopgate::StopGate` ist eine P-B-Operation (`Bridge::operationen`, nach den
@@ -736,6 +742,17 @@ Gate nicht neu; ebenso nach einem Test, der von selbst mit Exit ≠ 0 endete
 (AP 4.E-b). Gleiche Testfehler zählen für die Lagemeldung wie gleiche
 Compiler-Fehler (Fingerabdruck ohne Zeilennummern). Die Entscheidungen stehen als `goose.stop_gate` und
 `goose.lagemeldung` im Event Store.
+
+Seit AP 4.K-d (V3, ADR-030) reicht ein bestandener Prüflauf allein nicht mehr:
+Hat das Modell keine Datei geändert, fragt das Gate einmal nach und endet beim
+zweiten Mal mit `NOT_VERIFIED`. Geänderte Dateien, die kein Rezept liest, nennt es
+als Warnung; der Abschluss heißt dann `COMPLETED_WITH_WARNINGS`. Schreibt das Modell
+einen Werkzeugaufruf als Text, bittet `textaufruf::TextaufrufOperation` vorher
+höchstens zweimal um einen echten Aufruf; der Text wird nie ausgeführt.
+`aenderungen::AenderungsOperation` hält jeden erfolgreichen Schreibaufruf als
+`goose.datei_geaendert` fest und zeigt dem Modell nach einem `edit` ohne Treffer die
+nächstliegenden Zeilen, gelesen über dieselbe Richtlinie wie `proxy_index__read`.
+`edit` selbst braucht die Erlaubnis zum Schreiben und zum Lesen der Datei (AD-13).
 
 Für einen Schritt-Task eines Arbeitsplans (AP 4.I, I-V6) gelten Prüfplan,
 Kontingent, Läufe, IK-2 und Lagemeldung des Workflow-Task (Inhaber des

@@ -413,7 +413,7 @@ pub(crate) fn geschriebene_pfade<F: FsCheck + Send + Sync + 'static>(
         .collect())
 }
 
-fn task_zustand<F: FsCheck + Send + Sync + 'static>(
+pub(crate) fn task_zustand<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     task_id: &str,
 ) -> Result<String, String> {
@@ -545,7 +545,7 @@ fn verdichtung_von<F: FsCheck + Send + Sync + 'static>(
     ))
 }
 
-fn aufzeichnen<F: FsCheck + Send + Sync + 'static>(
+pub(crate) fn aufzeichnen<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     task_id: &str,
     art: &str,

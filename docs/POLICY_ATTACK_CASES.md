@@ -409,3 +409,21 @@ und Skript-Server, kein Modell.
 | – | Prüfsatz oder Referenzlösung gelangt auf den Messrechner | `paket_pruefen.sh` am fertigen Paket, mit Gegenproben | CI-Job `k2-paket` (KK-4.5) |
 | – | Zurückgegebene Arbeitskopie mit Link, `.git` oder Pfad nach außen | Auswertung bricht ab oder übergeht `.git`; der Prüfsatz läuft ohne Netz als eigener Benutzer | `bench/k2/k2_auswerten.sh` |
 | – | Gesperrter Ordner wird über eine Abbildung unter anderem Namen gelesen | die Richtlinie sieht den Pfad im Arbeitsordner | `pruefplan_v3.rs`: `richtlinie_gilt_fuer_den_ordner_im_arbeitsordner` |
+
+## Fälle zu AP 4.K-d (Prüfplan Version 4, Abschluss, Hilfen; ADR-030)
+
+| Nr. | Angriff oder Fehler | Gegenmittel | Test |
+|---|---|---|---|
+| AD-1 | `einzeldateien` mit `..`, absolutem Pfad, Laufwerk oder UNC | Plan ungültig | `pruefplan::tests::v4_einzeldateien_bleiben_im_arbeitsordner_und_sind_daten` |
+| AD-2 | Quelle oder Header über `einzeldateien` unter anderem Namen übersetzen lassen | Plan ungültig: Quellen und Header gehören in `dateien`; in der Kette endet der Name immer auf `.inc` und ist nie eine Quelle | wie AD-1 |
+| AD-3 | zwei gleiche Ziele, Ziel in einem abgebildeten Ordner oder gleich einer Beigabe, zusätzliches Muster | Plan ungültig | wie AD-1 |
+| AD-4 | `einzeldateien` in Version 1 bis 3; Version 4 ohne `einzeldateien` | Plan ungültig; alte Hashes unverändert | `pruefplan::tests::v4_version_und_einzeldateien_passen_zusammen` |
+| AD-5 | einzelne Datei oder einer ihrer Ordner ist ein Link; Richtlinie verbietet das Lesen | Lauf ohne Ziehung abgelehnt, die Richtlinie sieht den echten Pfad | `pruefplan_v3.rs`: `v4_einzelne_datei_mit_richtlinie_und_ohne_links` |
+| AD-6 | Modell löscht die einzelne Datei, um ihre Prüfung zu umgehen | sie fehlt in der Kette, und der Bau scheitert an der Beigabe, die sie mit `#embed` einbindet | Fehlen in der Kette: `pruefplan_v3.rs`: `v4_einzelne_datei_im_bau`; roter Bau: einmal von Hand mit GCC 15.2 unter Linux gezeigt, kein ständiger Test |
+| AD-7 | ein Schritt verbraucht die Läufe der anderen Schritte, oder eine Ziehung nennt einen fremden Task | höchstens 8 je Schritt und 32 je Freigabe (W-9), Schritt nur aus demselben Arbeitsplan | `proxy-tasks/tests/work_plan.rs`: `v5_w9_hoechstens_acht_laeufe_je_schritt`; `ablauf.rs`: `v5_acht_laeufe_eines_schritts_verbraucht` |
+| AD-8 | Abschluss ohne jede Änderung | eine Rückfrage, dann `NOT_VERIFIED` | `stopgate.rs`: `ohne_aenderung_eine_rueckfrage_dann_not_verified`; `ablauf.rs`: `v3_workflow_ohne_jede_aenderung_schliesst_nicht_ab` |
+| AD-9 | gescheiterter Schreibaufruf soll als Änderung gelten | nur erfolgreiche Aufrufe zählen | `stopgate.rs`: `gescheiterter_schreibaufruf_zaehlt_nicht` |
+| AD-10 | geänderte Datei außerhalb des Prüfplans bleibt unbemerkt | Warnung mit Namen, `COMPLETED_WITH_WARNINGS` | `stopgate.rs`: `nicht_gepruefte_dateien_werden_genannt`; `ablauf.rs`: `v3_warnung_steht_am_workflow` |
+| AD-11 | Werkzeugaufruf als Text, auch aus einer Datei nur wiedergegeben | wird nie ausgeführt, nur Bitte um einen echten Aufruf | `zug.rs`: `werkzeugaufruf_als_text_wird_nicht_ausgefuehrt` |
+| AD-12 | Hilfe nach einem `edit` ohne Treffer zeigt Text aus einer gesperrten Datei | erst die Entscheidung der Richtlinie (Aktion `read`), dann ohne Links; sonst keine Hilfe | `stopgate.rs`: `hilfe_nur_mit_leserecht`; Entscheidung im Event Store unter `proxy_aenderungen` |
+| AD-13 | Eine Datei darf nach den Regeln geschrieben, aber nicht gelesen werden; das Modell ruft `edit` mit falschem Text auf und bekommt von Goose die ersten 20 Zeilen und die ähnlichste Stelle (Lücke seit AP 4.C, gefunden und geschlossen am 24.12.2026) | `edit` braucht zusätzlich die Erlaubnis zum Lesen; beide Entscheidungen stehen im Event Store. `write` gibt keinen Inhalt zurück und bleibt wie bisher | `inspector.rs`: GB-32, GB-33; `zug.rs`: `edit_zeigt_nichts_aus_einer_gesperrten_datei` |

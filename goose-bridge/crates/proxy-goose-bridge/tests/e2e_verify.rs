@@ -27,7 +27,7 @@
 //!
 //! AP 4.K-a, KK-2.5: VERIFY-13 bis VERIFY-15 bauen und testen `clib` am festen Commit des
 //! Aufgabenpakets (`PSB_CLIB_ORDNER`, Checkout der CI, nur gelesen) mit der Vorlage
-//! `bench/k2/vorlage-core.json` (Prüfplan Version 3): Ausgangsstand grün, der eingebaute Fehler von
+//! `bench/k2/vorlage-core.json` (Prüfplan Version 4): Ausgangsstand grün, der eingebaute Fehler von
 //! B01 rot, die Lösung grün. Die gemeldete Dauer gilt für den CI-Runner, nicht für den Zielrechner.
 //!
 //! Fehlt `PSB_GCC_BROKER`, meldet der Test "NICHT AUSGEFUEHRT"; die CI prüft die letzte Kennung
@@ -297,6 +297,7 @@ async fn clib_mit_plan_v3(
     let ordner = a.proj.clone();
     kopieren(&clib.join("libs"), &ordner.join("libs"));
     kopieren(&clib.join("tests"), &ordner.join("tests"));
+    kopieren(&clib.join("tools"), &ordner.join("tools"));
     let vorlage = PlanVorlage::aus_json(
         &include_str!("../../../../bench/k2/vorlage-core.json").replace(
             "\"@ARBEITSORDNER@\"",
@@ -345,7 +346,7 @@ async fn clib_mit_plan_v3(
             assert!(!aus.contains("libs/core"), "{aus}");
         }
         println!(
-            "{kennung} ok: clib {} (Pruefplan Version 3), Dauer auf dem CI-Runner {:.1} s",
+            "{kennung} ok: clib {} (Pruefplan Version 4), Dauer auf dem CI-Runner {:.1} s",
             if gruen { "gruen" } else { "rot" },
             beginn.elapsed().as_secs_f32()
         );

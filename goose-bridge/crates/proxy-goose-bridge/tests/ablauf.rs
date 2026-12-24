@@ -14,11 +14,12 @@ use std::path::Path;
 use gemeinsam::ablaufhilfe::{
     plan4, plan_mit, plan_teil, schritt_json, w, Ablauf, AUFTRAG, KAPUTT,
 };
+use gemeinsam::pruefaufbau::rezept;
 use gemeinsam::skriptserver::{Chat, Skriptserver};
 use gemeinsam::zugaufbau::nacheinander;
 use gemeinsam::zughilfe::{
     chat_anfragen, json_von, laufzeit, pfad, rufen, rufen_mit, schichten, schreibaufruf, skript,
-    text, texte, ALIAS, UEBER, ZUSAMMENFASSUNG,
+    text, texte, werkzeugnamen, ALIAS, UEBER, ZUSAMMENFASSUNG,
 };
 use proxy_goose_bridge::ablauf::{EREIGNIS_ABWEICHUNG, PRAEFIX};
 use proxy_goose_bridge::pruefung::EREIGNIS_TOR;
@@ -752,20 +753,284 @@ fn ki_6_10_plantext_bleibt_daten() {
             "jede echte Endmarke schließt eine Schicht"
         );
     }
-    // shell bleibt gesperrt (Richtlinie, unabhängig vom Plan)
-    let shell: Vec<Value> =
-        x.a.ereignisse("policy.decision")
-            .into_iter()
-            .filter(|d| d["action"]["tool"] == "shell")
-            .collect();
-    assert!(!shell.is_empty());
+    // shell bleibt gesperrt, unabhängig vom Plan: seit 4.K-d, V2 bietet der Zug es nicht an, Goose
+    // antwortet selbst; erlaubt ist es in keiner Entscheidung
+    let antwort = anfragen[1]["messages"].to_string();
     assert!(
-        shell.iter().all(|d| d["decision"]["effect"] != "allow"),
-        "{shell:?}"
+        antwort.contains("Tool 'shell' was not available in this request"),
+        "{antwort}"
     );
+    assert!(anfragen
+        .iter()
+        .all(|a| !werkzeugnamen(a).iter().any(|w| w == "shell")));
+    assert!(x
+        .a
+        .ereignisse("policy.decision")
+        .iter()
+        .all(|d| d["action"]["tool"] != "shell" || d["decision"]["effect"] != "allow"));
     assert!(x
         .a
         .ereignisse(EREIGNIS_TOR)
         .iter()
         .any(|t| t["ergebnis"] == "PASS"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// AP 4.K-d, V3 und V5 über Schritte
+
+fn schrittevents(x: &Ablauf, art: &str) -> Vec<Value> {
+    x.a.ereignisse(art)
+}
+
+/// V3 (D-V2) über Schritte: Ein Schritt ohne eigene Änderung ist erlaubt, etwa wenn nichts zu tun
+/// ist. Hat aber der ganze Workflow nichts geändert, fragt das Gate im letzten Schritt nach und
+/// schließt nicht mit PASS ab.
+#[test]
+fn v3_workflow_ohne_jede_aenderung_schliesst_nicht_ab() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
+    let x = Ablauf::neu(
+        server.port,
+        plan_mit(vec![
+            schritt_json("s1", "Look around", "src/a.c", &[]),
+            schritt_json("s2", "Check the build", "src/a.c", &["s1"]),
+        ]),
+        Some((8, 3_600_000)),
+    );
+    server.aendern(|sk| sk.folge = vec![text("Nothing to do."); 3].into());
+    let e = x.schritt();
+    assert_eq!(e["schritt"]["zustand"], "COMPLETED", "{e}");
+    let e = x.schritt();
+    assert_eq!(e["schritt"]["zustand"], "NOT_VERIFIED", "{e}");
+    assert_eq!(e["zustand"], "BLOCKED", "{e}");
+    let tore: Vec<Value> = schrittevents(&x, EREIGNIS_TOR)
+        .iter()
+        .map(|p| p["ergebnis"].clone())
+        .collect();
+    assert_eq!(tore, ["PASS", "NACHFRAGE", "NOT_VERIFIED"]);
+    assert_eq!(chat_anfragen(&server).len(), 3);
+}
+
+/// Gegenprobe: Ein Schritt hat geändert, der letzte nicht: ohne Rückfrage fertig. Eine Datei, die
+/// kein Rezept liest, steht am Ende als Warnung am Workflow, mit dem Schritt, der sie änderte.
+#[test]
+fn v3_warnung_steht_am_workflow() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
+    let x = Ablauf::neu(
+        server.port,
+        plan_mit(vec![
+            schritt_json("s1", "Write the note", "docs/note.md", &[]),
+            schritt_json("s2", "Check the build", "src/a.c", &["s1"]),
+        ]),
+        Some((8, 3_600_000)),
+    );
+    server.aendern(|sk| {
+        sk.folge = vec![
+            w(&x.a, "docs/note.md", "note\n"),
+            text("Done."),
+            text("Nothing to do."),
+        ]
+        .into()
+    });
+    let e = x.schritt();
+    // die Warnung hält den Ablauf nicht an
+    assert_eq!(e["schritt"]["zustand"], "COMPLETED_WITH_WARNINGS", "{e}");
+    let e = x.schritt();
+    assert_eq!(e["schritt"]["zustand"], "COMPLETED", "{e}");
+    assert_eq!(e["zustand"], "COMPLETED_WITH_WARNINGS", "{e}");
+    assert_eq!(x.zustand("wf"), TaskState::CompletedWithWarnings);
+    let warnungen = x.a.tm(|tm| {
+        tm.store()
+            .task_events("wf")
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "task.transition")
+            .map(|e| e.payload_value().expect("payload"))
+            .rfind(|p| p["to"] == "COMPLETED_WITH_WARNINGS")
+            .expect("abschluss")["input"]["warnings"]
+            .to_string()
+    });
+    assert!(
+        warnungen.contains(
+            "step s1: changed files that no recipe of the check plan reads: docs/note.md"
+        ),
+        "{warnungen}"
+    );
+    x.kette_ok();
+}
+
+/// V5: Bei zwei Schritten darf der Prüfplan 16 Läufe haben. Schritt 1 baut mehrmals; jede Ziehung
+/// nennt den Schritt, und Schritt 2 beginnt mit seinem eigenen ersten Lauf.
+#[test]
+fn v5_laeufe_werden_je_schritt_gezaehlt() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
+    let x = Ablauf::neu(
+        server.port,
+        plan_mit(vec![
+            schritt_json("s1", "Implement c", "src/c.c", &[]),
+            schritt_json("s2", "Declare c", "include/c.h", &["s1"]),
+        ]),
+        Some((16, 3_600_000)),
+    );
+    server.aendern(|sk| {
+        sk.folge = vec![
+            w(&x.a, "src/c.c", KAPUTT),
+            text("Done."),
+            w(&x.a, "src/c.c", "int c(void){return 3;}\n"),
+            text("Done."),
+            w(&x.a, "include/c.h", "int c(void);\n"),
+            text("Done."),
+        ]
+        .into()
+    });
+    assert_eq!(x.schritt()["schritt"]["zustand"], "COMPLETED");
+    let e = x.schritt();
+    assert_eq!(e["zustand"], "COMPLETED", "{e}");
+    let z: Vec<(String, u64, u64)> = schrittevents(&x, "approval.drawn")
+        .iter()
+        .filter(|p| p["max_laeufe"] == 16)
+        .map(|p| {
+            (
+                p["schritt_task"].as_str().expect("Schritt").to_owned(),
+                p["schritt_k"].as_u64().expect("k im Schritt"),
+                p["k"].as_u64().expect("k"),
+            )
+        })
+        .collect();
+    let s = |t: &str, a, b| (format!("wf.schritt-{t}"), a, b);
+    assert_eq!(z, [s("s1", 1, 1), s("s1", 2, 2), s("s2", 1, 3)]);
+    x.kette_ok();
+}
+
+/// V5: Sind die 8 Läufe eines Schritts verbraucht, endet der Schritt ohne Nachweis, obwohl die
+/// Freigabe noch Läufe hat; gezogen wird nichts mehr.
+#[test]
+fn v5_acht_laeufe_eines_schritts_verbraucht() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
+    let x = Ablauf::neu(
+        server.port,
+        plan_mit(vec![
+            schritt_json("s1", "Implement c", "src/c.c", &[]),
+            schritt_json("s2", "Declare c", "include/c.h", &["s1"]),
+        ]),
+        Some((16, 3_600_000)),
+    );
+    server.aendern(|sk| sk.folge = vec![w(&x.a, "src/c.c", KAPUTT), text("Done.")].into());
+    let (code, out, err) = x.schritt_mit("1");
+    assert_eq!(code, 0, "{err}\n{out}");
+    // sieben Läufe dieses Schritts sind schon gezogen
+    let ein = |reason: &str| TransitionInput {
+        reason: reason.into(),
+        ..Default::default()
+    };
+    x.a.tm(|tm| {
+        let aid = tm
+            .store()
+            .task_events("wf")
+            .expect("events")
+            .into_iter()
+            .filter(|e| e.kind == "approval.requested")
+            .filter_map(|e| e.payload_value().expect("payload")["approval_id"].as_i64())
+            .find(|id| {
+                tm.approval(*id)
+                    .is_ok_and(|a| a.subject.starts_with("pruefplan:"))
+            })
+            .expect("Freigabe des Prüfplans");
+        for n in 1..=7 {
+            let id = format!("wf.pruef-{n}");
+            tm.create(&id, "Pruefung", Some("wf"), &[], &Principal::System)
+                .expect("anlegen");
+            for z in [
+                TaskState::Analyzing,
+                TaskState::Planning,
+                TaskState::AwaitingApproval,
+            ] {
+                tm.transition(&id, z, ein("x"), &Principal::System)
+                    .expect("schritt");
+            }
+            tm.draw_check_run_for(
+                &id,
+                aid,
+                Some("wf.schritt-s1"),
+                "Pruefung",
+                &Principal::System,
+            )
+            .expect("ziehung");
+            tm.transition(&id, TaskState::Cancelled, ein("x"), &Principal::System)
+                .expect("abbrechen");
+        }
+    });
+    let e = x.schritt();
+    assert_eq!(e["schritt"]["zustand"], "NOT_VERIFIED", "{e}");
+    assert!(
+        e["schritt"]["stop_gate"]["grund"]
+            .as_str()
+            .is_some_and(|g| g.contains("all 8 check runs of this step are used")),
+        "{e}"
+    );
+    let z = schrittevents(&x, "approval.drawn");
+    let z: Vec<&Value> = z.iter().filter(|p| p["max_laeufe"] == 16).collect();
+    assert_eq!(z.len(), 8, "{z:?}");
+    assert_eq!(z[7]["schritt_k"], 8);
+    x.kette_ok();
+}
+
+/// V5: Eine Vorlage ohne `max_laeufe` bekommt beim Vorlegen 8 Läufe je Schritt des Arbeitsplans; die
+/// Zahl steht in dem Plan, den der Mensch freigibt. Mehr nimmt auch eine Vorlage nicht an.
+#[test]
+fn v5_vorlage_ohne_zahl_richtet_sich_nach_dem_arbeitsplan() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
+    let x = Ablauf::neu(
+        server.port,
+        plan_mit(vec![
+            schritt_json("s1", "One", "src/c.c", &[]),
+            schritt_json("s2", "Two", "include/c.h", &["s1"]),
+            schritt_json("s3", "Three", "src/d.c", &["s2"]),
+        ]),
+        None,
+    );
+    let datei = x.a.wurzel.join("vorlage.json");
+    let vorlegen = |mehr: Value| {
+        let mut v = json!({ "version": 1, "projekt": "clib", "arbeitsordner": pfad(&x.a.proj),
+                            "rezepte": [rezept(&["src/*.c", "include/*.h"])] });
+        for (k, w) in mehr.as_object().expect("objekt") {
+            v[k] = w.clone();
+        }
+        std::fs::write(&datei, v.to_string()).expect("vorlage");
+        let mut a: Vec<String> = [
+            "plan",
+            "vorlegen",
+            "--db",
+            &x.a.db,
+            "--task",
+            "wf",
+            "--vorlage",
+            &pfad(&datei),
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        a.extend(x.broker_args());
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        rufen_mit(&a, &x.quelle)
+    };
+    let (code, _, err) = vorlegen(json!({ "max_laeufe": 25 }));
+    assert_eq!(code, 1);
+    assert!(err.contains("max_laeufe must be 1..24"), "{err}");
+    let (code, out, err) = vorlegen(json!({}));
+    assert_eq!(code, 0, "{err}\n{out}");
+    let e = json_von(&out);
+    assert_eq!(e["max_laeufe"], 24, "{e}");
+    let plan: Value =
+        serde_json::from_str(e["kanonisch"].as_str().expect("kanonisch")).expect("json");
+    assert_eq!(plan["max_laeufe"], 24);
 }

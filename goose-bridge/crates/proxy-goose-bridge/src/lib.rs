@@ -87,6 +87,7 @@
 
 pub mod abbildung;
 pub mod ablauf;
+pub mod aenderungen;
 pub mod arbeitsplan;
 pub mod artefakte;
 pub mod cli;
@@ -104,6 +105,7 @@ pub mod pruefung;
 pub mod steuerung;
 pub mod stopgate;
 pub mod strang;
+pub mod textaufruf;
 pub mod umgebung;
 pub mod verdichtung;
 pub mod verknuepfung;
@@ -434,12 +436,15 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
     }
 
     /// Operationen der Bridge für `TurnSettings::extra_operations` (P-B), in dieser Reihenfolge:
-    /// [`hinweis::HinweisOperation`] (IK-5), [`kontext::KontextOperation`] (AP 4.H) und
+    /// [`hinweis::HinweisOperation`] (IK-5), [`aenderungen::AenderungsOperation`] (AP 4.K-d),
+    /// [`kontext::KontextOperation`] (AP 4.H), [`textaufruf::TextaufrufOperation`] (AP 4.K-d) und
     /// [`stopgate::StopGate`] (V-5).
     pub fn operationen(&self) -> Vec<Arc<dyn Operation<Session, GooseEffect>>> {
         vec![
             Arc::new(hinweis::HinweisOperation),
+            Arc::new(aenderungen::AenderungsOperation::new(self.clone())),
             Arc::new(kontext::KontextOperation::new(self.clone())),
+            Arc::new(textaufruf::TextaufrufOperation),
             Arc::new(stopgate::StopGate::new(self.clone())),
         ]
     }

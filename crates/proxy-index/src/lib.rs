@@ -16,6 +16,7 @@
 pub mod baum;
 pub mod index;
 pub mod lesen;
+pub mod naechste;
 pub mod ordner;
 pub mod quelle;
 pub mod suchen;
@@ -24,6 +25,7 @@ pub mod text;
 pub use baum::{dateien, dateien_mit, Bestand, Eintrag, Grenzen};
 pub use index::{Datei, Index, Stand};
 pub use lesen::{lesen, lesen_mit_text, Dateitext, Seite, MAX_ZEILEN};
+pub use naechste::naechste;
 pub use ordner::{Arbeitsordner, IndexFehler, ModellPfad};
 pub use quelle::{Quelle, Sprache};
 pub use suchen::{suchen, suchen_mit, Suchauftrag, Suchergebnis, Treffer, MAX_TREFFER};

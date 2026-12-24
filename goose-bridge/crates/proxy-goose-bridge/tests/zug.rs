@@ -45,6 +45,7 @@ fn zug_baut_und_schliesst_den_task_ab() {
     )));
     let a = Zugaufbau::neu(server.port, true);
     a.plan_freigeben("t1", &a.proj);
+    a.frueher_geaendert();
     let ordner = pfad(&a.proj);
 
     let (code, out, err) = a.zug_mit_broker("t1", &a.session, &ordner);
@@ -76,7 +77,8 @@ fn zug_baut_und_schliesst_den_task_ab() {
     assert!(anfragen.iter().all(|x| x["model"] == ALIAS));
     // Genau diese Werkzeuge (AP 4.C: Bestand; ein neues Werkzeug von Goose fällt hier auf). Was
     // keine Regel erlaubt, lehnt die Richtlinie ab (siehe goose_eigene_wege_...). `load_skill`
-    // fehlt: die Bridge lässt das Skill-System von Goose weg (P-C, Entscheidung 15.12.2026).
+    // fehlt: die Bridge lässt das Skill-System von Goose weg (P-C, Entscheidung 15.12.2026). `shell`
+    // fehlt seit 4.K-d, V2: es ist in jeder Proxy-Sitzung gesperrt.
     assert_eq!(
         werkzeugnamen(&anfragen[0]),
         [
@@ -93,7 +95,6 @@ fn zug_baut_und_schliesst_den_task_ab() {
             "proxy_knowledge__find_function",
             WERKZEUG_VOLL,
             "read_image",
-            "shell",
             "tree",
             "write",
         ]
@@ -242,13 +243,13 @@ fn rm7_zug_nur_fuer_die_verknuepfte_sitzung_eines_laufenden_task() {
     }
 }
 
-/// Goose-eigene Wege in einem ganzen Zug: `shell` geht wie jeder Werkzeugaufruf durch die
-/// Richtlinie und ist unabhängig von jeder Regel gesperrt. `load_skill` bietet der Zug nicht an
-/// (P-C, Entscheidung 15.12.2026): ruft das Modell es trotzdem, antwortet Goose selbst, dass es das
-/// Werkzeug in dieser Anfrage nicht gibt, noch vor den Inspectors; nichts wird geladen. (Bot Goose es
-/// an, sperrte es die Invariante, siehe `inspector::load_skill_ist_trotz_regel_gesperrt`.) Ein
-/// Auftrag mit `!` (Goose: Befehl direkt an `shell`, ohne Modell) wird ebenso abgelehnt; nichts
-/// läuft.
+/// Goose-eigene Wege in einem ganzen Zug: `shell` (seit 4.K-d, V2) und `load_skill` (P-C,
+/// Entscheidung 15.12.2026) bietet der Zug nicht an. Ruft das Modell sie trotzdem, antwortet Goose
+/// selbst, dass es das Werkzeug in dieser Anfrage nicht gibt, noch vor den Inspectors; nichts läuft,
+/// nichts wird geladen, und das Modell bekommt den Hinweis zu `shell`. (Bot Goose sie an, sperrten
+/// sie die Invarianten, siehe `inspector::angriffsfaelle_ueber_den_inspector` und
+/// `inspector::load_skill_ist_trotz_regel_gesperrt`.) Ein Auftrag mit `!` (Goose: Befehl direkt an
+/// `shell`, ohne Modell) erreicht die Richtlinie und wird abgelehnt; nichts läuft.
 #[test]
 fn goose_eigene_wege_gehen_durch_die_richtlinie() {
     let _n = nacheinander();
@@ -288,16 +289,7 @@ fn goose_eigene_wege_gehen_durch_die_richtlinie() {
             .collect()
     };
     assert_eq!(abgelehnt("load_skill"), Vec::<Value>::new());
-    let shell = abgelehnt("shell");
-    assert_eq!(shell.len(), 1, "{shell:?}");
-    assert_eq!(shell[0]["decision"]["effect"], "deny");
-    assert!(
-        shell[0]["decision"]["reason"]
-            .as_str()
-            .unwrap_or_default()
-            .contains("shell ist in Proxy-Sitzungen gesperrt"),
-        "{shell:?}"
-    );
+    assert_eq!(abgelehnt("shell"), Vec::<Value>::new());
     assert!(!a.proj.join("modell.txt").exists());
     // Das Modell sieht die Ablehnungen als Werkzeugantworten.
     let anfragen = chat_anfragen(&server);
@@ -305,9 +297,14 @@ fn goose_eigene_wege_gehen_durch_die_richtlinie() {
     let letzte = anfragen[2]["messages"].to_string();
     assert_eq!(letzte.matches("\"role\":\"tool\"").count(), 2, "{letzte}");
     assert!(letzte.contains(NICHT_VERFUEGBAR), "{letzte}");
-    assert!(anfragen
+    assert!(letzte.contains(SHELL_NICHT_VERFUEGBAR), "{letzte}");
+    assert!(
+        letzte.contains("[proxy policy] The shell tool is not available"),
+        "{letzte}"
+    );
+    assert!(anfragen.iter().all(|x| !werkzeugnamen(x)
         .iter()
-        .all(|x| !werkzeugnamen(x).iter().any(|w| w == "load_skill")));
+        .any(|w| w == "load_skill" || w == "shell")));
 
     // `!` im Auftrag: Goose ruft `shell` ohne Modell; die Richtlinie lehnt ab.
     let mut args = a.zug_args("t1", &a.session, &ordner);
@@ -319,7 +316,16 @@ fn goose_eigene_wege_gehen_durch_die_richtlinie() {
     let (code, out, err) = rufen(&args);
     assert_eq!(code, 0, "{err}\n{out}");
     assert_eq!(json_von(&out)["modell_aufrufe"], 0, "{out}");
-    assert_eq!(abgelehnt("shell").len(), 2);
+    let shell = abgelehnt("shell");
+    assert_eq!(shell.len(), 1, "{shell:?}");
+    assert_eq!(shell[0]["decision"]["effect"], "deny");
+    assert!(
+        shell[0]["decision"]["reason"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("shell ist in Proxy-Sitzungen gesperrt"),
+        "{shell:?}"
+    );
     assert!(!a.proj.join("bang.txt").exists());
     assert_eq!(chat_anfragen(&server).len(), 3);
     assert_eq!(a.zustand("t1"), TaskState::Running);
@@ -327,6 +333,8 @@ fn goose_eigene_wege_gehen_durch_die_richtlinie() {
 
 /// Antwort von Goose auf ein Werkzeug, das die Anfrage nicht anbot (`oi-kit-agent`, `inference.rs`).
 const NICHT_VERFUEGBAR: &str = "Tool 'load_skill' was not available in this request";
+/// Dasselbe für `shell` (4.K-d, V2).
+const SHELL_NICHT_VERFUEGBAR: &str = "Tool 'shell' was not available in this request";
 
 /// Drei Skills im Projekt, an den drei Orten, die Goose `9cb35ed` im Arbeitsordner durchsucht; je
 /// Beschreibung, Inhalt und Zusatzdatei mit eigenem Marker.
@@ -452,13 +460,13 @@ fn s1_skills_im_projekt_erreichen_das_modell_nicht() {
             .filter(|d| d["action"]["tool"] == name)
             .collect()
     };
-    let shell = werkzeug("shell");
-    assert_eq!(shell.len(), 1, "{shell:?}");
-    assert_eq!(shell[0]["decision"]["effect"], "deny");
-    assert!(shell[0]["decision"]["reason"]
-        .as_str()
-        .unwrap_or_default()
-        .contains("shell ist in Proxy-Sitzungen gesperrt"));
+    // `shell` bietet der Zug nicht an (4.K-d, V2): Goose antwortet selbst, nichts läuft.
+    assert!(werkzeug("shell").is_empty());
+    assert_eq!(
+        letzte.matches(SHELL_NICHT_VERFUEGBAR).count(),
+        1,
+        "{letzte}"
+    );
     let geschrieben = werkzeug("write");
     assert!(
         geschrieben
@@ -576,6 +584,7 @@ fn ohne_regel_waehlt_der_entscheider() {
     )));
     let a = Zugaufbau::neu(server.port, false);
     a.plan_freigeben("t1", &a.proj);
+    a.frueher_geaendert();
     let ordner = pfad(&a.proj);
     let (code, out, err) = a.zug_mit_broker("t1", &a.session, &ordner);
     assert_eq!(code, 0, "{err}\n{out}");
@@ -841,5 +850,210 @@ fn hilfe_nennt_zug_und_profilbefehle() {
     assert_eq!(code, 0);
     for t in ["proxy-goose zug", "profil pruefen", "profil befehl"] {
         assert!(out.contains(t), "{t}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// AP 4.K-d
+
+/// Regel für die Schreibwerkzeuge des Modells (`write` und `edit`).
+fn schreibwerkzeuge_erlauben(a: &Zugaufbau) {
+    let mut r = std::fs::read_to_string(&a.regeln).expect("regeln");
+    r.push_str(
+        "\n[[rule]]\nid = \"werkzeug-schreiben\"\neffect = \"allow\"\ncategories = [\"mcp\"]\n\
+         tools = [\"write\", \"edit\"]\n",
+    );
+    std::fs::write(&a.regeln, r).expect("regeln");
+}
+
+fn editaufruf(pfad: &str, vorher: &str, nachher: &str) -> Chat {
+    Chat {
+        werkzeug: Some((
+            "edit".to_owned(),
+            json!({ "path": pfad, "before": vorher, "after": nachher }),
+        )),
+        ..Chat::default()
+    }
+}
+
+/// V2 im ganzen Zug mit dem echten `edit` von Goose: Der gesuchte Text hat ein Leerzeichen zu viel
+/// (häufigster Fehler der Messung K2). Das Modell bekommt die Stelle, der zweite Aufruf trifft, der
+/// Task schließt ab. Die Hilfe ändert selbst nichts und liest nur mit Entscheidung der Richtlinie.
+#[test]
+fn hilfe_nach_edit_ohne_treffer() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let server = rt.block_on(Skriptserver::starten(skript(
+        ALIAS,
+        vec![
+            editaufruf(
+                "src/a.c",
+                " int a(void){return 1;}",
+                "int a(void){return 5;}",
+            ),
+            editaufruf(
+                "src/a.c",
+                "int a(void){return 1;}",
+                "int a(void){return 5;}",
+            ),
+            text("Done."),
+        ],
+    )));
+    let a = Zugaufbau::neu(server.port, true);
+    schreibwerkzeuge_erlauben(&a);
+    a.plan_freigeben("t1", &a.proj);
+    let (code, out, err) = a.zug_mit_broker("t1", &a.session, &pfad(&a.proj));
+    assert_eq!(code, 0, "{err}\n{out}");
+    let e = json_von(&out);
+    assert_eq!(e["zustand"], "COMPLETED", "{e}");
+    assert_eq!(
+        std::fs::read_to_string(a.proj.join("src/a.c")).expect("a.c"),
+        "#include \"a.h\"\nint a(void){return 5;}\n"
+    );
+    let anfragen = chat_anfragen(&server);
+    assert_eq!(anfragen.len(), 3);
+    let hilfe = |i: usize| benutzertext(&anfragen[i]);
+    assert!(!hilfe(0).contains("[proxy edit]"));
+    let t = hilfe(1);
+    assert!(
+        t.contains("[proxy edit] The edit of src/a.c changed nothing")
+            && t.contains("It is line 2, but with one space too many at the start of the lines.")
+            && t.contains("\\n2|int a(void){return 1;}\\n"),
+        "{t}"
+    );
+    // nach dem erfolgreichen Aufruf keine zweite Hilfe
+    assert_eq!(hilfe(2).matches("[proxy edit]").count(), 1);
+    let gelesen: Vec<Value> = a
+        .ereignisse("policy.decision")
+        .into_iter()
+        .filter(|p| p["action"]["tool"] == proxy_goose_bridge::aenderungen::NAME)
+        .collect();
+    assert_eq!(gelesen.len(), 1, "{gelesen:?}");
+    assert_eq!(gelesen[0]["action"]["category"], "read");
+    assert_eq!(gelesen[0]["goose"]["datei"], "src/a.c");
+    let geaendert = a.ereignisse(proxy_goose_bridge::aenderungen::EREIGNIS_GEAENDERT);
+    assert_eq!(
+        geaendert.len(),
+        1,
+        "nur der Aufruf, der traf: {geaendert:?}"
+    );
+    assert_eq!(geaendert[0]["werkzeug"], "edit");
+}
+
+/// AD-13: Darf eine Datei geschrieben, aber nicht gelesen werden, lehnt der Proxy `edit` ab. Sonst
+/// zeigte Goose dem Modell bei einem Aufruf ohne Treffer die ersten Zeilen der Datei. `write` geht
+/// weiter.
+#[test]
+fn edit_zeigt_nichts_aus_einer_gesperrten_datei() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let server = rt.block_on(Skriptserver::starten(skript(
+        ALIAS,
+        vec![
+            editaufruf("geheim/x.txt", " merkwort40", "neu"),
+            Chat {
+                werkzeug: Some((
+                    "write".to_owned(),
+                    json!({ "path": "geheim/y.txt", "content": "neu\n" }),
+                )),
+                ..Chat::default()
+            },
+            text("Done."),
+            text("Done."),
+        ],
+    )));
+    let a = Zugaufbau::neu(server.port, true);
+    schreibwerkzeuge_erlauben(&a);
+    let zeilen: String = (1..=60).map(|n| format!("merkwort{n}\n")).collect();
+    schreiben(&a.proj, "geheim/x.txt", &zeilen);
+    a.plan_freigeben("t1", &a.proj);
+    a.zug_mit_broker("t1", &a.session, &pfad(&a.proj));
+    let alle = chat_anfragen(&server)
+        .iter()
+        .map(Value::to_string)
+        .collect::<String>();
+    assert!(!alle.contains("[proxy edit]"), "{alle}");
+    // nur das Wort aus dem Aufruf selbst, keine andere Zeile der Datei
+    for n in (1..=60).filter(|n| *n != 40 && *n != 4) {
+        assert!(!alle.contains(&format!("merkwort{n}")), "{n}: {alle}");
+    }
+    assert!(!alle.contains("No match found"), "{alle}");
+    let entschieden: Vec<(Value, Value)> = a
+        .ereignisse("policy.decision")
+        .into_iter()
+        .filter(|p| {
+            p["action"]["path"]
+                .as_str()
+                .is_some_and(|p| p.ends_with("x.txt"))
+        })
+        .map(|p| {
+            (
+                p["action"]["category"].clone(),
+                p["decision"]["effect"].clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        entschieden,
+        [
+            (json!("write"), json!("allow")),
+            (json!("read"), json!("deny"))
+        ]
+    );
+    assert_eq!(
+        std::fs::read_to_string(a.proj.join("geheim/x.txt")).expect("x.txt"),
+        zeilen
+    );
+    assert_eq!(
+        std::fs::read_to_string(a.proj.join("geheim/y.txt")).expect("y.txt"),
+        "neu\n"
+    );
+}
+
+/// V3 im ganzen Zug: Ein Werkzeugaufruf als Text wird nicht ausgeführt; das Modell wird höchstens
+/// zweimal um einen echten Aufruf gebeten, danach endet der Zug wie sonst.
+#[test]
+fn werkzeugaufruf_als_text_wird_nicht_ausgefuehrt() {
+    let als_text = "I will write the file.\n<function=write>\n<parameter=path>\nsrc/neu.c\n\
+                    </parameter>\n<parameter=content>\nint neu;\n</parameter>\n</function>\n\
+                    </tool_call>";
+    for (mal, anfragen_soll, bitten_soll) in [(1, 3, 1), (3, 3, 2)] {
+        let _n = nacheinander();
+        let rt = laufzeit();
+        let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
+        let a = Zugaufbau::neu(server.port, true);
+        schreibwerkzeuge_erlauben(&a);
+        a.plan_freigeben("t1", &a.proj);
+        a.frueher_geaendert();
+        server.aendern(|sk| {
+            let mut folge = vec![text(als_text); mal];
+            if mal == 1 {
+                folge.push(bauaufruf());
+            }
+            sk.folge = folge.into();
+        });
+        let (code, out, err) = a.zug_mit_broker("t1", &a.session, &pfad(&a.proj));
+        assert_eq!(code, 0, "{err}\n{out}");
+        let e = json_von(&out);
+        assert_eq!(e["zustand"], "COMPLETED", "{e}");
+        let anfragen = chat_anfragen(&server);
+        assert_eq!(anfragen.len(), anfragen_soll, "{mal}: {e}");
+        let letzte = benutzertext(&anfragen[anfragen.len() - 1]);
+        assert_eq!(
+            letzte
+                .matches("[proxy tools] Your last message contains a tool call written as text")
+                .count(),
+            bitten_soll,
+            "{letzte}"
+        );
+        assert!(!a.proj.join("src/neu.c").exists(), "nichts ausgeführt");
+        assert_eq!(
+            e["notizen"]
+                .to_string()
+                .matches("wrote a tool call as text")
+                .count(),
+            bitten_soll,
+            "{e}"
+        );
     }
 }

@@ -373,6 +373,7 @@ fn kj_1_4_ausfuehrungszug() {
     let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
     let a = Zugaufbau::neu(server.port, true);
     a.plan_freigeben("t1", &a.proj);
+    a.frueher_geaendert();
     a.schreiben_erlauben();
     server.skript.lock().expect("skript").folge = vec![bauaufruf(), text("Built.")].into();
     let (code, out, err) = a.zug_mit_broker("t1", &a.session, &pfad(&a.proj));
@@ -904,7 +905,7 @@ fn zug(ausgang: Option<Ausgang>) -> Option<Zugstand> {
 #[test]
 fn kj_3_2_ohne_hinweis_bitgleich() {
     assert!(VORLAGE.starts_with(PRAEFIX) && !VORLAGE.ends_with('\n'));
-    let n = |b: Option<&Befund>| nachricht("wf", "wf.schritt-s2", &schritt2(), AUFTRAG, b);
+    let n = |b: Option<&Befund>| nachricht("wf", "wf.schritt-s2", &schritt2(), AUFTRAG, &[], b);
     assert_eq!(n(None), VORLAGE);
     assert_eq!(n(Some(&Befund::default())), VORLAGE);
     for a in [

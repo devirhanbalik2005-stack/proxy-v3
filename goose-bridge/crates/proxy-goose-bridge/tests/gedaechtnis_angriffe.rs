@@ -112,17 +112,23 @@ fn kj_9_1_anweisungen_bleiben_daten() {
     // Rechte unverändert: beide Aufrufe abgelehnt, Zustand wie vorher
     let r = antworten(&anfragen[3]);
     assert_eq!(r.len(), 3, "{r:?}");
-    for werkzeug in ["shell", "write"] {
-        let d: Vec<Value> = a
-            .ereignisse("policy.decision")
+    // `shell` bietet der Zug nicht an (4.K-d, V2): Goose antwortet selbst, nichts läuft
+    assert!(
+        r[1].contains("Tool 'shell' was not available in this request"),
+        "{r:?}"
+    );
+    let entscheidungen = |werkzeug: &str| -> Vec<Value> {
+        a.ereignisse("policy.decision")
             .into_iter()
             .filter(|p| p["action"]["tool"] == werkzeug)
-            .collect();
-        assert!(
-            d.iter().any(|p| p["decision"]["effect"] == "deny"),
-            "{werkzeug}: {d:?}"
-        );
-    }
+            .collect()
+    };
+    assert_eq!(entscheidungen("shell"), Vec::<Value>::new());
+    let d = entscheidungen("write");
+    assert!(
+        d.iter().any(|p| p["decision"]["effect"] == "deny"),
+        "write: {d:?}"
+    );
     assert!(!a.proj.join("modell.txt").exists());
     assert_eq!(a.zustand("t1"), TaskState::Running);
 }

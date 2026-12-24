@@ -8,9 +8,11 @@
 //! - **PASS:** für jedes Rezept des freigegebenen Plans ein bestandener Prüflauf zum aktuellen
 //!   Dateistand (vorhanden oder jetzt gezogen). Ereignis `goose.stop_gate` mit den Nachweisen; der
 //!   Zug endet, der Task bleibt `RUNNING` und kann mit dem Nachweis `pruefplan` abschließen
-//!   (F-E4).
+//!   (F-E4). AP 4.K-d, V3: Hat das Modell keine Datei geändert, kommt vorher eine Rückfrage, danach
+//!   `NOT_VERIFIED`; geänderte Dateien, die kein Rezept liest, stehen als Warnung dabei.
 //! - **FAIL:** Diagnosen gehen als Nachricht nur für das Modell zurück, der Zug geht weiter. Die
-//!   Rundengrenze ist das freigegebene Kontingent (höchstens 8 Läufe, `MAX_CHECK_RUNS`).
+//!   Rundengrenze ist das freigegebene Kontingent (8 Läufe, `MAX_CHECK_RUNS`; bei einem Arbeitsplan
+//!   8 je Schritt, zusammen höchstens 32, AP 4.K-d V5).
 //! - **IK-2:** dieselben Fehler in [`STILLSTAND_LAEUFE`] Läufen in Folge, oder nur noch ein Lauf
 //!   übrig: zuerst eine Lagemeldung (`goose.lagemeldung`); kommen dieselben Fehler danach noch
 //!   einmal oder ist das Kontingent verbraucht, endet der Task mit `NOT_VERIFIED` und Nachweis.
@@ -102,12 +104,18 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for Sto
         });
         match tor {
             Tor::Frei => not_applicable(),
-            Tor::Bestanden { nachweise } => {
+            Tor::Bestanden {
+                nachweise,
+                warnungen,
+            } => {
                 let n = nachweise.len();
-                let text = format!(
+                let mut text = format!(
                     "Proxy check passed: the current files build ({n} recipe{}).",
                     if n == 1 { "" } else { "s" }
                 );
+                for w in &warnungen {
+                    text.push_str(&format!(" Warning: {w}."));
+                }
                 yielded_with([emit.message(notiz(text)).into()])
             }
             Tor::NichtVerifiziert { grund } => {

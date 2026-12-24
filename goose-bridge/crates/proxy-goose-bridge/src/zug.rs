@@ -517,7 +517,8 @@ pub(crate) fn ereignisse_seit<F: FsCheck + Send + Sync + 'static>(
 }
 
 /// Nach einem `PASS` des Gate in diesem Zug: `RUNNING` → `VALIDATING` → `COMPLETED` mit einem
-/// Nachweis `pruefplan` je Rezept (die Prüfung macht `proxy-tasks`, F-E4).
+/// Nachweis `pruefplan` je Rezept (die Prüfung macht `proxy-tasks`, F-E4). AP 4.K-d, V3: mit
+/// Warnungen des Gate `COMPLETED_WITH_WARNINGS`.
 fn abschliessen<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     task_id: &str,
@@ -534,6 +535,12 @@ fn abschliessen<F: FsCheck + Send + Sync + 'static>(
     bridge
         .mit_ablage(|a| {
             let sys = Principal::System;
+            let warnungen = crate::pruefung::torwarnungen(a.tm(), task_id)?;
+            let ziel = if warnungen.is_empty() {
+                TaskState::Completed
+            } else {
+                TaskState::CompletedWithWarnings
+            };
             a.tm()
                 .atomic(|t| {
                     t.transition(
@@ -547,11 +554,12 @@ fn abschliessen<F: FsCheck + Send + Sync + 'static>(
                     )?;
                     t.transition(
                         task_id,
-                        TaskState::Completed,
+                        ziel,
                         TransitionInput {
                             reason: "proxy-goose zug: passed check runs of the current files"
                                 .into(),
                             evidence: belege.clone(),
+                            warnings: warnungen.clone(),
                             ..Default::default()
                         },
                         &sys,
@@ -578,6 +586,14 @@ pub(crate) fn zustand<F: FsCheck + Send + Sync + 'static>(
         .ok_or("event store not available")?
 }
 
+/// Werkzeuge von Goose `developer`, die eine Proxy-Sitzung anbietet.
+///
+/// AP 4.K-d, V2: `shell` fehlt. Es ist in jeder Proxy-Sitzung gesperrt; in der Messung K2 rief das
+/// Modell es trotzdem in 68 von 90 Läufen auf. Die Sperre in
+/// [`crate::abbildung::werkzeugregel`] bleibt und gilt auch, wenn ein Aufruf den Inspector auf
+/// anderem Weg erreicht.
+pub const DEVELOPER_WERKZEUGE: [&str; 4] = ["edit", "read_image", "tree", "write"];
+
 /// Die Erweiterungen einer Proxy-Sitzung.
 pub fn erweiterungen() -> Vec<ExtensionConfig> {
     erweiterungen_mit_frist(None)
@@ -592,7 +608,7 @@ pub fn erweiterungen_mit_frist(build_frist: Option<u64>) -> Vec<ExtensionConfig>
             description: String::new(),
             display_name: None,
             bundled: None,
-            available_tools: Vec::new(),
+            available_tools: DEVELOPER_WERKZEUGE.map(str::to_owned).to_vec(),
         },
         crate::pruefung::erweiterung_mit_frist(build_frist),
         crate::lesewerkzeuge::erweiterung_index(),

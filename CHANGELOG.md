@@ -806,8 +806,17 @@
   eine Bytemarke vor weitergereichte Eingaben, `broker einrichten` lehnte die richtigen Zeichen ab; der
   Block setzt die Kodierung für diesen Aufruf. K2-03 verlor je nach Zeitpunkt des harten Endes eine
   Datei des Skript-Servers (E02 `FAIL` in der Auswertung); die Fortsetzung schreibt sie neu.
+- AP 4.K-d (ADR-030, D-V1 bis D-V4): Schwächen aus der Messung K2. Hilfe nach einem `edit` ohne Treffer
+  (`aenderungen::AenderungsOperation`, `proxy_index::naechste`) und Hinweise zu Pfaden mit führendem
+  Schrägstrich, nicht angebotenen Werkzeugen und Rezeptnamen (V2); Bitte um einen echten Aufruf, wenn das
+  Modell einen Werkzeugaufruf als Text schreibt (`textaufruf::TextaufrufOperation`, V3); Ereignis
+  `goose.datei_geaendert`; Prüfplan Version 4 mit `einzeldateien` und neue Vorlage für `clib` mit
+  `library.json` und Selbsttest des Testrahmens (V4); Gegenproben in `vorlagen_pruefen.sh`; Fall `K2-08`.
 
 ### Sicherheit
+- AP 4.K-d, AD-13 (Verschärfung, freigegeben am 24.12.2026, 23:44): `edit` braucht zusätzlich zur Erlaubnis
+  zum Schreiben die zum Lesen. Goose zeigt bei einem `edit` ohne Treffer Teile der Datei; bisher ging das
+  auch bei Dateien, die nach den Regeln nicht gelesen werden dürfen.
 - AP 4.J-b, F-M7 (Verschärfung, freigegeben am 22.12.2026, 01:34): Die Werkzeuge der
   Goose-Erweiterungen `memory` und `chatrecall` sind in Proxy-Sitzungen fest gesperrt, vor jeder
   Regel (`remember_memory`, `retrieve_memories`, `remove_memory_category`, `remove_specific_memory`,
@@ -841,6 +850,11 @@
   (3c1474f).
 - `docs/ABNAHME_T0_T11.md`, `docs/STATUS.md` und `docs/GCC_EINZELSCHRITTE.md` auf den Stand f0001d5
   gebracht (T1, T2, T5, T7 mit CI-Vorbeleg, Ausführungswege, G-08, P-3, P-5).
+- AP 4.K-d (ADR-030): Zeilenanzeige der Lesewerkzeuge und Artefakte `12|Text` ohne Leerzeichen (V1). Das
+  Stop-Gate schließt ohne jede Änderung nicht mehr ab (`NACHFRAGE`, dann `NOT_VERIFIED`) und nennt
+  geänderte Dateien, die kein Rezept liest, als Warnung (`COMPLETED_WITH_WARNINGS`, V3). 8 Prüfläufe je
+  Schritt eines Arbeitsplans, höchstens 32 je Freigabe (Wächter W-9, V5). `k2_block.ps1` wertet eine vom
+  Proxy selbst mit `NOT_VERIFIED` beendete Aufgabe nicht mehr als Störung (V7).
 
 ### CI
 - Job `gcc-einzelschritte`: MSYS2-Pakete auf die Versionen des Zielrechners gepinnt (gcc 15.2.0-8,

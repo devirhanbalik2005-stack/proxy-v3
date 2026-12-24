@@ -11,7 +11,7 @@
 //! - K2-03 D01, und E02 mit Unterbrechung nach der Meldung von Schritt 2 (F-K9).
 //! - K2-04 Zeitgrenze im Modellaufruf; K2-05 anderer Modellserver: Block hält an, zählt nicht.
 //! - K2-06 Modellserver mit falschem oder ohne Seed: Block hält an, kein Lauf; K2-07 C01 (AP 4.K-b,
-//!   K-V6a).
+//!   K-V6a); K2-08 D04, vom Proxy selbst beendet (AP 4.K-d, V7).
 //!
 //! Mit echtem Broker und GCC (nur Windows-CI, Job `gcc-einzelschritte`):
 //! - K2-11 AK-13 (KK-4.1): Plan zwischen Liste und Bestätigung ausgetauscht, kein Lauf startet.
@@ -46,7 +46,7 @@ use gemeinsam::pruefaufbau::real;
 use gemeinsam::skriptserver::{props_json, Chat, Props, Skriptserver};
 use gemeinsam::zughilfe::{
     chat_anfragen, json_von, laufzeit, pfad, profiltext, schreibaufruf, skript, text, ALIAS,
-    KONTEXT, MODELL,
+    KONTEXT, MODELL, UEBER, ZUSAMMENFASSUNG,
 };
 use serde_json::{json, Value};
 
@@ -390,10 +390,12 @@ fn antworten_d01_e01(f: &Fall, block: &str) -> Vec<Chat> {
     folge.extend([
         w("include/clib/core/checked.h"),
         w("src/checked.c"),
+        // AP 4.K-d, V4: die Header und library.json müssen nach jedem Schritt zusammenpassen
+        w("library.json"),
         text("SCHRITT 1 ERLEDIGT"),
         w("tests/unit/test_checked.c"),
         text("SCHRITT 2 ERLEDIGT"),
-        w("library.json"),
+        w("README.md"),
         haengt(),
         w("README.md"),
         text("SCHRITT 3 ERLEDIGT"),
@@ -404,6 +406,7 @@ fn antworten_d01_e01(f: &Fall, block: &str) -> Vec<Chat> {
 }
 
 /// Der Block mit [`antworten_a01_d01_e01`]: alle drei zu Ende, nur E01 unterbrochen und fortgesetzt.
+/// A01 und E01 enden mit einer Warnung: README.md und CHANGELOG.md liest kein Rezept (AP 4.K-d, V3).
 fn laeufe_a01_d01_e01(f: &Fall, block: &str) {
     for (name, unterbrochen) in [
         ("A01-1", Value::Null),
@@ -421,9 +424,9 @@ fn laeufe_a01_d01_e01(f: &Fall, block: &str) {
     assert_eq!(k["prueflaeufe"]["offen"], 0, "{k}");
     let z = f.zustaende();
     for (id, zustand) in [
-        ("A01", "COMPLETED"),
+        ("A01", "COMPLETED_WITH_WARNINGS"),
         ("D01", "NOT_VERIFIED"),
-        ("E01", "COMPLETED"),
+        ("E01", "COMPLETED_WITH_WARNINGS"),
     ] {
         assert_eq!(z[&format!("{block}-{id}-1")], zustand, "{id}");
     }
@@ -617,6 +620,32 @@ fn k2_ohne_broker() {
     assert_eq!(f.zustaende()["b8-C01-1"], "NOT_VERIFIED");
     f.aufheben("b8");
     println!("K2-07 ok: C01 ohne Prüfplan");
+
+    // K2-08 (AP 4.K-d, V7): Der Proxy beendet die Aufgabe im Zug selbst, hier wegen des vollen
+    // Kontexts (dreimal verdichtet ohne neuen Stand, wie D04 in Block 3 von K2). Kein Fehler.
+    let e = gespraech(f.befehl(&paket, "b9", "D04", &[]), LISTENHASH, |h| {
+        let lesen = Chat {
+            werkzeug: Some(("proxy_index__read".into(), json!({ "path": "README.md" }))),
+            eingabe_tokens: UEBER,
+            ..Chat::default()
+        };
+        let folge: Vec<Chat> = (0..3)
+            .flat_map(|_| [lesen.clone(), text(ZUSAMMENFASSUNG)])
+            .collect();
+        f.server.aendern(|sk| sk.folge = folge.into());
+        erste_16(h)
+    });
+    assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
+    let d04 = f.lauf("b9", "D04-1", "lauf.json");
+    assert_eq!(d04["grund"], "", "{d04}");
+    assert_eq!(d04["abgeschlossen"], true, "{d04}");
+    let k = f.lauf("b9", "D04-1", "kennzahlen.json");
+    assert_eq!(k["ausgang"], "ungeprueft", "{k}");
+    assert_eq!(k["modellaufrufe"]["gesamt"], 6, "{k}");
+    assert_eq!(f.zustaende()["b9-D04-1"], "NOT_VERIFIED");
+    assert!(e.aus.contains("D04-1: zu Ende, "), "{}", e.aus);
+    f.aufheben("b9");
+    println!("K2-08 ok: vom Proxy selbst beendete Aufgabe ist kein Fehler");
     println!("K2-OHNE-BROKER-ENDE ok");
 }
 
@@ -664,8 +693,7 @@ fn k2_mit_broker() {
             let vorlage = f.wurzel.join("tausch/laeufe/B01-1/vorlage.json");
             let t = std::fs::read_to_string(&vorlage).expect("vorlage");
             let anders = f.wurzel.join("anders.json");
-            std::fs::write(&anders, t.replace("\"max_laeufe\": 8", "\"max_laeufe\": 7"))
-                .expect("schreiben");
+            std::fs::write(&anders, t.replacen('{', "{\"max_laeufe\": 7,", 1)).expect("schreiben");
             let anders = pfad(&anders);
             let mut a = vec!["plan", "vorlegen", "--db", &db, "--task", "tausch-B01-1"];
             a.extend(["--vorlage", anders.as_str()]);

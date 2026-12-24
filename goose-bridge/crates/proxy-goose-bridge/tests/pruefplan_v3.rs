@@ -12,6 +12,9 @@
 //! - AK-6, KK-2.3: Diagnosen, Testausgaben und Meldungen nennen die Pfade im Arbeitsordner.
 //! - Die Richtlinie entscheidet über die Pfade im Arbeitsordner.
 //! - KK-2.4: Stop-Gate, Stränge und Übernahme mit Abbildung.
+//!
+//! AP 4.K-d, V4: Prüfplan Version 4 mit einer einzelnen Datei (`libs/core/library.json` als
+//! `daten/library.inc`): gelesen unter dem Namen im Arbeitsordner, mit Richtlinie und ohne Links.
 
 mod gemeinsam;
 
@@ -31,7 +34,7 @@ use proxy_goose_bridge::pruefung::{Pruefung, WERKZEUG_VOLL};
 use proxy_goose_bridge::strang::EREIGNIS_UEBERNAHME;
 use proxy_policy::fs::FakeFs;
 use proxy_sandbox::prueflauf::letzte_ausgabe;
-use proxy_sandbox::pruefplan::{dateistand, Abbildung, Rezept};
+use proxy_sandbox::pruefplan::{dateistand, Abbildung, Einzeldatei, Rezept};
 use proxy_tasks::{TaskState, CHECK_PLAN_EVIDENCE};
 use serde_json::json;
 
@@ -165,6 +168,114 @@ async fn ak_3_link_im_abgebildeten_ordner_bricht_ab() {
     assert!(kinder(&a).is_empty());
     let r = bauen(&c, Some(&a.sitzung), json!({})).await;
     assert!(r.text.starts_with("PASS"), "{}", r.text);
+    c.cancel().await.expect("schliessen");
+}
+
+/// Rezept der Version 4: [`rezept_v3`] und die einzelne Datei `von` als `daten/library.inc`.
+fn rezept_v4(von: &str) -> Rezept {
+    let mut r = rezept_v3(rezept(&DATEIEN));
+    r.dateien.push(s("daten/library.inc"));
+    r.einzeldateien = vec![Einzeldatei {
+        von: s(von),
+        nach: s("daten/library.inc"),
+    }];
+    r
+}
+
+/// AP 4.K-d, V4: Die einzelne Datei kommt aus dem Arbeitsordner und zählt zum Dateistand; eine Datei
+/// mit ihrem Namen in der Kette wird nicht gelesen. Eine geänderte Fassung wird neu gebaut, eine
+/// unveränderte nicht.
+#[tokio::test]
+async fn v4_einzelne_datei_im_bau() {
+    let (a, _p) = mit_plan("v4-datei", rezept_v4("libs/core/library.json"));
+    schreiben(&a.proj, "libs/core/library.json", "{\"a\": 1}\n");
+    schreiben(&a.proj, "daten/library.inc", "falsch\n");
+    let c = client().await;
+    let r = bauen(&c, Some(&a.sitzung), json!({})).await;
+    assert!(
+        r.text
+            .starts_with("PASS: recipe 'lib' built (check run 1 of 8; 5 files, 2 sources"),
+        "{}",
+        r.text
+    );
+    let g = gelesen(&a, WERKZEUG_VOLL);
+    assert!(g.contains(&(s("libs/core/library.json"), s("allow"))));
+    assert!(!g.iter().any(|(n, _)| n.contains("daten")), "{g:?}");
+    // unverändert gilt der Lauf weiter; eine andere Fassung ist ein neuer Stand
+    ende(runde(&a).await);
+    assert_eq!(kinder(&a).len(), 1);
+    schreiben(&a.proj, "libs/core/library.json", "{\"a\": 2}\n");
+    ende(runde(&a).await);
+    assert_eq!(kinder(&a).len(), 2);
+    // fehlt sie, entscheidet der Bau: hier liest sie keine Quelle
+    std::fs::remove_file(a.proj.join("libs/core/library.json")).expect("rm");
+    let r = bauen(&c, Some(&a.sitzung), json!({})).await;
+    assert!(r.text.contains("check run 3 of 8; 4 files"), "{}", r.text);
+    c.cancel().await.expect("schliessen");
+}
+
+/// AP 4.K-d, V4: Was die Regeln sperren, ist auch als einzelne Datei gesperrt, und ein Link bricht den
+/// Lauf ab. Kein Prüflauf wird gezogen.
+#[tokio::test]
+async fn v4_einzelne_datei_mit_richtlinie_und_ohne_links() {
+    let (a, _p) = mit_plan("v4-regel", rezept_v4("geheim/schluessel.json"));
+    schreiben(&a.proj, "geheim/schluessel.json", "{}\n");
+    let c = client().await;
+    let r = bauen(&c, Some(&a.sitzung), json!({})).await;
+    assert!(
+        r.fehler
+            && r.text
+                .contains("reading geheim/schluessel.json is not allowed"),
+        "{}",
+        r.text
+    );
+    assert!(gelesen(&a, WERKZEUG_VOLL).contains(&(s("geheim/schluessel.json"), s("deny"))));
+    assert!(kinder(&a).is_empty());
+    c.cancel().await.expect("schliessen");
+
+    // ein Ordner auf dem Weg ist ein Link (Unix) oder eine Abzweigung (Windows)
+    let (a, _p) = mit_plan("v4-link", rezept_v4("doku/meta/library.json"));
+    let draussen = a.proj.parent().expect("eltern").join("draussen");
+    std::fs::create_dir_all(&draussen).expect("mkdir");
+    std::fs::write(draussen.join("library.json"), "{}").expect("schreiben");
+    std::fs::create_dir_all(a.proj.join("doku")).expect("mkdir");
+    ordner_link(&draussen, &a.proj.join("doku").join("meta"));
+    let c = client().await;
+    let r = bauen(&c, Some(&a.sitzung), json!({})).await;
+    assert!(
+        r.fehler && r.text.contains("directory doku/meta goes through a link"),
+        "{}",
+        r.text
+    );
+    c.cancel().await.expect("schliessen");
+    // die Datei selbst ist ein Link oder ein Ordner
+    #[cfg(unix)]
+    {
+        let (a, _p) = mit_plan("v4-dateilink", rezept_v4("libs/core/library.json"));
+        std::os::unix::fs::symlink(
+            draussen.join("library.json"),
+            a.proj.join("libs/core/library.json"),
+        )
+        .expect("symlink");
+        let c = client().await;
+        let r = bauen(&c, Some(&a.sitzung), json!({})).await;
+        assert!(
+            r.fehler && r.text.contains("libs/core/library.json is a link"),
+            "{}",
+            r.text
+        );
+        assert!(kinder(&a).is_empty());
+        c.cancel().await.expect("schliessen");
+    }
+    let (a, _p) = mit_plan("v4-ordner", rezept_v4("libs/core/library.json"));
+    std::fs::create_dir_all(a.proj.join("libs/core/library.json")).expect("mkdir");
+    let c = client().await;
+    let r = bauen(&c, Some(&a.sitzung), json!({})).await;
+    assert!(
+        r.fehler && r.text.contains("is not a regular file"),
+        "{}",
+        r.text
+    );
     c.cancel().await.expect("schliessen");
 }
 

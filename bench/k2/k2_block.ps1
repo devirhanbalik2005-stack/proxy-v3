@@ -449,6 +449,9 @@ function Lauf-Ohne-Plan($L) {
     elseif ($art -ne '') { $L.Unterbrochen = $false }
     if ((Feld $e 'frist_abgelaufen') -eq $true) { $L.ZeitUm = $true }
     elseif ($null -ne $e) { $L.Abgeschlossen = $true }
+    # Der Proxy kann die Aufgabe im Zug schon selbst als ungeprueft beendet haben (D04 in Block 3 von
+    # K2); dann gibt es hier nichts mehr zu beenden
+    if ((Kennzahlen $L.Task).zustand -ceq 'NOT_VERIFIED') { return }
     [void](Goose @('aufgabe', 'beenden', '--db', $EventStore, '--task', $L.Task, '--von', $Von, '--grund',
             'Messlauf beendet, Auswertung in der Cloud'))
 }

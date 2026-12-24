@@ -62,6 +62,9 @@ pub const TEST_ZUSCHLAG: Duration = Duration::from_secs(30);
 pub struct Freigegeben {
     pub plan: Pruefplan,
     pub approval_id: i64,
+    /// AP 4.K-d, V5: Schritt-Task, für den gezogen wird (höchstens `MAX_CHECK_RUNS` je Schritt);
+    /// `None` ohne Arbeitsplan.
+    pub schritt: Option<String>,
 }
 
 /// Fristen eines Prüflaufs.
@@ -88,6 +91,9 @@ pub struct Ziehung {
     /// Nummer der Ziehung (1 = erste).
     pub k: u32,
     pub max_laeufe: u32,
+    /// Läufe, die danach noch bleiben: aus der Freigabe und, bei einem Schritt eines Arbeitsplans,
+    /// für den Schritt (AP 4.K-d, V5).
+    pub rest: u32,
 }
 
 /// Ergebnis einer Kette eines Prüflaufs.
@@ -195,7 +201,11 @@ pub fn freigegebener_plan(tm: &TaskManager, haupt: &str) -> Result<Freigegeben, 
     if tm.store().now_ms() >= plan.gueltig_bis_ms {
         return Err(format!("Pruefplan {} ist abgelaufen", plan.sha256()));
     }
-    Ok(Freigegeben { plan, approval_id })
+    Ok(Freigegeben {
+        plan,
+        approval_id,
+        schritt: None,
+    })
 }
 
 /// Der zuletzt vorgelegte Prüfplan von `haupt` (Hash nachgerechnet) und die Nummer der zuletzt
@@ -496,9 +506,10 @@ pub fn ausfuehren(
             return Err(PruefFehler::vorher(grund));
         }
     }
-    let draw = match tm.draw_check_run(
+    let draw = match tm.draw_check_run_for(
         &kind,
         frei.approval_id,
+        frei.schritt.as_deref(),
         &format!("Prueflauf {} (Pruefplan {})", r.name, frei.plan.sha256()),
         &sys,
     ) {
@@ -515,6 +526,7 @@ pub fn ausfuehren(
         kind: kind.clone(),
         k: draw.k,
         max_laeufe: draw.max_runs,
+        rest: draw.remaining(),
     };
 
     // 3. Kette
@@ -953,6 +965,7 @@ mod tests {
             link_optionen: Vec::new(),
             ziel: PlanZiel::Objekte(true),
             abbildung: Vec::new(),
+            einzeldateien: Vec::new(),
             beigaben: Vec::new(),
             test: None,
         }
@@ -1088,7 +1101,8 @@ mod tests {
             Ziehung {
                 kind: s("h.pruef-1"),
                 k: 1,
-                max_laeufe: 8
+                max_laeufe: 8,
+                rest: 7
             }
         );
         assert_eq!((l.rezept.as_str(), l.dateien, l.quellen), ("lib", 3, 2));
@@ -1425,6 +1439,7 @@ mod tests {
             link_optionen: Vec::new(),
             ziel: PlanZiel::Programm(s("tests.exe")),
             abbildung: Vec::new(),
+            einzeldateien: Vec::new(),
             beigaben: Vec::new(),
             test: Some(Testschritt {
                 argumente: argumente.iter().map(|a| s(a)).collect(),
@@ -1619,6 +1634,7 @@ mod tests {
                 von: s("libs/core/src"),
                 nach: s("src"),
             }],
+            einzeldateien: Vec::new(),
             beigaben: vec![
                 crate::pruefplan::Beigabe {
                     name: s("fest/f.h"),

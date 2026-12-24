@@ -629,7 +629,8 @@ fn kj_7_9_unvollstaendige_dateiliste_kein_eintrag() {
             "has no recorded end",
         ),
         (Some(kein_hash), true, "64 lowercase hex digits"),
-        (None, false, "the workflow changed no files"),
+        // seit 4.K-d, V3 schließt ein Workflow ohne jede Änderung gar nicht ab
+        (None, false, "no file was changed in this task"),
     ] {
         let x = Ablauf::neu(server.port, plan2(), Some((8, 3_600_000)));
         let folge = if schreiben {
@@ -652,12 +653,17 @@ fn kj_7_9_unvollstaendige_dateiliste_kein_eintrag() {
             });
         }
         let e = x.schritt();
-        assert_eq!(e["zustand"], "COMPLETED", "{grund}: {e}");
         assert!(e["wissen"]["id"].is_null(), "{grund}: {e}");
+        let genannt = if schreiben {
+            assert_eq!(e["zustand"], "COMPLETED", "{grund}: {e}");
+            &e["wissen"]["grund"]
+        } else {
+            assert_eq!(e["zustand"], "BLOCKED", "{grund}: {e}");
+            assert_eq!(e["schritt"]["zustand"], "NOT_VERIFIED", "{grund}: {e}");
+            &e["schritt"]["stop_gate"]["grund"]
+        };
         assert!(
-            e["wissen"]["grund"]
-                .as_str()
-                .is_some_and(|g| g.contains(grund)),
+            genannt.as_str().is_some_and(|g| g.contains(grund)),
             "{grund}: {e}"
         );
         assert_eq!(eintraege(&x.a), Vec::<Value>::new(), "{grund}");

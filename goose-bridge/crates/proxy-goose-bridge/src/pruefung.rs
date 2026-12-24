@@ -56,6 +56,7 @@ use proxy_sandbox::pruefling::PrueflingAblage;
 use proxy_sandbox::pruefplan::{dateistand, muster_passt, Rezept};
 use proxy_tasks::{
     CheckStatus, Evidence, Principal, TaskManager, TaskState, TransitionInput, CHECK_PLAN_EVIDENCE,
+    MAX_CHECK_RUNS,
 };
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
@@ -176,7 +177,7 @@ impl Antwort {
 /// Text für das Modell zu einem Prüflauf.
 pub fn antwort(l: &Prueflauf) -> Antwort {
     let z = &l.ziehung;
-    let rest = z.max_laeufe.saturating_sub(z.k);
+    let rest = z.rest;
     let text = match &l.ergebnis {
         PruefErgebnis::Bestanden {
             gcc_version, test, ..
@@ -283,6 +284,24 @@ pub fn diagnose_zeilen(l: &Prueflauf) -> Vec<String> {
 // ---------------------------------------------------------------------------------------------
 // Dateien des Rezepts einlesen
 
+/// Der Ordner `rel` unterhalb von `ordner`: jeder Teil vorhanden, ein Ordner, kein Link. `None`: fehlt.
+fn ordner_ohne_link(ordner: &Path, rel: &str) -> Result<Option<PathBuf>, String> {
+    let mut p = ordner.to_path_buf();
+    for teil in rel.split('/').filter(|t| !t.is_empty()) {
+        p.push(teil);
+        match std::fs::symlink_metadata(&p) {
+            Ok(md) if md.file_type().is_symlink() => {
+                return Err(format!("directory {rel} goes through a link"))
+            }
+            Ok(md) if md.is_dir() => {}
+            Ok(_) => return Err(format!("{rel} is not a directory")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(format!("directory {rel} not readable: {e}")),
+        }
+    }
+    Ok(Some(p))
+}
+
 /// Liest die Dateien des Rezepts aus `ordner`: je Muster dessen Ordner (ohne Unterordner), jede
 /// passende Datei. Abgelehnt wird der ganze Lauf, wenn ein Ordner oder eine passende Datei ein Link
 /// ist, eine passende Datei keine reguläre Datei ist, `pruefen` eine Datei ablehnt (Richtlinie)
@@ -292,6 +311,10 @@ pub fn diagnose_zeilen(l: &Prueflauf) -> Vec<String> {
 /// dem abgebildeten Ordner ([`Rezept::echter_name`]); `pruefen` bekommt den Namen im Arbeitsordner,
 /// ebenso die Meldungen. Dateien mit dem Namen einer Beigabe werden nicht gelesen (die Beigabe kommt
 /// aus dem Plan, [`Rezept::auswahl`]).
+///
+/// AP 4.K-d, V4 (Prüfplan Version 4): Einzelne Dateien ([`Rezept::einzeldateien`]) werden genau unter
+/// ihrem Namen im Arbeitsordner gelesen, mit denselben Regeln für Links, Richtlinie und Grenzen.
+/// Fehlt eine, scheitert der Bau an der Quelle, die sie liest.
 pub fn dateien_sammeln(
     ordner: &Path,
     rezept: &Rezept,
@@ -306,33 +329,29 @@ pub fn dateien_sammeln(
     let unterordner: BTreeMap<&str, String> = rezept
         .dateien
         .iter()
-        .filter(|m| !rezept.ist_beigabe(m))
+        .filter(|m| !rezept.ist_beigabe(m) && rezept.einzeldatei(m).is_none())
         .map(|m| m.rsplit_once('/').map_or("", |(d, _)| d))
         .map(|d| (d, rezept.echter_name(d)))
         .collect();
     let mut gefunden: Vec<(String, PathBuf)> = Vec::new();
-    for (kettenordner, rel_ordner) in &unterordner {
-        // jeder Teil unterhalb des Arbeitsordners: vorhanden, Ordner, kein Link
-        let mut p = ordner.to_path_buf();
-        let mut fehlt = false;
-        for teil in rel_ordner.split('/').filter(|t| !t.is_empty()) {
-            p.push(teil);
-            match std::fs::symlink_metadata(&p) {
-                Ok(md) if md.file_type().is_symlink() => {
-                    return Err(format!("directory {rel_ordner} goes through a link"))
-                }
-                Ok(md) if md.is_dir() => {}
-                Ok(_) => return Err(format!("{rel_ordner} is not a directory")),
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                    fehlt = true;
-                    break;
-                }
-                Err(e) => return Err(format!("directory {rel_ordner} not readable: {e}")),
-            }
-        }
-        if fehlt {
+    for e in &rezept.einzeldateien {
+        let (rel_ordner, name) = e.von.rsplit_once('/').unwrap_or(("", &e.von));
+        let Some(p) = ordner_ohne_link(ordner, rel_ordner)? else {
             continue;
+        };
+        let p = p.join(name);
+        match std::fs::symlink_metadata(&p) {
+            Ok(md) if md.file_type().is_symlink() => return Err(format!("{} is a link", e.von)),
+            Ok(md) if md.is_file() => gefunden.push((e.nach.clone(), p)),
+            Ok(_) => return Err(format!("{} is not a regular file", e.von)),
+            Err(x) if x.kind() == std::io::ErrorKind::NotFound => {}
+            Err(x) => return Err(format!("{} not readable: {x}", e.von)),
         }
+    }
+    for (kettenordner, rel_ordner) in &unterordner {
+        let Some(p) = ordner_ohne_link(ordner, rel_ordner)? else {
+            continue;
+        };
         let eintraege =
             std::fs::read_dir(&p).map_err(|e| format!("directory {rel_ordner}: {e}"))?;
         for e in eintraege {
@@ -345,7 +364,10 @@ pub fn dateien_sammeln(
             } else {
                 format!("{kettenordner}/{name}")
             };
-            if rezept.ist_beigabe(&rel) || !rezept.dateien.iter().any(|m| muster_passt(m, &rel)) {
+            if rezept.ist_beigabe(&rel)
+                || rezept.einzeldatei(&rel).is_some()
+                || !rezept.dateien.iter().any(|m| muster_passt(m, &rel))
+            {
                 continue;
             }
             let echt = rezept.echter_name(&rel);
@@ -456,7 +478,11 @@ fn plan_der_nachweise(tm: &TaskManager, haupt: &str) -> Result<Freigegeben, Stri
     if a.status == proxy_tasks::ApprovalStatus::Consumed
         && tm.store().now_ms() < plan.gueltig_bis_ms
     {
-        return Ok(Freigegeben { plan, approval_id });
+        return Ok(Freigegeben {
+            plan,
+            approval_id,
+            schritt: None,
+        });
     }
     Err(g)
 }
@@ -663,10 +689,12 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
             Err(g) => return Antwort::nicht(&g, None),
         };
         let haupt = inhaber.haupt.as_str();
-        let frei = match prueflauf::freigegebener_plan(tm, haupt) {
+        let mut frei = match prueflauf::freigegebener_plan(tm, haupt) {
             Ok(f) => f,
             Err(g) => return Antwort::nicht(&g, None),
         };
+        // AP 4.K-d, V5: Läufe zählen auch je Schritt
+        frei.schritt = inhaber.schritt().then(|| task.to_owned());
         // AP 4.I-b, I-V11: eine Strang-Sitzung baut die Dateien ihrer Kopie; der Prüfplan nennt
         // den Hauptordner
         let ordner = sitzung.arbeitsordner.as_path();
@@ -791,8 +819,13 @@ pub enum Tor {
     /// Das Gate greift nicht: Sitzung ohne Task, Task nicht `RUNNING` oder ohne Prüfplan.
     Frei,
     /// Alle Rezepte des Plans sind für die aktuellen Dateien bestanden; der Zug endet. Nachweise
-    /// `<prüf-task>:<dateistand>` je Rezept (für `pruefplan`, F-E4).
-    Bestanden { nachweise: Vec<String> },
+    /// `<prüf-task>:<dateistand>` je Rezept (für `pruefplan`, F-E4). `warnungen` (AP 4.K-d, V3):
+    /// was der Prüfplan nicht belegt; sie stehen auch im Ereignis und werden beim Abschluss zu
+    /// Warnungen des Task.
+    Bestanden {
+        nachweise: Vec<String>,
+        warnungen: Vec<String>,
+    },
     /// Der Zug geht weiter: `text` an das Modell, `hinweis` für den Benutzer. `ziehung`: dafür
     /// wurde ein Prüflauf gezogen.
     Weiter {
@@ -806,6 +839,12 @@ pub enum Tor {
     /// ohne bestandenen Lauf nicht abschließen.
     Gestoert { grund: String },
 }
+
+/// `ergebnis` der Rückfrage, wenn das Modell keine Datei geändert hat (AP 4.K-d, V3).
+pub const NACHFRAGE: &str = "NACHFRAGE";
+const KEINE_AENDERUNG: &str = "no file was changed in this task";
+/// Höchstens so viele Dateien nennt die Warnung zu nicht geprüften Dateien.
+const MAX_UNGEPRUEFT: usize = 20;
 
 const STILLSTAND_ENDE: &str = "the same errors came back after the status report; no further \
 builds, the task ends as NOT VERIFIED when you finish";
@@ -1064,7 +1103,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         let Some(vorgelegt) = tm.check_plan(haupt).map_err(|e| e.to_string())? else {
             return Ok(Tor::Frei);
         };
-        let frei = match prueflauf::freigegebener_plan(tm, haupt) {
+        let mut frei = match prueflauf::freigegebener_plan(tm, haupt) {
             Ok(f) => f,
             Err(g) => {
                 return beenden(
@@ -1076,6 +1115,8 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 )
             }
         };
+        // AP 4.K-d, V5: Läufe zählen auch je Schritt
+        frei.schritt = inh.schritt().then(|| task.to_owned());
         let sha = frei.plan.sha256();
         // AP 4.I-b, I-V11: Dateien der Kopie einer Strang-Sitzung, Prüfplan des Hauptordners
         let ordner = sitzung.arbeitsordner.clone();
@@ -1139,13 +1180,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             }
         }
         if offen.is_empty() {
-            festhalten(
-                tm,
-                task,
-                goose,
-                json!({ "ergebnis": "PASS", "nachweise": nachweise }),
-            )?;
-            return Ok(Tor::Bestanden { nachweise });
+            return bestanden(tm, task, &inh, goose, &frei, nachweise);
         }
 
         // Dateien unverändert seit einem Lauf, der mit Compiler-Fehlern scheiterte: GCC liefert
@@ -1209,6 +1244,23 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 ),
                 &bericht,
             );
+        }
+
+        // AP 4.K-d, V5: alle Läufe des Schritts verbraucht (das ganze Kontingent hat
+        // `freigegebener_plan` schon geprüft)
+        if let Some(s) = &frei.schritt {
+            let n = tm
+                .step_check_runs(frei.approval_id, s)
+                .map_err(|e| e.to_string())?;
+            if n >= MAX_CHECK_RUNS {
+                return beenden(
+                    tm,
+                    task,
+                    goose,
+                    &format!("all {MAX_CHECK_RUNS} check runs of this step are used"),
+                    nachweis(CheckStatus::NotExecuted, sha.as_str()),
+                );
+            }
         }
 
         // Prüfläufe
@@ -1283,14 +1335,133 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 }
             }
         }
+        bestanden(tm, task, &inh, goose, &frei, nachweise)
+    }
+}
+
+/// AP 4.K-d, V3 (Messung K2): Alle Rezepte sind für die aktuellen Dateien bestanden. Das sagt noch
+/// nicht, dass das Modell etwas getan hat oder dass der Prüfplan seine Änderungen sieht.
+///
+/// - **Keine Datei geändert** ([`crate::aenderungen`]): zuerst eine Rückfrage. Bleibt es dabei,
+///   endet der Task mit `NOT_VERIFIED` (D-V2): Ein Prüflauf unveränderter Dateien belegt keine
+///   erledigte Aufgabe. Mit Arbeitsplan zählt die ganze Aufgabe: Ein Schritt darf ohne Änderung
+///   enden (etwa „Bau prüfen“); hat kein Schritt etwas geändert, gilt die Regel für den letzten.
+/// - **Geänderte Dateien, die kein Rezept liest:** `PASS` mit einer Warnung, die sie nennt.
+fn bestanden(
+    tm: &mut TaskManager,
+    task: &str,
+    inh: &Inhaber,
+    goose: &Value,
+    frei: &Freigegeben,
+    nachweise: Vec<String>,
+) -> Result<Tor, String> {
+    let geaendert = crate::aenderungen::geaenderte(tm, task)?;
+    if geaendert.is_empty() && (!inh.schritt() || letzter_ohne_aenderung(tm, task, inh)?) {
+        let gefragt = ereignisse(tm, task, EREIGNIS_TOR)?
+            .iter()
+            .any(|p| p["ergebnis"] == NACHFRAGE);
+        if gefragt {
+            return beenden(
+                tm,
+                task,
+                goose,
+                &format!("{KEINE_AENDERUNG}, also after being asked"),
+                nachweis(CheckStatus::NotExecuted, frei.plan.sha256().as_str()),
+            );
+        }
         festhalten(
             tm,
             task,
             goose,
-            json!({ "ergebnis": "PASS", "nachweise": nachweise }),
+            json!({ "ergebnis": NACHFRAGE, "grund": KEINE_AENDERUNG, "nachweise": nachweise }),
         )?;
-        Ok(Tor::Bestanden { nachweise })
+        return Ok(Tor::Weiter {
+            text: format!(
+                "{TOR_PRAEFIX} The current files build, but {KEINE_AENDERUNG}. If a change is \
+                 needed, make it now with edit or write; describing it is not enough. If no change \
+                 is needed, say why and finish again; the task then ends as NOT VERIFIED, because a \
+                 build of unchanged files proves nothing."
+            ),
+            hinweis: format!(
+                "Proxy check: the current files build, but {KEINE_AENDERUNG}; the model is asked \
+                 once and the turn continues."
+            ),
+            ziehung: false,
+        });
     }
+    let mut warnungen = Vec::new();
+    let ungeprueft: Vec<&str> = geaendert
+        .iter()
+        .filter(|d| {
+            !frei
+                .plan
+                .rezepte
+                .iter()
+                .any(|r| r.deckt_pfad(d, cfg!(windows)))
+        })
+        .map(String::as_str)
+        .collect();
+    if !ungeprueft.is_empty() {
+        let mut liste = ungeprueft
+            .iter()
+            .take(MAX_UNGEPRUEFT)
+            .copied()
+            .collect::<Vec<_>>()
+            .join(", ");
+        if ungeprueft.len() > MAX_UNGEPRUEFT {
+            liste.push_str(&format!(" and {} more", ungeprueft.len() - MAX_UNGEPRUEFT));
+        }
+        warnungen.push(format!(
+            "changed files that no recipe of the check plan reads: {liste}"
+        ));
+    }
+    festhalten(
+        tm,
+        task,
+        goose,
+        json!({ "ergebnis": "PASS", "nachweise": nachweise, "geaendert": geaendert.len(),
+                "warnungen": warnungen }),
+    )?;
+    Ok(Tor::Bestanden {
+        nachweise,
+        warnungen,
+    })
+}
+
+/// Hat auch kein anderer Schritt des Arbeitsplans etwas geändert, und haben alle anderen das Gate
+/// schon bestanden? Dann ist `task` der letzte, der noch etwas hätte ändern können.
+fn letzter_ohne_aenderung(tm: &TaskManager, task: &str, inh: &Inhaber) -> Result<bool, String> {
+    let Some(wp) = tm.work_plan(&inh.haupt).map_err(|e| e.to_string())? else {
+        return Ok(true);
+    };
+    for s in &wp.plan.schritte {
+        let id = s.task_id(&inh.haupt);
+        if id == task {
+            continue;
+        }
+        // Ein Schritt, den es noch nicht gibt, hat keine Ereignisse
+        let fertig = ereignisse(tm, &id, EREIGNIS_TOR)?
+            .last()
+            .is_some_and(|p| p["ergebnis"] == "PASS");
+        if !fertig || !crate::aenderungen::geaenderte(tm, &id)?.is_empty() {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Warnungen der letzten bestandenen Entscheidung des Stop-Gate zu `task` (für den Abschluss).
+pub(crate) fn torwarnungen(tm: &TaskManager, task: &str) -> Result<Vec<String>, String> {
+    Ok(ereignisse(tm, task, EREIGNIS_TOR)?
+        .iter()
+        .rev()
+        .find(|p| p["ergebnis"] == "PASS")
+        .and_then(|p| p["warnungen"].as_array())
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(str::to_owned)
+        .collect())
 }
 
 /// Nach einem gescheiterten Prüflauf des Stop-Gate: Diagnosen an das Modell, Lagemeldung oder
@@ -1304,7 +1475,7 @@ fn nach_fail(
     l: &Prueflauf,
 ) -> Result<Tor, String> {
     let z = &l.ziehung;
-    let rest = z.max_laeufe.saturating_sub(z.k);
+    let rest = z.rest;
     let beleg = nachweis(
         CheckStatus::Failed,
         &format!("{}:{}", z.kind, l.dateistand.as_str()),
@@ -1314,10 +1485,16 @@ fn nach_fail(
             tm,
             task,
             goose,
-            &format!(
-                "all {} approved check runs are used and the last build failed",
-                z.max_laeufe
-            ),
+            &if z.k == z.max_laeufe {
+                format!(
+                    "all {} approved check runs are used and the last build failed",
+                    z.max_laeufe
+                )
+            } else {
+                format!(
+                    "all {MAX_CHECK_RUNS} check runs of this step are used and the last build failed"
+                )
+            },
             beleg,
         );
     }
@@ -1488,7 +1665,7 @@ fn werkzeug() -> Tool {
         "properties": {
             "recipe": {
                 "type": "string",
-                "description": "Name of the recipe in the check plan; optional if the plan has only one."
+                "description": "Name of the recipe in the check plan of this task, not of a compiler or a CMake preset. Leave it out if the plan has only one recipe."
             }
         },
         "additionalProperties": false
