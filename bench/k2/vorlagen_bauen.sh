@@ -96,7 +96,7 @@ C
     for n in $kopfdateien; do
         cat <<C
 #if __has_include("inc/clib/core/$n.h")
-static const unsigned char kopf_$n[] = {
+static const unsigned char kopf_${n}[] = {
 #embed "inc/clib/core/$n.h"
 };
 #define KOPF_$n {"clib/core/$n.h", kopf_$n, sizeof kopf_$n},
