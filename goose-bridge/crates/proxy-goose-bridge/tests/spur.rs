@@ -648,23 +648,25 @@ fn gleiche_anfragen_mit_und_ohne_spur() {
             json_von(&out)
         };
         assert_eq!(e["schritt"]["zustand"], "COMPLETED", "{e}");
-        let ordner = pfad(&f.x.a.wurzel);
+        // Der Ordner des Laufs heißt je Lauf anders. In Argumenten eines Werkzeugaufrufs steht er
+        // als JSON in JSON: unter Windows sind seine Trenner dort zweimal maskiert.
         let echt = pfad(&f.x.a.wurzel.canonicalize().expect("wurzel"));
+        let ordner: Vec<String> = [echt, pfad(&f.x.a.wurzel)]
+            .into_iter()
+            .flat_map(|o| {
+                let einmal = in_json(&o);
+                [in_json(&einmal), einmal]
+            })
+            .collect();
         let anfragen: Vec<(String, Vec<(String, String)>)> = f
             .server
             .empfangen()
             .into_iter()
             .filter(|e| e.pfad == "/v1/chat/completions")
             .map(|e| {
-                let t = e
-                    .koerper
-                    .replace(
-                        &json!(echt).to_string()[1..]
-                            .trim_end_matches('"')
-                            .to_owned(),
-                        "W",
-                    )
-                    .replace(json!(ordner).to_string()[1..].trim_end_matches('"'), "W");
+                let t = ordner
+                    .iter()
+                    .fold(e.koerper, |t, o| t.replace(o.as_str(), "W"));
                 let kopf = e
                     .kopf
                     .into_iter()
@@ -689,6 +691,12 @@ fn gleiche_anfragen_mit_und_ohne_spur() {
     assert_eq!(ohne, mit);
     // Der Event Store bekommt dieselben Ereignisse in derselben Reihenfolge
     assert_eq!(arten_ohne, arten_mit);
+}
+
+/// `t`, wie es in einem JSON-Text steht (ohne die Anführungszeichen).
+fn in_json(t: &str) -> String {
+    let j = json!(t).to_string();
+    j[1..j.len() - 1].to_owned()
 }
 
 /// Ersetzt Datum und Uhrzeit (`2026-12-25 13:04:05`, `2026-12-25 13:04`).
