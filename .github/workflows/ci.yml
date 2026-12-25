@@ -1,9 +1,24 @@
 name: CI
 
+# Windows First (ADR-034): Windows prueft jeden Push. Was sonst noch laeuft, waehlt der Auftrag
+# "stufe" nach den geaenderten Dateien. Alles auf drei Systemen: von Hand mit "vollstaendig".
+# Regeln und Beispiele: docs/DEVELOPMENT.md, Abschnitt "Pruefstufen der CI".
 on:
   push:
   pull_request:
   workflow_dispatch:
+    inputs:
+      umfang:
+        description: Welche Pruefungen sollen laufen?
+        type: choice
+        options: [vollstaendig, messpaket, automatisch]
+        default: vollstaendig
+
+# Ein neuer Push bricht nur aeltere Pushes auf demselben Zweig ab. Die Auswahl vergleicht mit dem
+# letzten bestandenen Lauf, deshalb geht dabei keine Aenderung verloren.
+concurrency:
+  group: ci-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -14,12 +29,45 @@ env:
   RUST_BACKTRACE: "1"
 
 jobs:
+  stufe:
+    name: stufe (Auswahl der Pruefungen)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+    outputs:
+      code: ${{ steps.wahl.outputs.code }}
+      paket: ${{ steps.wahl.outputs.paket }}
+      mess: ${{ steps.wahl.outputs.mess }}
+      kern: ${{ steps.wahl.outputs.kern }}
+      bruecke: ${{ steps.wahl.outputs.bruecke }}
+      ressourcen: ${{ steps.wahl.outputs.ressourcen }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      - name: Auswahl selbst pruefen
+        run: |
+          shellcheck -S warning .github/ci/*.sh
+          bash .github/ci/stufe_pruefen.sh
+      - name: Stufe waehlen
+        id: wahl
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EREIGNIS: ${{ github.event_name }}
+          UMFANG: ${{ inputs.umfang }}
+          PR_BASIS: ${{ github.event.pull_request.base.sha }}
+          LAUF: ${{ github.run_id }}
+        run: bash .github/ci/waehlen.sh "$RUNNER_TEMP"
+
   test:
     name: test (${{ matrix.os }})
+    needs: stufe
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: ${{ fromJSON(needs.stufe.outputs.kern) }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -66,6 +114,8 @@ jobs:
 
   deny:
     name: cargo-deny (licenses, advisories, sources)
+    needs: stufe
+    if: needs.stufe.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v7
@@ -74,11 +124,28 @@ jobs:
           tool: cargo-deny@0.22.3
       - name: cargo deny
         run: cargo deny --locked check
+      # Hier und nicht in goose-bridge: So laeuft die Pruefung bei jeder Codeaenderung, auch wenn
+      # die Bridge nur unter Windows getestet wird.
+      - name: Goose holen (9cb35ed mit P-A, P-B, P-C)
+        run: |
+          rustup toolchain install --profile minimal
+          cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
+      - name: cargo deny (Bridge; Wildcard nur fuer das Crate goose)
+        working-directory: goose-bridge
+        shell: bash
+        run: |
+          cargo deny --locked --color never check 2>&1 | tee deny.log
+          test "${PIPESTATUS[0]}" -eq 0
+          if grep 'warning\[wildcard\]' deny.log | grep -v "for crate 'goose'\."; then
+            echo "Wildcard-Abhaengigkeit ausserhalb des Crates goose"; exit 1
+          fi
 
   # AP 4.K-a (ADR-028): Pruefplan-Vorlagen der Messung K2 gegen clib am festen Commit des
   # Aufgabenpakets. Hier laeuft kein Modell, und es wird nichts gemessen.
   k2-paket:
     name: k2-paket (ubuntu-24.04, Vorlagen gegen clib, Messpaket)
+    needs: stufe
+    if: needs.stufe.outputs.code == 'true'
     runs-on: ubuntu-24.04
     env:
       PROXY_BIN: ${{ github.workspace }}/target/debug/proxy
@@ -148,10 +215,12 @@ jobs:
   # der entstandene Baum wird gegen den erwarteten geprueft.
   goose-bridge:
     name: goose-bridge (${{ matrix.os }})
+    needs: stufe
+    if: needs.stufe.outputs.code == 'true'
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, macos-15]
+        os: ${{ fromJSON(needs.stufe.outputs.bruecke) }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     env:
@@ -208,23 +277,11 @@ jobs:
           prompt_and_skill_lifecycle builtin_commands_win_over_skills_and_recipes
       - name: Stand nach dem Bauen unveraendert
         run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml -- --pruefen
-      - uses: taiki-e/install-action@v2
-        if: runner.os == 'Linux'
-        with:
-          tool: cargo-deny@0.22.3
-      - name: cargo deny (Bridge; Wildcard nur fuer das Crate goose)
-        if: runner.os == 'Linux'
-        working-directory: goose-bridge
-        shell: bash
-        run: |
-          cargo deny --locked --color never check 2>&1 | tee deny.log
-          test "${PIPESTATUS[0]}" -eq 0
-          if grep 'warning\[wildcard\]' deny.log | grep -v "for crate 'goose'\."; then
-            echo "Wildcard-Abhaengigkeit ausserhalb des Crates goose"; exit 1
-          fi
 
   broker-msvc:
     name: broker (windows-2025, MSVC)
+    needs: stufe
+    if: needs.stufe.outputs.code == 'true'
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
@@ -251,6 +308,8 @@ jobs:
 
   broker-mingw:
     name: broker (windows-2025, MSYS2 UCRT64 GCC)
+    needs: stufe
+    if: needs.stufe.outputs.code == 'true'
     runs-on: windows-2025
     timeout-minutes: 20
     defaults:
@@ -293,12 +352,14 @@ jobs:
   # nehmen dafuer eine Ersatzbibliothek mit zwei Karten.
   ressourcen:
     name: ressourcen (${{ matrix.os }})
+    needs: stufe
+    if: needs.stufe.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-2025, ubuntu-24.04, macos-15]
+        os: ${{ fromJSON(needs.stufe.outputs.ressourcen) }}
     steps:
       - uses: actions/checkout@v7
       - name: Bauen
@@ -314,6 +375,8 @@ jobs:
   # fuer AppContainer), der Laufordner im AC-Ordner des Wegwerfprofils.
   broker-e2e:
     name: broker e2e (windows-2025, MSVC + Rust)
+    needs: stufe
+    if: needs.stufe.outputs.code == 'true'
     runs-on: windows-2025
     timeout-minutes: 30
     defaults:
@@ -408,7 +471,8 @@ jobs:
   gcc-einzelschritte:
     name: gcc einzelschritte (windows-2025, GCC 15.2.0 im AppContainer)
     # K-V4: der Trockenlauf des Messablaufs nutzt das Messpaket
-    needs: k2-paket
+    needs: [stufe, k2-paket]
+    if: needs.stufe.outputs.code == 'true'
     runs-on: windows-2025
     # 60: mit dem E2E von proxy_verify (V-6) baut der Job auch Goose und die Bridge.
     timeout-minutes: 60
@@ -778,7 +842,8 @@ jobs:
   # Abnahmelauf desselben CI-Laufs geprueft hat. Skript-Server statt Modell, keine Messung.
   k2-programme:
     name: k2-programme (windows-2025, Programmpaket und Anleitung)
-    needs: [k2-paket, abnahme-paket]
+    needs: [stufe, k2-paket, abnahme-paket]
+    if: needs.stufe.outputs.mess == 'true'
     runs-on: windows-2025
     timeout-minutes: 120
     defaults:
@@ -937,7 +1002,8 @@ jobs:
   # Skript-Server schrieb die Referenzloesungen: Der Patch muss ihnen gleichen, ohne neue CR.
   k2-auswertung:
     name: k2-auswertung (ubuntu-24.04, Trockenlauf aus Windows)
-    needs: gcc-einzelschritte
+    needs: [stufe, gcc-einzelschritte]
+    if: needs.stufe.outputs.mess == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -993,6 +1059,8 @@ jobs:
   # und Lauf-ID. Eigener Job: die uebrigen Jobs bleiben unveraendert.
   abnahme-paket:
     name: abnahme-paket (windows-2025, statische Laufzeit, Abnahmelauf mit den Paketdateien)
+    needs: stufe
+    if: needs.stufe.outputs.paket == 'true'
     runs-on: windows-2025
     timeout-minutes: 60
     defaults:

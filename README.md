@@ -1,19 +1,35 @@
 # proxy-v3
 
 Kern eines lokalen, modularen KI-Agenten-Harness („Proxy“). Leitprinzip:
-**Korrektheit vor Geschwindigkeit**. Windows zuerst, Linux und macOS werden
-in der CI mitgeprüft.
+**Korrektheit vor Geschwindigkeit**.
 
-Dieses Repository enthält Arbeitspaket 1 (AP 1): die Grundlagen, auf denen
-alle späteren Teile aufbauen. Es enthält **noch keine** Agentenlogik, kein
-LLM und **keine Goose-Integration** (siehe [docs/STATUS.md](docs/STATUS.md)).
+**Windows First** (ADR-034): Entwickelt, geprüft und abgenommen wird für Windows. Der Kern bleibt
+neutral, der vorhandene Code für Linux und macOS und seine Tests bleiben erhalten und laufen
+auf Anforderung. Die Portierung beider Systeme folgt nach Version 1.0. Programme startet der Proxy
+bisher nur unter Windows, weil es nur dort eine Sandbox gibt; sonst lehnt er jeden Start ab.
 
-| Crate | Inhalt |
+Das Repository enthält den Kern, den Sandbox-Broker und die Anbindung an
+[Goose](https://github.com/aaif-goose/goose) als Agentenkern (AP 1, AP 3 und der größte Teil von AP 4).
+Ein Modell ist nicht enthalten, der Proxy verbindet sich mit einem eigenen Modellserver. Es gibt
+noch keine veröffentlichte Version. Was fertig, geprüft und offen ist, steht in
+[docs/STATUS.md](docs/STATUS.md).
+
+| Ordner | Inhalt |
 |---|---|
-| `proxy-store` | SQLite-Event-Store: WAL, `synchronous=FULL`, Append-only per Trigger, SHA-256-Hash-Kette, Komponenten-Migrationen |
-| `proxy-tasks` | Task-Manager mit 15 Zuständen, Nachweispflicht für Abschlüsse, Freigaben nur durch Menschen |
-| `proxy-policy` | Policy Engine: deny-by-default, TOML-Regeln, Pfad-, Link- und Netzwerkprüfung, Audit-Ereignisse |
-| `proxy-cli` | Kommandozeile `proxy` (`status`, `policy check`) |
+| `crates/proxy-store` | SQLite-Event-Store: WAL, `synchronous=FULL`, Append-only per Trigger, SHA-256-Hash-Kette, Komponenten-Migrationen |
+| `crates/proxy-tasks` | Task-Manager mit 15 Zuständen, Nachweispflicht für Abschlüsse, Freigaben nur durch Menschen |
+| `crates/proxy-policy` | Policy Engine: deny-by-default, TOML-Regeln, Pfad-, Link- und Netzwerkprüfung, Audit-Ereignisse |
+| `crates/proxy-sandbox` | Client des Sandbox-Brokers, Garantietabelle, Prüfpläne, Bauen und Testen mit GCC |
+| `crates/proxy-plan` | Arbeitspläne: Format, Prüfung, nächster Schritt |
+| `crates/proxy-context` | Context Engine: Schichten mit Budget je Modell |
+| `crates/proxy-models` | Modellprofile, VRAM-Budget, Slots |
+| `crates/proxy-index`, `crates/proxy-knowledge` | lesende Werkzeuge für das Modell, Wissen über `clib`, Format der Gedächtnis-Einträge |
+| `crates/proxy-diagnostics` | Spur je Aufgabe aufnehmen und auswerten, nur beobachtend |
+| `crates/proxy-bench` | Aufgabenpaket und Auswertung der Messungen |
+| `crates/proxy-cli` | Kommandozeile `proxy` |
+| `broker/` | Sandbox-Broker für Windows (C11, AppContainer) |
+| `goose-bridge/` | eigener Workspace: Anbindung an Goose und Kommandozeile `proxy-goose` |
+| `ressourcen/` | Messprogramm der Diagnose (C11) |
 
 ## Schnellstart
 
@@ -32,6 +48,7 @@ Laufwerk E:) und Ausnahmen stehen in [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md).
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) – Aufbau und Datenfluss
 - [docs/DECISIONS.md](docs/DECISIONS.md) – Architekturentscheidungen (ADR)
 - [docs/TASK_STATES.md](docs/TASK_STATES.md) – Zustände, Übergänge, Wächter
+- [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) – Einrichtung, Befehle, Prüfstufen der CI
 - [docs/POLICY.md](docs/POLICY.md) – Regelformat, Semantik, Grenzen
 - [docs/POLICY_ATTACK_CASES.md](docs/POLICY_ATTACK_CASES.md) – Angriffsfälle
 - [docs/STATUS.md](docs/STATUS.md) – Umsetzungsstand, bekannte Grenzen und offene Punkte

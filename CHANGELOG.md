@@ -886,6 +886,10 @@
   Warnschaltern des Projekts, neue Plan-Hashes (MA-03).
 
 ### CI
+- Windows First (ADR-034): vier Prüfstufen. Der neue Job `stufe` wählt sie nach den Dateien, die sich seit dem
+  letzten bestandenen Lauf geändert haben (`.github/ci/`); alles auf drei Systemen startet man von Hand mit
+  `umfang=vollstaendig`. Ein neuer Push bricht ältere Läufe desselben Zweigs ab. `cargo deny` der Bridge läuft
+  im Job `deny`. Kein Test ist entfallen.
 - AP 4.L: Job `ressourcen` (Windows, Linux, macOS), Bau und Tests zusätzlich in `broker-mingw`; Szenario
   K2-09 im Trockenlauf; `proxy-ressourcen.exe` im Paket `proxy-k2-programme`.
 - Job `gcc-einzelschritte`: MSYS2-Pakete auf die Versionen des Zielrechners gepinnt (gcc 15.2.0-8,

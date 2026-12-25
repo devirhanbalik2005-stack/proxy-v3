@@ -2081,7 +2081,7 @@ nicht anders angegeben.
 ## ADR-033: Werkzeugliste, Prüfläufe und Prüfplan nach der Ursachenanalyse (Paket 1, MA-01 bis MA-03)
 
 - **Status:** Verbesserungsplan `ap4/AP4_ANALYSE_LEISTUNGSEINBUSSEN.md`, Paket 1 freigegeben am 25.12.2026,
-  14:28 („Broker, Sandbox und Richtlinie bleiben gleich“). Umgesetzt, noch nicht abgenommen.
+  14:28 („Broker, Sandbox und Richtlinie bleiben gleich“). Abgenommen am 25.12.2026, 20:15.
 - **Kontext:** K2 und K2b zeigen drei Ursachen, die im Proxy selbst liegen. Goose stellt sich dem Modell als
   Agent mit Terminal vor und bietet Werkzeuge an, die der Proxy immer ablehnt. `build` und Stop-Gate zogen
   Prüfläufe für unveränderte Dateien, und ein verbrauchtes Kontingent nahm einem bestandenen Stand den
@@ -2136,3 +2136,40 @@ nicht anders angegeben.
 - **Nachweis:** `goose-bridge/.../tests/grundanweisung.rs`, `ausweichen.rs`, `ohne_lauf.rs`, `testprogramme.rs`;
   `pruefplan::tests::v5_*`, `prueflauf::tests::einzelnes_testprogramm_ist_kein_nachweis_fuer_das_rezept`;
   `crates/proxy-sandbox/tests/k2_vorlagen.rs`; `bench/k2/vorlagen_pruefen.sh` (17 Aufgaben, 5 Gegenproben).
+
+## ADR-034: Windows First und Prüfstufen der CI
+
+- **Status:** Strategie `ap4/AP4_STRATEGIE_WINDOWS_FIRST.md` freigegeben am 25.12.2026, 20:02.
+- **Kontext:** Bisher prüfte jeder Push alles auf Windows, Linux und macOS (18 Aufträge). In 175 Läufen hatten
+  44 Aufträge unter Windows, 3 unter Linux und 1 unter macOS einen echten Fehler; keiner davon war ein
+  Plattformfehler, den nur Linux oder macOS zeigte. 78 macOS-Aufträge liefen nicht, weil GitHub keinen Rechner
+  zuteilte. Am längsten dauert das Programmpaket der Messung, das auch bei reinen Codeänderungen lief.
+- **Entscheidung (Windows First):** Entwickelt, geprüft und abgenommen wird für Windows. Linux und macOS
+  bekommen nach Version 1.0 eine Portierungsphase und halten bis dahin keine Abnahme auf. Vor der Abnahme eines
+  ganzen Arbeitspakets läuft einmal alles auf drei Systemen, als Frühwarnung. Vorhandener Code und Tests für
+  beide Systeme bleiben. Paket 1 (ADR-033) wurde noch nach der alten Regel abgenommen.
+- **Entscheidung (Schnittstellen):** Code nur für Windows steht hinter einer dieser Schnittstellen:
+  `FsCheck` und `PathFlavor` (`proxy-policy`), Modul `plattform` in `proxy-sandbox::ablage`, `SandboxDienst` und
+  `garantien` (`proxy-sandbox`), `BrokerQuelle` (`proxy-goose-bridge::cli`), `ressourcen/src/rm.h`. Ohne Backend
+  bleibt es bei der Ablehnung jedes Programmstarts.
+- **Entscheidung (vier Stufen):** `dokumente`, `normal`, `messpaket`, `vollstaendig`; Inhalt in
+  `docs/DEVELOPMENT.md`. Kein Test entfällt: „vollstaendig“ führt alle 18 Aufträge auf drei Systemen aus.
+  Die Kerntests laufen in jeder Stufe. Änderungen an Broker, Sandbox, Richtlinie und Task-Manager bekommen
+  zusätzlich den Abnahmelauf mit den Paketdateien. Vor jeder Messung ist `messpaket` Pflicht.
+- **Entscheidung (Vergleich mit dem letzten bestandenen Lauf):** Die Auswahl vergleicht nicht mit dem vorigen
+  Push. Sonst könnte ein kleiner Push die Änderungen eines roten oder abgebrochenen Laufs verstecken. Es zählen
+  nur Läufe dieses Repositorys nach Push oder von Hand; ein Pull Request aus einem Fork kann keinen Stand als
+  geprüft melden. Ohne bekannten Vergleich läuft `messpaket`, unbekannte Pfade gelten als Code.
+- **Entscheidung (Abbruch):** Ein neuer Push bricht den laufenden Lauf desselben Zweigs ab. Läufe von Hand und
+  Läufe zu Pull Requests bricht er nicht ab.
+- **Entscheidung (Lizenzprüfung der Bridge):** `cargo deny` für `goose-bridge/` läuft jetzt im Auftrag `deny`
+  statt im Linux-Zweig von `goose-bridge`, damit sie bei jeder Codeänderung läuft.
+- **Verworfen:** Pfadfilter von GitHub (`paths:`), weil sie nur den letzten Push sehen und als Pflichtprüfung
+  hängen blieben; ein nächtlicher Lauf, weil GitHub Zeitpläne nur auf dem Standardzweig startet; ein
+  Zwischenspeicher für Bauergebnisse in diesem Schritt.
+- **Grenzen:** Fehler nur unter Linux oder macOS fallen später auf, auch Clippy-Meldungen in Code nur für diese
+  Systeme. Ein Fehler im Programmpaket kann erst vor der nächsten Messung auffallen.
+- **Nicht geändert:** Sicherheitsmodell, Broker, Richtlinie, Tests, Messungen und ihre Ergebnisse.
+- **Nachweis:** `.github/ci/stufe_pruefen.sh` (44 Fälle, 9 Gegenproben von Hand). Nachgerechnet mit 174
+  früheren Pushes: 35 Dokumente, 66 normal, 73 Messpaket, 1.317 statt 2.123 Aufträge; jeder Lauf mit einem
+  Fehler wäre auch mit der Auswahl rot geworden.

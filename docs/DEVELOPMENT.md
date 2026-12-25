@@ -61,7 +61,48 @@ PROXY_REGEN_DOCS=1 cargo test -p proxy-tasks --test tasks doc_table
 PROXY_REGEN_DOCS=1 cargo test -p proxy-policy --test attack_cases doc_table
 ```
 
+## Prüfstufen der CI
+
+Entwickelt und abgenommen wird für Windows (ADR-034). Welche Prüfungen ein Push braucht, wählt der
+Auftrag `stufe` nach den geänderten Dateien. Er vergleicht mit dem letzten **bestandenen** Lauf, nicht
+mit dem vorigen Push. Die Zusammenfassung des Laufs zeigt Stufe, Grund und Dateien.
+
+| Stufe | Wann | Was läuft | Dauer |
+|---|---|---|---|
+| Dokumente | nur Dateien in `docs/` und die Lies-mich-Dateien aus `.github/ci/stufe.sh` | Kerntests unter Windows, weil zwei davon `docs/` mit dem Code vergleichen | rund 3 Minuten |
+| Normal | jede andere Änderung | alle Prüfungen unter Windows (Kern, Anbindung, beide Broker-Bauten, Gesamtprobe, GCC im echten Container), Vorlagen und Messpaket, Lizenzen und Sicherheitsmeldungen | rund 16 Minuten |
+| Messpaket | Änderung an `bench/`, `abnahme/`, `.github/` oder `rust-toolchain.toml` | zusätzlich Abnahmepaket, Programmpaket, Auswertung und passende Linux-Prüfungen | 22 bis 35 Minuten |
+| Vollständig | nur von Hand | alles auf Windows, Linux und macOS | rund 35 Minuten, mit Wartezeit auf macOS auch länger |
+
+Dazu kommen je nach Änderung einzelne Prüfungen:
+
+- Broker, Sandbox, Richtlinie und Task-Manager: der Abnahmelauf mit den Paketdateien.
+- `proxy-index`, `proxy-knowledge`, `proxy-bench`: die Kerntests auch unter Linux (Fragen D01 bis D05).
+- Goose-Patches und `goose-holen`: die Anbindung auch unter Linux (Goose-eigene Tests).
+
+Ist nicht feststellbar, was sich geändert hat, läuft die Stufe „Messpaket“. Ein unbekannter Pfad gilt als
+Code. Ein neuer Push bricht den laufenden Lauf desselben Zweigs ab.
+
+**Von Hand starten:** auf GitHub unter Actions, CI, „Run workflow“ den Zweig und den Umfang wählen, oder
+
+```sh
+gh workflow run ci.yml --ref <zweig> -f umfang=vollstaendig   # oder messpaket, automatisch
+```
+
+**Pflicht:**
+
+- **vor jeder Messung und vor jedem Paket für den Zielrechner:** `messpaket` am genauen Commit;
+- **vor der Abnahme eines ganzen Arbeitspakets** (AP 4, AP 5 und so weiter): einmal `vollstaendig`. Fehler,
+  die nur Linux oder macOS zeigt, werden festgehalten und halten die Abnahme nicht auf.
+
+**Neue Prüfung oder neuer Ordner:** Zuordnung in `.github/ci/stufe.sh` ergänzen, dazu einen Fall in
+`.github/ci/stufe_pruefen.sh`. Dieser Test läuft als erster Schritt jeder CI und von Hand mit
+`bash .github/ci/stufe_pruefen.sh`.
+
 ## Regeln
+
+- Code nur für Windows steht hinter einer Schnittstelle (Liste in ADR-034). Vorhandener Code für Linux und
+  macOS und seine Tests werden nicht entfernt.
 
 - Keine privaten Pfade, Benutzernamen, Zugangsdaten oder vertraulichen
   Sicherheitsdetails in diesem öffentlichen Repository.
