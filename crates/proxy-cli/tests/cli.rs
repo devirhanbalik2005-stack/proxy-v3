@@ -1,8 +1,11 @@
 //! End-to-end tests of the command line (in-process).
 
+use std::path::Path;
+
 use proxy_cli::run;
-use proxy_store::Store;
+use proxy_store::{NewEvent, Store};
 use proxy_tasks::{Principal, TaskManager};
+use serde_json::json;
 
 fn call(args: &[&str]) -> (i32, String, String) {
     let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
@@ -417,4 +420,98 @@ fn bench_k1_hilfsbefehle() {
         "PASS",
     ]);
     assert_eq!(code, 1, "leere Konfiguration");
+}
+
+/// AP 4.L: Bericht je Aufgabe aus dem Event Store, ohne ihn zu verändern.
+#[test]
+fn diagnose_auswerten() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pfad = |n: &str| dir.path().join(n).to_string_lossy().into_owned();
+    let (db, aus) = (pfad("events.db"), pfad("berichte"));
+    let mut store = Store::open(Path::new(&db)).expect("store");
+    for (task, art, p) in [
+        ("a", "task.created", json!({ "parent_id": null })),
+        ("b", "task.created", json!({ "parent_id": null })),
+        (
+            "a",
+            "goose.auftrag",
+            json!({ "text": "Geheimwort", "sha256": "aa", "zeichen": 10 }),
+        ),
+        (
+            "a",
+            "goose.zug",
+            json!({ "phase": "beginn", "session_id": "s" }),
+        ),
+        (
+            "a",
+            "goose.zug",
+            json!({ "phase": "ende", "session_id": "s", "ausgang": "ohne_gate" }),
+        ),
+    ] {
+        store
+            .append(NewEvent::new(Some(task), art, p))
+            .expect("ereignis");
+    }
+    let anzahl = store.len().expect("len");
+    drop(store);
+
+    // Ohne --task: nur Aufgaben mit Zügen
+    let (code, out, err) = call(&["diagnose", "auswerten", "--db", &db, "--aus", &aus]);
+    assert_eq!(code, 0, "{err}");
+    let j: serde_json::Value = serde_json::from_str(&out).expect("json");
+    let berichte = j["berichte"].as_array().expect("berichte");
+    assert_eq!(berichte.len(), 1);
+    assert_eq!(berichte[0]["task"], "a");
+    assert_eq!(berichte[0]["ausgang"], "offen");
+    let ordner = Path::new(&aus).join("a");
+    for datei in ["trace.json", "ereignisse.csv", "bericht.html"] {
+        let text = std::fs::read_to_string(ordner.join(datei)).expect("datei");
+        assert!(!text.contains("Geheimwort"), "{datei}");
+    }
+    assert!(!ordner.join("inhalte.html").exists());
+
+    // Vorhandene Berichte bleiben, Inhalte nur auf Wunsch
+    let (code, _, err) = call(&["diagnose", "auswerten", "--db", &db, "--aus", &aus]);
+    assert_eq!(code, 1);
+    assert!(err.contains("trace.json"), "{err}");
+    let zwei = pfad("zwei");
+    let (code, _, err) = call(&[
+        "diagnose",
+        "auswerten",
+        "--db",
+        &db,
+        "--aus",
+        &zwei,
+        "--task",
+        "a",
+        "--inhalte",
+        "ja",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let text = std::fs::read_to_string(Path::new(&zwei).join("a").join("inhalte.html"));
+    assert!(text.expect("inhalte").contains("Geheimwort"));
+
+    // Falsche Angaben
+    let drei = pfad("drei");
+    for (dazu, meldung) in [
+        (vec!["--task", "fehlt"], "not found"),
+        (vec!["--inhalte", "nein"], "only ja"),
+        (vec!["--spur", "/gibt/es/nicht"], "/gibt/es/nicht"),
+        (vec!["--serverlog", "/gibt/es/nicht"], "--serverlog"),
+        (vec!["--ressourcen", "/gibt/es/nicht"], "/gibt/es/nicht"),
+        (vec!["--unbekannt", "x"], "--unbekannt"),
+    ] {
+        let mut args = vec!["diagnose", "auswerten", "--db", &db, "--aus", &drei];
+        args.extend(&dazu);
+        let (code, _, err) = call(&args);
+        assert_eq!(code, 1, "{dazu:?}");
+        assert!(err.contains(meldung), "{dazu:?}: {err}");
+        assert!(!Path::new(&drei).exists(), "{dazu:?}");
+    }
+    let fehlt = pfad("fehlt.db");
+    let (code, _, _) = call(&["diagnose", "auswerten", "--db", &fehlt, "--aus", &drei]);
+    assert_eq!(code, 1);
+    assert!(!Path::new(&fehlt).exists(), "legt keinen Event Store an");
+    let store = Store::open_read_only(Path::new(&db)).expect("store");
+    assert_eq!(store.len().expect("len"), anzahl, "nur lesend");
 }

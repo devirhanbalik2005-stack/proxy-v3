@@ -96,7 +96,9 @@ ip netns exec "$netzns" ip link set lo up
 sargs=(-m "$modell" --host "$socket" --port "$port" --alias k1 --no-webui
     --ctx-size "$kontext" --parallel 1 --seed "$wdh" "${server_args[@]}")
 { printf '%q ' "$server_bin" "${sargs[@]}"; echo; } >"$lauf/server.cmd"
-umgebung=(HOME=/tmp USER="$benutzer" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8)
+# Zeitstempel in server.log für die Diagnose (AP 4.L); an den Startoptionen ändert das nichts
+umgebung=(HOME=/tmp USER="$benutzer" PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8
+    LLAMA_LOG_PREFIX=1 LLAMA_LOG_TIMESTAMPS=1)
 if [ -n "$ld" ]; then umgebung+=(LD_LIBRARY_PATH="$ld"); fi
 schluessel=$(od -An -tx1 -N24 /dev/urandom | tr -d ' \n')
 t0=$(date +%s)

@@ -1,0 +1,21 @@
+[package]
+name = "proxy-diagnostics"
+description = "Diagnostics Manager des Proxy (AP 4.L): Spur je Aufgabe aufnehmen, auswerten und berichten; nur beobachtend"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+proxy-store.workspace = true
+rusqlite.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+toml.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+
+[lints]
+workspace = true

@@ -816,6 +816,14 @@
   wörtlich, genau einmal und in ihrer Reihenfolge wieder her (Modul `originale`, E-V1), prüft das am
   gespeicherten Gespräch und hält es als `goose.originale` fest (E-V5). Ohne Bestätigung geht keine Anfrage an
   das Modell. Zu lange Aufträge lehnt er vor dem Zug ab, statt sie zu kürzen (E-V4).
+- AP 4.L, L-1 (ADR-032): Crate `proxy-diagnostics` und `--spur <ordner>`, `--spur-inhalte ja` an `zug`,
+  `schritt` und `planen`: jeder Schritt eines Laufs mit Trace-ID, Modul, Zeiten, Status, Hashes und Größen in
+  einer Datei je Prozess, Texte nur auf Wunsch und getrennt. Ohne die Option ist alles wie bisher.
+- AP 4.L, L-2: `proxy diagnose auswerten` führt Spur, Event Store, Serverlog und Messreihen zusammen und
+  schreibt `trace.json`, Tabellen und einen Bericht als eine HTML-Datei. Liest auch Läufe ohne Spur.
+- AP 4.L, L-3: `ressourcen/` mit dem Programm `proxy-ressourcen` (C11): CPU gesamt und je Kern, RAM, einzelne
+  Prozesse und NVIDIA-Karten in festen Abständen, nur lesend. `bench/k2/k2_block.ps1` mit `-Spur` und
+  `-Ressourcen`, beide aus, solange niemand sie angibt.
 
 ### Sicherheit
 - AP 4.K-d, AD-13 (Verschärfung, freigegeben am 24.12.2026, 23:44): `edit` braucht zusätzlich zur Erlaubnis
@@ -865,6 +873,8 @@
   wörtlichen Fehlermeldungen; Zielgröße 10 statt 5 % des Kontexts (E-V3).
 
 ### CI
+- AP 4.L: Job `ressourcen` (Windows, Linux, macOS), Bau und Tests zusätzlich in `broker-mingw`; Szenario
+  K2-09 im Trockenlauf; `proxy-ressourcen.exe` im Paket `proxy-k2-programme`.
 - Job `gcc-einzelschritte`: MSYS2-Pakete auf die Versionen des Zielrechners gepinnt (gcc 15.2.0-8,
   binutils 2.45.1-1, crt/headers/winpthreads 13.0.0.r391 u. a., 17 Pakete per `pacman -U`), Versionen
   nach der Installation mit `pacman -Q` geprüft; vorher das jeweils neueste Paket (15.2.0-14).

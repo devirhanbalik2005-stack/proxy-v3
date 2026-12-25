@@ -83,6 +83,8 @@
 //! Store, Richtlinie über den abgebildeten Pfad im Hauptordner, Übernahme nach eigenem PASS nur
 //! als schneller Vorlauf.
 //!
+//! AP 4.L, L-1: Messpunkte der Diagnose ([`spur`]), nur mit `--spur` und nur beobachtend.
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
@@ -103,6 +105,7 @@ pub mod originale;
 pub mod planaenderung;
 pub mod planung;
 pub mod pruefung;
+pub mod spur;
 pub mod steuerung;
 pub mod stopgate;
 pub mod strang;
@@ -140,6 +143,8 @@ pub(crate) struct Innen<F: FsCheck> {
     pub(crate) zuege: kontext::Zuege,
     /// AP 4.I-b, I-V11: Pfade der Stränge je Schritt-Task ([`strang`]).
     straenge: RwLock<HashMap<String, strang::Strangpfade>>,
+    /// AP 4.L, L-1: Ort der Spur je laufendem Zug (nur mit `--spur`; reine Beobachtung).
+    pub(crate) orte: spur::Orte,
 }
 
 impl<F: FsCheck> Innen<F> {
@@ -191,6 +196,8 @@ pub(crate) fn mit_strang_pfad(
 /// Ein Dienst der eingebauten Erweiterungen (je Bridge): bedient die Sitzungen, die er kennt.
 pub(crate) trait Sitzungsdienst: Send + Sync {
     fn kennt(&self, session_id: &str) -> bool;
+    /// AP 4.L, L-1: Ort der Spur für die Sitzung (`None` ohne `--spur`).
+    fn ort(&self, session_id: &str) -> Option<spur::Ort>;
 }
 
 /// AP 4.I-b, I-V10 (NB-1): welche Sitzungen ein Dienst bedient. `Alle`: jede verknüpfte Sitzung
@@ -310,6 +317,7 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
                 sitzungen: RwLock::new(aktiv),
                 zuege: Mutex::new(HashMap::new()),
                 straenge: RwLock::new(straenge),
+                orte: spur::Orte::default(),
             }),
         })
     }
@@ -458,7 +466,7 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
                 .iter()
                 .any(|o| o.name() == op.name())
             {
-                settings.extra_operations.push(op);
+                settings.extra_operations.push(spur::operation(op));
             }
         }
         settings

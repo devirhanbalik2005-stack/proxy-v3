@@ -3024,6 +3024,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "proxy-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "proxy-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "toml",
+]
+
+[[package]]
 name = "proxy-goose-bridge"
 version = "0.1.0"
 dependencies = [
@@ -3033,6 +3045,7 @@ dependencies = [
  "goose",
  "oi-kit-providers",
  "proxy-context",
+ "proxy-diagnostics",
  "proxy-index",
  "proxy-knowledge",
  "proxy-models",
@@ -3048,6 +3061,8 @@ dependencies = [
  "thiserror 2.0.21",
  "tokio",
  "tokio-util",
+ "tracing",
+ "tracing-subscriber",
 ]
 
 [[package]]

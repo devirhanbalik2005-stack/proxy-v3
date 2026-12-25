@@ -494,6 +494,8 @@ struct Aufruf {
     start: Instant,
     wartezeit_ms: u64,
     verlauf: Mutex<Verlauf>,
+    /// AP 4.L, L-1: Messung für die Spur (ohne `--spur` leer).
+    messung: crate::spur::Modellmessung,
 }
 
 impl Aufruf {
@@ -557,6 +559,7 @@ impl Drop for Aufruf {
             p["fehler"] = json!(f);
         }
         let _ = (self.protokoll)(EREIGNIS_AUFRUF, p);
+        self.messung.ende(ergebnis);
     }
 }
 
@@ -574,6 +577,7 @@ impl Provider for ProfilProvider {
         tools: &[Tool],
     ) -> Result<MessageStream, ProviderError> {
         let t0 = Instant::now();
+        let messung = crate::spur::Modellmessung::beginnen(&self.wahl, &self.task_id, messages);
         let nr = match self
             .zuteilung
             .belegen(
@@ -586,6 +590,8 @@ impl Provider for ProfilProvider {
         {
             Ok(nr) => nr,
             Err(e) => {
+                messung.fehler("kein_slot");
+                messung.ende("kein_slot");
                 let mut p = self.grundangaben();
                 p["ergebnis"] = json!("kein_slot");
                 p["fehler"] = json!(e);
@@ -595,6 +601,7 @@ impl Provider for ProfilProvider {
                 return Err(ProviderError::RequestFailed(e));
             }
         };
+        messung.slot();
         let aufruf = Arc::new(Aufruf {
             zuteilung: Arc::clone(&self.zuteilung),
             nr,
@@ -603,18 +610,21 @@ impl Provider for ProfilProvider {
             start: Instant::now(),
             wartezeit_ms: u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX),
             verlauf: Mutex::new(Verlauf::default()),
+            messung,
         });
-        let strom = match self
-            .innen
-            .stream(model_config, system, messages, tools)
+        let strom = match aufruf
+            .messung
+            .darunter(self.innen.stream(model_config, system, messages, tools))
             .await
         {
             Ok(s) => s,
             Err(e) => {
                 aufruf.fehler(&e);
+                aufruf.messung.fehler(e.telemetry_type());
                 return Err(e);
             }
         };
+        aufruf.messung.offen();
         let beob = Arc::clone(&aufruf);
         drop(aufruf);
         let s = strom
@@ -626,6 +636,7 @@ impl Provider for ProfilProvider {
                     match x {
                         Some(item) => {
                             a.beobachten(&item);
+                            a.messung.beobachten(&item);
                             Some(item)
                         }
                         None => {

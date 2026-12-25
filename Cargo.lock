@@ -239,6 +239,7 @@ name = "proxy-cli"
 version = "0.1.0"
 dependencies = [
  "proxy-bench",
+ "proxy-diagnostics",
  "proxy-policy",
  "proxy-store",
  "proxy-tasks",
@@ -253,6 +254,19 @@ dependencies = [
  "proxy-index",
  "sha2",
  "thiserror",
+]
+
+[[package]]
+name = "proxy-diagnostics"
+version = "0.1.0"
+dependencies = [
+ "proxy-store",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

@@ -12,6 +12,8 @@
 //! - K2-04 Zeitgrenze im Modellaufruf; K2-05 anderer Modellserver: Block hält an, zählt nicht.
 //! - K2-06 Modellserver mit falschem oder ohne Seed: Block hält an, kein Lauf; K2-07 C01 (AP 4.K-b,
 //!   K-V6a); K2-08 D04, vom Proxy selbst beendet (AP 4.K-d, V7).
+//! - K2-09 Diagnose (AP 4.L): Spur und Ressourcen je Block, der Bericht zu einem Lauf; ein
+//!   Messprogramm, das nicht läuft, hält keinen Lauf auf.
 //!
 //! Mit echtem Broker und GCC (nur Windows-CI, Job `gcc-einzelschritte`):
 //! - K2-11 AK-13 (KK-4.1): Plan zwischen Liste und Bestätigung ausgetauscht, kein Lauf startet.
@@ -28,7 +30,8 @@
 //!
 //! Umgebung: `PSB_K2_PAKET` (ausgepackter Ordner `k2-messpaket`), `PSB_K2_SHELL` (`powershell.exe`
 //! oder `pwsh`), `PSB_K2_PROXY` (`proxy`), optional `PSB_K2_PROXY_GOOSE` (unter Windows das Beispiel
-//! `proxy-goose-ci`) und `PSB_K2_ERGEBNIS` (Ordner für die Ergebnis-ZIPs, Auswertung in Linux). Mit
+//! `proxy-goose-ci`) und `PSB_K2_ERGEBNIS` (Ordner für die Ergebnis-ZIPs, Auswertung in Linux) und
+//! `PSB_K2_RESSOURCEN` (`proxy-ressourcen` für K2-09). Mit
 //! Broker dazu `PSB_GCC_BROKER`, `PSB_K2_KONFIG`, `PSB_K2_PRUEFLING`, `PSB_ERHOEHT_ERLAUBT=ci`. Für
 //! die Anleitung: siehe [`k2_anleitung`].
 
@@ -646,6 +649,47 @@ fn k2_ohne_broker() {
     assert!(e.aus.contains("D04-1: zu Ende, "), "{}", e.aus);
     f.aufheben("b9");
     println!("K2-08 ok: vom Proxy selbst beendete Aufgabe ist kein Fehler");
+
+    // K2-09 (AP 4.L): zuerst ein Programm, das die Angaben ablehnt, dann das richtige
+    let block = |name: &str, ressourcen: &Path| {
+        let extra = ["-Spur", "technik", "-Ressourcen", &pfad(ressourcen)];
+        let e = gespraech(f.befehl(&paket, name, "D01", &extra), LISTENHASH, |h| {
+            let antwort = text(&antwort_d01(&f.u.proxy));
+            f.server.aendern(|sk| sk.folge = vec![antwort].into());
+            erste_16(h)
+        });
+        assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
+        assert!(e.aus.contains("Diagnose-Spur: technik"), "{}", e.aus);
+        assert!(e.aus.contains("proxy-ressourcen: sha256 "), "{}", e.aus);
+        assert_eq!(f.lauf(name, "D01-1", "lauf.json")["abgeschlossen"], true);
+        e.aus
+    };
+    let aus = block("b10", &f.u.proxy);
+    assert!(aus.contains("Ressourcen: nicht vollstaendig"), "{aus}");
+    if let Some(r) = std::env::var_os("PSB_K2_RESSOURCEN") {
+        let aus = block("b11", Path::new(&r));
+        assert!(!aus.contains("Ressourcen: nicht"), "{aus}");
+        let ordner = f.wurzel.join("b11");
+        let werte = std::fs::read_to_string(ordner.join("ressourcen.jsonl")).expect("werte");
+        assert!(werte.contains("\"grund\":\"eingabe\""), "{werte}");
+        let o = Command::new(&f.u.proxy)
+            .args(["diagnose", "auswerten", "--db", &pfad(&f.db)])
+            .args([
+                "--task",
+                "b11-D01-1",
+                "--aus",
+                &pfad(&ordner.join("diagnose")),
+            ])
+            .args(["--spur", &pfad(&ordner.join("laeufe/D01-1/spur"))])
+            .args(["--ressourcen", &pfad(&ordner.join("ressourcen.jsonl"))])
+            .output()
+            .expect("proxy");
+        let v = json_von(&String::from_utf8_lossy(&o.stdout));
+        assert_eq!(v["berichte"][0]["luecken"], 0, "{v}");
+        assert!(ordner.join("diagnose/b11-D01-1/ressourcen.csv").is_file());
+        f.aufheben("b11");
+    }
+    println!("K2-09 ok: Spur und Ressourcen, ein Ausfall der Messung hält keinen Lauf auf");
     println!("K2-OHNE-BROKER-ENDE ok");
 }
 

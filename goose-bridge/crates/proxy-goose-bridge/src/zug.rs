@@ -47,6 +47,7 @@ use goose::config::PermissionManager;
 use goose::conversation::message::{Message, MessageContent, MessageErrorKind};
 use goose::session::SessionManager;
 use oi_kit_providers::base::Provider;
+use proxy_diagnostics::{Schritt, Status};
 use proxy_models::{Antwort, Herkunft, Wahl};
 use proxy_policy::fs::FsCheck;
 use proxy_sandbox::prueflauf::Fristen;
@@ -61,6 +62,7 @@ use crate::modell::{
 };
 use crate::originale::{self, Grund, Zugnachricht, EREIGNIS_ORIGINALE};
 use crate::pruefung::{BrokerZugang, EREIGNIS_TOR};
+use crate::spur::{messen, messen_sync};
 use crate::steuerung::Zugsteuerung;
 use crate::Bridge;
 
@@ -713,7 +715,33 @@ async fn originale_passen(
 
 /// Der gemeinsame Teil eines Zuges (nach der Prüfung vor dem Zug): Vorlagenordner, Routing,
 /// Identität des Servers, Verdichtung, Dienste der Bridge, Goose-Sitzung und der Zug selbst.
+/// AP 4.L: mit Spur ein eigener Ausführungszweig ([`crate::spur::zug`]).
 pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    zugang: &Modellzugang,
+    angaben: &Zugangaben,
+    sitzung: &Sitzung,
+    teile: Zugteile,
+) -> Result<Rohzug, String> {
+    let mut schritt = Schritt::neu("zug", "goose_zug", "zug")
+        .wert("zugart", teile.art.als_str())
+        .wert("rolle", sitzung.rolle.as_str())
+        .wert("frist_gesetzt", teile.steuerung.frist.is_some())
+        .wert("mitschrift", teile.steuerung.mitschrift.is_some());
+    if let Some(n) = angaben.max_schritte {
+        schritt = schritt.wert("max_schritte", i64::from(n));
+    }
+    crate::spur::zug(
+        bridge,
+        &angaben.task_id,
+        &angaben.session_id,
+        schritt,
+        goose_zug_ausfuehren(bridge, zugang, angaben, sitzung, teile),
+    )
+    .await
+}
+
+async fn goose_zug_ausfuehren<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     zugang: &Modellzugang,
     angaben: &Zugangaben,
@@ -722,9 +750,15 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
 ) -> Result<Rohzug, String> {
     // D-H5: Goose liest Konfiguration und Vorlagen aus dem Goose-Ordner dieses Event Store, und
     // dort liegt keine fremde Vorlage (vor jedem Modellaufruf, auch dem des Entscheiders)
-    crate::verdichtung::vorlagenordner_pruefen(&angaben.goose_wurzel)?;
+    messen_sync(
+        Schritt::neu("verdichtung", "vorlagenordner_pruefen", "zug.vorlagen"),
+        || crate::verdichtung::vorlagenordner_pruefen(&angaben.goose_wurzel),
+    )?;
     // Alles ab hier gehört zum Zug (auch die Frage an den Entscheider)
-    let beginn = letzte_folge(bridge)?;
+    let beginn = messen_sync(
+        Schritt::neu("zug", "letzte_folge", "zug.eventstore"),
+        || letzte_folge(bridge),
+    )?;
     let sm = Arc::new(SessionManager::new(angaben.goose_wurzel.join("data")));
 
     let protokoll = bridge.protokoll(&angaben.task_id);
@@ -735,18 +769,31 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
             w
         }
         None => {
-            stufe_waehlen(
-                zugang,
-                &sitzung.rolle,
-                &angaben.auftrag,
-                &angaben.task_id,
-                &protokoll,
+            messen(
+                Schritt::neu("modell", "stufe_waehlen", "analyse.stufe"),
+                stufe_waehlen(
+                    zugang,
+                    &sitzung.rolle,
+                    &angaben.auftrag,
+                    &angaben.task_id,
+                    &protokoll,
+                ),
             )
             .await?
         }
     };
+    crate::spur::merken(|_, s| {
+        s.wert("stufe", wahl.stufe.als_str())
+            .wert("profil", wahl.profil.as_str())
+            .wert("server", wahl.server.as_str())
+            .wert("herkunft", wahl.herkunft.als_str())
+    });
     let server = zugang.server(&wahl)?.clone();
-    server_pruefen(&server, zugang.umgebung(), PROPS_FRIST).await?;
+    messen(
+        Schritt::neu("modell", "server_pruefen", "modell.server_pruefen"),
+        server_pruefen(&server, zugang.umgebung(), PROPS_FRIST),
+    )
+    .await?;
     let provider = zugang.provider(&wahl, &angaben.task_id, Arc::clone(&protokoll))?;
     let mc = zugang.model_config(&wahl)?;
     // IK-1b: kürzere Vorlagen für die Verdichtung, Zielgröße aus dem Kontext des Servers; belegt
@@ -755,10 +802,21 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
     let _vorlagen = crate::verdichtung::vorlagen_belegen(&angaben.goose_wurzel, kontext)?;
     // AP 4.K-e: eigene ID und Notiz; zu lange Originale lehnt E-V4 ab, bevor der Zug beginnt
     let (zugnachricht, nachricht) = Zugnachricht::neu(teile.art, &teile.nachricht);
-    originale_passen(&sm, angaben, &zugnachricht, &nachricht, kontext, &protokoll).await?;
+    messen(
+        Schritt::neu("originale", "originale_passen", "kontext.originale"),
+        originale_passen(&sm, angaben, &zugnachricht, &nachricht, kontext, &protokoll),
+    )
+    .await?;
     // Dienste der Bridge nur für diese Sitzung (leben bis zum Ende des Zuges; I-V10, NB-1)
     let eigene = [angaben.session_id.clone()];
-    let lesen = bridge.lesewerkzeuge_fuer(angaben.registry.as_deref(), server.kontext, &eigene)?;
+    let lesen = messen_sync(
+        Schritt::neu(
+            "lesewerkzeuge",
+            "lesewerkzeuge_fuer",
+            "kontext.lesewerkzeuge",
+        ),
+        || bridge.lesewerkzeuge_fuer(angaben.registry.as_deref(), server.kontext, &eigene),
+    )?;
     // IK-1c (H-V4, H-V7, H-V8): Budget, Registry und S1 der Schichten zu Zugbeginn und nach einer
     // Verdichtung; ein zu kleiner Kontext ist ein Fehler, bevor der Zug beginnt
     // H-V8 (D-H8): Zusammenfassungen nur mit S1 im Profil
@@ -766,14 +824,20 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
         .zusammenfasser(&angaben.task_id, Arc::clone(&protokoll))
         .transpose()?
         .map(Arc::new);
-    let _kontext = bridge.kontext_zug_mit(
-        &angaben.session_id,
-        &zugnachricht,
-        kontext,
-        crate::kontext::Zugquellen {
-            registry: lesen.registry(),
-            zusammenfasser,
-            plan: teile.plan,
+    let _kontext = messen_sync(
+        Schritt::neu("kontext", "kontext_zug_mit", "kontext.vorbereiten")
+            .wert("kontext_tokens", kontext),
+        || {
+            bridge.kontext_zug_mit(
+                &angaben.session_id,
+                &zugnachricht,
+                kontext,
+                crate::kontext::Zugquellen {
+                    registry: lesen.registry(),
+                    zusammenfasser,
+                    plan: teile.plan,
+                },
+            )
         },
     )?;
     let _pruefung = match teile.pruefung {
@@ -798,18 +862,27 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
     // AP 4.J-b, J-V8 (F-M6): `memory` nur mit Regel und Einträgen in diesem Arbeitsordner
     let mut erweiterungen = teile.erweiterungen;
     let task_zustand = zustand(bridge, &angaben.task_id)?;
-    if crate::gedaechtnis::angeboten(bridge, sitzung, task_zustand.as_str())? {
+    if messen_sync(
+        Schritt::neu("gedaechtnis", "angeboten", "kontext.gedaechtnis"),
+        || crate::gedaechtnis::angeboten(bridge, sitzung, task_zustand.as_str()),
+    )? {
         crate::lesewerkzeuge::memory_anbieten(&mut erweiterungen);
     }
-    sm.update_enabled_extensions(&angaben.session_id, |gewaehlt| {
-        *gewaehlt = erweiterungen;
-    })
-    .await
-    .map_err(|e| format!("extensions of session {}: {e}", angaben.session_id))?;
-    services
-        .update_provider(provider as Arc<dyn Provider>, mc, &angaben.session_id)
-        .await
-        .map_err(|e| format!("provider of session {}: {e}", angaben.session_id))?;
+    messen(
+        Schritt::neu("goose", "update_provider", "goose.sitzung"),
+        async {
+            sm.update_enabled_extensions(&angaben.session_id, |gewaehlt| {
+                *gewaehlt = erweiterungen;
+            })
+            .await
+            .map_err(|e| format!("extensions of session {}: {e}", angaben.session_id))?;
+            services
+                .update_provider(provider as Arc<dyn Provider>, mc, &angaben.session_id)
+                .await
+                .map_err(|e| format!("provider of session {}: {e}", angaben.session_id))
+        },
+    )
+    .await?;
 
     // J-V1: Ab hier kann das Modell handeln; ein Beginn ohne Ende heißt unterbrochen.
     // K-V4: Die Frist bricht nur diesen Zug ab, nie die übrigen einer Runde (Kind-Token).
@@ -834,11 +907,13 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
             "nachricht": zugnachricht.als_json(),
         }),
     )?;
+    crate::spur::zugnachricht(&zugnachricht.id, &teile.nachricht);
     let mut antworten = Vec::new();
     let mut notizen = Vec::new();
+    let mut ereignisse = 0_u64;
     let mut fehler = None;
     let mut grenze = false;
-    {
+    messen(Schritt::neu("goose", "reply", "goose.lauf"), async {
         let mut strom = services
             .reply(
                 nachricht,
@@ -859,6 +934,7 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
                     if let Some(t) = &frist_token {
                         t.cancel();
                     }
+                    crate::spur::abbruch_merken();
                     continue;
                 }
                 e = strom.next() => match e {
@@ -866,8 +942,10 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
                     None => break,
                 },
             };
+            ereignisse += 1;
             match ereignis {
                 Ok(AgentEvent::Message(m)) => {
+                    crate::spur::nachricht_von_goose(&m);
                     if let (Some(datei), None) = (&mitschrift, &mitschrift_fehler) {
                         mitschrift_fehler = datei.schreiben(&angaben.session_id, &m).err();
                     }
@@ -887,11 +965,15 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
                 Ok(_) => {}
                 Err(e) => {
                     fehler = Some(e.to_string());
+                    crate::spur::status_merken(Status::Fehler);
                     break;
                 }
             }
         }
-    }
+        crate::spur::merken(|_, s| s.wert("ereignisse", ereignisse));
+        Ok::<_, String>(())
+    })
+    .await?;
     notizen.extend(mitschrift_fehler);
     // J-V1: Ende mit Ausgang (fehlt es, war der Zug unterbrochen)
     let tor = ereignisse_seit(bridge, &angaben.task_id, EREIGNIS_TOR, beginn)?
@@ -918,12 +1000,26 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
     };
     // J-V2: Stand der geschriebenen Dateien am Ende (Pfad und SHA-256, jede Datei mit der
     // Richtlinie geprüft); Grundlage für den Vergleich bei der Wiederaufnahme
-    let dateien = crate::kontext::geaenderte_dateien_als(
-        bridge,
-        &angaben.session_id,
-        sitzung,
-        crate::wiederaufnahme::WERKZEUG,
+    let dateien = messen_sync(
+        Schritt::neu("kontext", "geaenderte_dateien", "zug.dateistand"),
+        || {
+            crate::kontext::geaenderte_dateien_als(
+                bridge,
+                &angaben.session_id,
+                sitzung,
+                crate::wiederaufnahme::WERKZEUG,
+            )
+        },
     )?;
+    crate::spur::merken(|_, s| s.wert("ausgang", ausgang.als_str()));
+    match ausgang {
+        _ if frist_abgelaufen => crate::spur::status_merken(Status::Frist),
+        Ausgang::Abgebrochen | Ausgang::Planaenderung => {
+            crate::spur::status_merken(Status::Abgebrochen)
+        }
+        Ausgang::Fehler => crate::spur::status_merken(Status::Fehler),
+        _ => {}
+    }
     let mut ende = json!({
         "phase": "ende",
         "session_id": angaben.session_id,
@@ -1078,7 +1174,11 @@ async fn zug_mit<F: FsCheck + Send + Sync + 'static>(
     steuerung: Zugsteuerung,
 ) -> Result<Zugergebnis, String> {
     let sitzung = sitzung_pruefen(bridge, angaben).await?;
-    let Zugauftrag { nachricht, auftrag } = zugauftrag(bridge, angaben)?;
+    let Zugauftrag { nachricht, auftrag } =
+        messen_sync(Schritt::neu("zug", "zugauftrag", "analyse.auftrag"), || {
+            zugauftrag(bridge, angaben)
+        })?;
+    crate::spur::auftrag("zug", &auftrag, &nachricht);
     let angaben = &Zugangaben {
         auftrag,
         ..angaben.clone()
@@ -1123,7 +1223,10 @@ async fn zug_mit<F: FsCheck + Send + Sync + 'static>(
                         .collect()
                 })
                 .unwrap_or_default();
-            abschliessen(bridge, &angaben.task_id, &nachweise)?;
+            messen_sync(
+                Schritt::neu("zug", "abschliessen", "aufgabe.abschluss"),
+                || abschliessen(bridge, &angaben.task_id, &nachweise),
+            )?;
             abgeschlossen = true;
         }
     }

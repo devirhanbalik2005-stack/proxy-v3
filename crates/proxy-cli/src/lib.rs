@@ -11,6 +11,8 @@
 //! proxy bench ausgabe --datei <file>
 //! proxy bench antwort --paket <dir> --id <ID> --datei <file>
 //! proxy bench satz --paket <dir> --konfiguration <K> --aufgabe <ID> --wiederholung <n> --ergebnis <E> [Messwerte]
+//! proxy diagnose auswerten --db <file> --aus <dir> [--task <id>] [--spur <dir>] [--serverlog <file>]
+//!                          [--ressourcen <file>[,<file>…]] [--schwellen <file>] [--inhalte ja]
 //! proxy --version | --help
 //! ```
 //!
@@ -43,6 +45,9 @@ usage:
                    [--wanduhr-s <s>] [--modellzeit-s <s>] [--tokens-ein <n>] [--tokens-aus <n>]
                    [--ram-spitze-mb <mb>] [--vram-spitze-mb <mb>[,<mb>…]]
                    [--modellaufrufe <n>] [--doppelte-schritte <n>] [--bemerkung <text>]
+  proxy diagnose auswerten --db <file> --aus <dir> [--task <id>] [--spur <dir>]
+                   [--serverlog <file>] [--ressourcen <file>[,<file>...]]
+                   [--schwellen <file>] [--inhalte ja]
   proxy --version | --help
 
 exit codes: 0 ok/allow, 1 error, 2 require approval, 3 deny (bench antwort: wrong),
@@ -93,6 +98,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
         ["bench", "ausgabe", ..] => bench_ausgabe(&args[2..], out),
         ["bench", "antwort", ..] => bench_antwort(&args[2..], out),
         ["bench", "satz", ..] => bench_satz(&args[2..], out),
+        ["diagnose", "auswerten", ..] => diagnose_auswerten(&args[2..], out),
         _ => Err(format!("unknown command\n{USAGE}")),
     };
     match result {
@@ -358,6 +364,98 @@ fn bench_antwort(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
             Ok(if fehlend.is_empty() { 0 } else { 3 })
         }
     }
+}
+
+/// AP 4.L: Bericht je Aufgabe aus Event Store (nur lesend), Spur, Serverlog und Messreihen. Ohne
+/// `--task` alle Aufgaben, an denen ein Modell gearbeitet hat.
+fn diagnose_auswerten(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    use proxy_diagnostics::{auswertung, befunde::Schwellen, bericht, bestand, lesen, ressourcen};
+
+    let opts = options(
+        args,
+        &[
+            "db",
+            "aus",
+            "task",
+            "spur",
+            "serverlog",
+            "ressourcen",
+            "schwellen",
+            "inhalte",
+        ],
+    )?;
+    let text = |name: &str| -> Result<Option<String>, String> {
+        get(&opts, name)
+            .map(|p| {
+                std::fs::read(p)
+                    .map(|b| String::from_utf8_lossy(&b).into_owned())
+                    .map_err(|e| format!("--{name} {p}: {e}"))
+            })
+            .transpose()
+    };
+    let mit_inhalten = match get(&opts, "inhalte") {
+        None => false,
+        Some("ja") => true,
+        Some(w) => return Err(format!("invalid --inhalte {w:?} (only ja)")),
+    };
+    let ziel = Path::new(need(&opts, "aus")?);
+    let store = Store::open_read_only(Path::new(need(&opts, "db")?)).map_err(|e| e.to_string())?;
+    let bestand = bestand::Bestand::lesen(&store)?;
+    let schwellen = match text("schwellen")? {
+        Some(t) => Schwellen::mit(&t)?,
+        None => Schwellen::vorgabe()?,
+    };
+    let spurordner = get(&opts, "spur").map(Path::new);
+    let spur = spurordner
+        .map(lesen::ordner)
+        .transpose()?
+        .unwrap_or_default();
+    let server = text("serverlog")?
+        .map(|t| auswertung::Serverdaten::neu(&bestand, &t))
+        .transpose()?;
+    let reihen = get(&opts, "ressourcen")
+        .into_iter()
+        .flat_map(|l| l.split(','))
+        .map(|p| ressourcen::datei(Path::new(p)))
+        .collect::<Result<Vec<_>, _>>()?;
+    let quellen = auswertung::Quellen {
+        bestand: &bestand,
+        spur: &spur,
+        server: server.as_ref(),
+        ressourcen: &reihen,
+        schwellen: &schwellen,
+    };
+    let tasks = match get(&opts, "task") {
+        Some(t) => vec![t.to_owned()],
+        None => bestand.haupttasks_mit_zuegen(),
+    };
+    let mut berichte = Vec::new();
+    for t in &tasks {
+        let (ordner, a) = bericht::erstellen(&quellen, t, ziel, spurordner, mit_inhalten)?;
+        berichte.push(serde_json::json!({
+            "task": a.task,
+            "trace": a.trace,
+            "ausgang": a.ergebnis.ausgang,
+            "zustand": a.ergebnis.zustand,
+            "modellaufrufe": a.modellaufrufe,
+            "pruefungen": a.pruefungen,
+            "zeiten": a.zeiten,
+            "befunde": a.befunde.len(),
+            "luecken": a.luecken.len(),
+            "ereignisse": a.vorgaenge.len(),
+            "ordner": ordner.display().to_string(),
+        }));
+    }
+    json_aus(
+        out,
+        &serde_json::json!({
+            "berichte": berichte,
+            "serverlog": server.as_ref().map(|s| serde_json::json!({
+                "anfragen": s.anfragen(), "zugeordnet": s.zugeordnet(),
+            })),
+        }),
+    )?;
+    Ok(0)
 }
 
 fn zahl_arg<T: std::str::FromStr>(opts: &[(&str, &str)], name: &str) -> Result<Option<T>, String> {

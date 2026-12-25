@@ -185,7 +185,10 @@ impl<F: FsCheck + Send + Sync + 'static> ToolInspector for PolicyInspector<F> {
         Ok(tool_requests
             .iter()
             .map(|anfrage| {
+                let beginn = std::time::Instant::now();
                 let urteil = self.urteilen(session_id, anfrage);
+                // AP 4.L: nur Dauer und Ausgang; das Urteil steht schon fest
+                crate::spur::entscheidung(beginn, anfrage, urteil.erlaubt);
                 InspectionResult {
                     tool_request_id: anfrage.id.clone(),
                     action: if urteil.erlaubt {

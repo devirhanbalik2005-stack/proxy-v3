@@ -100,6 +100,10 @@
 //! ([`crate::steuerung`]). Lesende Befehle öffnen den Event Store nur zum Lesen und laufen auch,
 //! während ein anderer Prozess einen Zug ausführt.
 //!
+//! AP 4.L, L-1: `--spur` für `zug`, `planen` und `schritt` nimmt die Diagnosespur auf
+//! ([`crate::spur`], Ordner außerhalb des Arbeitsordners, je Aufruf eine neue Datei). Sie enthält
+//! keine Texte; `--spur-inhalte ja` legt Texte getrennt ab. Auswerten: `proxy diagnose auswerten`.
+//!
 //! Exit-Codes: 0 in Ordnung, 1 Fehler, 4 Event Store oder Verknüpfung inkonsistent.
 
 use std::io::Write;
@@ -109,6 +113,7 @@ use std::time::{Duration, Instant};
 use goose::config::GooseMode;
 use goose::session::session_manager::SessionType;
 use goose::session::SessionManager;
+use proxy_diagnostics::{Schritt, Spur};
 use proxy_models::Profile;
 use proxy_policy::fs::RealFs;
 use proxy_policy::path::PathFlavor;
@@ -146,14 +151,17 @@ usage:
                   --regeln <file> --profile <file> [--auftrag <text>]
                   [--registry <file>] [--max-schritte <n>]
                   [--frist-s <seconds>] [--mitschrift <new file>]
+                  [--spur <dir> [--spur-inhalte ja]]
                   [--broker <exe> --broker-konfig <file> [--pruefling <exe>]]
   proxy-goose planen --db <file> --task <id> --session <id> --arbeitsordner <dir>
                      --regeln <file> --profile <file> [--auftrag <text>]
                      [--registry <file>] [--max-schritte <n>]
+                     [--spur <dir> [--spur-inhalte ja]]
   proxy-goose schritt --db <file> --task <workflow> --arbeitsordner <dir>
                       --regeln <file> --profile <file> [--auftrag <text>]
                       [--projekt <name>] [--registry <file>] [--max-schritte <n>]
                       [--straenge <n>] [--frist-s <seconds>] [--mitschrift <new file>]
+                      [--spur <dir> [--spur-inhalte ja]]
                       [--broker <exe> --broker-konfig <file> [--pruefling <exe>]]
   proxy-goose profil pruefen --profile <file> [--profil <name>]
   proxy-goose profil befehl --profile <file> --profil <name>
@@ -212,6 +220,8 @@ const ZUG: &[&str] = &[
     "max-schritte",
     "frist-s",
     "mitschrift",
+    "spur",
+    "spur-inhalte",
     "broker",
     "broker-konfig",
     "pruefling",
@@ -227,6 +237,8 @@ const PLANEN: &[&str] = &[
     "auftrag",
     "registry",
     "max-schritte",
+    "spur",
+    "spur-inhalte",
 ];
 /// AP 4.I, I-V6: Optionen von `schritt` (Sitzungen legt der Ablauf je Schritt selbst an);
 /// AP 4.I-b, I-V12: `straenge`.
@@ -242,6 +254,8 @@ const SCHRITT: &[&str] = &[
     "max-schritte",
     "frist-s",
     "mitschrift",
+    "spur",
+    "spur-inhalte",
     "straenge",
     "broker",
     "broker-konfig",
@@ -919,6 +933,50 @@ fn steuerung(
     Ok(Zugsteuerung { frist, mitschrift })
 }
 
+/// AP 4.L, L-1: Spur des Befehls aus `--spur` und `--spur-inhalte`; `None` ohne `--spur`. Die
+/// Schlüssel der Modellserver gelangen in keine Datei der Spur.
+fn spur(
+    o: &[(&str, &str)],
+    bridge: &Bridge<RealFs>,
+    profile: &Profile,
+    befehl: &'static str,
+    task_id: &str,
+    arbeitsordner: &Path,
+) -> Result<Option<(Spur, String)>, String> {
+    let inhalte = match wert(o, "spur-inhalte") {
+        None => false,
+        Some("ja") => true,
+        Some(x) => return Err(format!("--spur-inhalte {x:?}: only \"ja\" is possible")),
+    };
+    let Some(ordner) = wert(o, "spur") else {
+        return if inhalte {
+            Err("--spur-inhalte needs --spur".into())
+        } else {
+            Ok(None)
+        };
+    };
+    let umgebung = prozessumgebung();
+    let geheim = profile
+        .profile()
+        .iter()
+        .flat_map(|p| &p.server)
+        .filter_map(|s| umgebung(s.api_key_env.as_deref()?))
+        .map(|w| w.trim().to_owned())
+        .collect();
+    let angaben = crate::spur::Angaben {
+        ordner: Path::new(ordner),
+        inhalte,
+        arbeitsordner,
+        task_id,
+        befehl,
+        geheim,
+    };
+    bridge
+        .mit_ablage(|a| crate::spur::einrichten(a.tm(), &angaben))
+        .ok_or("event store not available")?
+        .map(Some)
+}
+
 /// Regeln (geschützt gelesen), Profile und Angaben eines Zuges aus den Optionen.
 /// Ohne `--auftrag` bleibt der Auftrag leer, und der Zug nimmt ihn aus dem Event Store (PLAN-Zug
 /// AP 4.I; Ausführungszug AP 4.K-a, [`zugmodul::zugauftrag`]).
@@ -947,6 +1005,7 @@ fn zug_vorbereiten(o: &[(&str, &str)]) -> Result<(PathBuf, Policy, Profile, Zuga
 
 /// AP 4.I, I-V4: PLAN-Zug am Workflow-Task (ohne Broker: im PLAN-Zug wird nichts gebaut).
 fn planen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let beginn = Instant::now();
     let o = optionen(args, PLANEN)?;
     let (db, policy, profile, angaben) = zug_vorbereiten(&o)?;
     let ablage = proxy_sandbox::ablage::oeffnen(&db).map_err(|e| e.to_string())?;
@@ -955,8 +1014,18 @@ fn planen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
+    let spur = spur(
+        &o,
+        &bridge,
+        &profile,
+        "planen",
+        &angaben.task_id,
+        &angaben.arbeitsordner,
+    )?;
     let zugang = Modellzugang::neu(profile, prozessumgebung());
-    let e = laufzeit.block_on(crate::planung::planzug(&bridge, &zugang, &angaben))?;
+    let e = crate::spur::befehl(spur, beginn, || {
+        laufzeit.block_on(crate::planung::planzug(&bridge, &zugang, &angaben))
+    })?;
     ausgeben(out, &crate::planung::als_json(&angaben.task_id, &e))?;
     Ok(0)
 }
@@ -981,9 +1050,14 @@ fn broker_fuer(
     quelle: &dyn BrokerQuelle,
 ) -> Result<Box<dyn BrokerZugang>, String> {
     match angaben {
-        Some(b) => bridge
-            .mit_ablage(|a| quelle.starten(b, a.tm()))
-            .ok_or("event store not available")?,
+        Some(b) => crate::spur::messen_sync(
+            Schritt::neu("cli", "BrokerQuelle::starten", "broker.starten"),
+            || {
+                bridge
+                    .mit_ablage(|a| quelle.starten(b, a.tm()))
+                    .ok_or("event store not available")?
+            },
+        ),
         None => Ok(Box::new(KeinBroker::plattform())),
     }
 }
@@ -1005,15 +1079,25 @@ fn zug(args: &[String], out: &mut dyn Write, quelle: &dyn BrokerQuelle) -> Resul
     laufzeit.block_on(zugmodul::sitzung_pruefen(&bridge, &angaben))?;
     zugmodul::zugauftrag(&bridge, &angaben)?;
     let steuerung = steuerung(&o, beginn, &angaben.arbeitsordner)?;
-    let zugang_broker = broker_fuer(&bridge, broker_angaben.as_ref(), quelle)?;
-    let zugang = Modellzugang::neu(profile, prozessumgebung());
-    let e = laufzeit.block_on(zugmodul::zug_gesteuert(
+    let spur = spur(
+        &o,
         &bridge,
-        &zugang,
-        zugang_broker,
-        &angaben,
-        steuerung,
-    ))?;
+        &profile,
+        "zug",
+        task_id,
+        &angaben.arbeitsordner,
+    )?;
+    let zugang = Modellzugang::neu(profile, prozessumgebung());
+    let e = crate::spur::befehl(spur, beginn, || {
+        let zugang_broker = broker_fuer(&bridge, broker_angaben.as_ref(), quelle)?;
+        laufzeit.block_on(zugmodul::zug_gesteuert(
+            &bridge,
+            &zugang,
+            zugang_broker,
+            &angaben,
+            steuerung,
+        ))
+    })?;
     ausgeben(out, &zugmodul::als_json(task_id, &e))?;
     Ok(0)
 }
@@ -1046,7 +1130,7 @@ fn schritt(
     quelle: &dyn BrokerQuelle,
     schrittoptionen: crate::ablauf::Schrittoptionen,
 ) -> Result<i32, String> {
-    use crate::ablauf::{self, Lage, Rundenlage, Schrittangaben};
+    use crate::ablauf::Schrittangaben;
     let beginn = Instant::now();
     let o = optionen(args, SCHRITT)?;
     let schrittoptionen = crate::ablauf::Schrittoptionen {
@@ -1089,17 +1173,52 @@ fn schritt(
     };
     let ablage = proxy_sandbox::ablage::oeffnen(&db).map_err(|e| e.to_string())?;
     let bridge = Bridge::new(policy, RealFs, ablage).map_err(|e| e.to_string())?;
+    let spur = spur(
+        &o,
+        &bridge,
+        &profile,
+        "schritt",
+        &angaben.workflow,
+        &angaben.arbeitsordner,
+    )?;
+    crate::spur::befehl(spur, beginn, || {
+        schritt_ausfuehren(
+            out,
+            quelle,
+            schrittoptionen,
+            broker_angaben.as_ref(),
+            profile,
+            &u,
+            &bridge,
+            &angaben,
+        )
+    })
+}
+
+/// Der Aufruf selbst, nach dem Prüfen der Angaben (AP 4.L: unter der Spur des Befehls).
+#[allow(clippy::too_many_arguments)]
+fn schritt_ausfuehren(
+    out: &mut dyn Write,
+    quelle: &dyn BrokerQuelle,
+    schrittoptionen: crate::ablauf::Schrittoptionen,
+    broker_angaben: Option<&BrokerAngaben>,
+    profile: Profile,
+    u: &Umgebung,
+    bridge: &Bridge<RealFs>,
+    angaben: &crate::ablauf::Schrittangaben,
+) -> Result<i32, String> {
+    use crate::ablauf::{self, Lage, Rundenlage};
     let k = bridge
         .mit_ablage(|a| ablauf::k_des_plans(a.tm(), &angaben.workflow))
         .ok_or("event store not available")?;
     if k > 1 {
         let lage = bridge
-            .mit_ablage(|a| ablauf::runde_lage(a.tm(), &angaben))
+            .mit_ablage(|a| ablauf::runde_lage(a.tm(), angaben))
             .ok_or("event store not available")?;
         let zugang_broker: Box<dyn BrokerZugang> = match lage {
             Ok(Rundenlage::Runde { .. }) => {
                 u.ordner_anlegen()?;
-                broker_fuer(&bridge, broker_angaben.as_ref(), quelle)?
+                broker_fuer(bridge, broker_angaben, quelle)?
             }
             Ok(_) => Box::new(KeinBroker::plattform()),
             Err(e) => return Err(e),
@@ -1116,22 +1235,22 @@ fn schritt(
             .map_err(|e| e.to_string())?;
         let zugang = Modellzugang::neu(profile, prozessumgebung());
         let e = laufzeit.block_on(ablauf::runde(
-            &bridge,
+            bridge,
             &zugang,
             zugang_broker,
-            &angaben,
+            angaben,
             schrittoptionen,
         ))?;
         ausgeben(out, &ablauf::runde_als_json(&e))?;
         return Ok(i32::from(e.mit_fehler()));
     }
     let lage = bridge
-        .mit_ablage(|a| ablauf::lage(a.tm(), &angaben))
+        .mit_ablage(|a| ablauf::lage(a.tm(), angaben))
         .ok_or("event store not available")?;
     let zugang_broker: Box<dyn BrokerZugang> = match lage {
         Ok(Lage::Zug { .. }) => {
             u.ordner_anlegen()?;
-            broker_fuer(&bridge, broker_angaben.as_ref(), quelle)?
+            broker_fuer(bridge, broker_angaben, quelle)?
         }
         // kein Zug: der Ablauf schließt ab, hält an oder meldet nur
         Ok(_) => Box::new(KeinBroker::plattform()),
@@ -1143,10 +1262,10 @@ fn schritt(
         .map_err(|e| e.to_string())?;
     let zugang = Modellzugang::neu(profile, prozessumgebung());
     let e = laufzeit.block_on(ablauf::schritt_mit(
-        &bridge,
+        bridge,
         &zugang,
         zugang_broker,
-        &angaben,
+        angaben,
         schrittoptionen,
     ))?;
     ausgeben(out, &ablauf::als_json(&e))?;

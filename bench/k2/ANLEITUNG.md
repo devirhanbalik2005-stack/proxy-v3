@@ -25,6 +25,7 @@ Journal bleiben unberührt. Wie schon bei der Abnahme leert der Broker vor jedem
 | Datei | Zweck |
 |---|---|
 | `proxy-goose.exe`, `proxy.exe` | der Proxy mit Goose und die Hilfsbefehle, statische Laufzeit |
+| `proxy-ressourcen.exe` | Messprogramm der Diagnose, nur auf Wunsch (siehe „Diagnose“) |
 | `proxy-sandbox-broker.exe` | Broker; dieselbe Datei wie im Abnahmepaket desselben CI-Laufs |
 | `psb_testprog.exe` | Platzhalter für das Testprogramm (Schritt 5) |
 | `k2-messpaket.zip` | Aufgaben, Arbeitskopien und Messablauf, ohne Prüfsätze und Lösungen |
@@ -309,6 +310,18 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$Basis\k2-messpaket\k2_
 Während eines Blocks: kein Ruhezustand, kein Docker Desktop, keine anderen Programme auf den
 Grafikkarten. Ein Lauf wird nur wiederholt, wenn etwas von außen ihn gestört hat (Strom, Neustart,
 Server abgestürzt); beide Läufe bleiben in den Rohdaten (D-KB5).
+
+### Diagnose
+
+Beides ist aus, solange Sie es nicht angeben, und ändert nichts an Aufträgen, Plänen oder Grenzen:
+
+- `-Spur technik` hält je Lauf fest, welcher Baustein wann was getan hat. Texte stehen nicht darin.
+  `-Spur inhalte` legt zusätzlich Anfragen und Antworten des Modells ab.
+- `-Ressourcen "$Paket\proxy-ressourcen.exe"` misst während der Läufe CPU, Arbeitsspeicher und
+  Grafikkarten, nur lesend und ohne erhöhte Rechte. Fällt das Programm aus, laufen die Aufgaben weiter.
+
+Die Freigabeliste nennt beides, die Dateien liegen im Ergebnis. Blöcke, die verglichen werden sollen,
+laufen alle mit denselben Angaben. Der Bericht entsteht danach mit `proxy diagnose auswerten`.
 
 ## Wenn etwas anhält
 

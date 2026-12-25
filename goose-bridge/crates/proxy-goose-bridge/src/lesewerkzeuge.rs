@@ -748,6 +748,10 @@ impl<F: FsCheck + Send + Sync + 'static> Sitzungsdienst for Dienst<F> {
     fn kennt(&self, session_id: &str) -> bool {
         self.sitzungen.kennt(&self.bridge.innen, session_id)
     }
+
+    fn ort(&self, session_id: &str) -> Option<crate::spur::Ort> {
+        self.bridge.innen.orte.ort(session_id)
+    }
 }
 
 /// Antwort an das Modell, höchstens `grenze` Zeichen.
@@ -1193,9 +1197,21 @@ impl ServerHandler for LeseServer {
         };
         let art = self.art;
         // Lesen und Suchen blockieren (Dateisystem, Event Store): eigener Thread.
-        let antwort = tokio::task::spawn_blocking(move || match art {
-            Art::Index => dienst.index(&session_id, &aufruf, &name, &args),
-            Art::Wissen => dienst.wissen(&session_id, &aufruf, &name, &args),
+        let ort = dienst.ort(&session_id);
+        let antwort = tokio::task::spawn_blocking(move || {
+            let schritt =
+                proxy_diagnostics::Schritt::neu("lesewerkzeuge", "call_tool", "werkzeug.lesen")
+                    .wert("werkzeug", name.as_str());
+            crate::spur::werkzeug(
+                ort,
+                &aufruf,
+                schritt,
+                || match art {
+                    Art::Index => dienst.index(&session_id, &aufruf, &name, &args),
+                    Art::Wissen => dienst.wissen(&session_id, &aufruf, &name, &args),
+                },
+                |a| a.fehler,
+            )
         })
         .await
         .unwrap_or_else(|e| Antwort {

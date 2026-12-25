@@ -178,3 +178,34 @@ Werkzeug `proxy_knowledge__memory`. Geschrieben wird nur beim Abschluss eines
 Workflow (`src/ablauf.rs`) oder durch einen Menschen (`src/cli/wissen.rs`). Es
 gibt keine eigene Tabelle und keine Änderung an `proxy-store`, `proxy-tasks`
 oder `proxy-policy`.
+
+## proxy-diagnostics (AP 4.L, ADR-032)
+
+Beobachtet Aufgaben und macht sie nachträglich untersuchbar. Kein zweiter Task Manager: Zustände,
+Freigaben und Nachweise stehen weiter nur in `proxy-tasks` und im Event Store.
+
+```
+ proxy-goose (zug, schritt, planen)              proxy-ressourcen (C11, eigener Prozess)
+   │ Bridge: Messpunkte in spur.rs                 │ CPU, RAM, GPU in festen Abständen
+   │ Goose: tracing-Meldungen, nur gelesen         │
+   ▼                                               ▼
+ Spur je Prozess (JSONL)     Event Store      Messreihe (JSONL)     Serverlog
+   └──────────────┬───────────────┴────────────────┴───────────────────┘
+                  ▼
+        proxy-diagnostics::auswertung   (nur lesend, aus `proxy diagnose auswerten`)
+                  ▼
+        trace.json, ereignisse.csv, ressourcen.csv, bericht.html
+```
+
+- **Aufnahme:** `Spur` nimmt Einträge entgegen und schreibt jede Zeile sofort. Ihre Methoden geben nie
+  einen Fehler zurück; eine Aufgabe kann an ihr nicht scheitern. Trace-ID = SHA-256 aus dem Hash des
+  ersten Ereignisses im Event Store und der Aufgabe, also auch nach einem Neustart dieselbe.
+- **Zeiten:** Dauern aus der monotonen Uhr, UTC nur zum Einordnen. Fehlt ein Anfang oder Ende, fehlt
+  auch die Dauer (`n. v.`).
+- **Auswertung:** Jeder Vorgang steht einmal, auch wenn Spur und Event Store ihn beide kennen. Was der
+  Event Store kennt und die Spur nicht, ist eine Lücke im Bericht. Befunde trennen die gemessene
+  Tatsache von möglichen Ursachen; jede Schwelle steht mit ihrer Grundlage in `schwellen.toml`.
+- **Datenschutz:** In Spur, Tabellen und Bericht stehen nur Kennungen, Zahlen, Pfade im Arbeitsordner
+  und Hashes. Texte gibt es nur mit `--spur-inhalte ja` und getrennt davon.
+- **Regeln im Code:** `crates/proxy-sandbox/tests/architektur.rs` (`diagnose_beobachtet_nur`,
+  `messpunkte_der_bridge_aendern_nichts`, `messprogramm_liest_nur`).

@@ -80,6 +80,7 @@ use std::path::{Path, PathBuf};
 use goose::config::GooseMode;
 use goose::session::session_manager::SessionType;
 use goose::session::SessionManager;
+use proxy_diagnostics::Schritt as Messschritt;
 use proxy_models::{Antwort, Herkunft, Wahl};
 use proxy_plan::{Auswahl, Blockade, Plan, Schritt};
 use proxy_policy::fs::FsCheck;
@@ -96,6 +97,7 @@ use crate::arbeitsplan;
 use crate::modell::{Modellzugang, EREIGNIS_AUFRUF};
 use crate::planaenderung::EREIGNIS_PLANAENDERUNG;
 use crate::pruefung::{BrokerZugang, EREIGNIS_TOR};
+use crate::spur::{messen, messen_sync};
 use crate::steuerung::Zugsteuerung;
 use crate::zug::{
     ereignisse_seit, erweiterungen, goose_zug, sitzung_pruefen_als, wahl_json, zustand, Zugangaben,
@@ -749,9 +751,12 @@ fn workflow_abschliessen<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     angaben: &Schrittangaben,
 ) -> Result<Value, String> {
-    bridge
-        .mit_ablage(|a| workflow_abschliessen_in(a, angaben))
-        .ok_or("event store not available")?
+    let ende = Messschritt::neu("ablauf", "workflow_abschliessen", "aufgabe.abschluss");
+    messen_sync(ende, || {
+        bridge
+            .mit_ablage(|a| workflow_abschliessen_in(a, angaben))
+            .ok_or("event store not available")?
+    })
 }
 
 fn workflow_abschliessen_in(
@@ -977,7 +982,9 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
     optionen: Schrittoptionen,
 ) -> Result<Schrittergebnis, String> {
     let wf = angaben.workflow.as_str();
-    let (id, _) = match mit_tm(bridge, |tm| lage(tm, angaben))? {
+    let (id, _) = match messen_sync(Messschritt::neu("ablauf", "lage", "analyse.lage"), || {
+        mit_tm(bridge, |tm| lage(tm, angaben))
+    })? {
         Lage::Abgeschlossen(st) => {
             return ergebnis(
                 bridge,
@@ -1018,19 +1025,22 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
     };
 
     // Ziehung 0, Schritt bereitstellen, Plan-Schicht und Auftrag
-    let (gestartet, gezogen, s, plan_schicht, auftrag) = mit_tm(bridge, |tm| {
-        let gestartet = workflow_starten(tm, wf)?;
-        let wp = freigegebener_arbeitsplan(tm, wf)?;
-        let s = wp
-            .plan
-            .schritt(&id)
-            .cloned()
-            .ok_or_else(|| format!("step {id} is not in the work plan of {wf}"))?;
-        let gezogen = bereitstellen(tm, wf, &wp, &s)?;
-        let schicht = plan_schicht(tm, wf, &wp.plan, &id)?;
-        let auftrag =
-            crate::planung::auftrag_fuer(arbeitsplan::auftrag(tm, wf)?, wf, &angaben.auftrag)?;
-        Ok((gestartet, gezogen, s, schicht, auftrag))
+    let bereit = Messschritt::neu("ablauf", "bereitstellen", "planung.schritt");
+    let (gestartet, gezogen, s, plan_schicht, auftrag) = messen_sync(bereit, || {
+        mit_tm(bridge, |tm| {
+            let gestartet = workflow_starten(tm, wf)?;
+            let wp = freigegebener_arbeitsplan(tm, wf)?;
+            let s = wp
+                .plan
+                .schritt(&id)
+                .cloned()
+                .ok_or_else(|| format!("step {id} is not in the work plan of {wf}"))?;
+            let gezogen = bereitstellen(tm, wf, &wp, &s)?;
+            let schicht = plan_schicht(tm, wf, &wp.plan, &id)?;
+            let auftrag =
+                crate::planung::auftrag_fuer(arbeitsplan::auftrag(tm, wf)?, wf, &angaben.auftrag)?;
+            Ok((gestartet, gezogen, s, schicht, auftrag))
+        })
     })?;
     let task_id = s.task_id(wf);
     // AP 4.I-b, I-V11: Strang des Schritts, nur aus dem Event Store
@@ -1075,7 +1085,10 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
             projekt: angaben.projekt.clone(),
             arbeitsordner: angaben.arbeitsordner.clone(),
         };
-        match crate::strang::anlegen(bridge, &vorlage) {
+        match messen_sync(
+            Messschritt::neu("strang", "anlegen", "strang.anlegen"),
+            || crate::strang::anlegen(bridge, &vorlage),
+        ) {
             Ok(anlage) => (
                 strang_sitzung(bridge, angaben, &vorlage, &anlage).await?,
                 true,
@@ -1107,8 +1120,16 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         None
     } else {
         Some(
-            crate::wiederaufnahme::festhalten(bridge, &angaben.goose_wurzel, &session_id, &sitzung)
-                .await?,
+            messen(
+                Messschritt::neu("wiederaufnahme", "festhalten", "kontext.wiederaufnahme"),
+                crate::wiederaufnahme::festhalten(
+                    bridge,
+                    &angaben.goose_wurzel,
+                    &session_id,
+                    &sitzung,
+                ),
+            )
+            .await?,
         )
     };
     let wiederaufnahme = befund
@@ -1125,6 +1146,7 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         &rezepte,
         befund.as_ref(),
     );
+    crate::spur::auftrag("ablauf", &auftrag, &text);
     zangaben.auftrag = text.clone();
     let (nummer, gesamt) = (plan_schicht.nummer, plan_schicht.gesamt);
     // I-V7: `proxy_plan__request_replan` nur für diese Sitzung und diesen Schritt
@@ -1191,8 +1213,11 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
                 })
                 .unwrap_or_default();
             abw = abweichung(bridge, &angaben.arbeitsordner, &task_id, &s)?;
-            mit_tm(bridge, |tm| {
-                schritt_abschliessen(tm, &task_id, &s, &session_id, &nachweise, &abw)
+            let ende = Messschritt::neu("ablauf", "schritt_abschliessen", "aufgabe.schritt");
+            messen_sync(ende, || {
+                mit_tm(bridge, |tm| {
+                    schritt_abschliessen(tm, &task_id, &s, &session_id, &nachweise, &abw)
+                })
             })?;
             abgeschlossen = true;
         }
@@ -1320,7 +1345,10 @@ fn strang_uebernehmen<F: FsCheck + Send + Sync + 'static>(
     session_id: &str,
 ) -> Result<Strangabschluss, String> {
     use crate::strang::Uebernahme;
-    let u = crate::strang::uebernehmen(bridge, session_id)?;
+    let u = messen_sync(
+        Messschritt::neu("strang", "uebernehmen", "strang.uebernahme"),
+        || crate::strang::uebernehmen(bridge, session_id),
+    )?;
     let mut json = u.als_json();
     match u {
         Uebernahme::Uebernommen { nachweise, .. } => {
@@ -2008,6 +2036,7 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
         // J-V3: Nachricht mit Hinweis aus dem Befund
         let rezepte = mit_tm(bridge, |tm| rezeptnamen(tm, wf))?;
         let text = nachricht(wf, &task_id, &schicht, &auftrag, &rezepte, befund.as_ref());
+        crate::spur::auftrag("ablauf", &auftrag, &text);
         zangaben.auftrag = text.clone();
         zuege.push(Strangzug {
             wiederaufnahme,

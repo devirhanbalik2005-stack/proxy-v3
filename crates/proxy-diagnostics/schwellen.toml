@@ -1,0 +1,67 @@
+# Schwellen der Auswertung (AP 4.L, Konzept Abschnitt 16). Sie lösen nur Hinweise im Bericht aus,
+# nie eine Aktion. Grundlage: K1 (270 Läufe) und K2 (90 Läufe) auf einem Rechner mit RTX 5070 Ti und
+# RTX 5060 Ti und dem Modell Qwen3-Coder. Für andere Rechner oder Modelle sind sie neu zu bestimmen
+# (`proxy diagnose auswerten --schwellen <Datei>`, dort genügen die geänderten Abschnitte).
+#
+# Für CPU, Arbeitsspeicher, Grafikkarten und Temperaturen gibt es noch keine Schwelle: In K1 und K2
+# wurden sie nicht gemessen.
+
+[modellaufruf_lang]
+wert = 25.0
+einheit = "s"
+grundlage = "99 % der K2-Aufrufe lagen darunter"
+
+[generierung_langsam]
+wert = 85.0
+einheit = "Tokens/s"
+grundlage = "95 % der K1-Anfragen lagen darüber"
+
+[generierung_ab_tokens]
+wert = 20.0
+einheit = "Tokens"
+grundlage = "kürzere Antworten sind für eine Geschwindigkeit zu kurz"
+
+[prefill_lang]
+wert = 2.1
+einheit = "s"
+grundlage = "95 % der K1-Anfragen lagen darunter"
+
+[kontext_voll]
+wert = 85.0
+einheit = "%"
+grundlage = "99 % der K2-Aufrufe lagen darunter"
+
+[wiederholung_direkt]
+wert = 3.0
+einheit = "mal"
+grundlage = "in bestandenen K2-Läufen höchstens 2-mal, in nicht bestandenen bis 24-mal"
+
+[wiederholung_gesamt]
+wert = 5.0
+einheit = "mal"
+grundlage = "in bestandenen K2-Läufen höchstens 4-mal, in anderen bis 26-mal"
+
+[luecke_lang]
+wert = 400.0
+einheit = "ms"
+grundlage = "größte Lücke zwischen zwei Modellaufrufen ohne Prüflauf in K2: 360 ms"
+
+[warteschlange]
+wert = 1.0
+einheit = "ms"
+grundlage = "in K2 wartete keiner der 2.712 Aufrufe"
+
+[prueflauf_lang]
+wert = 6.2
+einheit = "s"
+grundlage = "längste Prüfkette in K2"
+
+[auftragsstart_langsam]
+wert = 104.0
+einheit = "ms"
+grundlage = "99 % der Broker-Aufträge in K2 lagen darunter"
+
+[ohne_zuordnung]
+wert = 5.0
+einheit = "%"
+grundlage = "Zielwert, damit der Bericht vollständig bleibt"

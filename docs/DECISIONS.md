@@ -2040,3 +2040,40 @@ nicht anders angegeben.
   abgeschalteter Wiederherstellung schlagen 27 Tests fehl. Die 66 Verdichtungen der Messung K2, zu denen es
   eine Schicht gab, sind mit den echten Aufträgen nachgestellt: 66 von 66 wörtlich und genau einmal (Daten
   außerhalb des Repositorys).
+
+## ADR-032: Diagnose, die nur beobachtet (AP 4.L, L-1 bis L-3)
+
+- **Status:** Konzept und Umsetzung von L-1 bis L-3 freigegeben am 25.12.2026, 12:10 (L-E1 bis L-E7) und
+  12:15 (Projektdatei `ap4/AP4_L_ARCHITEKTURKONZEPT.md`). Umgesetzt, noch nicht abgenommen.
+- **Kontext:** Nach K1 und K2 war bekannt, welche Läufe scheiterten, aber oft nicht, wo die Zeit blieb und
+  warum. Der Event Store hält fest, was für Nachweise nötig ist, nicht jeden Schritt.
+- **Entscheidung (eigene Komponente):** `proxy-diagnostics` ist kein zweiter Task Manager. Es kennt keine
+  Zustände, erteilt nichts und schreibt nur eigene Dateien. `proxy-tasks`, `proxy-store` und der Event Store
+  bleiben unverändert.
+- **Entscheidung (Datei statt Event Store):** Die Spur ist eine JSONL-Datei je Prozess. Im Event Store hätte
+  jede Zeile eine Transaktion mit `synchronous=FULL` und stünde für immer in der Hash-Kette.
+- **Entscheidung (nie ein Fehler für die Aufgabe):** Nur das Anlegen der Spur kann scheitern, dann beginnt
+  der Zug nicht. Danach meldet keine Methode einen Fehler zurück. Verworfenes und Schreibfehler zählt die
+  letzte Zeile; der Bericht nennt jede Lücke, auch über den Abgleich mit dem Event Store.
+- **Entscheidung (Goose ohne Patch):** Was in Goose geschieht, kommt aus dessen vorhandenen
+  `tracing`-Meldungen. Ihre Felder sind keine zugesagte Schnittstelle; `tests/spur.rs` prüft, dass alle
+  ankommen, und schlägt nach einem Wechsel der Goose-Version sonst fehl.
+- **Entscheidung (Texte getrennt):** In Spur, Tabellen und Bericht stehen Kennungen, Zahlen, Pfade und
+  Hashes. Anfragen, Antworten und Werkzeugtexte liegen nur mit `--spur-inhalte ja` unter ihrem SHA-256 in
+  einem eigenen Ordner.
+- **Entscheidung (nichts schätzen):** Jede Angabe ist gemessen, abgeleitet oder nicht verfügbar. Dauern kommen
+  aus der monotonen Uhr. Fehlt ein Ende, fehlt die Dauer. Befunde trennen Tatsache und mögliche Ursache.
+- **Entscheidung (C11 für die Hardware):** `ressourcen/` ist ein eigenes Programm ohne feste Abhängigkeiten.
+  Es braucht Systemaufrufe, für die in Rust `unsafe` nötig wäre. NVML wird erst beim Start gesucht; ohne sie
+  laufen CPU und RAM weiter, und der Grund steht in der Datei. Der Proxy startet es nie selbst; das Messskript
+  tut es nur mit `-Ressourcen`.
+- **Verworfen:** Schreiben über das Protokoll des Brokers (Änderung an einem Sicherheitsteil), OpenTelemetry
+  (Netz und viele neue Pakete), eine Oberfläche mit laufender Anzeige (gehört zu L-6).
+- **Grenzen:** PIDs einzelner Compiler kennt nur der Broker. CPU-Temperatur und -Leistung gibt es ohne
+  Zusatztreiber oder erhöhte Rechte nicht. Grafikkarten nur von NVIDIA. Auf einem Mac misst das Programm CPU
+  und RAM, keine Grafikkarte.
+- **Nicht geändert:** Broker, Richtlinie, Freigaben, Sandbox, Goose und seine Patches, Event Store,
+  Aufgabenpaket.
+- **Nachweis:** `crates/proxy-diagnostics/tests/auswertung.rs`, `goose-bridge/.../tests/spur.rs`,
+  `ressourcen/tests/`, `crates/proxy-sandbox/tests/architektur.rs`. Die 91 Läufe von K2 ergeben in der
+  Auswertung dieselben Summen wie `proxy-goose kennzahlen` (1.365 Werte, Daten außerhalb des Repositorys).

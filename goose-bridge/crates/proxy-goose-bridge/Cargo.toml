@@ -15,6 +15,7 @@ goose.workspace = true
 oi-kit-providers.workspace = true
 futures.workspace = true
 proxy-context.workspace = true
+proxy-diagnostics.workspace = true
 proxy-index.workspace = true
 proxy-knowledge.workspace = true
 proxy-models.workspace = true
@@ -31,6 +32,8 @@ serde_json.workspace = true
 thiserror.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
 
 [dev-dependencies]
 # Modell des Brokers nur in Tests (Feature testbroker, nie unter [dependencies])

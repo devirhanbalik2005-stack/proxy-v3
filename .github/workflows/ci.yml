@@ -283,6 +283,30 @@ jobs:
           name: junit-broker-mingw
           path: build-broker/junit-broker-mingw.xml
           if-no-files-found: error
+      - name: Messprogramm der Diagnose (AP 4.L)
+        run: |
+          cmake -S ressourcen -B build-ressourcen -G Ninja
+          cmake --build build-ressourcen
+          ctest --test-dir build-ressourcen --output-on-failure -V
+
+  # Messprogramm der Diagnose (AP 4.L, L-3). Die Laufrechner haben keine NVIDIA-Karte; die Tests
+  # nehmen dafuer eine Ersatzbibliothek mit zwei Karten.
+  ressourcen:
+    name: ressourcen (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, ubuntu-24.04, macos-15]
+    steps:
+      - uses: actions/checkout@v7
+      - name: Bauen
+        run: |
+          cmake -S ressourcen -B build-ressourcen
+          cmake --build build-ressourcen --config Release
+      - name: Tests (mit zwei echten Messlaeufen auf dem Laufrechner)
+        run: ctest --test-dir build-ressourcen -C Release --output-on-failure -V
 
   # End-to-End: Rust-Harness -> echter Broker -> AppContainer (AP 3, Paket 3, Schritt 3.7).
   # Laeuft nur hier, mit einem Wegwerf-AppContainer-Profil. Keine ACL wird geaendert: das
@@ -707,6 +731,11 @@ jobs:
           cargo build -p proxy-cli --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           $env:PSB_K2_PROXY = "$PWD\target\debug\proxy.exe"
+          cmake -S ressourcen -B build-ressourcen
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-ressourcen --config Release --target proxy-ressourcen
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $env:PSB_K2_RESSOURCEN = "$PWD\build-ressourcen\Release\proxy-ressourcen.exe"
           cd goose-bridge
           cargo build -p proxy-goose-bridge --example proxy-goose-ci --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
@@ -715,7 +744,7 @@ jobs:
           $env:PSB_K2_ERGEBNIS = "$env:RUNNER_TEMP\k2-ergebnis"
           cargo test -p proxy-goose-bridge --test e2e_k2_block --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($k in @('K2-01 ok', 'K2-02 ok', 'K2-03 ok', 'K2-04 ok', 'K2-05 ok', 'K2-06 ok', 'K2-07 ok', 'K2-OHNE-BROKER-ENDE ok',
+          foreach ($k in @('K2-01 ok', 'K2-02 ok', 'K2-03 ok', 'K2-04 ok', 'K2-05 ok', 'K2-06 ok', 'K2-07 ok', 'K2-08 ok', 'K2-09 ok', 'K2-OHNE-BROKER-ENDE ok',
                            'K2-10 ok', 'K2-11 ok', 'K2-12 ok', 'K2-13 ok', 'K2-MIT-BROKER-ENDE ok')) {
             if (-not ($aus | Select-String $k)) { throw "K-V4: $k fehlt" }
           }
@@ -782,6 +811,10 @@ jobs:
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
           cargo build -p proxy-cli --release --locked --target $env:ZIEL
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake -S ressourcen -B build-ressourcen -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-ressourcen --config Release --target proxy-ressourcen
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cd goose-bridge
           cargo build -p proxy-goose-bridge --release --locked --target $env:ZIEL --bin proxy-goose
           exit $LASTEXITCODE
@@ -795,13 +828,14 @@ jobs:
             Copy-Item "$abn\$n" $env:PAKET
           }
           Copy-Item "target\$env:ZIEL\release\proxy.exe", "goose-bridge\target\$env:ZIEL\release\proxy-goose.exe" $env:PAKET
+          Copy-Item 'build-ressourcen\Release\proxy-ressourcen.exe' $env:PAKET
           Copy-Item "$env:RUNNER_TEMP\k2-artefakt\k2-messpaket.zip", 'bench\k2\ANLEITUNG.md', 'bench\k2\broker.conf.vorlage' $env:PAKET
           Copy-Item 'goose-bridge\THIRD_PARTY_NOTICES.md' "$env:PAKET\LIZENZEN-goose-bridge.md"
           Copy-Item 'broker\third_party\jansson\LICENSE' "$env:PAKET\LIZENZ-jansson.txt"
           $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
           $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
           $bericht = @("DLL-Abhaengigkeiten (dumpbin /dependents), Commit ${{ github.sha }}"); $fehler = 0
-          foreach ($n in 'proxy-goose.exe', 'proxy.exe', 'proxy-sandbox-broker.exe', 'psb_testprog.exe') {
+          foreach ($n in 'proxy-goose.exe', 'proxy.exe', 'proxy-ressourcen.exe', 'proxy-sandbox-broker.exe', 'psb_testprog.exe') {
             $aus = & $dumpbin /nologo /dependents "$env:PAKET\$n"
             if ($LASTEXITCODE -ne 0) { throw "dumpbin $n" }
             $bericht += '', "${n}:"

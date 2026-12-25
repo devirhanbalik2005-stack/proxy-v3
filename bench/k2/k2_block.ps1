@@ -27,6 +27,12 @@ ist (wie K1). Danach geht es weiter, E02 mit demselben Satz wie bei K1.
 Bleibt beim Broker ein Auftrag offen, haelt der Block an: Dann entscheidet ein Mensch
 (proxy-goose broker recover). Uebrige Aufgaben laufen danach in einem neuen Block.
 
+Diagnose (AP 4.L), beides nur auf Wunsch und nur beobachtend:
+  -Spur technik|inhalte  proxy-goose schreibt je Lauf eine Spur nach laeufe/<Lauf>/spur; mit "inhalte"
+                         liegen dort auch Anfragen, Antworten und Werkzeugtexte.
+  -Ressourcen <exe>      proxy-ressourcen misst neben den Laeufen und schreibt ressourcen.jsonl. Faellt
+                         es aus, laufen die Laeufe weiter; die Freigabeliste nennt beides.
+
 Laeuft unter Windows PowerShell 5.1 und PowerShell 7. Nur ASCII, damit 5.1 die Datei ohne BOM richtig
 liest.
 #>
@@ -44,6 +50,8 @@ param(
     [string]$Pruefling = '',
     [string]$Aufgaben = '',
     [string]$Konfiguration = 'K2',
+    [ValidateSet('aus', 'technik', 'inhalte')][string]$Spur = 'aus',
+    [string]$Ressourcen = '',
     # Nur fuer Trockenlaeufe (Konfiguration TROCKEN*): anderes Profil, andere Zeitgrenze
     [string]$TestProfil = '',
     [int]$TestWanduhr = 0
@@ -164,6 +172,32 @@ function Broker-Lage {
     return (Goose (@('broker', 'zeigen', '--db', $EventStore) + $BrokerArgumente)).lage
 }
 
+# proxy-ressourcen misst bis Messung-Beenden; stirbt dieser Block, endet es mit seiner Eingabe
+function Messung-Starten([string]$Datei) {
+    $si = New-Object Diagnostics.ProcessStartInfo
+    $si.FileName = $Ressourcen
+    $si.Arguments = "--aus $(Argument $Datei) --ende-mit-eingabe"
+    $si.UseShellExecute = $false
+    $si.CreateNoWindow = $true
+    $si.RedirectStandardInput = $true
+    $si.RedirectStandardError = $true
+    $p = [Diagnostics.Process]::Start($si)
+    return New-Object PSObject -Property @{ Prozess = $p; Err = $p.StandardError.ReadToEndAsync() }
+}
+
+# Beendet die Messung; Rueckgabe: '' oder warum die Messwerte fehlen oder unvollstaendig sind
+function Messung-Beenden($Messung) {
+    $p = $Messung.Prozess
+    try { $p.StandardInput.Close() } catch { Write-Verbose 'schon beendet' }
+    if (-not $p.WaitForExit(10000)) {
+        $p.Kill()
+        $p.WaitForExit()
+        return 'nach 10 s hart beendet'
+    }
+    if ($p.ExitCode -ne 0) { return "Exit $($p.ExitCode) $($Messung.Err.Result.Trim())" }
+    return ''
+}
+
 # ---------------------------------------------------------------------------------------------
 # 1. Pruefen
 
@@ -188,6 +222,10 @@ if ($Broker -ne '') {
     $programme['broker-konfig'] = $BrokerKonfig
 }
 elseif (-not $trocken) { throw 'Broker fehlt' }
+if ($Ressourcen -ne '') {
+    $Ressourcen = Echter-Pfad $Ressourcen 'proxy-ressourcen'
+    $programme['proxy-ressourcen'] = $Ressourcen
+}
 $ZugBroker = $BrokerArgumente
 if ($Pruefling -ne '') {
     $Pruefling = Echter-Pfad $Pruefling 'Pruefling'
@@ -307,6 +345,7 @@ $zeilen = @(
     "Profil: sha256 $(Hash-Datei $profil)"
 )
 foreach ($p in $programme.Keys) { $zeilen += "${p}: sha256 $(Hash-Datei $programme[$p])" }
+if ($Spur -cne 'aus') { $zeilen += "Diagnose-Spur: $Spur" }
 $zeilen += ''
 foreach ($f in $freigaben) {
     $zeilen += '{0,-6} {1,-15} {2}{3}' -f $f.Lauf, $f.Art, $f.Hash, $f.Bis
@@ -368,6 +407,8 @@ function Zug($L, [string[]]$Befehl, [string]$Halt) {
         '--regeln', (Join-Path $L.Lauf 'regeln.toml'), '--profile', $profil, '--max-schritte', "$rest",
         '--frist-s', "$frist", '--mitschrift', $mitschrift)
     if ($null -ne $a.vorlage) { $argumente += $ZugBroker }
+    if ($Spur -cne 'aus') { $argumente += @('--spur', (Join-Path $L.Lauf 'spur')) }
+    if ($Spur -ceq 'inhalte') { $argumente += @('--spur-inhalte', 'ja') }
     $pruefen = $null
     $merker = @{ Zuletzt = -1 }
     if ($Halt -eq 'modellaufruf') {
@@ -458,6 +499,12 @@ function Lauf-Ohne-Plan($L) {
 
 $bericht = @()
 $mensch = $null
+$messung = $null
+$messfehler = ''
+if ($Ressourcen -ne '') {
+    try { $messung = Messung-Starten (Join-Path $ordner 'ressourcen.jsonl') }
+    catch { $messfehler = $_.Exception.Message }
+}
 foreach ($p in $plaene) {
     if ($null -ne $mensch) { break }
     # Ohne den erwarteten Modellserver zaehlt kein Lauf; der Seed ist wie bei K1 die Wiederholung
@@ -502,6 +549,13 @@ foreach ($p in $plaene) {
 # ---------------------------------------------------------------------------------------------
 # 6. Ergebnisse
 
+if ($null -ne $messung) {
+    try { $messfehler = Messung-Beenden $messung } catch { $messfehler = $_.Exception.Message }
+}
+if ($messfehler -ne '') {
+    $bericht += "Ressourcen: nicht vollstaendig gemessen ($messfehler)"
+    Write-Host $bericht[-1]
+}
 [void](Goose @('pruefen', '--db', $EventStore))
 foreach ($endung in @('', '-wal')) {
     if (Test-Path -LiteralPath "$EventStore$endung") {

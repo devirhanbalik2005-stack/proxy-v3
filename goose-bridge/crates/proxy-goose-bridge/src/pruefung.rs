@@ -45,6 +45,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use goose::agents::ExtensionConfig;
+use proxy_diagnostics::{Schritt, Status};
 use proxy_policy::fs::FsCheck;
 use proxy_policy::Effect;
 use proxy_sandbox::diagnose;
@@ -663,6 +664,10 @@ impl<F: FsCheck + Send + Sync + 'static> Sitzungsdienst for Dienst<F> {
     fn kennt(&self, session_id: &str) -> bool {
         self.sitzungen.kennt(&self.bridge.innen, session_id)
     }
+
+    fn ort(&self, session_id: &str) -> Option<crate::spur::Ort> {
+        self.bridge.innen.orte.ort(session_id)
+    }
 }
 
 impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
@@ -676,9 +681,13 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
         let Some(sitzung) = self.bridge.innen.sitzung(session_id) else {
             return Antwort::nicht("this session is not linked to a proxy task", None);
         };
+        let warten = std::time::Instant::now();
         let Ok(mut ablage) = self.bridge.innen.ablage.lock() else {
             return Antwort::nicht("event store not available", None);
         };
+        crate::spur::seit(warten, Status::Ok, |_| {
+            Schritt::neu("pruefung", "bauen", "pruefung.warten")
+        });
         let store_ordner = ablage.ordner().to_path_buf();
         let tm = ablage.tm();
         // AP 4.I, I-V6: Prüfplan, Kontingent und IK-2 beim Inhaber; der Task der Sitzung bleibt
@@ -719,9 +728,14 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
         };
         let goose = json!({ "session_id": session_id, "tool_request_id": aufruf,
                             "werkzeug": WERKZEUG_VOLL });
-        let dateien = match dateien_sammeln(ordner, &r, |rel, pfad| {
-            self.lesen_erlaubt(tm, &sitzung, &zustand, &goose, WERKZEUG_VOLL, rel, pfad)
-        }) {
+        let dateien = match crate::spur::messen_sync(
+            Schritt::neu("pruefung", "dateien_sammeln", "pruefung.dateien"),
+            || {
+                dateien_sammeln(ordner, &r, |rel, pfad| {
+                    self.lesen_erlaubt(tm, &sitzung, &zustand, &goose, WERKZEUG_VOLL, rel, pfad)
+                })
+            },
+        ) {
             Ok(d) => d,
             Err(g) => return Antwort::nicht(&g, None),
         };
@@ -733,24 +747,41 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
         if abbruch.load(Ordering::SeqCst) {
             return Antwort::nicht(ABGEBROCHEN_VOR_DEM_LAUF, None);
         }
-        let v = match zugang.verbinden(tm) {
+        let v = match crate::spur::messen_sync(
+            Schritt::neu("pruefung", "verbinden", "pruefung.broker"),
+            || zugang.verbinden(tm),
+        ) {
             Ok(v) => v,
             Err(g) => return Antwort::nicht(&g, None),
         };
-        match prueflauf::ausfuehren(
-            tm,
-            haupt,
-            &frei,
-            Some(&r.name),
-            &dateien,
-            v.dienst,
-            &v.programme,
-            &v.info,
-            self.fristen,
-            abbruch,
-            v.ablage,
+        match crate::spur::messen_sync(
+            Schritt::neu("proxy-sandbox", "prueflauf::ausfuehren", "pruefung.lauf"),
+            || {
+                prueflauf::ausfuehren(
+                    tm,
+                    haupt,
+                    &frei,
+                    Some(&r.name),
+                    &dateien,
+                    v.dienst,
+                    &v.programme,
+                    &v.info,
+                    self.fristen,
+                    abbruch,
+                    v.ablage,
+                )
+            },
         ) {
             Ok(l) => {
+                crate::spur::merken(|_, s| {
+                    s.wert("pruefauftrag", l.ziehung.kind.as_str()).wert(
+                        "ergebnis",
+                        match l.ergebnis {
+                            PruefErgebnis::Bestanden { .. } => "bestanden",
+                            PruefErgebnis::Gescheitert { .. } => "gescheitert",
+                        },
+                    )
+                });
                 let mut a = antwort(&l);
                 if matches!(l.ergebnis, PruefErgebnis::Gescheitert { .. }) {
                     let goose = json!({ "session_id": session_id, "tool_request_id": aufruf,
@@ -1752,9 +1783,20 @@ impl ServerHandler for PruefServer {
         // Bauen blockiert (Broker, Event Store): eigener Thread; Abbruch des Aufrufs (Goose:
         // Zeitlimit oder Abbruch durch den Benutzer) gilt zwischen den Schritten der Kette.
         let abbruch = Arc::new(AtomicBool::new(false));
+        let ort = dienst.ort(&session_id);
         let mut job = tokio::task::spawn_blocking({
             let abbruch = Arc::clone(&abbruch);
-            move || dienst.bauen(&session_id, &aufruf, rezept.as_deref(), &abbruch)
+            move || {
+                let schritt = Schritt::neu("pruefung", "bauen", "werkzeug.pruefen")
+                    .wert("werkzeug", WERKZEUG);
+                crate::spur::werkzeug(
+                    ort,
+                    &aufruf,
+                    schritt,
+                    || dienst.bauen(&session_id, &aufruf, rezept.as_deref(), &abbruch),
+                    |a| a.fehler,
+                )
+            }
         });
         let mut gemeldet = false;
         let antwort = loop {

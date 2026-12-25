@@ -46,6 +46,14 @@ cargo nextest run --workspace --locked --profile ci   # JUnit: target/nextest/ci
 cargo deny --locked check
 ```
 
+Messprogramm der Diagnose (C11, eigenständig, siehe `ressourcen/README.md`):
+
+```sh
+cmake -S ressourcen -B target/ressourcen
+cmake --build target/ressourcen --config Release
+ctest --test-dir target/ressourcen -C Release --output-on-failure
+```
+
 Erzeugte Doku-Tabellen neu schreiben (nach Änderung der Tests bzw. Übergänge):
 
 ```sh

@@ -21,6 +21,7 @@ goose = { path = "upstream/goose/crates/goose", default-features = false }
 oi-kit-providers = { path = "upstream/goose/crates/oi-kit-providers", default-features = false }
 # Kern-Crates des Proxy (Pfad in den Kern-Workspace, unveraendert eingebunden)
 proxy-context = { path = "../crates/proxy-context" }
+proxy-diagnostics = { path = "../crates/proxy-diagnostics" }
 proxy-index = { path = "../crates/proxy-index" }
 proxy-knowledge = { path = "../crates/proxy-knowledge" }
 proxy-models = { path = "../crates/proxy-models" }
@@ -45,6 +46,10 @@ futures = { version = "0.3", default-features = false, features = ["std"] }
 # (Version wie in Goose, Features wie dort schon eingeschaltet)
 rmcp = { version = "3.9.0", default-features = false }
 tempfile = "3"
+# AP 4.L: Meldungen von Goose für die Spur übernehmen (Versionen wie in Goose, schon in der
+# Lock-Datei; nur mit `--spur` eingerichtet)
+tracing = { version = "0.1.43", default-features = false, features = ["std"] }
+tracing-subscriber = { version = "0.3.22", default-features = false, features = ["registry", "std"] }
 # Nur Tests: Emitter für Goose-Operationen (Version wie in Goose)
 tokio-util = "0.7"
 

@@ -21,6 +21,8 @@
 //! * AP 4.I (I-V2, D-I4): Das Planformat `proxy-plan` ist reine Logik: kein Datei-, Netz-,
 //!   Prozess- oder Umgebungszugriff; aus `proxy-store` nur `canonical_json` (kein Event Store);
 //!   Abhaengigkeiten nur `proxy-store`, `serde_json`, `sha2` und `thiserror`.
+//! * AP 4.L: `proxy-diagnostics` beobachtet nur: kein Prozess, kein Netz, kein Schreiben in den
+//!   Event Store, keine Entscheidung; die Messpunkte der Bridge (`spur.rs`) veraendern keine Aufgabe.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -553,5 +555,173 @@ fn memory_format_ist_reine_logik() {
             c[i..].starts_with("proxy_store::canonical_json"),
             "{name}: proxy_store nur fuer canonical_json"
         );
+    }
+}
+
+/// AP 4.L: Die Diagnose beobachtet nur. `proxy-diagnostics` kennt weder Tasks noch Richtlinie,
+/// Sandbox oder Bridge, oeffnet den Event Store hoechstens lesend und startet weder Prozesse noch
+/// Netzverbindungen. Dateien schreibt es nur an drei Stellen (Spur, Inhalte, Bericht).
+#[test]
+fn diagnose_beobachtet_nur() {
+    let quellen: Vec<(String, String)> = quellen()
+        .into_iter()
+        .filter(|(n, _)| n.starts_with("proxy-diagnostics/src/"))
+        .map(|(n, t)| {
+            // Tests am Ende der Datei legen eigene Event Stores an
+            let ohne_tests = t.split("#[cfg(test)]").next().unwrap_or_default();
+            (n, code(ohne_tests))
+        })
+        .collect();
+    assert!(quellen.len() >= 10, "proxy-diagnostics/src fehlt");
+    let verboten = [
+        "std::net",
+        "TcpStream",
+        "TcpListener",
+        "UdpSocket",
+        "process::Command",
+        "process::exit",
+        "env::var",
+        "env::args",
+        "env::set_",
+        "Store::open(",
+        "open_with_clock",
+        "NewEvent",
+        "transaction",
+        "migrate_component",
+        "Connection::open",
+        ".execute",
+        "INSERT ",
+        "UPDATE ",
+        "DELETE ",
+        "remove_file",
+        "remove_dir",
+    ];
+    const SCHREIBEN: [&str; 3] = [
+        "proxy-diagnostics/src/schreiber.rs",
+        "proxy-diagnostics/src/inhalte.rs",
+        "proxy-diagnostics/src/bericht.rs",
+    ];
+    for (name, c) in &quellen {
+        for v in verboten {
+            assert!(!c.contains(v), "{name} enthaelt {v:?}");
+        }
+        for v in ["OpenOptions", "fs::write", "File::create", "create_dir"] {
+            assert!(
+                !c.contains(v) || SCHREIBEN.contains(&name.as_str()),
+                "{name} schreibt Dateien ({v})"
+            );
+        }
+    }
+    assert_eq!(
+        abhaengigkeiten("proxy-diagnostics"),
+        [
+            "proxy-store",
+            "rusqlite",
+            "serde",
+            "serde_json",
+            "sha2",
+            "toml"
+        ]
+    );
+}
+
+/// AP 4.L, L-3: Das Messprogramm `ressourcen/` liest nur. Es startet und beendet nichts, kennt kein
+/// Netz und keine Rechte, oeffnet fremde Prozesse nur zum Lesen ihrer Zaehler, laedt nur die
+/// Bibliothek des Grafiktreibers und schreibt nur ueber `rm_datei_neu` (nie ueber Vorhandenes).
+#[test]
+fn messprogramm_liest_nur() {
+    let ordner = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../ressourcen/src");
+    let mut dateien = 0;
+    for e in std::fs::read_dir(ordner).expect("ressourcen/src fehlt") {
+        let pfad = e.expect("Eintrag").path();
+        let name = pfad.file_name().expect("Name").to_string_lossy();
+        let c = std::fs::read_to_string(&pfad).expect("Quelle");
+        dateien += 1;
+        for v in [
+            "CreateProcess",
+            "ShellExecute",
+            "WinExec",
+            "TerminateProcess",
+            "WriteProcessMemory",
+            "CreateRemoteThread",
+            "AdjustTokenPrivileges",
+            "RegSet",
+            "RegCreate",
+            "DeleteFile",
+            "popen(",
+            "system(\"",
+            "fork(",
+            "exec",
+            "posix_spawn",
+            "kill(",
+            "ptrace",
+            "setuid",
+            "unlink(",
+            "remove(",
+            "rename(",
+            "socket(",
+            "connect(",
+            "getenv",
+            "environ",
+            "cmdline",
+            "KEY_",
+        ] {
+            assert!(!c.contains(v), "{name} enthaelt {v:?}");
+        }
+        for (v, wie_oft) in [
+            (
+                "OpenProcess(",
+                "OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE,",
+            ),
+            ("O_CREAT", "O_CREAT | O_EXCL"),
+            (
+                "GENERIC_WRITE",
+                "GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_NEW",
+            ),
+        ] {
+            assert_eq!(
+                c.matches(v).count(),
+                c.matches(wie_oft).count(),
+                "{name}: {v} nur als {wie_oft}"
+            );
+        }
+        for (i, z) in c.lines().enumerate() {
+            let auf = z
+                .split("fopen(")
+                .nth(1)
+                .or_else(|| z.split("fdopen(").nth(1));
+            if let Some(rest) = auf {
+                let lesend = rest.contains("\"rbe\"");
+                let eigene = z.contains("fdopen(");
+                assert!(lesend || eigene, "{name}:{}: {z}", i + 1);
+            }
+        }
+    }
+    assert!(dateien >= 10, "ressourcen/src unvollstaendig");
+}
+
+/// AP 4.L: Die Messpunkte der Bridge lesen nur. `spur.rs` ruft nichts auf, was einen Task, eine
+/// Freigabe oder den Event Store aendert; der Schreiber der Anfragen meldet Goose nie einen Fehler
+/// (das wuerde den Modellaufruf scheitern lassen).
+#[test]
+fn messpunkte_der_bridge_aendern_nichts() {
+    let (_, text) = quellen()
+        .into_iter()
+        .find(|(n, _)| n == "goose-bridge/proxy-goose-bridge/src/spur.rs")
+        .expect("spur.rs fehlt");
+    let c = code(text.split("#[cfg(test)]").next().unwrap_or_default());
+    for v in [
+        ".decide(",
+        ".transition(",
+        ".create(",
+        ".request(",
+        ".consume(",
+        "record_goose",
+        ".append(",
+        "&mut TaskManager",
+        "cancel()",
+        "Broker",
+    ] {
+        assert!(!c.contains(v), "spur.rs enthaelt {v:?}");
     }
 }

@@ -914,6 +914,20 @@ ausführen.
 - `--mitschrift <neue Datei>` schreibt jede Nachricht als JSON-Zeile mit, sobald sie da ist. Die Datei
   darf noch nicht vorhanden sein und nicht im Arbeitsordner liegen.
 
+**Spur für die Diagnose** (AP 4.L, ADR-032) für `zug`, `schritt` und `planen`:
+
+- `--spur <ordner>` schreibt je Prozess eine Datei `spur-p<N>.jsonl` mit allen Schritten des Laufs:
+  Modul, Beginn, Ende, Dauer, Wartezeit, Status, Hashes und Größen. Keine Texte, keine Argumente. Der
+  Ordner darf nicht im Arbeitsordner liegen und wird bei Bedarf angelegt, sein Elternordner nicht.
+- `--spur-inhalte ja` legt zusätzlich Anfragen, Antworten und Werkzeugtexte unter ihrem SHA-256 in
+  `inhalte/` ab. Sie können Vertrauliches enthalten.
+- Ohne `--spur` ändert sich nichts. Mit Spur gehen dieselben Anfragen an das Modell. Lässt sich die
+  Spur nicht anlegen, beginnt der Zug nicht; bricht das Schreiben später ab, läuft er weiter, und der
+  Bericht nennt die Lücke.
+
+Den Bericht erzeugt der Kern: `proxy diagnose auswerten --db <events.db> --spur <ordner> --aus <ordner>`.
+Tests: `tests/spur.rs`; Eigenverbrauch: `tests/spur_aufwand.rs` (`--ignored`).
+
 Tests: `tests/messbefehle.rs`, `tests/ohne_pruefplan.rs` (Testbroker, Skript-Server, kein Modell),
 `tests/steuerung.rs`, `tests/e2e_messbefehle.rs` (echter Broker, nur Windows-CI, `MB-01` bis `MB-06`).
 Den Messablauf K2 beschreibt `docs/MESSBASIS.md`; sein Trockenlauf steht in `tests/e2e_k2_block.rs`.

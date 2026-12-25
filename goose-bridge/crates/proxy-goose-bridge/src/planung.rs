@@ -171,6 +171,10 @@ impl<F: FsCheck + Send + Sync + 'static> Sitzungsdienst for Dienst<F> {
     fn kennt(&self, session_id: &str) -> bool {
         session_id == self.session_id && self.bridge.innen.sitzung(session_id).is_some()
     }
+
+    fn ort(&self, session_id: &str) -> Option<crate::spur::Ort> {
+        self.bridge.innen.orte.ort(session_id)
+    }
 }
 
 /// Ungültige Einreichung mit einem einzelnen Fehler.
@@ -383,6 +387,10 @@ struct Schrittdienst<F: FsCheck> {
 impl<F: FsCheck + Send + Sync + 'static> Sitzungsdienst for Schrittdienst<F> {
     fn kennt(&self, session_id: &str) -> bool {
         session_id == self.session_id && self.bridge.innen.sitzung(session_id).is_some()
+    }
+
+    fn ort(&self, session_id: &str) -> Option<crate::spur::Ort> {
+        self.bridge.innen.orte.ort(session_id)
     }
 }
 
@@ -617,12 +625,23 @@ impl ServerHandler for PlanServer {
             Err(g) => return Ok(ergebnis(fehler_antwort(g))),
         };
         // Event Store: eigener Thread (kurz, aber blockierend)
+        let ort = dienst.ort(&session_id);
         let antwort = tokio::task::spawn_blocking(move || {
-            if neu {
-                dienst.neu_planen(&session_id, &aufruf, wert)
-            } else {
-                dienst.einreichen(&session_id, &aufruf, wert)
-            }
+            let schritt = proxy_diagnostics::Schritt::neu("planung", "call_tool", "werkzeug.plan")
+                .wert("werkzeug", if neu { WERKZEUG_NEU } else { WERKZEUG });
+            crate::spur::werkzeug(
+                ort,
+                &aufruf,
+                schritt,
+                || {
+                    if neu {
+                        dienst.neu_planen(&session_id, &aufruf, wert)
+                    } else {
+                        dienst.einreichen(&session_id, &aufruf, wert)
+                    }
+                },
+                |a| a.fehler,
+            )
         })
         .await
         .unwrap_or_else(|e| fehler_antwort(format!("request stopped unexpectedly: {e}")));
@@ -817,6 +836,15 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
         })
         .ok_or("event store not available")??;
     let auftrag = auftrag_fuer(gespeichert, &angaben.task_id, &angaben.auftrag)?;
+    let nachricht = nachricht(
+        &angaben.task_id,
+        &rollen,
+        vorher.as_ref(),
+        ruecknahme.as_ref(),
+        anlass.as_ref(),
+        &auftrag,
+    );
+    crate::spur::auftrag("planung", &auftrag, &nachricht);
     in_planung(bridge, &angaben.task_id)?;
     let _planung = bridge.planung(&angaben.session_id, rollen.clone());
     let roh = goose_zug(
@@ -827,14 +855,7 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
         Zugteile {
             art: Zugart::Plan,
             erweiterungen: erweiterungen(),
-            nachricht: nachricht(
-                &angaben.task_id,
-                &rollen,
-                vorher.as_ref(),
-                ruecknahme.as_ref(),
-                anlass.as_ref(),
-                &auftrag,
-            ),
+            nachricht,
             pruefung: crate::zug::Pruefquelle::Keine,
             plan: None,
             wahl: None,
