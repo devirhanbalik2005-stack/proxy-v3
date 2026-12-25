@@ -21,6 +21,7 @@
 
 mod gemeinsam;
 
+use gemeinsam::originalhilfe::{stellen, textzeilen};
 use gemeinsam::schichthilfe::{am_ende, aufbau, zug};
 use gemeinsam::zugaufbau::{nacheinander, Zugaufbau};
 use gemeinsam::zughilfe::{schichten, schreibaufruf, text, texte, UEBER, ZUSAMMENFASSUNG};
@@ -209,7 +210,12 @@ fn kf_9_1_gleicher_anfang_im_zug_mit_verdichtung_und_schicht() {
     let s1 = schichten(agent[1]);
     assert!(!s1.is_empty());
     assert!(am_ende(agent[1], s1.last().expect("schicht")));
-    assert!(s1.last().expect("schicht").contains("--- layer auftrag "));
+    assert!(s1.last().expect("schicht").contains("--- layer dateien "));
+    // AP 4.K-e: der Auftrag beider Züge steht wörtlich als eigene Nachricht davor
+    let wortlaut =
+        |x: &Value| stellen(&textzeilen(x), |z| z == "Build the library and finish.").len();
+    assert_eq!(wortlaut(agent[1]), 2);
+    assert_eq!(wortlaut(agent[2]), 2);
     // Der Anfang ist byte-gleich, der Systemprompt nicht leer, Werkzeuge sind dabei.
     let erster = anfang(agent[0]);
     for x in &agent {

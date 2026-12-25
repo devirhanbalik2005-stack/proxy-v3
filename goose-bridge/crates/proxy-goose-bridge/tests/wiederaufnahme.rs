@@ -183,7 +183,21 @@ fn kj_1_1_zug_mit_bestandenem_gate() {
         .map(String::as_str)
         .collect();
     felder.sort_unstable();
-    assert_eq!(felder, ["by", "phase", "session_id", "stufe", "zugart"]);
+    assert_eq!(
+        felder,
+        ["by", "nachricht", "phase", "session_id", "stufe", "zugart"]
+    );
+    // AP 4.K-e, E-V1: von der Nachricht nur ID, Art, SHA-256 und Länge, nie ihr Text
+    let mut felder: Vec<&str> = beginn["nachricht"]
+        .as_object()
+        .expect("nachricht")
+        .keys()
+        .map(String::as_str)
+        .collect();
+    felder.sort_unstable();
+    assert_eq!(felder, ["art", "id", "sha256", "zeichen"], "{beginn}");
+    assert_eq!(beginn["nachricht"]["art"], "schritt", "{beginn}");
+    assert!(!beginn.to_string().contains(PRAEFIX), "{beginn}");
     let mut felder: Vec<&str> = ende
         .as_object()
         .expect("obj")

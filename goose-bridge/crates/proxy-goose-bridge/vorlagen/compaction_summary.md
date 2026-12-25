@@ -1,10 +1,19 @@
-{# Proxy (AP 4.H, IK-1b): kürzere Fassung der Goose-Vorlage compaction_summary.md (Goose
-   9cb35ed, Apache-2.0): nur die Felder, nach denen compaction_request.md fragt, ohne Code. #}
+{# Proxy (AP 4.H, IK-1b; AP 4.K-e, E-V3): kürzere Fassung der Goose-Vorlage
+   compaction_summary.md (Goose 9cb35ed, Apache-2.0). Sie zeigt jedes Feld, das Goose einliest, auch
+   `user_messages`, nach dem compaction_request.md nicht fragt. Der Filter code_fence stammt von
+   Goose: Code kann seinen Block nicht verlassen. #}
 # Conversation Summary
 
 {% if user_intent %}
 ## Task
 {% for item in user_intent %}
+- {{ item }}
+{% endfor %}
+
+{% endif %}
+{% if technical_concepts %}
+## Findings
+{% for item in technical_concepts %}
 - {{ item }}
 {% endfor %}
 
@@ -17,12 +26,29 @@
 {% else %}
 - {{ file.summary }}
 {% endif %}
+{% if file.key_code %}
+{{ file.key_code | code_fence }}
+{% endif %}
 {% endfor %}
 
 {% endif %}
 {% if errors_and_fixes %}
 ## Errors + Fixes
 {% for item in errors_and_fixes %}
+- {{ item }}
+{% endfor %}
+
+{% endif %}
+{% if problem_solving %}
+## Failed Attempts
+{% for item in problem_solving %}
+- {{ item }}
+{% endfor %}
+
+{% endif %}
+{% if user_messages %}
+## User Messages
+{% for item in user_messages %}
 - {{ item }}
 {% endfor %}
 

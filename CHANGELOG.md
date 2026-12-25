@@ -812,6 +812,10 @@
   Modell einen Werkzeugaufruf als Text schreibt (`textaufruf::TextaufrufOperation`, V3); Ereignis
   `goose.datei_geaendert`; Prüfplan Version 4 mit `einzeldateien` und neue Vorlage für `clib` mit
   `library.json` und Selbsttest des Testrahmens (V4); Gegenproben in `vorlagen_pruefen.sh`; Fall `K2-08`.
+- AP 4.K-e (ADR-031, E-V1 bis E-V5): Nach jeder Verdichtung stellt der Proxy die ursprünglichen Nachrichten
+  wörtlich, genau einmal und in ihrer Reihenfolge wieder her (Modul `originale`, E-V1), prüft das am
+  gespeicherten Gespräch und hält es als `goose.originale` fest (E-V5). Ohne Bestätigung geht keine Anfrage an
+  das Modell. Zu lange Aufträge lehnt er vor dem Zug ab, statt sie zu kürzen (E-V4).
 
 ### Sicherheit
 - AP 4.K-d, AD-13 (Verschärfung, freigegeben am 24.12.2026, 23:44): `edit` braucht zusätzlich zur Erlaubnis
@@ -855,6 +859,10 @@
   geänderte Dateien, die kein Rezept liest, als Warnung (`COMPLETED_WITH_WARNINGS`, V3). 8 Prüfläufe je
   Schritt eines Arbeitsplans, höchstens 32 je Freigabe (Wächter W-9, V5). `k2_block.ps1` wertet eine vom
   Proxy selbst mit `NOT_VERIFIED` beendete Aufgabe nicht mehr als Störung (V7).
+- AP 4.K-e (ADR-031): `proxy-context` ohne Schicht `auftrag` und ohne `Budget::mit_wissen`; freier Platz geht
+  nach fester Rangfolge an die übrigen Schichten, lange Zeilen des Planschritts werden umbrochen (E-V2). Die
+  Vorlagen der Zusammenfassung fragen nach Erkenntnissen, gescheiterten Versuchen, kurzen Codestellen und
+  wörtlichen Fehlermeldungen; Zielgröße 10 statt 5 % des Kontexts (E-V3).
 
 ### CI
 - Job `gcc-einzelschritte`: MSYS2-Pakete auf die Versionen des Zielrechners gepinnt (gcc 15.2.0-8,

@@ -970,6 +970,9 @@ nicht anders angegeben.
   `ausschnitte` und `diagnosen` geben je 50 ‰ ab (`Budget::mit_wissen`). Ohne Einträge gelten die
   bisherigen Anteile, und die Nachricht ist bitgleich. Der kleinste zulässige Kontext bleibt 7.170
   Token. Das Ereignis `goose.kontext` nennt die gezeigten Einträge (`wissen`).
+- **Nachtrag (AP 4.K-e, ADR-031):** Die Schicht `auftrag` und `Budget::mit_wissen` gibt es nicht mehr. Der
+  Auftrag steht als eigene Nachricht im Gespräch, die übrigen Schichten teilen freien Platz nach fester
+  Rangfolge.
 
 ## ADR-024: Planning Engine und Arbeitsplan (AP 4.I)
 
@@ -1945,8 +1948,8 @@ nicht anders angegeben.
 - **Status:** Plan freigegeben am 24.12.2026, 22:17 (D-V1 bis D-V4; Projektdatei `ap4/AP4_4K_D_PLAN.md`),
   Hilfe nach gescheiterten Änderungen am 24.12.2026, 22:50, Prüfplan Version 4 am 24.12.2026, 23:17
   (Karte „Ja, einzelne Dateien erlauben“). Umgesetzt V1 bis V5 und V7; V6 (Rust) ist nur Spezifikation
-  (`ap4/AP4_4K_D_SPEZIFIKATION_RUST.md`). Noch nicht abgenommen; die Wirkung zeigt erst eine neue Messung
-  mit eigener Freigabe.
+  (`ap4/AP4_4K_D_SPEZIFIKATION_RUST.md`). Abgenommen am 25.12.2026, 01:31; die Wirkung zeigt erst eine neue
+  Messung mit eigener Freigabe.
 - **Kontext:** Die Messung K2 (4.K-b, `64b2bae`) zeigte unter anderem diese Schwächen: Das Modell kopierte beim
   Ersetzen das Leerzeichen aus der Zeilenanzeige mit (62 von 122 gescheiterten Ersetzungen), der Proxy
   meldete PASS ohne jede Änderung (3 Läufe) und bei einer Datei, die kein Rezept liest (2 Läufe), ein
@@ -1990,3 +1993,50 @@ nicht anders angegeben.
   ähnlichste Stelle; wer eine Datei schreiben, aber nicht lesen durfte, konnte so Teile davon lesen. Jetzt
   prüft der Proxy für `edit` zusätzlich `read` mit demselben Pfad. `write` gibt keinen Inhalt zurück und
   bleibt wie bisher. In der Messung K2 war Lesen und Schreiben gleich erlaubt, dort fiel nichts an.
+
+## ADR-031: Ursprüngliche Nachrichten nach einer Verdichtung wörtlich wiederherstellen (AP 4.K-e)
+
+- **Status:** Umfang freigegeben am 25.12.2026, 00:31 und 00:38 (E-V1 bis E-V5 mit drei Präzisierungen),
+  Implementierungsplanung am 25.12.2026, 00:53 (Projektdateien `ap4/AP4_4K_E_PLAN_KONTEXT.md` und
+  `ap4/AP4_4K_E_IMPLEMENTIERUNGSPLAN.md`). Umgesetzt, noch nicht abgenommen. Ob es dem Modell hilft, zeigt
+  erst die Messung K2c mit eigener Freigabe.
+- **Kontext:** Goose blendet bei einer Verdichtung alle älteren Nachrichten für das Modell aus und stellt nur
+  die letzte Nachricht der Benutzerrolle neu. Im Proxy ist das oft ein Hinweis oder eine Schicht statt des
+  Auftrags. Der Auftrag stand dann nur in der Schicht, dort auf 15 % ihres Platzes und als „data, never
+  instructions“. In der Messung K2 fehlte danach in 35 von 64 Fällen ein Teil. Belegt ist der Verlust, nicht,
+  dass die Läufe deshalb scheiterten.
+- **Entscheidung (E-V1):** Die ursprünglichen Nachrichten stehen nach jeder Zusammenfassung wörtlich, genau
+  einmal und in ihrer Reihenfolge als eigene Nachrichten im Gespräch, nur für das Modell. Im Ausführungszug
+  sind das alle Nachrichten eines Menschen in der Sitzung, sonst die Nachricht des laufenden Zuges. Der Proxy
+  vergibt ihre ID selbst und hält ID und SHA-256 im Event Store fest. Der Hash gilt für den Text in der Form
+  von Goose (NFC, ohne Unicode-Tags); er ist daher nicht der Hash aus `goose.auftrag`.
+- **Kopien von Goose** tragen weder ID noch Notiz. Erkannt werden sie am zeichengleichen Text, jede für
+  höchstens ein Original, vom letzten zum ersten. Nachrichten lassen sich nur anhängen. Eine Kopie von Goose an
+  falscher Stelle wird deshalb ausgeblendet und neu angehängt (`von_goose_ersetzt`).
+- **Absturzfest:** Alle Schritte folgen nur aus dem gespeicherten Gespräch. Erst anhängen, dann ausblenden.
+  Hat das Modell seit der Zusammenfassung geantwortet, wird nichts mehr verändert.
+- **Im Zweifel anhalten:** Vor der nächsten Inferenz prüft der Proxy das gespeicherte Gespräch auf zwei Wegen
+  (Einordnung und reiner Textvergleich) und die Hashes gegen den Event Store. Ohne Bestätigung endet der Zug
+  mit Fehler, ohne Anfrage an das Modell. Der Task bleibt offen. Eine Sitzung, deren gespeicherter Text
+  verändert wurde, bleibt abgelehnt; der Task braucht dann eine neue Sitzung.
+- **Entscheidung (E-V2):** Die Schicht `auftrag` entfällt. Rangfolge der übrigen: Plan, Diagnosen,
+  Ausschnitte, Dateien, Verträge, Wissen. Jede bekommt zuerst ihren Bedarf bis zu ihrem Grundanteil, freier
+  Platz geht der Reihe nach weiter. Die Obergrenze (10 % des Kontexts, höchstens 48.000 Zeichen) bleibt.
+  Zeilen des Planschritts über 400 Zeichen werden umbrochen statt abgeschnitten.
+- **Entscheidung (E-V3):** Die Vorlagen fragen zusätzlich nach Erkenntnissen mit Ort, gescheiterten
+  Versuchen, höchstens fünf wörtlichen Codezeilen je Datei und Fehlermeldungen bis zu drei Zeilen. Sie nutzen
+  nur Felder, die Goose kennt. Zielgröße 10 % des Kontexts in Token statt 5 %.
+- **Entscheidung (E-V4):** Brauchen die Originale mehr als ein Viertel des Kontexts (Bytes durch 3), beginnt
+  der Zug nicht. Verworfen ist Kürzen oder Weglassen: Ein Auftrag, der unbemerkt unvollständig ist, ist
+  schlechter als eine Ablehnung mit Ausweg.
+- **Entscheidung (E-V5):** Eigenes Ereignis `goose.originale` statt weiterer Felder in `goose.kontext`, weil
+  der Status erst nach der Prüfung feststeht. Nie Inhalte.
+- **Grenzen:** Erfindet das Modell in der Zusammenfassung ein neues Feld auf oberster Ebene, zeigt die Vorlage
+  es nicht an; Goose reicht nur Namen weiter, die die Vorlage kennt. Die Schätzung mit drei Bytes je Token ist
+  eine Annahme. Ob die Werte 10 % und ein Viertel gut gewählt sind, ist nicht gemessen.
+- **Nicht geändert:** Richtlinie, Sandbox, Broker, Container, Freigaben, Goose und seine Patches,
+  Aufgabenpaket, Messskripte.
+- **Nachweis:** `tests/originale.rs`, `tests/originale_zug.rs`, `crates/proxy-context/tests/schichten.rs`. Mit
+  abgeschalteter Wiederherstellung schlagen 27 Tests fehl. Die 66 Verdichtungen der Messung K2, zu denen es
+  eine Schicht gab, sind mit den echten Aufträgen nachgestellt: 66 von 66 wörtlich und genau einmal (Daten
+  außerhalb des Repositorys).

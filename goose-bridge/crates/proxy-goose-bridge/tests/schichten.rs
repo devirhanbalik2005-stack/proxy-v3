@@ -10,6 +10,7 @@
 
 mod gemeinsam;
 
+use gemeinsam::originalhilfe::{gespraech, nach_zusammenfassung, stellen, textzeilen};
 use gemeinsam::schichthilfe::{
     am_ende, arten, aufbau, einzige_schicht, kontext_ereignisse, registry, teil, zug,
 };
@@ -92,7 +93,7 @@ fn kf_7_1_7_2_7_5_zugbeginn_mit_symbolen_und_vertraegen() {
     assert_eq!(schichten(&zweite[1]), vec![s.clone()]);
     assert!(s.starts_with(BEGINN));
     // Kein Auftrag (die Nachricht davor ist der Auftrag), keine Diagnose
-    assert!(teil(&s, Art::Auftrag).is_empty(), "{s}");
+    assert!(!s.contains("Build the library and finish."), "{s}");
     assert!(teil(&s, Art::Diagnosen).is_empty(), "{s}");
     let sha = Sha256Hex::von_bytes(SORT_C.as_bytes()).as_str().to_owned();
     assert!(s.contains(&format!("\n| src/sort.c sha256:{sha}\n")), "{s}");
@@ -205,13 +206,7 @@ fn kf_7_1_ort_der_diagnose_nach_verdichtung() {
     assert_eq!(k.len(), 1);
     assert_eq!(
         arten(&k[0]),
-        [
-            "auftrag",
-            "dateien",
-            "ausschnitte",
-            "vertraege",
-            "diagnosen"
-        ]
+        ["dateien", "ausschnitte", "vertraege", "diagnosen"]
     );
     // Keine eigene Schicht zu Zugbeginn: im ersten Zug gab es nichts
     assert!(kontext_ereignisse(&a, NOTIZ_ZUGBEGINN).is_empty());
@@ -377,7 +372,8 @@ fn kf_7_6_ohne_registry_keine_vertraege() {
 /// Verdichtet Goose gleich zu Beginn eines Zuges (der vorige Zug endete über der Schwelle), geht
 /// die Schicht zu Zugbeginn mit in die Verdichtung ein (Goose verdichtet erst nach den Operationen,
 /// Ereignis mit Anlass `zugbeginn`); danach erreicht das Modell genau eine Schicht, die nach der
-/// Verdichtung, mit Auftrag (die von Goose neu gestellte Kopie ist ausgeblendet, H-V4).
+/// Verdichtung (die von Goose neu gestellte Kopie ist ausgeblendet, H-V4), und davor die
+/// ursprünglichen Nachrichten beider Züge.
 #[test]
 fn zugbeginn_mit_verdichtung_genau_eine_schicht() {
     let _n = nacheinander();
@@ -409,7 +405,15 @@ fn zugbeginn_mit_verdichtung_genau_eine_schicht() {
         .to_string()
         .contains("This conversation is being compacted"));
     let s = einzige_schicht(&anfragen[1]);
-    assert!(teil(&s, Art::Auftrag).contains("| Build the library and finish."));
+    // Der Auftrag steht wörtlich als eigene Nachricht da, einmal je Zug (AP 4.K-e): beide Züge
+    // begannen mit demselben Text, beide Nachrichten bleiben; die Schicht folgt danach
+    let auftrag = "Build the library and finish.";
+    let gespeichert = nach_zusammenfassung(&gespraech(&a.goose_wurzel(), &a.session));
+    assert_eq!(gespeichert, [auftrag, auftrag, &s]);
+    assert_eq!(
+        stellen(&textzeilen(&anfragen[1]), |z| z == auftrag).len(),
+        2
+    );
     assert!(teil(&s, Art::Ausschnitte).contains("src/sort.c from line 6:"));
     assert_eq!(kontext_ereignisse(&a, NOTIZ_ZUGBEGINN).len(), 1);
     assert_eq!(kontext_ereignisse(&a, "verdichtung").len(), 1);

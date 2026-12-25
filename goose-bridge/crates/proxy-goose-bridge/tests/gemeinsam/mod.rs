@@ -7,6 +7,7 @@ pub mod bestaetigung;
 #[cfg(windows)]
 pub mod e2ehilfe;
 pub mod gruppe_e;
+pub mod originalhilfe;
 pub mod pruefaufbau;
 pub mod schichthilfe;
 pub mod skriptserver;

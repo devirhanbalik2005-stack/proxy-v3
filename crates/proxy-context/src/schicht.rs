@@ -1,14 +1,13 @@
 //! Die Schichten (H-V3): feste Reihenfolge, Inhalt als Zeilen, die als Daten gekennzeichnet sind,
-//! und deterministisches Kürzen auf das Budget der Schicht.
+//! und deterministisches Kürzen auf den zugeteilten Platz der Schicht. Der Auftrag ist keine
+//! Schicht (AP 4.K-e, ADR-031): Er steht als eigene Nachricht wörtlich im Gespräch.
 
 use proxy_index::text::{sichtbar, zeilen, MAX_ZEILE};
 
 /// Art einer Schicht. Die Reihenfolge von [`Art::ALLE`] ist die Reihenfolge in der Nachricht.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Art {
-    /// Auftrag des Zuges.
-    Auftrag,
-    /// Aktueller Schritt des Arbeitsplans (leer bis AP 4.I).
+    /// Aktueller Schritt des Arbeitsplans.
     Plan,
     /// Gültige Memory-Einträge des Arbeitsordners, je Eintrag eine Zeile (AP 4.J-b).
     Wissen,
@@ -24,8 +23,7 @@ pub enum Art {
 
 impl Art {
     /// Alle Schichten in der Reihenfolge der Nachricht.
-    pub const ALLE: [Art; 7] = [
-        Art::Auftrag,
+    pub const ALLE: [Art; 6] = [
         Art::Plan,
         Art::Wissen,
         Art::Dateien,
@@ -34,10 +32,20 @@ impl Art {
         Art::Diagnosen,
     ];
 
+    /// Alle Schichten nach Rang (AP 4.K-e, E-V2): In dieser Reihenfolge geht der Platz, den andere
+    /// Schichten nicht brauchen, an Schichten mit mehr Bedarf ([`crate::Budget::zuteilen`]).
+    pub const RANG: [Art; 6] = [
+        Art::Plan,
+        Art::Diagnosen,
+        Art::Ausschnitte,
+        Art::Dateien,
+        Art::Vertraege,
+        Art::Wissen,
+    ];
+
     /// Name in der Kopfzeile und in Ereignissen.
     pub fn name(self) -> &'static str {
         match self {
-            Art::Auftrag => "auftrag",
             Art::Plan => "plan",
             Art::Wissen => "wissen",
             Art::Dateien => "dateien",
@@ -47,27 +55,16 @@ impl Art {
         }
     }
 
-    /// Anteil am verfügbaren Budget in Promille ohne Memory-Einträge (Annahme); die Summe ist
-    /// 1000, [`Art::Wissen`] hat dann keinen Anteil.
+    /// Grundanteil am verfügbaren Budget in Promille (Annahme): So viel bekommt die Schicht immer,
+    /// wenn sie es braucht. Die Summe ist 1000 weniger [`crate::budget::FREI_PROMILLE`].
     pub fn anteil(self) -> usize {
         match self {
-            Art::Auftrag => 150,
             Art::Plan => 100,
-            Art::Wissen => 0,
+            Art::Wissen => 100,
             Art::Dateien => 100,
             Art::Ausschnitte => 250,
             Art::Vertraege => 150,
             Art::Diagnosen => 250,
-        }
-    }
-
-    /// Anteil in Promille, wenn es Memory-Einträge gibt (AP 4.J-b, F-M5): [`Art::Wissen`] bekommt
-    /// 100, die Ausschnitte und die Diagnosen geben je 50 ab; die Summe bleibt 1000.
-    pub fn anteil_mit_wissen(self) -> usize {
-        match self {
-            Art::Wissen => 100,
-            Art::Ausschnitte | Art::Diagnosen => self.anteil() - 50,
-            _ => self.anteil(),
         }
     }
 
@@ -76,7 +73,8 @@ impl Art {
     }
 }
 
-/// Schritt des Arbeitsplans (Schnittstelle für AP 4.I; bis dahin bleibt die Schicht leer).
+/// Schritt des Arbeitsplans (AP 4.I). Lange Zeilen seines Textes werden umbrochen, nie
+/// abgeschnitten (AP 4.K-e).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanSchritt {
     /// Nummer des Schritts, ab 1.
@@ -149,11 +147,9 @@ pub struct Vertrag {
 /// weder Dateien noch den Event Store.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Eingabe {
-    /// Auftrag des Zuges.
-    pub auftrag: String,
     /// Aktueller Schritt des Arbeitsplans.
     pub plan: Option<PlanSchritt>,
-    /// Gültige Memory-Einträge (AP 4.J-b); leer: es gelten die Anteile ohne sie.
+    /// Gültige Memory-Einträge (AP 4.J-b).
     pub wissen: Vec<Wissenszeile>,
     /// Geänderte Dateien.
     pub dateien: Vec<Datei>,
@@ -167,19 +163,44 @@ pub struct Eingabe {
     pub diagnosen: Vec<String>,
 }
 
+/// Einzug des Textes unter einer Zeile, die ihn nennt.
+const EINZUG: &str = "  ";
+
 fn mit_einzug(aus: &mut Vec<String>, text: &str) {
-    aus.extend(zeilen(text).into_iter().map(|z| format!("  {z}")));
+    aus.extend(zeilen(text).into_iter().map(|z| format!("{EINZUG}{z}")));
+}
+
+/// Teilt eine Zeile in Stücke von höchstens `max` Zeichen, möglichst nach einem Leerzeichen.
+/// Aneinandergehängt ergeben sie wieder genau die Zeile.
+fn umbrechen(zeile: &str, max: usize) -> Vec<String> {
+    let zeichen: Vec<char> = zeile.chars().collect();
+    let mut aus = Vec::new();
+    let mut ab = 0;
+    while zeichen.len() - ab > max {
+        let stueck = &zeichen[ab..ab + max];
+        let laenge = stueck
+            .iter()
+            .rposition(|&c| c == ' ')
+            .map_or(max, |i| i + 1);
+        aus.push(stueck[..laenge].iter().collect());
+        ab += laenge;
+    }
+    aus.push(zeichen[ab..].iter().collect());
+    aus
 }
 
 /// Rohzeilen der Schicht `art` (noch nicht gekennzeichnet).
 pub(crate) fn rohzeilen(e: &Eingabe, art: Art) -> Vec<String> {
     let mut aus = Vec::new();
     match art {
-        Art::Auftrag => aus.extend(zeilen(&e.auftrag).into_iter().map(str::to_owned)),
         Art::Plan => {
             if let Some(p) = &e.plan {
                 aus.push(format!("step {} of {}", p.nummer, p.gesamt));
-                mit_einzug(&mut aus, &p.text);
+                for z in zeilen(&p.text) {
+                    for teil in umbrechen(z, MAX_ZEILE - EINZUG.len()) {
+                        aus.push(format!("{EINZUG}{teil}"));
+                    }
+                }
             }
         }
         Art::Wissen => {
@@ -260,14 +281,18 @@ fn laenge(z: &str) -> usize {
 /// Mindestplatz, ab dem eine angeschnittene Zeile noch gezeigt wird.
 const MIN_TEIL: usize = 16;
 
-/// Kürzt gekennzeichnete Zeilen auf `platz` Zeichen (jede Zeile zählt mit ihrem Zeilenumbruch).
+/// Zeichen, die gekennzeichnete Zeilen brauchen (jede Zeile zählt mit ihrem Zeilenumbruch).
+pub(crate) fn bedarf(alle: &[String]) -> usize {
+    alle.iter().map(|z| laenge(z) + 1).sum()
+}
+
+/// Kürzt gekennzeichnete Zeilen auf `platz` Zeichen (gezählt wie in [`bedarf`]).
 /// Passt alles, bleibt alles. Sonst: die ersten Zeilen, die ganz passen, dann ein Anfang der
 /// nächsten Zeile, wenn noch Platz ist, dann der Vermerk. Das Ergebnis ist nie länger als
 /// `platz`, wenn `platz` für den Vermerk reicht (dafür sorgt [`crate::budget::MIN_SCHICHT`]).
 pub(crate) fn kuerzen(alle: Vec<String>, platz: usize) -> Gekuerzt {
     let gesamt = alle.len();
-    let bedarf: usize = alle.iter().map(|z| laenge(z) + 1).sum();
-    if bedarf <= platz {
+    if bedarf(&alle) <= platz {
         return Gekuerzt {
             zeilen: alle,
             ganz: gesamt,
@@ -298,5 +323,25 @@ pub(crate) fn kuerzen(alle: Vec<String>, platz: usize) -> Gekuerzt {
         zeilen: aus,
         ganz,
         gekuerzt: true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn umbrechen_verliert_nichts() {
+        assert_eq!(umbrechen("", 5), [""]);
+        assert_eq!(umbrechen("abcde", 5), ["abcde"]);
+        assert_eq!(umbrechen("ab cd ef", 5), ["ab ", "cd ef"]);
+        assert_eq!(umbrechen("äöüäöüä", 3), ["äöü", "äöü", "ä"]);
+        for text in ["wort ".repeat(300), "ohne".repeat(300), " ".repeat(900)] {
+            for max in [1, 2, 7, 398] {
+                let teile = umbrechen(&text, max);
+                assert_eq!(teile.concat(), text);
+                assert!(teile.iter().all(|t| t.chars().count() <= max));
+            }
+        }
     }
 }

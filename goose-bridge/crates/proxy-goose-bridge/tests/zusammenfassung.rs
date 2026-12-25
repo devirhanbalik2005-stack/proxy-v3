@@ -19,6 +19,7 @@ use gemeinsam::skriptserver::Skriptserver;
 use gemeinsam::zugaufbau::{nacheinander, Zugaufbau};
 use gemeinsam::zughilfe::{profiltext_ohne_s1, profiltext_s1_eigen, schreibaufruf, text, texte};
 use proxy_context::Art;
+use proxy_goose_bridge::kontext::MAX_SYMBOLE_JE_DATEI;
 use proxy_goose_bridge::modell::EREIGNIS_AUFRUF;
 use proxy_goose_bridge::zusammenfassung::{vorlage, EREIGNIS};
 use proxy_sandbox::protokoll::Sha256Hex;
@@ -215,7 +216,8 @@ fn kf_8_4_veraenderte_cache_datei() {
     assert_eq!(std::fs::read_to_string(&datei).expect("alt"), falsch);
 }
 
-/// KF-8.5: Ohne S1 im Profil kein Aufruf und kein Cache (D-H8): die Symbole, gekürzt.
+/// KF-8.5: Ohne S1 im Profil kein Aufruf und kein Cache (D-H8): die Symbole; seit AP 4.K-e (E-V2)
+/// auch im freien Platz der anderen Schichten, gekürzt erst an der Obergrenze der Nachricht.
 #[test]
 fn kf_8_5_ohne_s1_kein_aufruf() {
     let _n = nacheinander();
@@ -227,8 +229,20 @@ fn kf_8_5_ohne_s1_kein_aufruf() {
     assert_eq!(anfragen.len(), 1);
     assert!(!ist_s1(&anfragen[0]));
     let s = einzige_schicht(&anfragen[0]);
+    for i in [1, MAX_SYMBOLE_JE_DATEI] {
+        assert!(s.contains(&format!("| src/gross.c from line {i}:")), "{s}");
+    }
+    assert!(!s.contains("[truncated by Proxy: "), "{s}");
+    // so breit, dass auch der freie Platz nicht reicht
+    let breit = gross.replace("int x)", &format!("int x, int {})", "y".repeat(320)));
+    schreiben(&a, &server, &breit);
+    let (_, anfragen) = zug(&a, &server, vec![text("Done.")], None, false);
+    assert!(anfragen.iter().all(|a| !ist_s1(a)));
+    let s = letzte_schicht(&anfragen[0]);
     assert!(s.contains("| src/gross.c from line 1:"), "{s}");
     assert!(s.contains("[truncated by Proxy: "), "{s}");
+    let budget = proxy_context::Budget::fuer_kontext(32_768).expect("budget");
+    assert!(s.chars().count() <= budget.gesamt(), "{s}");
     assert!(a.ereignisse(EREIGNIS).is_empty());
     assert!(aufrufe_s1(&a).is_empty());
 }

@@ -182,6 +182,17 @@ impl Ablauf {
         pruefplan: Option<(u32, i64)>,
         profil: Option<String>,
     ) -> Ablauf {
+        Self::neu_mit_auftrag(port, plan, pruefplan, profil, AUFTRAG)
+    }
+
+    /// Wie [`Ablauf::neu_mit_profil`], mit eigenem Auftrag des Workflow (AP 4.K-e).
+    pub fn neu_mit_auftrag(
+        port: u16,
+        plan: Value,
+        pruefplan: Option<(u32, i64)>,
+        profil: Option<String>,
+        text: &str,
+    ) -> Ablauf {
         let a = Zugaufbau::neu(port, true);
         if let Some(text) = profil {
             std::fs::write(&a.profile, text).expect("profile");
@@ -189,7 +200,7 @@ impl Ablauf {
         a.schreiben_erlauben();
         let broker = a.quelle.broker.lock().expect("broker").take();
         let auftrag = a.wurzel.join("auftrag.txt");
-        std::fs::write(&auftrag, AUFTRAG).expect("auftrag");
+        std::fs::write(&auftrag, text).expect("auftrag");
         let datei = a.wurzel.join("arbeitsplan.json");
         std::fs::write(&datei, plan.to_string()).expect("plan");
         let x = Ablauf {

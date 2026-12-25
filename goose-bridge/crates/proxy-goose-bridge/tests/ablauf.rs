@@ -14,6 +14,7 @@ use std::path::Path;
 use gemeinsam::ablaufhilfe::{
     plan4, plan_mit, plan_teil, schritt_json, w, Ablauf, AUFTRAG, KAPUTT,
 };
+use gemeinsam::originalhilfe::textzeilen;
 use gemeinsam::pruefaufbau::rezept;
 use gemeinsam::skriptserver::{Chat, Skriptserver};
 use gemeinsam::zugaufbau::nacheinander;
@@ -232,10 +233,23 @@ fn ki_6_2_plan_schicht_in_jeder_anfrage_auch_nach_verdichtung() {
         assert!(p.contains("|   expected files: include/c.h"), "{p}");
         assert!(!p.contains("completed steps"), "{p}");
     }
-    // Nach der Verdichtung auch der Auftrag mit der Nachricht des Schritts
+    // AP 4.K-e, E-V1: nach der Verdichtung die ganze Nachricht des Schritts, wörtlich und genau
+    // einmal, als eigene Nachricht vor der Schicht statt darin
+    let vorher = textzeilen(&anfragen[0]).join("\n");
+    let beginn = vorher.find(PRAEFIX).expect("Nachricht des Schritts");
+    let ende = vorher.find(proxy_context::BEGINN).expect("Schicht");
+    let schritt = &vorher[beginn..ende];
+    assert!(schritt.contains(" Step 1 of 2 "), "{schritt}");
+    assert!(
+        schritt.ends_with(&format!("Task:\n{AUFTRAG}\n")),
+        "{schritt}"
+    );
+    let nachher = textzeilen(&anfragen[verdichtet]).join("\n");
+    assert_eq!(nachher.matches(schritt).count(), 1, "{nachher}");
+    assert_eq!(nachher.matches(PRAEFIX).count(), 1, "{nachher}");
+    assert!(nachher.find(schritt) < nachher.find(proxy_context::BEGINN));
     let s = schichten(&anfragen[verdichtet]).pop().expect("Schicht");
-    assert!(s.contains(&format!("| {PRAEFIX} Step 1 of 2")), "{s}");
-    assert!(s.contains(AUFTRAG), "{s}");
+    assert!(!s.contains(PRAEFIX) && !s.contains(AUFTRAG), "{s}");
     let k: Vec<Value> =
         x.a.ereignisse(proxy_goose_bridge::kontext::EREIGNIS_KONTEXT)
             .into_iter()

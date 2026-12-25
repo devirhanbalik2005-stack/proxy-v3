@@ -59,6 +59,7 @@ use crate::modell::{
     routing_festhalten, server_pruefen, stufe_erfragen, Modellzugang, Protokoll, EREIGNIS_AUFRUF,
     PROPS_FRIST,
 };
+use crate::originale::{self, Grund, Zugnachricht, EREIGNIS_ORIGINALE};
 use crate::pruefung::{BrokerZugang, EREIGNIS_TOR};
 use crate::steuerung::Zugsteuerung;
 use crate::Bridge;
@@ -665,6 +666,51 @@ pub(crate) struct Rohzug {
 pub(crate) const FRIST_ABGELAUFEN: &str = "the time limit (--frist-s) ended this turn; the task \
      stays RUNNING and the next turn continues in the same session";
 
+/// AP 4.K-e, E-V4: Alle ursprünglichen Nachrichten, die eine Verdichtung in dieser Sitzung überstehen
+/// müssen, belegen zusammen höchstens ein Viertel des Kontexts. Sonst beginnt der Zug nicht: keine
+/// Anfrage an das Arbeitsmodell, kein Zustandswechsel, nie eine stille Kürzung. Die Ablehnung steht
+/// mit Bedarf und Grenze im Event Store ([`EREIGNIS_ORIGINALE`]).
+async fn originale_passen(
+    sm: &SessionManager,
+    angaben: &Zugangaben,
+    zugnachricht: &Zugnachricht,
+    nachricht: &Message,
+    kontext: usize,
+    protokoll: &Protokoll,
+) -> Result<(), String> {
+    let mut nachrichten = sm
+        .get_session(&angaben.session_id, true)
+        .await
+        .map_err(|e| format!("Goose session {}: {e}", angaben.session_id))?
+        .conversation
+        .map(|c| c.messages().clone())
+        .unwrap_or_default();
+    nachrichten.push(nachricht.clone());
+    let soll = originale::soll(&nachrichten, &zugnachricht.id, zugnachricht.art)
+        .map_err(|g| format!("message of the turn not usable ({})", g.als_str()))?;
+    let (bedarf, grenze) = originale::bedarf(&soll, kontext);
+    if bedarf <= grenze {
+        return Ok(());
+    }
+    let mut payload = originale::ereignis(&soll, Err(Grund::ZuGross));
+    payload["session_id"] = json!(angaben.session_id);
+    payload["anlass"] = json!(crate::kontext::NOTIZ_ZUGBEGINN);
+    payload["bedarf_tokens"] = json!(bedarf);
+    payload["grenze_tokens"] = json!(grenze);
+    protokoll(EREIGNIS_ORIGINALE, payload)?;
+    let bytes: usize = soll.iter().map(|o| o.text.len()).sum();
+    Err(format!(
+        "turn not started: the messages the model must keep word for word are too long for its \
+         context ({n} message{s}, {bytes} bytes, about {bedarf} tokens; at most {grenze} of \
+         {kontext} tokens, {max} bytes). Nothing was shortened and the task is unchanged. Use a \
+         shorter message, a new session for this task (`proxy-goose starten`) or a model profile \
+         with a larger context",
+        n = soll.len(),
+        s = if soll.len() == 1 { "" } else { "s" },
+        max = grenze * originale::BYTES_JE_TOKEN,
+    ))
+}
+
 /// Der gemeinsame Teil eines Zuges (nach der Prüfung vor dem Zug): Vorlagenordner, Routing,
 /// Identität des Servers, Verdichtung, Dienste der Bridge, Goose-Sitzung und der Zug selbst.
 pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
@@ -707,11 +753,14 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
     // bis zum Ende des Zuges (I-V10, NB-4: kein gleichzeitiger Zug mit anderer Kontextgröße)
     let kontext = server.kontext as usize;
     let _vorlagen = crate::verdichtung::vorlagen_belegen(&angaben.goose_wurzel, kontext)?;
+    // AP 4.K-e: eigene ID und Notiz; zu lange Originale lehnt E-V4 ab, bevor der Zug beginnt
+    let (zugnachricht, nachricht) = Zugnachricht::neu(teile.art, &teile.nachricht);
+    originale_passen(&sm, angaben, &zugnachricht, &nachricht, kontext, &protokoll).await?;
     // Dienste der Bridge nur für diese Sitzung (leben bis zum Ende des Zuges; I-V10, NB-1)
     let eigene = [angaben.session_id.clone()];
     let lesen = bridge.lesewerkzeuge_fuer(angaben.registry.as_deref(), server.kontext, &eigene)?;
-    // IK-1c (H-V4, H-V7, H-V8): Auftrag, Budget, Registry und S1 der Schichten zu Zugbeginn und
-    // nach einer Verdichtung; ein zu kleiner Kontext ist ein Fehler, bevor der Zug beginnt
+    // IK-1c (H-V4, H-V7, H-V8): Budget, Registry und S1 der Schichten zu Zugbeginn und nach einer
+    // Verdichtung; ein zu kleiner Kontext ist ein Fehler, bevor der Zug beginnt
     // H-V8 (D-H8): Zusammenfassungen nur mit S1 im Profil
     let zusammenfasser = zugang
         .zusammenfasser(&angaben.task_id, Arc::clone(&protokoll))
@@ -719,7 +768,7 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
         .map(Arc::new);
     let _kontext = bridge.kontext_zug_mit(
         &angaben.session_id,
-        &angaben.auftrag,
+        &zugnachricht,
         kontext,
         crate::kontext::Zugquellen {
             registry: lesen.registry(),
@@ -782,6 +831,7 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
             "session_id": angaben.session_id,
             "zugart": teile.art.als_str(),
             "stufe": wahl.stufe.als_str(),
+            "nachricht": zugnachricht.als_json(),
         }),
     )?;
     let mut antworten = Vec::new();
@@ -791,7 +841,7 @@ pub(crate) async fn goose_zug<F: FsCheck + Send + Sync + 'static>(
     {
         let mut strom = services
             .reply(
-                Message::user().with_text(&teile.nachricht),
+                nachricht,
                 SessionConfig {
                     id: angaben.session_id.clone(),
                     schedule_id: None,
@@ -970,11 +1020,10 @@ pub async fn zug_gemeinsam<F: FsCheck + Send + Sync + 'static>(
     .await
 }
 
-/// AP 4.K-a, K-V3: Nachricht des Ausführungszuges und Auftrag seines Kontexts (Schicht `Auftrag`,
-/// Wahl der Stufe). Hat der Task einen Auftrag aus `aufgabe anlegen`, ist das immer sein Auftrag,
-/// auch nach einer Verdichtung; der erste Zug der Sitzung gibt ihn unverändert (ein Mensch hat genau
-/// ihn freigegeben), jeder weitere darf eine Nachricht des Menschen geben (`--auftrag`, etwa zum
-/// Fortsetzen nach einem Abbruch).
+/// AP 4.K-a, K-V3: Nachricht des Ausführungszuges und Auftrag für die Wahl der Stufe. Hat der Task
+/// einen Auftrag aus `aufgabe anlegen`, ist das immer sein Auftrag; der erste Zug der Sitzung gibt
+/// ihn unverändert (ein Mensch hat genau ihn freigegeben), jeder weitere darf eine Nachricht des
+/// Menschen geben (`--auftrag`, etwa zum Fortsetzen nach einem Abbruch).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Zugauftrag {
     pub nachricht: String,

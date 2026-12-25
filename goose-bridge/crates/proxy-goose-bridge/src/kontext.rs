@@ -16,14 +16,25 @@
 //! Store), folgt keinem Link und öffnet nur normale Dateien ([`proxy_policy::fs::open_regular_file`]).
 //! Festgehalten werden nur Pfad und SHA-256, nie Inhalte.
 //!
-//! **H-V4, Schicht nach der Verdichtung neu laden (IK-1c, D-H3):** Nach einer Verdichtung stellt
-//! Goose die letzte für das Modell sichtbare Benutzer-Nachricht neu, im Proxy oft die Diagnose des
-//! Stop-Gate; der Auftrag stand dann nur noch in der Zusammenfassung des Modells (R-H1, belegt
-//! mit KF-4.1). Läuft ein Zug ([`Bridge::kontext_zug`]), hängt die Operation deshalb nach jeder
-//! Verdichtung vor der nächsten Inferenz genau eine Nachricht nur für das Modell an, gebaut mit
-//! [`proxy_context`]: Auftrag des Zuges, Plan (leer bis AP 4.I), geänderte Dateien mit SHA-256
+//! **AP 4.K-e, ursprüngliche Nachrichten wiederherstellen (E-V1, E-V5, ADR-031):** Nach einer
+//! Verdichtung stellt Goose nur die letzte für das Modell sichtbare Benutzer-Nachricht neu, im
+//! Proxy oft die Diagnose des Stop-Gate; der Auftrag stand dann nur noch in der Zusammenfassung
+//! des Modells (R-H1, belegt mit KF-4.1). Läuft ein Zug ([`Bridge::kontext_zug`]) und hat das Modell
+//! seit der Zusammenfassung noch nicht geantwortet, stellt die Operation die ursprünglichen
+//! Nachrichten wörtlich wieder her ([`crate::originale`]): jede genau einmal, in ihrer Reihenfolge,
+//! danach den letzten Hinweis des Proxy, zuletzt die Kontextnachricht. Goose liest das Gespräch
+//! nach jeder Wirkung neu und beginnt mit allen Operationen von vorn, bevor es das Modell fragt; in
+//! diesem Durchlauf prüft die Operation das gespeicherte Gespräch nach, auch gegen die Hashes im
+//! Event Store ([`crate::zug::EREIGNIS_ZUG`]). Erst dann entsteht
+//! [`crate::originale::EREIGNIS_ORIGINALE`] mit `vollstaendig` (einmal je Verdichtung). Stimmt etwas
+//! nicht, endet der Zug mit Fehler, ohne Anfrage an das Modell (fail closed); der Task bleibt offen.
+//!
+//! **H-V4, Schicht nach der Verdichtung neu laden (IK-1c, D-H3):** Läuft ein Zug, hängt die
+//! Operation nach jeder Verdichtung vor der nächsten Inferenz höchstens eine Nachricht nur für das
+//! Modell an, gebaut mit [`proxy_context`]: Schritt des Arbeitsplans, geänderte Dateien mit SHA-256
 //! (verbotene werden nicht genannt) und die letzte fehlgeschlagene Prüfung des Stop-Gate (nur wenn
-//! seine letzte Entscheidung `FAIL` war). Ereignis [`EREIGNIS_KONTEXT`] mit Schichten, Größen und
+//! seine letzte Entscheidung `FAIL` war); der Auftrag steht nicht darin, er ist eine eigene
+//! Nachricht (AP 4.K-e). Ereignis [`EREIGNIS_KONTEXT`] mit Schichten, Größen und
 //! Hashes, ohne Inhalt. Die Nachricht trägt die Kennung der Zusammenfassung als Notiz; so wird
 //! sie je Verdichtung nur einmal angehängt, auch nach einem Neustart. Stellt Goose bei der nächsten
 //! Verdichtung eine frühere Schicht als letzte Aufgabe neu, blendet die Operation diese Kopie für
@@ -50,8 +61,8 @@
 //! [`NAME`]) und über den Index gelesen (keine Links, nur normale Dateien, Größengrenze);
 //! verbotene Dateien ergeben keinen Ausschnitt. Das Budget hält `proxy_context` ein.
 //! Die Schicht wird nach jeder Verdichtung und einmal zu Beginn jedes Zuges vor der ersten
-//! Inferenz am Ende des Gesprächs angehängt (ohne den Auftrag, der unmittelbar davor steht; nur
-//! wenn es etwas gibt, Ereignis [`EREIGNIS_KONTEXT`] mit Anlass `zugbeginn`). Frühere Schichten
+//! Inferenz am Ende des Gesprächs angehängt (nur wenn es etwas gibt, Ereignis
+//! [`EREIGNIS_KONTEXT`] mit Anlass `zugbeginn`). Frühere Schichten
 //! bleiben stehen (D-H3: kein rollendes Ausblenden, der Anfang des Prompts bleibt stabil). Goose
 //! verdichtet erst nach den Operationen; eine Schicht zu Zugbeginn geht dann in die Verdichtung
 //! ein, und die neu gestellte Kopie blendet H-V4 aus (das Modell sieht genau eine Schicht).
@@ -70,9 +81,8 @@
 //! **AP 4.J-b, J-V8, Schicht `wissen`:** die Titel der gültigen Memory-Einträge des Arbeitsordners
 //! ([`crate::gedaechtnis`]), zu Zugbeginn und nach jeder Verdichtung, auch im PLAN-Zug. Gebundene
 //! Dateien prüft die Bridge wie alle Dateien der Schicht höchstens einmal (Richtlinie, Ereignis).
-//! Ohne Einträge oder ohne Regel für `proxy_knowledge__memory` bleibt die Schicht, wie sie war; mit
-//! Einträgen gilt die Verteilung [`proxy_context::Budget::mit_wissen`]. [`EREIGNIS_KONTEXT`] nennt
-//! dann die Ids (`wissen`), nie die Titel.
+//! Ohne Einträge oder ohne Regel für `proxy_knowledge__memory` bleibt die Schicht leer.
+//! [`EREIGNIS_KONTEXT`] nennt die Ids (`wissen`), nie die Titel.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::io::Read;
@@ -95,7 +105,9 @@ use proxy_sandbox::protokoll::Sha256Hex;
 use serde_json::{json, Value};
 
 use crate::abbildung::Sitzung;
+use crate::originale::{self, Grund, Original, Zugnachricht, EREIGNIS_ORIGINALE};
 use crate::pruefung::EREIGNIS_TOR;
+use crate::zug::EREIGNIS_ZUG;
 use crate::Bridge;
 
 /// Name der Operation (auch Werkzeugname in den Leseentscheidungen der Bridge).
@@ -144,7 +156,8 @@ pub struct Zugquellen {
 #[derive(Debug, Clone)]
 pub(crate) struct Zugdaten {
     nr: u64,
-    auftrag: String,
+    /// AP 4.K-e: die Nachricht, mit der dieser Zug begann.
+    nachricht: Zugnachricht,
     budget: proxy_context::Budget,
     /// Registry für die Verträge (H-V7), dieselbe wie für `proxy_knowledge`.
     registry: Option<Arc<Registry>>,
@@ -180,16 +193,16 @@ impl<F: FsCheck> Drop for KontextZug<F> {
 }
 
 impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
-    /// H-V4: meldet einen Zug der Sitzung an: `auftrag` und das Budget der Schichten aus dem
-    /// Kontext des Servers (`kontext_tokens`). Ein zu kleiner Kontext ist ein Fehler (kein Zug,
-    /// statt eines Überlaufs, `proxy_context::Fehler`).
+    /// H-V4: meldet einen Zug der Sitzung an: seine Nachricht (AP 4.K-e) und das Budget der
+    /// Schichten aus dem Kontext des Servers (`kontext_tokens`). Ein zu kleiner Kontext ist ein
+    /// Fehler (kein Zug, statt eines Überlaufs, `proxy_context::Fehler`).
     pub fn kontext_zug(
         &self,
         session_id: &str,
-        auftrag: &str,
+        nachricht: &Zugnachricht,
         kontext_tokens: usize,
     ) -> Result<KontextZug<F>, String> {
-        self.kontext_zug_mit(session_id, auftrag, kontext_tokens, Zugquellen::default())
+        self.kontext_zug_mit(session_id, nachricht, kontext_tokens, Zugquellen::default())
     }
 
     /// H-V7, H-V8: wie [`Bridge::kontext_zug`], mit der clib-Registry für die Verträge der Schicht
@@ -198,7 +211,7 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
     pub fn kontext_zug_mit(
         &self,
         session_id: &str,
-        auftrag: &str,
+        nachricht: &Zugnachricht,
         kontext_tokens: usize,
         quellen: Zugquellen,
     ) -> Result<KontextZug<F>, String> {
@@ -213,7 +226,7 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
                 session_id.to_owned(),
                 Zugdaten {
                     nr,
-                    auftrag: auftrag.to_owned(),
+                    nachricht: nachricht.clone(),
                     budget,
                     registry: quellen.registry,
                     zusammenfasser: quellen.zusammenfasser,
@@ -841,13 +854,7 @@ fn teile<F: FsCheck + Send + Sync + 'static>(
         )?,
         ..Teile::default()
     };
-    let platz = if teile.wissen.is_empty() {
-        zug.budget.schicht(proxy_context::Art::Ausschnitte)
-    } else {
-        zug.budget
-            .mit_wissen()
-            .schicht(proxy_context::Art::Ausschnitte)
-    };
+    let platz = zug.budget.schicht(proxy_context::Art::Ausschnitte);
     let mut zusammengefasst = 0usize;
     let mut leser = Leser {
         bridge,
@@ -946,10 +953,9 @@ fn teile<F: FsCheck + Send + Sync + 'static>(
     Ok(teile)
 }
 
-/// H-V4, H-V7: die Eingabe der Schicht (`auftrag` leer: keine Schicht des Auftrags; `plan`: Schritt
-/// des Arbeitsplans im Schritt-Zug, AP 4.I, I-V6).
+/// H-V4, H-V7: die Eingabe der Schicht (`plan`: Schritt des Arbeitsplans im Schritt-Zug, AP 4.I,
+/// I-V6).
 fn eingabe(
-    auftrag: &str,
     plan: Option<&proxy_context::PlanSchritt>,
     dateien: &Dateien,
     teile: Teile,
@@ -972,7 +978,6 @@ fn eingabe(
         });
     }
     proxy_context::Eingabe {
-        auftrag: auftrag.to_owned(),
         plan: plan.cloned(),
         wissen: teile.wissen,
         dateien: liste,
@@ -1019,8 +1024,8 @@ fn schicht_festhalten<F: FsCheck + Send + Sync + 'static>(
     Ok(Some(kontext.text))
 }
 
-/// H-V7 (blockierend): die Schicht zu Zugbeginn ohne den Auftrag (er steht unmittelbar davor);
-/// `None`, wenn es nichts gibt (etwa im ersten Zug eines Task ohne Arbeitsplan).
+/// H-V7 (blockierend): die Schicht zu Zugbeginn; `None`, wenn es nichts gibt (etwa im ersten Zug
+/// eines Task ohne Arbeitsplan).
 fn zu_zugbeginn<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     session_id: &str,
@@ -1033,7 +1038,7 @@ fn zu_zugbeginn<F: FsCheck + Send + Sync + 'static>(
     let t = teile(
         bridge, session_id, sitzung, &dateien, &diagnose, zug, handle,
     )?;
-    let e = eingabe("", zug.plan.as_ref(), &dateien, t, diagnose);
+    let e = eingabe(zug.plan.as_ref(), &dateien, t, diagnose);
     schicht_festhalten(
         bridge,
         sitzung,
@@ -1122,8 +1127,95 @@ enum Nach {
     Erschoepft(String),
 }
 
+/// AP 4.K-e: die ursprünglichen Nachrichten, die nach der Zusammenfassung vollständig dastehen
+/// müssen, und ein Grund, falls das schon jetzt ausgeschlossen ist.
+type Soll = (Vec<Original>, Option<Grund>);
+
+/// E-V5: hält das Ergebnis zur Zusammenfassung `k` als [`EREIGNIS_ORIGINALE`] fest; `vollstaendig`
+/// nur einmal je Verdichtung, auch über einen Neustart hinweg.
+fn originale_festhalten<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    sitzung: &Sitzung,
+    k: &str,
+    soll: &[Original],
+    ergebnis: Result<&originale::Befund, Grund>,
+) -> Result<(), String> {
+    let hier = |p: &Value| p["nachricht"] == k && p["session_id"] == session_id;
+    if ergebnis.is_ok()
+        && ereignisse(bridge, &sitzung.task_id, EREIGNIS_ORIGINALE)?
+            .iter()
+            .any(|(_, p)| hier(p) && p["status"] == "vollstaendig")
+    {
+        return Ok(());
+    }
+    let (verdichtung, _) = verdichtung_von(bridge, session_id, sitzung, k)?;
+    let mut payload = originale::ereignis(soll, ergebnis);
+    payload["session_id"] = json!(session_id);
+    payload["anlass"] = json!("verdichtung");
+    payload["nachricht"] = json!(k);
+    payload["verdichtung_nr"] = verdichtung.map_or(Value::Null, |v| v["nr"].clone());
+    aufzeichnen(bridge, &sitzung.task_id, EREIGNIS_ORIGINALE, &payload)
+}
+
+/// E-V1, E-V5: Ablehnung festhalten; gibt die Meldung zurück, mit der der Zug endet.
+fn originale_ablehnen<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    sitzung: &Sitzung,
+    k: &str,
+    soll: &[Original],
+    grund: Grund,
+) -> String {
+    let festgehalten = originale_festhalten(bridge, session_id, sitzung, k, soll, Err(grund));
+    let mut meldung = format!(
+        "the original messages of this session are not confirmed after a compaction ({}): no \
+         request goes to the model, the task stays open. Start the turn again; if this repeats, \
+         use a new session for the task",
+        grund.als_str()
+    );
+    if let Err(e) = festgehalten {
+        meldung.push_str(&format!(" (refusal not recorded: {e})"));
+    }
+    meldung
+}
+
+/// Hashes der ursprünglichen Nachrichten dieser Sitzung aus dem Event Store
+/// ([`EREIGNIS_ZUG`], `phase: beginn`).
+fn nachrichten_hashes<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    sitzung: &Sitzung,
+) -> Result<HashMap<String, String>, String> {
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    Ok(ereignisse(bridge, &sitzung.task_id, EREIGNIS_ZUG)?
+        .iter()
+        .filter(|(_, p)| p["phase"] == "beginn" && p["session_id"] == session_id)
+        .filter_map(|(_, p)| {
+            let n = &p["nachricht"];
+            Some((text(&n["id"])?, text(&n["sha256"])?))
+        })
+        .collect())
+}
+
+/// E-V1 (blockierend), vor dem Einfügen: die gespeicherten Originale gegen den Event Store.
+fn originale_vorpruefen<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    sitzung: &Sitzung,
+    k: &str,
+    (soll, grund): &Soll,
+) -> Result<(), String> {
+    let store = nachrichten_hashes(bridge, session_id, sitzung)?;
+    grund
+        .map_or_else(|| originale::hashes_pruefen(soll, &store), Err)
+        .map_err(|g| originale_ablehnen(bridge, session_id, sitzung, k, soll, g))
+}
+
 /// Nach einer Verdichtung (blockierend): H-V2 festhalten, wenn noch nicht geschehen; H-V5 prüfen;
-/// mit Zug (H-V4) die Schicht bauen und [`EREIGNIS_KONTEXT`] festhalten.
+/// die Originale vorprüfen (AP 4.K-e, `soll`); mit Zug (H-V4) die Schicht bauen und
+/// [`EREIGNIS_KONTEXT`] festhalten.
+#[allow(clippy::too_many_arguments)]
 fn nach_verdichtung<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     session_id: &str,
@@ -1131,6 +1223,7 @@ fn nach_verdichtung<F: FsCheck + Send + Sync + 'static>(
     z: &Message,
     eingabe_tokens: Option<i64>,
     zug: Option<&Zugdaten>,
+    soll: Option<&Soll>,
     handle: &tokio::runtime::Handle,
 ) -> Result<Nach, String> {
     let k = kennung(z);
@@ -1155,11 +1248,14 @@ fn nach_verdichtung<F: FsCheck + Send + Sync + 'static>(
     let (Some(zug), Some(dateien)) = (zug, dateien) else {
         return Ok(Nach::Nichts);
     };
+    if let Some(soll) = soll {
+        originale_vorpruefen(bridge, session_id, sitzung, &k, soll)?;
+    }
     let diagnose = letzte_diagnose(bridge, &sitzung.task_id)?;
     let t = teile(
         bridge, session_id, sitzung, &dateien, &diagnose, zug, handle,
     )?;
-    let e = eingabe(&zug.auftrag, zug.plan.as_ref(), &dateien, t, diagnose);
+    let e = eingabe(zug.plan.as_ref(), &dateien, t, diagnose);
     let payload = json!({
         "session_id": session_id,
         "anlass": "verdichtung",
@@ -1175,15 +1271,41 @@ fn nach_verdichtung<F: FsCheck + Send + Sync + 'static>(
 }
 
 /// Ist `m` eine frühere Schicht der Operation (etwa von Goose nach einer Verdichtung neu gestellt)?
+/// Erkannt am Anfang des Rahmentextes, der auch für Schichten von vor AP 4.K-e gilt. Eine Nachricht
+/// eines Menschen ist nie eine Schicht.
 fn fruehere_schicht(m: &Message) -> bool {
     m.is_agent_visible()
+        && !m.is_user_visible()
         && m.role == rmcp::model::Role::User
-        && m.as_concat_text().starts_with(proxy_context::BEGINN)
+        && m.as_concat_text().starts_with(proxy_context::ANFANG)
+}
+
+/// Führt `f` in einem eigenen Thread aus (Event Store, Dateien und S1 blockieren).
+async fn blockierend<T: Send + 'static>(
+    was: &str,
+    f: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(f)
+        .await
+        .map_err(|e| anyhow::anyhow!("proxy context stopped: {e}"))?
+        .map_err(|e| anyhow::anyhow!("{was} (fail closed): {e}"))
+}
+
+/// Blendet `m` für das Modell aus; für den Menschen bleibt alles, wie es war.
+fn ausblenden(m: &Message) -> Option<GooseEffect> {
+    m.id.clone().map(|message_id| {
+        ConversationEffect::SetMessageVisibility {
+            message_id,
+            user_visible: m.metadata.user_visible,
+            agent_visible: false,
+        }
+        .into()
+    })
 }
 
 impl<F: FsCheck + Send + Sync + 'static> KontextOperation<F> {
-    /// H-V2, H-V4, H-V5: die Verdichtung `z`, wenn sie noch nicht behandelt ist; `None`: schon
-    /// behandelt oder ohne verknüpften Task (weiter mit dem Zugbeginn).
+    /// H-V2, H-V4, H-V5 und AP 4.K-e: die Verdichtung `z`; `None`: nichts (mehr) zu tun, weiter mit
+    /// dem Zugbeginn.
     async fn verdichtung(
         &self,
         session: &Session,
@@ -1204,67 +1326,142 @@ impl<F: FsCheck + Send + Sync + 'static> KontextOperation<F> {
             .any(|m| self.message_meta(m, NOTIZ_SCHICHT) == Some(&json!(k)));
         // Schon behandelt: die Schicht steht im Gespräch (auch nach einem Neustart), oder diese
         // Operation hat die Zusammenfassung schon bearbeitet (Schutz gegen eine Schleife, falls
-        // die Notiz fehlt).
+        // die Notiz fehlt oder es keine Schicht gab).
         let gesehen = self.gesehen.lock().map(|g| g.contains(&k)).unwrap_or(false);
-        if schicht_da || gesehen {
+        let behandelt = schicht_da || gesehen;
+        // AP 4.K-e: Originale nur im Zug und nur, solange das Modell seit der Zusammenfassung nicht
+        // geantwortet hat; ein laufendes Gespräch wird nie nachträglich umgebaut
+        let offen = zug
+            .as_ref()
+            .filter(|_| !originale::beantwortet(danach))
+            .map(|d| d.nachricht.clone());
+        if behandelt && offen.is_none() {
             return Ok(None);
         }
         // Ohne verknüpften Task nichts festzuhalten
         let Some(sitzung) = self.bridge.innen.sitzung(&session.id) else {
             return Ok(None);
         };
+        let mut schritte = originale::Schritte::default();
+        let soll: Option<Soll> = offen.map(|n| {
+            match originale::soll(nachrichten, &n.id, n.art) {
+                Ok(soll) => {
+                    schritte = originale::herstellen(nachrichten, ab, &k, &soll);
+                    // Nach der eigenen Wirkung muss alles stehen, sonst nie eine zweite
+                    let grund = (gesehen && !schritte.leer()).then_some(Grund::Unvollstaendig);
+                    (soll, grund)
+                }
+                Err(grund) => (Vec::new(), Some(grund)),
+            }
+        });
+        let mut schicht = None;
+        if !behandelt {
+            let nr = zug.as_ref().map(|d| d.nr);
+            let nach = blockierend("compaction not handled", {
+                let bridge = self.bridge.clone();
+                let id = session.id.clone();
+                let sitzung = sitzung.clone();
+                let z = z.clone();
+                let tokens = session.usage.input_tokens;
+                let soll = soll.clone();
+                let handle = tokio::runtime::Handle::current();
+                move || {
+                    nach_verdichtung(
+                        &bridge,
+                        &id,
+                        &sitzung,
+                        &z,
+                        tokens,
+                        zug.as_ref(),
+                        soll.as_ref(),
+                        &handle,
+                    )
+                }
+            })
+            .await?;
+            // Nach einer Verdichtung im Zug keine eigene Schicht zu Zugbeginn mehr (H-V7)
+            if let Some(nr) = nr {
+                self.bridge.beginn_markieren(&session.id, nr);
+            }
+            match nach {
+                Nach::Nichts => {}
+                Nach::Erschoepft(hinweis) => {
+                    self.merken(&k);
+                    return yielded_with([emit.message(crate::stopgate::notiz(hinweis)).into()])
+                        .map(Some);
+                }
+                Nach::Schicht(text) => schicht = Some(text),
+            }
+        } else if let Some(soll) = soll
+            .clone()
+            .filter(|(_, grund)| grund.is_some() || !schritte.leer())
+        {
+            // Abbruch zwischen zwei Wirkungen oder eine neue Nachricht: vor dem Einfügen prüfen
+            let bridge = self.bridge.clone();
+            let id = session.id.clone();
+            let sitzung = sitzung.clone();
+            let k = k.clone();
+            blockierend("original messages not restored", move || {
+                originale_vorpruefen(&bridge, &id, &sitzung, &k, &soll)
+            })
+            .await?;
+        }
+        self.merken(&k);
+        // Zuerst anhängen (Originale, Hinweis, Schicht), dann ausblenden: bricht der Vorgang
+        // dazwischen ab, fehlt nichts
+        let mut verbergen: Vec<GooseEffect> = schritte
+            .ausblenden
+            .iter()
+            .filter_map(|&i| ausblenden(&nachrichten[i]))
+            .collect();
+        let mut effekte: Vec<GooseEffect> = schritte
+            .anhaengen
+            .into_iter()
+            .map(|m| ConversationEffect::AppendMessage(m).into())
+            .collect();
+        if let Some(text) = schicht {
+            // Es gilt genau eine Schicht; Kopien von Goose ordnet AP 4.K-e schon ein
+            verbergen.extend(
+                danach
+                    .iter()
+                    .filter(|m| fruehere_schicht(m))
+                    .filter(|m| soll.is_none() || self.message_meta(m, NOTIZ_SCHICHT).is_some())
+                    .filter_map(ausblenden),
+            );
+            let mut schicht = originale::nur_fuer_modell(nachrichten).with_text(text);
+            self.set_message_meta(&mut schicht, NOTIZ_SCHICHT, json!(k));
+            effekte.push(ConversationEffect::AppendMessage(schicht).into());
+        }
+        effekte.append(&mut verbergen);
+        if !effekte.is_empty() {
+            // Goose liest das Gespräch danach neu und beginnt wieder hier: dann folgt die Prüfung
+            return applied(effekte).map(Some);
+        }
+        let Some((soll, _)) = soll else {
+            return not_applicable().map(Some);
+        };
+        let ergebnis = originale::nachpruefen(nachrichten, ab, &k, &soll);
         let bridge = self.bridge.clone();
         let id = session.id.clone();
-        let zc = z.clone();
-        let tokens = session.usage.input_tokens;
-        let nr = zug.as_ref().map(|d| d.nr);
-        let handle = tokio::runtime::Handle::current();
-        // Event Store, Dateien und S1 (H-V8) blockieren: eigener Thread
-        let nach = tokio::task::spawn_blocking(move || {
-            nach_verdichtung(&bridge, &id, &sitzung, &zc, tokens, zug.as_ref(), &handle)
-        })
-        .await
-        .map_err(|e| anyhow::anyhow!("proxy context stopped: {e}"))?
-        .map_err(|e| anyhow::anyhow!("compaction not recorded (fail closed): {e}"))?;
-        if let Ok(mut g) = self.gesehen.lock() {
-            g.insert(k.clone());
-        }
-        // Nach einer Verdichtung im Zug keine eigene Schicht zu Zugbeginn mehr (H-V7)
-        if let Some(nr) = nr {
-            self.bridge.beginn_markieren(&session.id, nr);
-        }
-        let text = match nach {
-            Nach::Nichts => return not_applicable().map(Some),
-            Nach::Erschoepft(hinweis) => {
-                return yielded_with([emit.message(crate::stopgate::notiz(hinweis)).into()])
-                    .map(Some)
+        blockierend("original messages not confirmed", move || {
+            let store = nachrichten_hashes(&bridge, &id, &sitzung)?;
+            match ergebnis.and_then(|b| originale::hashes_pruefen(&soll, &store).map(|()| b)) {
+                Ok(b) => originale_festhalten(&bridge, &id, &sitzung, &k, &soll, Ok(&b)),
+                Err(g) => Err(originale_ablehnen(&bridge, &id, &sitzung, &k, &soll, g)),
             }
-            Nach::Schicht(text) => text,
-        };
-        // Frühere Schichten nach der Zusammenfassung (Kopie als neu gestellte Aufgabe) für das
-        // Modell ausblenden: es gilt genau eine.
-        let mut effekte: Vec<GooseEffect> = danach
-            .iter()
-            .filter(|m| fruehere_schicht(m))
-            .filter_map(|m| {
-                m.id.clone().map(|message_id| {
-                    ConversationEffect::SetMessageVisibility {
-                        message_id,
-                        user_visible: m.metadata.user_visible,
-                        agent_visible: false,
-                    }
-                    .into()
-                })
-            })
-            .collect();
-        let mut schicht = Message::user().with_text(text).agent_only();
-        self.set_message_meta(&mut schicht, NOTIZ_SCHICHT, json!(k));
-        effekte.push(ConversationEffect::AppendMessage(schicht).into());
-        applied(effekte).map(Some)
+        })
+        .await?;
+        Ok(None)
     }
 
-    /// H-V7: einmal je Zug vor der ersten Inferenz die Schicht ohne den Auftrag anhängen, wenn es
-    /// etwas gibt.
+    /// Merkt sich die Zusammenfassung `k` als bearbeitet (nur in diesem Prozess).
+    fn merken(&self, k: &str) {
+        if let Ok(mut g) = self.gesehen.lock() {
+            g.insert(k.to_owned());
+        }
+    }
+
+    /// H-V7: einmal je Zug vor der ersten Inferenz die Schicht anhängen, wenn es etwas gibt.
     async fn zugbeginn(
         &self,
         session: &Session,
@@ -1282,12 +1479,10 @@ impl<F: FsCheck + Send + Sync + 'static> KontextOperation<F> {
         let bridge = self.bridge.clone();
         let id = session.id.clone();
         let handle = tokio::runtime::Handle::current();
-        let text = tokio::task::spawn_blocking(move || {
+        let text = blockierend("context layer not built", move || {
             zu_zugbeginn(&bridge, &id, &sitzung, &zug, &handle)
         })
-        .await
-        .map_err(|e| anyhow::anyhow!("proxy context stopped: {e}"))?
-        .map_err(|e| anyhow::anyhow!("context layer not built (fail closed): {e}"))?;
+        .await?;
         let Some(text) = text else {
             return not_applicable();
         };

@@ -15,11 +15,12 @@ mod gemeinsam;
 
 use gemeinsam::abbruchhilfe::{befehl_abbrechen_bei, haengt, programm};
 use gemeinsam::ablaufhilfe::{plan_mit, schritt_json, w, Ablauf};
+use gemeinsam::originalhilfe::textzeilen;
 use gemeinsam::skriptserver::{Chat, Skriptserver};
 use gemeinsam::zugaufbau::{nacheinander, Zugaufbau};
 use gemeinsam::zughilfe::{
-    bauaufruf, chat_anfragen, json_von, laufzeit, pfad, rufen, schichten, schreibaufruf, skript,
-    text, texte, werkzeugnamen, ALIAS, UEBER, ZUSAMMENFASSUNG,
+    bauaufruf, chat_anfragen, json_von, laufzeit, pfad, rufen, schreibaufruf, skript, text, texte,
+    werkzeugnamen, ALIAS, UEBER, ZUSAMMENFASSUNG,
 };
 use proxy_goose_bridge::arbeitsplan;
 use proxy_tasks::{Principal, TaskState, UNCHECKED_SUBJECT_PREFIX};
@@ -147,7 +148,7 @@ fn kk_3_2_von_der_freigabe_bis_nicht_verifiziert() {
     kette_ok(&a);
 
     // Fortsetzen in derselben Sitzung mit einem Satz des Menschen; der Zug verdichtet, danach
-    // spielt Proxy den freigegebenen Auftrag neu ein, nicht den Satz
+    // stehen der freigegebene Auftrag und der Satz wieder da (AP 4.K-e, E-V1)
     let vorher = chat_anfragen(&server).len();
     server.aendern(|sk| {
         sk.folge = vec![
@@ -173,11 +174,21 @@ fn kk_3_2_von_der_freigabe_bis_nicht_verifiziert() {
     let neu = &chat_anfragen(&server)[vorher..];
     assert_eq!(neu.len(), 4, "Zug, Verdichtung, shell, Ende");
     assert!(texte(&neu[0]).iter().any(|t| t.contains(FORTSETZEN)));
-    let auftrag = schichten(&neu[2]).join("\n");
-    assert!(
-        auftrag.contains("\n| Correct the README of the library.\n| Stop after SCHRITT 2.\n"),
-        "{auftrag}"
-    );
+    // jede Nachricht des Menschen wörtlich und genau einmal, in ihrer Reihenfolge, vor der Schicht
+    let danach = textzeilen(&neu[2]).join("\n");
+    let stelle = |t: &str| {
+        let stellen: Vec<usize> = danach.match_indices(t).map(|(i, _)| i).collect();
+        assert_eq!(stellen.len(), 1, "{t} in {danach}");
+        stellen[0]
+    };
+    let auftrag = stelle(&format!("{AUFTRAG}\n"));
+    let satz = stelle(&format!("{FORTSETZEN}\n"));
+    let schicht = stelle(proxy_context::BEGINN);
+    assert!(auftrag < satz && satz < schicht, "{danach}");
+    let e = a.ereignisse(proxy_goose_bridge::originale::EREIGNIS_ORIGINALE);
+    assert_eq!(e.len(), 1, "{e:?}");
+    assert_eq!(e[0]["status"], "vollstaendig", "{e:?}");
+    assert_eq!(e[0]["erwartet"], 2, "{e:?}");
     assert_eq!(
         std::fs::read_to_string(a.proj.join("README.md")).expect("readme"),
         "two\n"

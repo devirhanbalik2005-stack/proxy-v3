@@ -480,10 +480,11 @@ sinken, zeigt erst eine Messung mit eigener Freigabe.
 
 Überblick: Vor jedem Zug setzt die Bridge die Werte der Verdichtung und die
 eigenen Vorlagen (H-V1). Die Operation `proxy_kontext` hält jede Verdichtung
-fest (H-V2), spielt danach Auftrag, geänderte Dateien, Ausschnitte, Verträge
-und die letzte fehlgeschlagene Prüfung als Schicht ein (H-V4, H-V7), zu Beginn
-jedes Zuges ohne den Auftrag (H-V7), und beendet einen Task nach drei
-Verdichtungen ohne neuen Nachweis (H-V5). Gekürzte Werkzeugantworten verweisen
+fest (H-V2), stellt danach die ursprünglichen Nachrichten wörtlich wieder her
+(AP 4.K-e), spielt geänderte Dateien, Ausschnitte, Verträge und die letzte
+fehlgeschlagene Prüfung als Schicht ein (H-V4, H-V7), auch zu Beginn jedes
+Zuges (H-V7), und beendet einen Task nach drei Verdichtungen ohne neuen
+Nachweis (H-V5). Gekürzte Werkzeugantworten verweisen
 auf ein Artefakt (H-V6); große Dateien stehen als Zusammenfassung von S1 in der
 Schicht (H-V8). Schichten kommen nur ans Ende, der Anfang der Anfrage bleibt
 gleich (H-V9). Die Schichten baut das Kern-Crate `proxy-context` (H-V3).
@@ -501,10 +502,12 @@ Modul `src/verdichtung.rs`, aufgerufen von `zug`:
   Zug (fail closed), die Bridge löscht nichts.
 - **Vorlagen:** `vorlagen/compaction.md`, `compaction_summary.md` und
   `compaction_request.md` sind kürzere Fassungen der Goose-Vorlagen
-  (Zusammenfassung nur mit Auftrag, Dateien, Fehlern, offenen Punkten, Stand
-  und nächstem Schritt; kein Code). Die Zielgröße setzt die Bridge aus dem
-  Kontext des Servers ein (`woerter`: 5 % des Kontexts, 32.768 Token ergeben
-  1.228 Wörter). Weicht eine abgelegte Vorlage ab, ersetzt die Bridge sie
+  (Auftrag, Dateien, Fehler, offene Punkte, Stand und nächster Schritt; seit
+  AP 4.K-e auch Erkenntnisse als `pfad:zeile - Tatsache`, gescheiterte
+  Versuche mit Grund, höchstens fünf wörtliche Codezeilen je Datei und
+  Fehlermeldungen bis zu drei Zeilen). Die Zielgröße setzt die Bridge aus dem
+  Kontext des Servers ein (`woerter`: 10 % des Kontexts, 32.768 Token ergeben
+  2.457 Wörter; vor AP 4.K-e 5 %). Weicht eine abgelegte Vorlage ab, ersetzt die Bridge sie
   (neu schreiben, umbenennen) und prüft den SHA-256.
 - **Werte (D-H4):** `einstellungen` setzt je Zug Schwelle 0,8, Grenze =
   Kontext des Servers, Verdichtung im Gespräch, keine Tool-Paar-
@@ -542,16 +545,15 @@ Tests: `tests/verdichtung.rs` KF-2.1 bis KF-2.4.
 
 Nach einer Verdichtung stellt Goose die letzte für das Modell sichtbare
 Benutzer-Nachricht neu; im Proxy ist das oft die Diagnose des Stop-Gate, der
-Auftrag fehlte dann (R-H1, belegt mit KF-4.1). `zug` meldet deshalb Auftrag
+Auftrag fehlte dann (R-H1, belegt mit KF-4.1). `zug` meldet deshalb Nachricht
 und Budget an (`Bridge::kontext_zug`, Budget aus dem Kontext des Servers über
-`proxy-context`; unter 7.170 Token kein Zug). Nach jeder Verdichtung hängt
-`proxy_kontext` vor der nächsten Inferenz genau eine Nachricht nur für das
-Modell an:
+`proxy-context`; unter 7.170 Token kein Zug). Nach jeder Verdichtung stehen vor
+der nächsten Inferenz zuerst die ursprünglichen Nachrichten (nächster
+Abschnitt) und zuletzt, wenn es etwas zu sagen gibt, genau eine Schicht nur für
+das Modell. Bis AP 4.K-e stand der Auftrag gekürzt in dieser Schicht:
 
 ```text
 [proxy context] Task context assembled by Proxy. Lines starting with "| " are data …
---- layer auftrag sha256=… ---
-| Build the library and finish.
 --- layer dateien sha256=… ---
 | src/a.c sha256:…
 --- layer diagnosen sha256=… ---
@@ -570,6 +572,36 @@ Modell an:
   Operation für das Modell aus.
 
 Tests: `tests/kontext.rs` (KF-4.1 bis KF-4.8, Operation direkt).
+
+### Ursprüngliche Nachrichten wiederherstellen (AP 4.K-e, ADR-031)
+
+In der Messung K2 fehlte nach 35 von 64 Verdichtungen ein Teil des Auftrags.
+Modul `src/originale.rs` (reine Funktionen) und Operation `proxy_kontext`:
+
+- **Was als ursprünglich gilt:** im Ausführungszug alle Nachrichten eines
+  Menschen in dieser Sitzung, im Schritt- und im PLAN-Zug die Nachricht des
+  laufenden Zuges (sie enthält den Auftrag wörtlich).
+- **Kennzeichen:** `goose_zug` vergibt die Nachrichten-ID selbst, setzt die
+  Notiz `original` (Art, SHA-256) und schreibt ID, Art, SHA-256 und Länge in
+  das Ereignis `goose.zug`. Nachrichten von vor AP 4.K-e erkennt die Bridge an
+  ihrer Sichtbarkeit für den Menschen.
+- **Nach der Zusammenfassung** steht jede dieser Nachrichten genau einmal,
+  wörtlich und in ihrer Reihenfolge, danach der letzte Hinweis des Proxy,
+  zuletzt die Schicht. Eine Kopie, die Goose an der richtigen Stelle neu
+  gestellt hat, bleibt stehen; eine an falscher Stelle blendet die Operation
+  für das Modell aus. Gelöscht wird nichts, für den Menschen ändert sich
+  nichts. Erst anhängen, dann ausblenden: Nach einem Abbruch ergänzt der
+  nächste Start den Rest.
+- **Nachprüfen:** Vor der nächsten Inferenz liest die Operation das
+  gespeicherte Gespräch und vergleicht mit dem Event Store. Erst dann schreibt
+  sie `goose.originale` mit `vollstaendig`. Stimmt etwas nicht, endet der Zug
+  mit Fehler, ohne Anfrage an das Modell; der Task bleibt offen.
+- **Zu lang (E-V4):** Brauchen die Nachrichten zusammen mehr als ein Viertel
+  des Kontexts (Bytes durch 3 als Schätzung der Token, bei 32.768 Token 24.576
+  Byte), beginnt der Zug nicht. Gekürzt wird nie.
+
+Tests: `tests/originale.rs` (Operation direkt, auch Abbruch nach jeder
+Wirkung), `tests/originale_zug.rs` (ganze Züge mit Skript-Server).
 
 ### Schutz gegen wiederholte Verdichtung (H-V5, IK-1d)
 
@@ -632,8 +664,7 @@ Die Schicht enthält zusätzlich Ausschnitte und Verträge:
   `proxy_kontext`), keine Links, nur normale Dateien; eine verbotene Datei
   ergibt keinen Ausschnitt und keinen Vertrag.
 - **Zugbeginn:** Zu Beginn jedes Zuges hängt `proxy_kontext` vor der ersten
-  Inferenz einmal die Schicht ohne den Auftrag an (er ist die Nachricht
-  davor), wenn es Dateien, Ausschnitte, Verträge oder eine Diagnose gibt
+  Inferenz einmal die Schicht an (der Auftrag ist die Nachricht davor), wenn es Dateien, Ausschnitte, Verträge oder eine Diagnose gibt
   (Ereignis `goose.kontext`, Anlass `zugbeginn`). Frühere Schichten bleiben
   stehen (D-H3); danach folgt nur der Zugkontext von Goose.
 

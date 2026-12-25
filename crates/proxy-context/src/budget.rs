@@ -1,7 +1,12 @@
 //! Budget der Schichten (H-V3): ein fester Anteil am Kontext des Profils, je Schicht ein fester
-//! Anteil davon. Gezählt wird in Zeichen (Unicode-Zeichen des Textes, den das Modell erhält); ein
-//! Tokenizer wird nicht gebraucht. Die Werte sind Annahmen und Konstanten; abgestimmt werden sie
-//! erst mit einer Messung (D-H1, D-H4).
+//! Grundanteil davon. Gezählt wird in Zeichen (Unicode-Zeichen des Textes, den das Modell erhält);
+//! ein Tokenizer wird nicht gebraucht. Die Werte sind Annahmen und Konstanten; abgestimmt werden
+//! sie erst mit einer Messung (D-H1, D-H4).
+//!
+//! **Zuteilung (AP 4.K-e, E-V2, ADR-031):** Jede Schicht bekommt, was sie braucht, höchstens aber
+//! ihren Grundanteil. Was dann frei ist, geht nach festem Rang ([`Art::RANG`]) an Schichten mit
+//! mehr Bedarf. Die Obergrenze bleibt hart, und keine Schicht verliert durch eine andere ihren
+//! Grundanteil.
 
 use crate::schicht::Art;
 use crate::{Fehler, RAHMEN};
@@ -12,11 +17,14 @@ pub const ANTEIL_PROMILLE: usize = 100;
 pub const ZEICHEN_JE_TOKEN: usize = 3;
 /// Obergrenze aller Schichten zusammen in Zeichen, auch bei sehr großem Kontext (Annahme).
 pub const GESAMT_MAX: usize = 48_000;
-/// Kleinstes Budget einer Schicht in Zeichen: Kopfzeile, Kürzungsvermerk und etwas Inhalt.
+/// Anteil in Promille, der zu keiner Schicht gehört: Er geht wie jeder freie Platz nach Rang an
+/// Schichten mit mehr Bedarf.
+pub const FREI_PROMILLE: usize = 50;
+/// Kleinster Grundanteil einer Schicht in Zeichen: Kopfzeile, Kürzungsvermerk und etwas Inhalt.
 pub const MIN_SCHICHT: usize = 200;
 
-/// Budget in Zeichen: gesamt und je Schicht. Die Summe der Schichten und des Rahmens ist nie
-/// größer als `gesamt`; jede Schicht mit Anteil hat mindestens [`MIN_SCHICHT`].
+/// Budget in Zeichen: gesamt und je Schicht der Grundanteil. Die Summe der Schichten und des
+/// Rahmens ist nie größer als `gesamt`; jeder Grundanteil hat mindestens [`MIN_SCHICHT`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Budget {
     gesamt: usize,
@@ -38,8 +46,8 @@ impl Budget {
         })
     }
 
-    /// Budget aus `gesamt` Zeichen: der Rahmen der Nachricht geht ab, der Rest verteilt sich nach
-    /// [`Art::anteil`] auf die Schichten (abgerundet).
+    /// Budget aus `gesamt` Zeichen: der Rahmen der Nachricht geht ab, vom Rest hat jede Schicht den
+    /// Grundanteil [`Art::anteil`] (abgerundet).
     pub fn mit_zeichen(gesamt: usize) -> Result<Budget, Fehler> {
         let zu_klein = || Fehler::BudgetZuKlein {
             zeichen: gesamt,
@@ -48,23 +56,8 @@ impl Budget {
         if gesamt < mindestens_zeichen() {
             return Err(zu_klein());
         }
-        Ok(Self::verteilen(gesamt, Art::anteil))
-    }
-
-    /// Dasselbe `gesamt`, verteilt nach [`Art::anteil_mit_wissen`] (AP 4.J-b, F-M5): für eine
-    /// Nachricht mit Memory-Einträgen. Der kleinste Anteil ist derselbe wie ohne sie, also hat
-    /// auch hier jede Schicht mindestens [`MIN_SCHICHT`] und der kleinste Kontext bleibt gleich.
-    pub fn mit_wissen(&self) -> Budget {
-        Self::verteilen(self.gesamt, Art::anteil_mit_wissen)
-    }
-
-    fn verteilen(gesamt: usize, anteil: fn(Art) -> usize) -> Budget {
-        let verfuegbar = gesamt.saturating_sub(RAHMEN);
-        let mut schichten = [0; Art::ALLE.len()];
-        for art in Art::ALLE {
-            schichten[art.index()] = verfuegbar.saturating_mul(anteil(art)) / 1000;
-        }
-        Budget { gesamt, schichten }
+        let schichten = Art::ALLE.map(|art| (gesamt - RAHMEN).saturating_mul(art.anteil()) / 1000);
+        Ok(Budget { gesamt, schichten })
     }
 
     /// Zeichen für die ganze Nachricht.
@@ -72,10 +65,25 @@ impl Budget {
         self.gesamt
     }
 
-    /// Zeichen für die Schicht `art` (Kopfzeile, Inhalt und Kürzungsvermerk); [`Art::Wissen`] hat
-    /// nur nach [`Budget::mit_wissen`] welche.
+    /// Grundanteil der Schicht `art` in Zeichen (Kopfzeile, Inhalt und Kürzungsvermerk).
     pub fn schicht(&self, art: Art) -> usize {
         self.schichten[art.index()]
+    }
+
+    /// Teilt den Platz nach dem Bedarf der Schichten zu (beides in Zeichen, in der Reihenfolge von
+    /// [`Art::ALLE`]): zuerst jeder Schicht ihren Bedarf, höchstens den Grundanteil; dann den Rest
+    /// nach [`Art::RANG`]. Die Summe ist nie größer als `gesamt` ohne Rahmen, und keine Schicht
+    /// bekommt weniger als das Kleinere von Bedarf und Grundanteil.
+    pub fn zuteilen(&self, bedarf: &[usize; Art::ALLE.len()]) -> [usize; Art::ALLE.len()] {
+        let mut platz = Art::ALLE.map(|a| bedarf[a.index()].min(self.schicht(a)));
+        let mut rest = (self.gesamt - RAHMEN).saturating_sub(platz.iter().sum());
+        for art in Art::RANG {
+            let i = art.index();
+            let mehr = (bedarf[i] - platz[i]).min(rest);
+            platz[i] += mehr;
+            rest -= mehr;
+        }
+        platz
     }
 }
 
@@ -83,7 +91,6 @@ impl Budget {
 pub fn mindestens_zeichen() -> usize {
     let verfuegbar = Art::ALLE
         .iter()
-        .filter(|a| a.anteil() > 0)
         .map(|a| (MIN_SCHICHT * 1000).div_ceil(a.anteil()))
         .max()
         .unwrap_or(0);
@@ -101,35 +108,90 @@ mod tests {
 
     #[test]
     fn anteile_ergeben_tausend() {
-        assert_eq!(Art::ALLE.iter().map(|a| a.anteil()).sum::<usize>(), 1000);
-        assert_eq!(
-            Art::ALLE
-                .iter()
-                .map(|a| a.anteil_mit_wissen())
-                .sum::<usize>(),
-            1000
-        );
+        let summe: usize = Art::ALLE.iter().map(|a| a.anteil()).sum();
+        assert_eq!(summe + FREI_PROMILLE, 1000);
+        let mut rang = Art::RANG;
+        rang.sort();
+        assert_eq!(rang, Art::ALLE, "jede Schicht hat genau einen Rang");
     }
 
-    /// AP 4.J-b, KJ-8.2 und KJ-8.4 (F-M5): Ohne Einträge gelten die Werte aus AP 4.H, mit Einträgen
-    /// geben nur Ausschnitte und Diagnosen ab.
+    /// AP 4.K-e, E-V2: Die Grundanteile sind die aus AP 4.H und AP 4.J-b (F-M5); nur Ausschnitte
+    /// und Diagnosen haben mit Memory-Einträgen jetzt mehr (früher 1.935).
     #[test]
-    fn anteile_mit_und_ohne_wissen() {
-        let ohne = Budget::fuer_kontext(32_768).expect("budget");
-        let mit = ohne.mit_wissen();
-        let werte = |b: &Budget| Art::ALLE.map(|a| b.schicht(a));
-        // Auftrag, Plan, Wissen, Dateien, Ausschnitte, Verträge, Diagnosen
-        assert_eq!(werte(&ohne), [1_451, 967, 0, 967, 2_419, 1_451, 2_419]);
-        assert_eq!(werte(&mit), [1_451, 967, 967, 967, 1_935, 1_451, 1_935]);
-        assert_eq!(mit.gesamt(), ohne.gesamt());
-        assert_eq!(mit.mit_wissen(), mit);
+    fn grundanteile_beim_k1_kontext() {
+        let b = Budget::fuer_kontext(32_768).expect("budget");
+        // Plan, Wissen, Dateien, Ausschnitte, Verträge, Diagnosen
+        assert_eq!(
+            Art::ALLE.map(|a| b.schicht(a)),
+            [967, 967, 967, 2_419, 1_451, 2_419]
+        );
         for t in [mindestens_tokens(), 16_384, usize::MAX] {
-            let b = Budget::fuer_kontext(t).expect("budget").mit_wissen();
+            let b = Budget::fuer_kontext(t).expect("budget");
             assert!(
                 Art::ALLE.iter().all(|&a| b.schicht(a) >= MIN_SCHICHT),
                 "{t}: {b:?}"
             );
-            assert!(werte(&b).iter().sum::<usize>() + RAHMEN <= b.gesamt());
+        }
+    }
+
+    /// Fester Zufall (splitmix64), damit jeder Lauf dieselben Eingaben prüft.
+    struct Zufall(u64);
+
+    impl Zufall {
+        fn bis(&mut self, max: usize) -> usize {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut z = self.0;
+            z = (z ^ (z >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            z = (z ^ (z >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            ((z ^ (z >> 31)) % (max as u64 + 1)) as usize
+        }
+    }
+
+    /// P1 (AP 4.K-e): Für beliebigen Bedarf bleibt die Summe in der Obergrenze, keine Schicht bekommt
+    /// weniger als das Kleinere von Bedarf und Grundanteil und keine mehr als ihren Bedarf; Platz
+    /// bleibt nur frei, wenn alles hineinpasst.
+    #[test]
+    fn p1_zuteilung_haelt_die_grenzen() {
+        let mut z = Zufall(20_261_225);
+        let mut eng = 0;
+        for _ in 0..200_000 {
+            let gesamt = mindestens_zeichen() + z.bis(GESAMT_MAX - mindestens_zeichen());
+            let b = Budget::mit_zeichen(gesamt).expect("budget");
+            let max = [500, 5_000, 60_000][z.bis(2)];
+            let bedarf = Art::ALLE.map(|_| if z.bis(3) == 0 { 0 } else { z.bis(max) });
+            let platz = b.zuteilen(&bedarf);
+            let summe: usize = platz.iter().sum();
+            assert!(summe + RAHMEN <= b.gesamt(), "{bedarf:?} {platz:?}");
+            for a in Art::ALLE {
+                let (n, p) = (bedarf[a.index()], platz[a.index()]);
+                assert!(
+                    p >= n.min(b.schicht(a)) && p <= n,
+                    "{a:?}: {bedarf:?} {platz:?}"
+                );
+            }
+            if platz != bedarf {
+                eng += 1;
+                assert_eq!(summe + RAHMEN, b.gesamt(), "{bedarf:?} {platz:?}");
+            }
+        }
+        assert!((50_000..150_000).contains(&eng), "beide Fälle: {eng}");
+    }
+
+    /// P2 (AP 4.K-e): Freier Platz geht genau in der Reihenfolge der Ränge weiter.
+    #[test]
+    fn p2_rest_geht_nach_rang() {
+        let b = Budget::fuer_kontext(32_768).expect("budget");
+        let frei = b.gesamt() - RAHMEN;
+        for (i, &erster) in Art::RANG.iter().enumerate() {
+            for &zweiter in &Art::RANG[i + 1..] {
+                let mut bedarf = [0; Art::ALLE.len()];
+                // Der Höhere braucht 100 Zeichen weniger, als frei sind; der Rest geht an den anderen
+                bedarf[zweiter.index()] = frei;
+                bedarf[erster.index()] = frei - b.schicht(zweiter) - 100;
+                let platz = b.zuteilen(&bedarf);
+                assert_eq!(platz[erster.index()], bedarf[erster.index()]);
+                assert_eq!(platz[zweiter.index()], b.schicht(zweiter) + 100);
+            }
         }
     }
 
@@ -139,11 +201,7 @@ mod tests {
         assert_eq!(b.gesamt(), 9_830);
         let summe: usize = Art::ALLE.iter().map(|&a| b.schicht(a)).sum();
         assert!(summe + RAHMEN <= b.gesamt());
-        // jede Schicht außer `wissen`, die ohne Einträge keinen Anteil hat (AP 4.J-b)
-        assert!(Art::ALLE
-            .iter()
-            .filter(|&&a| a != Art::Wissen)
-            .all(|&a| b.schicht(a) >= MIN_SCHICHT));
+        assert!(Art::ALLE.iter().all(|&a| b.schicht(a) >= MIN_SCHICHT));
     }
 
     #[test]

@@ -99,6 +99,7 @@ pub mod kontext;
 pub mod lesewerkzeuge;
 pub mod modell;
 pub mod ohne_pruefplan;
+pub mod originale;
 pub mod planaenderung;
 pub mod planung;
 pub mod pruefung;

@@ -12,6 +12,12 @@
 //! Zug kürzere Fassungen ab (`vorlagen/` dieses Crates, aus den Goose-Vorlagen abgeleitet). Die
 //! Zielgröße der Zusammenfassung folgt dem Kontext ([`woerter`]).
 //!
+//! **AP 4.K-e, E-V3 (ADR-031):** Die Vorlagen fragen zusätzlich nach Erkenntnissen mit Ort,
+//! gescheiterten Versuchen, bis zu fünf wörtlichen Codezeilen je Datei und wörtlichen
+//! Fehlermeldungen. Dafür nutzen sie nur Felder, die Goose schon kennt und nachsichtig einliest
+//! (`technical_concepts`, `problem_solving`, `files[].key_code`, `errors_and_fixes`). Ein frei
+//! erfundenes Feld verwirft Goose nicht, die Vorlage kann es aber nicht anzeigen.
+//!
 //! **Vorlagenordner (D-H5, fail closed):** Goose liest aus demselben Ordner jede registrierte
 //! Vorlage, auch `system.md`. Ein Zug startet deshalb nur, wenn
 //! - Goose seine Konfiguration wirklich aus dem Goose-Ordner dieses Event Store liest
@@ -60,10 +66,10 @@ pub fn namen() -> [&'static str; 3] {
     QUELLEN.map(|(n, _)| n)
 }
 
-/// Zielgröße der Zusammenfassung in Wörtern: 5 % des Kontexts in Token, etwa drei Wörter je
-/// vier Token (32.768 Token ergeben 1.228 Wörter).
+/// Zielgröße der Zusammenfassung in Wörtern: 10 % des Kontexts in Token (AP 4.K-e, E-V3; vorher
+/// 5 %), etwa drei Wörter je vier Token (32.768 Token ergeben 2.457 Wörter).
 pub fn woerter(kontext_tokens: usize) -> usize {
-    (kontext_tokens * 3 / 80).clamp(100, 5_000)
+    (kontext_tokens * 3 / 40).clamp(100, 5_000)
 }
 
 /// Die Vorlagen für `kontext_tokens` (Dateiname, Inhalt).
@@ -298,10 +304,11 @@ pub fn vorlagen_belegen(
 mod tests {
     use super::*;
 
+    /// Z3: die Zielgröße folgt dem Kontext.
     #[test]
     fn woerter_folgen_dem_kontext() {
-        assert_eq!(woerter(32_768), 1_228);
-        assert_eq!(woerter(4_096), 153);
+        assert_eq!(woerter(32_768), 2_457);
+        assert_eq!(woerter(4_096), 307);
         assert_eq!(woerter(1_000), 100);
         assert_eq!(woerter(1_000_000), 5_000);
     }
@@ -320,12 +327,95 @@ mod tests {
         for (n, t) in &v {
             assert!(!t.contains(PLATZHALTER), "{n}");
         }
-        assert!(v[0].1.contains("under 1228 words"));
+        assert!(v[0].1.contains("under 2457 words"));
         assert!(v[0].1.contains("{{ messages }}"));
-        assert!(v[2].1.contains("under 1228 words"));
+        assert!(v[2].1.contains("under 2457 words"));
         // Die Anfrage geht roh an das Modell: kein Kommentar der Vorlagensprache
         assert!(!v[2].1.contains("{#"));
         assert!(v[1].1.contains("# Conversation Summary"));
+    }
+
+    /// Zusammenfassung, wie Goose sie einliest und mit der Vorlage der Bridge anzeigt.
+    fn anzeige(antwort: &str) -> String {
+        goose::context_mgmt::structured::StructuredSummary::parse(antwort)
+            .expect("Zusammenfassung")
+            .render_with(&vorlagen(32_768)[1].1)
+            .expect("Vorlage")
+    }
+
+    /// E-V3, Z1: Beide Anfragen fragen nach den neuen Angaben, die Anzeige zeigt sie; leere Felder
+    /// fehlen samt Überschrift. Code bleibt in seinem Block, auch wenn er selbst Zäune enthält.
+    #[test]
+    fn z1_neue_felder_in_anfrage_und_anzeige() {
+        for i in [0, 2] {
+            let t = &vorlagen(32_768)[i].1;
+            for feld in [
+                "\"technical_concepts\"",
+                "\"key_code\"",
+                "\"errors_and_fixes\"",
+                "\"problem_solving\"",
+            ] {
+                assert_eq!(t.matches(feld).count(), 1, "{feld}");
+            }
+            for text in [
+                "path:line - fact",
+                "at most five lines",
+                "up to three lines",
+            ] {
+                assert!(t.contains(text), "{text}");
+            }
+        }
+        let a = anzeige(
+            r#"```json
+{"user_intent": ["Bauen"],
+ "technical_concepts": ["src/a.c:12 - n zählt ab 1"],
+ "files": [{"path": "src/a.c", "summary": "Grenze geändert", "key_code": "```\nint a;\n```"},
+           {"path": "src/b.c", "summary": "nur gelesen"}],
+ "errors_and_fixes": ["src/a.c:3:1: error: x\n  3 | int\n    | ^"],
+ "problem_solving": ["memmove statt memcpy: Test 4 scheiterte weiter"]}
+```"#,
+        );
+        assert_eq!(
+            a,
+            "# Conversation Summary\n\n\
+             ## Task\n- Bauen\n\n\
+             ## Findings\n- src/a.c:12 - n zählt ab 1\n\n\
+             ## Files\n- src/a.c: Grenze geändert\n````\n```\nint a;\n```\n````\n\
+             - src/b.c: nur gelesen\n\n\
+             ## Errors + Fixes\n- src/a.c:3:1: error: x\n  3 | int\n    | ^\n\n\
+             ## Failed Attempts\n- memmove statt memcpy: Test 4 scheiterte weiter"
+        );
+        assert_eq!(
+            anzeige(r#"{"current_work": "Test 4"}"#),
+            "# Conversation Summary\n\n## Current Work\nTest 4"
+        );
+    }
+
+    /// Z2: unsaubere Antworten: Text statt Liste, Objekt statt Text, eine Liste von Codezeilen,
+    /// Dateien als Text. Jede Angabe in einem bekannten Feld bleibt; ein unbekanntes Feld macht die
+    /// übrigen nicht unbrauchbar.
+    #[test]
+    fn z2_unsaubere_antworten_bleiben_erhalten() {
+        let a = anzeige(
+            r#"{"user_intent": "AA bauen",
+ "technical_concepts": "BB src/a.c:12 - n ab 1",
+ "files": ["CC src/c.c", {"path": "src/a.c", "summary": 7, "key_code": ["DD int a;", "EE int b;"]}],
+ "errors_and_fixes": [{"error": "FF kaputt", "fix": "GG heil"}],
+ "problem_solving": {"attempt": "HH", "why": "II"},
+ "user_messages": ["JJ weiter"],
+ "pending_tasks": [42],
+ "current_work": {"task": "KK"},
+ "erfunden": "LL"}"#,
+        );
+        for t in [
+            "AA", "BB", "CC", "DD", "EE", "FF", "GG", "HH", "II", "JJ", "42", "KK",
+        ] {
+            assert!(a.contains(t), "{t} fehlt: {a}");
+        }
+        // Grenze von Goose: ein erfundenes Feld kann die Vorlage nicht anzeigen
+        assert!(!a.contains("LL"));
+        // Ohne lesbares JSON behält Goose den ganzen Text der Antwort
+        assert!(goose::context_mgmt::structured::StructuredSummary::parse("Nur Text").is_none());
     }
 
     #[test]
