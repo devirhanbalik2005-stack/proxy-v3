@@ -587,6 +587,25 @@ pub fn nachricht(
     rezepte: &[String],
     befund: Option<&crate::wiederaufnahme::Befund>,
 ) -> String {
+    nachricht_mit(wf, task_id, schritt, auftrag, rezepte, befund, true)
+}
+
+/// Wie [`nachricht`]; `neu_planen` (MA-01): `proxy_plan__request_replan` wird in diesem Zug
+/// angeboten. Sonst nennt die Nachricht das Werkzeug nicht.
+fn nachricht_mit(
+    wf: &str,
+    task_id: &str,
+    schritt: &proxy_context::PlanSchritt,
+    auftrag: &str,
+    rezepte: &[String],
+    befund: Option<&crate::wiederaufnahme::Befund>,
+    neu_planen: bool,
+) -> String {
+    let geht_nicht = if neu_planen {
+        "call proxy_plan__request_replan with the reason; a human approves a new plan."
+    } else {
+        "stop and explain in your answer why it cannot work; a human decides about a new plan."
+    };
     let rezepte = match rezepte {
         [] => String::new(),
         [r] => format!(", recipe {r}"),
@@ -599,8 +618,7 @@ pub fn nachricht(
          repeat completed steps and do not start later ones. Before you finish, build with the \
          approved check plan (proxy_verify__build{rezepte}): the proxy completes the step only after a \
          passing build of the current files. Writing that the step is done changes nothing. If \
-         the approved plan cannot work, do not improvise: call proxy_plan__request_replan with \
-         the reason; a human approves a new plan.\n\n\
+         the approved plan cannot work, do not improvise: {geht_nicht}\n\n\
          Task:\n{auftrag}",
         k = schritt.nummer,
         n = schritt.gesamt
@@ -610,6 +628,20 @@ pub fn nachricht(
         text.push_str(&h);
     }
     text
+}
+
+/// MA-01: Ob die Richtlinie `proxy_plan__request_replan` in einem laufenden Schritt zulassen kann.
+fn neu_planen_moeglich<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    sitzung: &Sitzung,
+) -> bool {
+    bridge
+        .werkzeug_aussichtslos(
+            sitzung,
+            TaskState::Running.as_str(),
+            crate::planung::WERKZEUG_NEU_VOLL,
+        )
+        .is_none()
 }
 
 /// Namen der Rezepte des vorgelegten Prüfplans von `wf` (`[a-z0-9_-]`, vom Plan geprüft).
@@ -1138,13 +1170,14 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         .map(|b| b.als_json(&session_id));
     // J-V3: Nachricht mit Hinweis aus dem Befund
     let rezepte = mit_tm(bridge, |tm| rezeptnamen(tm, wf))?;
-    let text = nachricht(
+    let text = nachricht_mit(
         wf,
         &task_id,
         &plan_schicht,
         &auftrag,
         &rezepte,
         befund.as_ref(),
+        neu_planen_moeglich(bridge, &sitzung),
     );
     crate::spur::auftrag("ablauf", &auftrag, &text);
     zangaben.auftrag = text.clone();
@@ -2035,7 +2068,15 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
             .map(|b| b.als_json(&session_id));
         // J-V3: Nachricht mit Hinweis aus dem Befund
         let rezepte = mit_tm(bridge, |tm| rezeptnamen(tm, wf))?;
-        let text = nachricht(wf, &task_id, &schicht, &auftrag, &rezepte, befund.as_ref());
+        let text = nachricht_mit(
+            wf,
+            &task_id,
+            &schicht,
+            &auftrag,
+            &rezepte,
+            befund.as_ref(),
+            neu_planen_moeglich(bridge, &sitzung),
+        );
         crate::spur::auftrag("ablauf", &auftrag, &text);
         zangaben.auftrag = text.clone();
         zuege.push(Strangzug {

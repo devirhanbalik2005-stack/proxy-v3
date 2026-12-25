@@ -929,7 +929,8 @@ fn s(x: &str) -> String {
 }
 
 /// Modell des GCC-Treibers (`-###`) und der Werkzeuge; schreibt Dateien in die Kette. Eine Quelle
-/// mit `FEHLER` scheitert in `cc1` mit einer GCC-Meldung (`<quelle>:1:1: error: FEHLER`).
+/// mit `FEHLER` scheitert in `cc1` mit einer GCC-Meldung (`<quelle>:1:1: error: FEHLER`); für die
+/// erzeugte Quelle eines Testprogramms gilt das auch für die Datei, die sie einbindet.
 pub fn gcc_modell(a: &StartAuftrag, dateien: &mut BTreeMap<String, Vec<u8>>) -> (u32, Vec<u8>) {
     let argv = &a.argv;
     let ausgabe_nach = |argv: &[String]| {
@@ -1004,11 +1005,26 @@ pub fn gcc_modell(a: &StartAuftrag, dateien: &mut BTreeMap<String, Vec<u8>>) -> 
                 .get(ein.as_str())
                 .expect("Quelle in der Kette")
                 .clone();
-            if String::from_utf8_lossy(&quelle).contains("FEHLER") {
-                return (1, format!("{ein}:1:1: error: FEHLER\n").into_bytes());
+            // MA-03: Die erzeugte Quelle eines Testprogramms bindet dessen Datei ein.
+            let text = String::from_utf8_lossy(&quelle).into_owned();
+            let programm = text
+                .lines()
+                .find_map(|z| z.strip_prefix("#define PROGRAMM_DATEI \""))
+                .map(|z| z.trim_end_matches('"').to_owned());
+            let eingebunden = programm
+                .as_ref()
+                .map(|p| dateien.get(p).expect("Testprogramm in der Kette").clone())
+                .unwrap_or_default();
+            for (name, inhalt) in [
+                (ein, &quelle),
+                (programm.as_ref().unwrap_or(ein), &eingebunden),
+            ] {
+                if String::from_utf8_lossy(inhalt).contains("FEHLER") {
+                    return (1, format!("{name}:1:1: error: FEHLER\n").into_bytes());
+                }
             }
             let aus = ausgabe_nach(argv);
-            dateien.insert(aus, [b"asm:".as_slice(), &quelle].concat());
+            dateien.insert(aus, [b"asm:".as_slice(), &quelle, &eingebunden].concat());
             (0, Vec::new())
         }
         "as" => {

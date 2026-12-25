@@ -824,6 +824,13 @@
 - AP 4.L, L-3: `ressourcen/` mit dem Programm `proxy-ressourcen` (C11): CPU gesamt und je Kern, RAM, einzelne
   Prozesse und NVIDIA-Karten in festen Abständen, nur lesend. `bench/k2/k2_block.ps1` mit `-Spur` und
   `-Ressourcen`, beide aus, solange niemand sie angibt.
+- Paket 1 aus der Ursachenanalyse (ADR-033), MA-01: Modul `grundanweisung` mit Werkzeugliste je Zug und eigenem
+  Systemtext statt der Vorlage von Goose; Ereignisse `goose.werkzeuge` und `goose.werkzeug_nicht_angeboten`;
+  Modul `meldungen` mit einem nächsten Schritt zu jeder `prueflauf::Fehlerart`.
+- Paket 1, MA-02: `build` und Stop-Gate antworten zu unveränderten Dateien mit dem festgehaltenen Ergebnis, ohne
+  Prüflauf (Modul `ohne_lauf`, Ereignis `goose.build_ohne_lauf`).
+- Paket 1, MA-03: Prüfplan Version 5 mit `testprogramme`; Werkzeug `build` mit dem Feld `test` für ein einzelnes
+  Testprogramm; Warnung zu geänderten Quellen, die der Plan nur liest.
 
 ### Sicherheit
 - AP 4.K-d, AD-13 (Verschärfung, freigegeben am 24.12.2026, 23:44): `edit` braucht zusätzlich zur Erlaubnis
@@ -871,6 +878,10 @@
   nach fester Rangfolge an die übrigen Schichten, lange Zeilen des Planschritts werden umbrochen (E-V2). Die
   Vorlagen der Zusammenfassung fragen nach Erkenntnissen, gescheiterten Versuchen, kurzen Codestellen und
   wörtlichen Fehlermeldungen; Zielgröße 10 statt 5 % des Kontexts (E-V3).
+- Paket 1 (ADR-033): Ein verbrauchtes Kontingent nimmt einem bestandenen Stand den Nachweis nicht mehr. Der Zug
+  endet mit `NOT_VERIFIED` nach drei Aufrufen von `build` ohne Änderung an einem gescheiterten Stand oder nach zwei
+  Ablehnungen ohne verbleibenden Lauf (MA-02). Vorlage `core` in Version 5 und beide Vorlagen mit den
+  Warnschaltern des Projekts, neue Plan-Hashes (MA-03).
 
 ### CI
 - AP 4.L: Job `ressourcen` (Windows, Linux, macOS), Bau und Tests zusätzlich in `broker-mingw`; Szenario

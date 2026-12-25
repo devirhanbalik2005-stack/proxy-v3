@@ -1,12 +1,12 @@
 //! AP 4.K-a, K-V2 (F-K8): Die Prüfplan-Vorlagen der Messung K2 (`bench/k2/vorlage-*.json`) sind
-//! gültige Pläne der Versionen 4 und 3. Dass sie zu `clib` passen, prüft die CI (Job `k2-paket` und
+//! gültige Pläne der Versionen 5 und 3. Dass sie zu `clib` passen, prüft die CI (Job `k2-paket` und
 //! VERIFY-13 bis VERIFY-15 mit echtem Broker); hier wird nichts gebaut und nichts gemessen.
 
 use proxy_sandbox::harness::BrokerInfo;
 use proxy_sandbox::protokoll::Programmname;
 use proxy_sandbox::pruefplan::{
-    PlanVorlage, PlanZiel, Pruefplan, MAX_PLAN_BYTES, PLAN_VERSION_ABBILDUNG,
-    PLAN_VERSION_EINZELDATEI, PRUEFLING,
+    Abdeckung, PlanVorlage, PlanZiel, Pruefplan, Rezept, MAX_PLAN_BYTES, PLAN_VERSION_ABBILDUNG,
+    PLAN_VERSION_TESTPROGRAMME, PRUEFLING,
 };
 
 const CORE: &str = include_str!("../../../bench/k2/vorlage-core.json");
@@ -30,24 +30,61 @@ fn plan(text: &str) -> Pruefplan {
         .expect("Plan gueltig")
 }
 
+/// Warnschalter des Projekts für GCC (`clib/cmake/ClibWarnings.cmake` am Commit des Aufgabenpakets).
+const WARNUNGEN: [&str; 12] = [
+    "-Wall",
+    "-Wextra",
+    "-Wpedantic",
+    "-Wconversion",
+    "-Wsign-conversion",
+    "-Wshadow",
+    "-Wstrict-prototypes",
+    "-Wmissing-prototypes",
+    "-Wcast-qual",
+    "-Wformat=2",
+    "-Wundef",
+    "-Werror",
+];
+
+fn mit_projektwarnungen(r: &Rezept) {
+    for w in WARNUNGEN {
+        assert!(r.optionen.iter().any(|o| o == w), "{w} fehlt in {}", r.name);
+    }
+    // nichts wird wieder ausgeschaltet
+    assert!(!r
+        .optionen
+        .iter()
+        .any(|o| o.starts_with("-Wno-") || o == "-w"));
+}
+
 #[test]
-fn vorlage_core_ist_ein_plan_der_version_4_mit_testlauf() {
+fn vorlage_core_ist_ein_plan_der_version_5_mit_testlauf() {
     let p = plan(CORE);
-    assert_eq!(p.version, PLAN_VERSION_EINZELDATEI);
+    assert_eq!(p.version, PLAN_VERSION_TESTPROGRAMME);
     assert_eq!(p.max_laeufe, 8);
     assert_eq!(p.gueltig_bis_ms, JETZT + 24 * 60 * 60 * 1000);
     assert_eq!(p.rezepte.len(), 1);
     let r = &p.rezepte[0];
     assert_eq!(r.name, "core");
-    assert_eq!((r.abbildung.len(), r.beigaben.len()), (6, 15));
-    // AP 4.K-d, V4: library.json und der Selbsttest des Testrahmens gehören zum Bau
+    assert_eq!((r.abbildung.len(), r.beigaben.len()), (6, 5));
+    mit_projektwarnungen(r);
+    // AP 4.K-d, V4: library.json und der Selbsttest des Testrahmens gehören zum Bau. MA-03: auch
+    // Testdateien und Beispiele, die es bei der Freigabe noch nicht gibt
     for datei in [
         "libs/core/library.json",
         "tests/framework/selftest/test_failure.c",
+        "libs/core/tests/unit/test_reallocate_memory_leak.c",
+        "libs/core/examples/checked_sizes.c",
+        "libs/core/src/buffer.c",
     ] {
-        assert!(r.deckt_pfad(datei, false), "{datei}");
+        assert_eq!(r.abdeckung(datei, false), Abdeckung::Uebersetzt, "{datei}");
     }
-    assert!(!r.deckt_pfad("libs/core/README.md", false));
+    // gelesen, aber hier nicht übersetzt
+    assert_eq!(
+        r.abdeckung("libs/core/tests/unit/hilfe.c", false),
+        Abdeckung::NurGelesen
+    );
+    assert_eq!(r.abdeckung("libs/core/README.md", false), Abdeckung::Nicht);
     // V5: die Zahl der Läufe setzt `plan vorlegen` nach dem Arbeitsplan
     assert!(!CORE.contains("max_laeufe") && !META.contains("max_laeufe"));
     assert!(r.test.is_some());
@@ -60,12 +97,71 @@ fn vorlage_core_ist_ein_plan_der_version_4_mit_testlauf() {
     assert!(p.kanonisch().len() < MAX_PLAN_BYTES / 4);
 }
 
+/// MA-03: Was der Kern zu den Testprogrammen erzeugt, im Wortlaut. bench/k2/vorlagen_pruefen.sh bildet
+/// es ohne den Kern nach.
+#[test]
+fn erzeugte_dateien_der_vorlage_core() {
+    let p = plan(CORE);
+    let r = &p.rezepte[0];
+    let d: Vec<(String, Vec<u8>)> = [
+        "ex/allocator_basics.c",
+        "fw/clib_test.c",
+        "fw/selftest/test_failure.c",
+        "src/status.c",
+        "unit/test_status.c",
+    ]
+    .map(|n| (n.to_owned(), b"/* */".to_vec()))
+    .to_vec();
+    let (dateien, quellen) = r.auswahl(&d).expect("auswahl");
+    assert_eq!(
+        quellen,
+        [
+            "alle.c",
+            "fw/clib_test.c",
+            "h_register.c",
+            "prog_1.c",
+            "prog_2.c",
+            "prog_3.c",
+            "src/status.c"
+        ]
+    );
+    let text = |dateien: &[(String, Vec<u8>)], name: &str| {
+        let (_, b) = dateien.iter().find(|(n, _)| n == name).expect("Datei");
+        String::from_utf8(b.clone()).expect("Text")
+    };
+    assert_eq!(
+        text(&dateien, "programme.inc"),
+        "/* test programs of this run */\n\
+         PROGRAMM(1, \"allocator_basics\", \"ex/allocator_basics.c\")\n\
+         PROGRAMM(2, \"test_failure\", \"fw/selftest/test_failure.c\")\n\
+         PROGRAMM(3, \"test_status\", \"unit/test_status.c\")\n"
+    );
+    assert_eq!(
+        text(&dateien, "prog_3.c"),
+        "#define PROGRAMM_NR 3\n#define PROGRAMM_DATEI \"unit/test_status.c\"\n\
+         #include \"huelle.h\"\n"
+    );
+    let (dateien, quellen) = r
+        .auswahl_fuer(&d, Some("unit/test_status.c"))
+        .expect("auswahl");
+    assert_eq!(
+        quellen,
+        ["alle.c", "fw/clib_test.c", "prog_1.c", "src/status.c"]
+    );
+    assert_eq!(
+        text(&dateien, "programme.inc"),
+        "/* test programs of this run */\n#define PROGRAMM_EINZELN 1\n\
+         PROGRAMM(1, \"test_status\", \"unit/test_status.c\")\n"
+    );
+}
+
 #[test]
 fn vorlage_meta_baut_nur() {
     let p = plan(META);
     assert_eq!(p.version, PLAN_VERSION_ABBILDUNG);
     let r = &p.rezepte[0];
     assert_eq!(r.name, "meta");
+    mit_projektwarnungen(r);
     assert!(r.beigaben.is_empty() && r.test.is_none());
     assert_eq!(r.ziel, PlanZiel::Programm("clib_meta.exe".into()));
 }

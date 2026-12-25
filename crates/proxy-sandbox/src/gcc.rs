@@ -35,6 +35,9 @@ use crate::protokoll::{
     MAX_KETTE_BYTES, MAX_KETTE_DATEIEN, MAX_NAME_SEGMENTE,
 };
 
+/// Quellen je Kette.
+pub const MAX_QUELLEN: usize = 32;
+
 /// Sprache des Auftrags (bestimmt Treiber und Compiler).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Sprache {
@@ -251,8 +254,8 @@ pub fn auftrag_pruefen(a: &GccAuftrag, programme: &[Programmname]) -> Result<(),
     if summe > MAX_KETTE_BYTES {
         return Err("Dateien zusammen groesser als 64 MiB".into());
     }
-    if a.quellen.is_empty() || a.quellen.len() > 32 {
-        return Err("1..32 Quellen erlaubt".into());
+    if a.quellen.is_empty() || a.quellen.len() > MAX_QUELLEN {
+        return Err(format!("1..{MAX_QUELLEN} Quellen erlaubt"));
     }
     let mut staemme = BTreeSet::new();
     for q in &a.quellen {
@@ -1895,6 +1898,7 @@ pub(crate) mod tests {
             ziel: PlanZiel::Programm(s("p1.exe")),
             abbildung: Vec::new(),
             einzeldateien: Vec::new(),
+            testprogramme: None,
             beigaben: Vec::new(),
             test: None,
         }

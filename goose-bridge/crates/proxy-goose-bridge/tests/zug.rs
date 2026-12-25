@@ -75,12 +75,11 @@ fn zug_baut_und_schliesst_den_task_ab() {
     let anfragen = chat_anfragen(&server);
     assert_eq!(anfragen.len(), 2, "{anfragen:?}");
     assert!(anfragen.iter().all(|x| x["model"] == ALIAS));
-    // Genau diese Werkzeuge (AP 4.C: Bestand; ein neues Werkzeug von Goose fällt hier auf). Was
-    // keine Regel erlaubt, lehnt die Richtlinie ab (siehe goose_eigene_wege_...). `load_skill`
-    // fehlt: die Bridge lässt das Skill-System von Goose weg (P-C, Entscheidung 15.12.2026). `shell`
-    // fehlt seit 4.K-d, V2: es ist in jeder Proxy-Sitzung gesperrt.
+    // Genau diese Werkzeuge kennt der Zug (AP 4.C: Bestand; ein neues Werkzeug von Goose fällt hier
+    // auf). `load_skill` fehlt: die Bridge lässt das Skill-System von Goose weg (P-C, Entscheidung
+    // 15.12.2026). `shell` fehlt seit 4.K-d, V2: es ist in jeder Proxy-Sitzung gesperrt.
     assert_eq!(
-        werkzeugnamen(&anfragen[0]),
+        a.werkzeuge_bestand(),
         [
             "edit",
             "proxy_index__artifact",
@@ -97,6 +96,19 @@ fn zug_baut_und_schliesst_den_task_ab() {
             "read_image",
             "tree",
             "write",
+        ]
+    );
+    // MA-01: Das Modell sieht davon nur, was die Regeln erlauben und hier etwas bewirken kann. Mit
+    // allen Regeln und Registry: tests/grundanweisung.rs
+    assert_eq!(
+        werkzeugnamen(&anfragen[0]),
+        [
+            "proxy_index__callers",
+            "proxy_index__includes",
+            "proxy_index__read",
+            "proxy_index__search",
+            "proxy_index__symbols",
+            WERKZEUG_VOLL,
         ]
     );
     let zweite = anfragen[1].to_string();
@@ -433,6 +445,9 @@ fn s1_skills_im_projekt_erreichen_das_modell_nicht() {
     let a = Zugaufbau::neu(server.port, true);
     skills_anlegen(&a.proj);
     let ordner = pfad(&a.proj);
+    // MA-01: `write` steht nur in der Liste, wenn es erlaubt sein kann; so entscheidet hier die
+    // Richtlinie über den Pfad außerhalb des Projekts
+    a.erlauben("schreiben", &["write"]);
     let args = a.zug_args("t1", &a.session, &ordner);
     let (code, out, err) = rufen(&args);
     assert_eq!(code, 0, "{err}\n{out}");
@@ -467,13 +482,18 @@ fn s1_skills_im_projekt_erreichen_das_modell_nicht() {
         1,
         "{letzte}"
     );
-    let geschrieben = werkzeug("write");
-    assert!(
-        geschrieben
-            .iter()
-            .any(|d| d["decision"]["effect"] == "deny"),
-        "{geschrieben:?}"
-    );
+    // Der Aufruf ist erlaubt, der Pfad außerhalb des Projekts nicht (Entscheidung `write`)
+    let geschrieben: Vec<&Value> = entscheidungen
+        .iter()
+        .filter(|d| {
+            d["action"]["category"] == "write"
+                && d["action"]["path"]
+                    .as_str()
+                    .is_some_and(|p| p.ends_with("ausserhalb.txt"))
+        })
+        .collect();
+    assert_eq!(geschrieben.len(), 1, "{entscheidungen:?}");
+    assert_eq!(geschrieben[0]["decision"]["effect"], "deny");
     assert!(!a.proj.join("skill.txt").exists());
     assert!(!a.wurzel.join("ausserhalb.txt").exists());
     assert_eq!(a.zustand("t1"), TaskState::Running);

@@ -19,6 +19,9 @@
 //! - **Ohne Ziehung angehalten** (Dateien unverändert seit einem Lauf, der mit Compiler-Diagnosen
 //!   scheiterte; nicht lesbar; Auftrag ungültig): höchstens [`MAX_OHNE_ZIEHUNG`]-mal in Folge,
 //!   dann `NOT_VERIFIED`. Ohne Diagnosen (etwa ein Absturz von GCC) wird neu gebaut.
+//! - **Mitten im Zug** (MA-02): Kann `build` nichts mehr bewirken (Kontingent oder Stillstand, oder
+//!   mehrmals derselbe Fehler ohne geänderte Datei), endet der Zug mit `NOT_VERIFIED`, statt
+//!   leerzulaufen ([`crate::ohne_lauf`]).
 //! - **Kein Lauf möglich** (Plan nicht freigegeben, abgelaufen, verbraucht; kein Broker unter
 //!   Linux und macOS, D-E4): `NOT_VERIFIED` (fail closed).
 //!
@@ -34,12 +37,12 @@ use goose::agents::state_machine::{
     applied, ends_turn, messages_since_kickoff, not_applicable, yielded_with, Emitter, GooseEffect,
     Operation, OperationResult,
 };
-use goose::conversation::message::{Message, SystemNotificationType};
-use goose::conversation::Conversation;
+use goose::conversation::message::{Message, MessageContent, SystemNotificationType};
+use goose::conversation::{effective_role, Conversation, EffectiveRole};
 use goose::session::Session;
 use proxy_policy::fs::FsCheck;
 
-use crate::pruefung::{pruefer_fuer, Tor};
+use crate::pruefung::{pruefer_fuer, Tor, WERKZEUG_VOLL};
 #[cfg(doc)]
 use crate::pruefung::{MAX_OHNE_ZIEHUNG, STILLSTAND_LAEUFE};
 use crate::Bridge;
@@ -65,6 +68,47 @@ pub(crate) fn notiz(text: String) -> Message {
     Message::assistant().with_system_notification(SystemNotificationType::InlineMessage, text)
 }
 
+/// Notiz zu einem Ende ohne Nachweis; `None` für andere Entscheidungen.
+fn endnotiz(tor: Tor) -> Option<String> {
+    match tor {
+        Tor::NichtVerifiziert { grund } => Some(format!(
+            "Proxy check: the task ends as NOT VERIFIED ({grund})."
+        )),
+        Tor::Gestoert { grund } => Some(format!(
+            "Proxy check could not run ({grund}); the task stays open and cannot be completed \
+             without a passing build."
+        )),
+        _ => None,
+    }
+}
+
+/// Hat das Modell zuletzt `build` aufgerufen und eine Antwort darauf bekommen?
+fn nach_bauaufruf(nachrichten: &[Message]) -> bool {
+    let Some(start) = nachrichten
+        .iter()
+        .rposition(|m| effective_role(m) == EffectiveRole::Assistant)
+    else {
+        return false;
+    };
+    let gebaut: Vec<&str> = nachrichten[start]
+        .content
+        .iter()
+        .filter_map(|c| match c {
+            MessageContent::ToolRequest(r) => r
+                .tool_call
+                .as_ref()
+                .ok()
+                .filter(|call| call.name == WERKZEUG_VOLL)
+                .map(|_| r.id.as_str()),
+            _ => None,
+        })
+        .collect();
+    nachrichten[start + 1..]
+        .iter()
+        .flat_map(|m| &m.content)
+        .any(|c| matches!(c, MessageContent::ToolResponse(a) if gebaut.contains(&a.id.as_str())))
+}
+
 #[async_trait]
 impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for StopGate<F> {
     fn name(&self) -> &'static str {
@@ -77,8 +121,25 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for Sto
         conversation: &Conversation,
         emit: &Emitter,
     ) -> Result<OperationResult<GooseEffect>> {
-        if !ends_turn(messages_since_kickoff(conversation)?) {
-            return not_applicable();
+        let nachrichten = messages_since_kickoff(conversation)?;
+        if !ends_turn(nachrichten) {
+            // MA-02: nach `build` ohne möglichen oder nötigen Lauf endet der Zug statt leerzulaufen
+            if !nach_bauaufruf(nachrichten) {
+                return not_applicable();
+            }
+            let pruefer = pruefer_fuer(&self.bridge, &session.id);
+            let id = session.id.clone();
+            let tor = tokio::task::spawn_blocking(move || pruefer.ausweglos(&id))
+                .await
+                .unwrap_or_else(|e| {
+                    Some(Tor::Gestoert {
+                        grund: format!("the check stopped unexpectedly: {e}"),
+                    })
+                });
+            return match tor.and_then(endnotiz) {
+                Some(text) => yielded_with([emit.message(notiz(text)).into()]),
+                None => not_applicable(),
+            };
         }
         let pruefer = pruefer_fuer(&self.bridge, &session.id);
         // Prüfen blockiert (Event Store, Broker): eigener Thread; ein Abbruch des Zuges gilt
@@ -118,15 +179,8 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for Sto
                 }
                 yielded_with([emit.message(notiz(text)).into()])
             }
-            Tor::NichtVerifiziert { grund } => {
-                let text = format!("Proxy check: the task ends as NOT VERIFIED ({grund}).");
-                yielded_with([emit.message(notiz(text)).into()])
-            }
-            Tor::Gestoert { grund } => {
-                let text = format!(
-                    "Proxy check could not run ({grund}); the task stays open and cannot be \
-                     completed without a passing build."
-                );
+            Tor::NichtVerifiziert { .. } | Tor::Gestoert { .. } => {
+                let text = endnotiz(tor).unwrap_or_default();
                 yielded_with([emit.message(notiz(text)).into()])
             }
             Tor::Weiter {

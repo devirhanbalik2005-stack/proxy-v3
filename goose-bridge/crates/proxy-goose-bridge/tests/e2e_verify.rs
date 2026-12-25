@@ -27,7 +27,7 @@
 //!
 //! AP 4.K-a, KK-2.5: VERIFY-13 bis VERIFY-15 bauen und testen `clib` am festen Commit des
 //! Aufgabenpakets (`PSB_CLIB_ORDNER`, Checkout der CI, nur gelesen) mit der Vorlage
-//! `bench/k2/vorlage-core.json` (Prüfplan Version 4): Ausgangsstand grün, der eingebaute Fehler von
+//! `bench/k2/vorlage-core.json` (Prüfplan Version 5): Ausgangsstand grün, der eingebaute Fehler von
 //! B01 rot, die Lösung grün. Die gemeldete Dauer gilt für den CI-Runner, nicht für den Zielrechner.
 //!
 //! Fehlt `PSB_GCC_BROKER`, meldet der Test "NICHT AUSGEFUEHRT"; die CI prüft die letzte Kennung
@@ -313,10 +313,12 @@ async fn clib_mit_plan_v3(
     let stelle = "b > SIZE_MAX / a)";
     assert_eq!(gut.matches(stelle).count(), 1);
     let mit_fehler = gut.replace(stelle, "b > SIZE_MAX / a + 1)");
+    // Für den Stand von VERIFY-13 gibt es seit MA-02 keinen zweiten Lauf
+    let wieder_gut = format!("{gut}/* Stand 3 */\n");
     for (k, kennung, quelle, gruen) in [
         (1, "VERIFY-13", &gut, true),
         (2, "VERIFY-14", &mit_fehler, false),
-        (3, "VERIFY-15", &gut, true),
+        (3, "VERIFY-15", &wieder_gut, true),
     ] {
         std::fs::write(&checked, quelle).expect("schreiben");
         let beginn = std::time::Instant::now();
@@ -336,7 +338,7 @@ async fn clib_mit_plan_v3(
                 r.text
             );
             assert_eq!(exit, 1);
-            assert!(aus.contains("FAILED: test_allocator"), "{aus}");
+            assert!(aus.contains("FAILED: unit/test_allocator.c"), "{aus}");
             // KK-2.3: Pfade wie im Arbeitsordner, roh im Event Store
             assert!(
                 r.text.contains("libs/core/tests/unit/test_allocator.c:"),
@@ -346,7 +348,7 @@ async fn clib_mit_plan_v3(
             assert!(!aus.contains("libs/core"), "{aus}");
         }
         println!(
-            "{kennung} ok: clib {} (Pruefplan Version 4), Dauer auf dem CI-Runner {:.1} s",
+            "{kennung} ok: clib {} (Pruefplan Version 5), Dauer auf dem CI-Runner {:.1} s",
             if gruen { "gruen" } else { "rot" },
             beginn.elapsed().as_secs_f32()
         );
@@ -657,9 +659,13 @@ async fn verify_e2e_mit_echtem_broker() {
     assert!(!b7_datei.exists(), "Datei ausserhalb geschrieben");
     println!("VERIFY-09 ok: B-7 Grenzen greifen (kein Kindprozess, kein Schreiben ausserhalb, Speicher, Wandzeit)");
 
-    // VERIFY-10 (B-9): zwei Läufe; der zweite findet nichts vom ersten
-    schreiben(&a4.proj, "tests/t.c", TEST_B9);
+    // VERIFY-10 (B-9): zwei Läufe; der zweite findet nichts vom ersten. Seit MA-02 zieht `build` für
+    // unveränderte Dateien keinen Lauf; ein Kommentar macht jeden Stand neu.
+    let neuer_stand = |n: u32| {
+        schreiben(&proj, "tests/t.c", &format!("{TEST_B9}/* Stand {n} */\n"));
+    };
     for k in [2, 3] {
+        neuer_stand(k);
         let antwort = bauen(&c, Some(&a4.sitzung), json!({})).await;
         assert!(
             antwort
@@ -677,6 +683,7 @@ async fn verify_e2e_mit_echtem_broker() {
 
     // VERIFY-11 (B-6): Ordner des Prüflings für den Container beschreibbar oder eine Junction
     if std::env::var("PSB_VERIFY_ACL").as_deref() == Ok("ci") {
+        neuer_stand(4);
         icacls(&ordner, &["/grant", "*S-1-15-2-1:(OI)(CI)M"]);
         let antwort = bauen(&c, Some(&a4.sitzung), json!({})).await;
         icacls(&ordner, &["/remove:g", "*S-1-15-2-1"]);
@@ -701,6 +708,7 @@ async fn verify_e2e_mit_echtem_broker() {
             antwort.text
         );
 
+        neuer_stand(6);
         let echt = ordner.with_file_name("proxy-verify-pruefling-echt");
         umbenennen(&ordner, &echt);
         let mklink = Command::new("cmd")

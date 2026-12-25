@@ -154,7 +154,7 @@ fn ki_4_1_und_4_2_werkzeuge_und_gueltige_einreichung() {
     assert_eq!(anfragen.len(), 2, "{anfragen:?}");
     // KI-4.1: nur lesende Werkzeuge, `tree` und die Einreichung; kein write, edit, shell, build
     assert_eq!(
-        werkzeugnamen(&anfragen[0]),
+        p.a.werkzeuge_bestand(),
         [
             "proxy_index__artifact",
             "proxy_index__callers",
@@ -166,6 +166,20 @@ fn ki_4_1_und_4_2_werkzeuge_und_gueltige_einreichung() {
             "proxy_knowledge__contract",
             "proxy_knowledge__describe",
             "proxy_knowledge__find_function",
+            WERKZEUG_VOLL,
+            "tree",
+        ]
+    );
+    // MA-01: angeboten ohne die, die hier nur scheitern könnten (artifact erlauben die Regeln nicht,
+    // die Wissenswerkzeuge brauchen eine Registry)
+    assert_eq!(
+        werkzeugnamen(&anfragen[0]),
+        [
+            "proxy_index__callers",
+            "proxy_index__includes",
+            "proxy_index__read",
+            "proxy_index__search",
+            "proxy_index__symbols",
             WERKZEUG_VOLL,
             "tree",
         ]

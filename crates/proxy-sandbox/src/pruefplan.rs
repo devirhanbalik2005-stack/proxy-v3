@@ -37,6 +37,14 @@
 //! von Quellen und Headern) bleibt. Übersetzt werden sie nicht: Eine Quelle liest sie mit `#embed`.
 //! Ein Plan hat genau dann Version 4, wenn ein Rezept das Feld benutzt.
 //!
+//! **Version 5 (Paket 1, MA-03, freigegeben am 25.12.2026; ADR-033):** Ein Rezept darf eigene
+//! Testprogramme nennen ([`Testprogramme`]): Jede Datei nach einem Muster (etwa `unit/test_*.c`) hat
+//! ihr eigenes `main` und wird mit gebaut und ausgeführt, auch wenn das Modell sie erst anlegt. Der
+//! Kern erzeugt dazu je Datei eine Quelle mit zwei Angaben (Nummer, Dateiname) und eine Liste
+//! ([`TESTPROGRAMM_LISTE`]); alles andere steht in Beigaben des Plans. Ein Lauf darf auch nur eines
+//! dieser Programme bauen ([`Rezept::auftrag_einzeln`]). Er heißt `<rezept>:<datei>` und belegt das
+//! Rezept nie. Ein Plan hat genau dann Version 5, wenn ein Rezept das Feld benutzt.
+//!
 //! Das Einlesen der Dateien aus dem Arbeitsordner (Links, Grenzen beim Lesen) gehört nicht hierher:
 //! der Aufrufer übergibt die gefundenen Dateien, [`Rezept::auftrag`] wählt nach den Mustern aus, und
 //! [`crate::gcc::auftrag_pruefen`] prüft den Auftrag vor jeder Kette wie bisher.
@@ -47,7 +55,9 @@ use std::time::Duration;
 use proxy_tasks::{CheckDraw, TaskManager};
 use serde::{Deserialize, Serialize};
 
-use crate::gcc::{link_optionen_pruefen, optionen_pruefen, GccAuftrag, Sprache, Ziel};
+use crate::gcc::{
+    link_optionen_pruefen, optionen_pruefen, stamm, GccAuftrag, Sprache, Ziel, MAX_QUELLEN,
+};
 use crate::harness::BrokerInfo;
 use crate::protokoll::{dateiname_gueltig, eingabename_gueltig, Programmname, Sha256Hex};
 
@@ -64,6 +74,12 @@ pub const PLAN_VERSION_TEST: u32 = 2;
 pub const PLAN_VERSION_ABBILDUNG: u32 = 3;
 /// Version des Planformats mit einzelnen Dateien (AP 4.K-d, V4); alles aus Version 3 bleibt erlaubt.
 pub const PLAN_VERSION_EINZELDATEI: u32 = 4;
+/// Version des Planformats mit eigenen Testprogrammen (MA-03); alles aus Version 4 bleibt erlaubt.
+pub const PLAN_VERSION_TESTPROGRAMME: u32 = 5;
+/// Vom Kern erzeugte Liste der Testprogramme eines Laufs: je Programm eine Zeile
+/// `PROGRAMM(<nummer>, "<name>", "<datei>")`, bei einem Lauf mit nur einem Programm davor
+/// `#define PROGRAMM_EINZELN 1`.
+pub const TESTPROGRAMM_LISTE: &str = "programme.inc";
 /// Einzelne Dateien je Rezept.
 pub const MAX_EINZELDATEIEN: usize = 4;
 /// Endung einer einzelnen Datei in der Kette: keine Quelle, wird nie für sich übersetzt.
@@ -154,6 +170,10 @@ pub struct Rezept {
     /// Feste Dateien des Plans (ab Version 3); leer bleibt die kanonische Form wie bisher.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub beigaben: Vec<Beigabe>,
+    /// Eigene Testprogramme je Datei (nur Version 5); fehlt das Feld, bleibt die kanonische Form wie
+    /// bisher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub testprogramme: Option<Testprogramme>,
     /// Testschritt (ab Version 2, nur mit Ziel `programm`). Fehlt er, bleibt die kanonische Form
     /// wie in Version 1.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -193,6 +213,39 @@ pub struct Beigabe {
     /// Name in der Kette; steht wörtlich in `dateien`.
     pub name: String,
     pub inhalt: String,
+}
+
+/// Eigene Testprogramme (MA-03): Jede Datei nach `muster` hat ein eigenes `main`. Im Plan des
+/// Projekts wären es einzelne Programme; hier laufen sie nacheinander in einem Prüfprogramm, damit ein
+/// Lauf eine Ziehung bleibt. Zur Datei Nummer `n` (nach Namen sortiert, ab 1) erzeugt der Kern die
+/// Quelle `prog_<n>` mit `#define PROGRAMM_NR <n>`, `#define PROGRAMM_DATEI "<datei>"` und
+/// `#include "<huelle>"`, dazu [`TESTPROGRAMM_LISTE`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Testprogramme {
+    /// Muster (Namen in der Kette) der Dateien mit eigenem `main`; durch `dateien` gedeckt und nie
+    /// selbst in `quellen`.
+    pub muster: Vec<String>,
+    /// Beigabe, die jede erzeugte Quelle einbindet; keine Quelle.
+    pub huelle: String,
+    /// Quellen eines Laufs mit nur einem Testprogramm: Einträge aus `quellen`.
+    pub einzeln: Vec<String>,
+}
+
+/// Name der erzeugten Quelle zum Testprogramm `nr`.
+fn programmquelle(sprache: Sprache, nr: usize) -> String {
+    format!("prog_{nr}{}", sprache.endungen()[0])
+}
+
+/// Wie weit ein Rezept eine Datei des Arbeitsordners prüft ([`Rezept::abdeckung`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Abdeckung {
+    /// Das Rezept liest sie nicht.
+    Nicht,
+    /// Eine Quelle, die in die Kette kommt, die aber nichts übersetzt.
+    NurGelesen,
+    /// Übersetzt, oder keine Quelle (Header und einzelne Dateien wirken über die Quellen).
+    Uebersetzt,
 }
 
 /// Testschritt eines Rezepts (AP 4.E-b): das gelinkte Programm läuft einmal im Container, mit
@@ -437,6 +490,76 @@ impl Rezept {
         !self.abbildung.is_empty() || !self.beigaben.is_empty() || !self.einzeldateien.is_empty()
     }
 
+    /// Hat der Kern diese Datei der Kette erzeugt ([`Testprogramme`])?
+    pub fn ist_erzeugt(&self, name: &str) -> bool {
+        self.testprogramme.is_some()
+            && (name.eq_ignore_ascii_case(TESTPROGRAMM_LISTE)
+                || (1..=MAX_QUELLEN)
+                    .any(|n| name.eq_ignore_ascii_case(&programmquelle(self.sprache.sprache(), n))))
+    }
+
+    /// Ist `name` (Name in der Kette) ein eigenes Testprogramm?
+    fn ist_testprogramm(&self, name: &str) -> bool {
+        self.testprogramme
+            .as_ref()
+            .is_some_and(|t| t.muster.iter().any(|m| muster_passt(m, name)))
+    }
+
+    /// Die Testprogramme unter `vorhanden` (Namen in der Kette, sortiert).
+    pub fn testprogramme_in<'a>(&self, vorhanden: &'a [(String, Vec<u8>)]) -> Vec<&'a str> {
+        let mut v: Vec<&str> = vorhanden
+            .iter()
+            .map(|(n, _)| n.as_str())
+            .filter(|n| self.ist_testprogramm(n))
+            .collect();
+        v.sort_unstable();
+        v
+    }
+
+    /// Das Testprogramm, das `wunsch` meint: der Name ohne Ordner und Endung (`test_status`), der
+    /// Dateiname, der Name in der Kette oder der im Arbeitsordner. `Err`: keines oder mehrere, mit
+    /// den Namen, die eindeutig sind.
+    pub fn testprogramm_finden(
+        &self,
+        vorhanden: &[(String, Vec<u8>)],
+        wunsch: &str,
+    ) -> Result<String, Vec<String>> {
+        let alle = self.testprogramme_in(vorhanden);
+        let datei = |n: &str| n.rsplit('/').next().unwrap_or(n).to_owned();
+        let treffer: Vec<&str> = alle
+            .iter()
+            .copied()
+            .filter(|n| {
+                stamm(n) == wunsch
+                    || datei(n) == wunsch
+                    || *n == wunsch
+                    || self.echter_name(n) == wunsch
+            })
+            .collect();
+        match treffer[..] {
+            [n] => Ok(n.to_owned()),
+            _ => Err(alle
+                .iter()
+                .map(|n| {
+                    if alle.iter().filter(|m| stamm(m) == stamm(n)).count() == 1 {
+                        stamm(n).to_owned()
+                    } else {
+                        self.echter_name(n)
+                    }
+                })
+                .collect()),
+        }
+    }
+
+    /// Name eines Laufs: das Rezept, bei nur einem Testprogramm `<rezept>:<datei>`. Ein Rezeptname
+    /// enthält nie einen Doppelpunkt; ein solcher Lauf belegt das Rezept darum nicht.
+    pub fn laufname(&self, einzeln: Option<&str>) -> String {
+        match einzeln {
+            None => self.name.clone(),
+            Some(p) => format!("{}:{p}", self.name),
+        }
+    }
+
     /// Die einzelne Datei mit diesem Namen in der Kette (Groß-/Kleinschreibung egal, Windows).
     pub fn einzeldatei(&self, name: &str) -> Option<&Einzeldatei> {
         self.einzeldateien
@@ -470,9 +593,70 @@ impl Rezept {
     /// Liest das Rezept diese Datei? `pfad` ist der Name im Arbeitsordner (mit `/`). Eine Beigabe
     /// zählt nicht: Eine Datei gleichen Namens im Arbeitsordner wird nicht gelesen (und kein
     /// anderes Muster darf sie treffen, siehe Prüfung des Plans). `gross_klein_egal`: für Windows,
-    /// dort ist `Src/a.c` dieselbe Datei wie `src/a.c`. Ob GCC die Datei beim Bauen wirklich
-    /// benutzt, sagt das nicht.
+    /// dort ist `Src/a.c` dieselbe Datei wie `src/a.c`. Ob der Bau sie auch übersetzt, sagt
+    /// [`Rezept::abdeckung`].
     pub fn deckt_pfad(&self, pfad: &str, gross_klein_egal: bool) -> bool {
+        self.muster_zu(&self.dateien, pfad, gross_klein_egal)
+    }
+
+    /// Liest das Rezept die Datei nur, oder übersetzt es sie auch (MA-03)? Übersetzt heißt: eine
+    /// Quelle des Rezepts, ein Testprogramm oder in einer Beigabe eingebunden (`"<name>"`).
+    pub fn abdeckung(&self, pfad: &str, gross_klein_egal: bool) -> Abdeckung {
+        if !self.deckt_pfad(pfad, gross_klein_egal) {
+            return Abdeckung::Nicht;
+        }
+        let klein = pfad.to_ascii_lowercase();
+        let quelle = self
+            .sprache
+            .sprache()
+            .endungen()
+            .iter()
+            .any(|e| klein.ends_with(e));
+        let programme = self.testprogramme.iter().flat_map(|t| &t.muster);
+        let eingebunden = || {
+            self.kettenname(pfad, gross_klein_egal).is_some_and(|n| {
+                let name = format!("\"{n}\"");
+                self.beigaben.iter().any(|b| b.inhalt.contains(&name))
+            })
+        };
+        if !quelle
+            || self.muster_zu(self.quellen.iter().chain(programme), pfad, gross_klein_egal)
+            || eingebunden()
+        {
+            Abdeckung::Uebersetzt
+        } else {
+            Abdeckung::NurGelesen
+        }
+    }
+
+    /// Name in der Kette zu einem Namen im Arbeitsordner (Umkehrung von [`Rezept::echter_name`]).
+    fn kettenname(&self, pfad: &str, gross_klein_egal: bool) -> Option<String> {
+        self.abbildung
+            .iter()
+            .find_map(|a| {
+                let ordner = pfad.get(..a.von.len())?;
+                let gleich = if gross_klein_egal {
+                    ordner.eq_ignore_ascii_case(&a.von)
+                } else {
+                    ordner == a.von
+                };
+                let rest = pfad[a.von.len()..].strip_prefix('/')?;
+                gleich.then(|| format!("{}/{rest}", a.nach))
+            })
+            .or_else(|| {
+                let neu = erster_ordner(pfad);
+                (!self.abbildung.iter().any(|a| Some(a.nach.as_str()) == neu))
+                    .then(|| pfad.to_owned())
+            })
+    }
+
+    /// Trifft eines der `muster` (Namen in der Kette) die Datei `pfad` des Arbeitsordners?
+    fn muster_zu<'a>(
+        &self,
+        muster: impl IntoIterator<Item = &'a String>,
+        pfad: &str,
+        gross_klein_egal: bool,
+    ) -> bool {
         let gleich = |t: &str| {
             if gross_klein_egal {
                 t.to_ascii_lowercase()
@@ -481,8 +665,8 @@ impl Rezept {
             }
         };
         let pfad = gleich(pfad);
-        self.dateien
-            .iter()
+        muster
+            .into_iter()
             .filter(|m| !self.ist_beigabe(m))
             .any(|m| muster_passt(&gleich(&self.echter_name(m)), &pfad))
     }
@@ -500,7 +684,7 @@ impl Rezept {
             .map(|(n, _)| n.as_str())
             .chain(self.einzeldateien.iter().map(|e| e.nach.as_str()))
             .filter_map(|n| {
-                let e = if self.ist_beigabe(n) {
+                let e = if self.ist_beigabe(n) || self.ist_erzeugt(n) {
                     format!("{n} {BEIGABE_ZUSATZ}")
                 } else {
                     self.echter_name(n)
@@ -696,6 +880,77 @@ impl Rezept {
         Ok(())
     }
 
+    /// Regeln für `testprogramme` (Version 5).
+    fn testprogramme_pruefen(&self) -> Result<(), String> {
+        let n = &self.name;
+        let Some(t) = &self.testprogramme else {
+            return Ok(());
+        };
+        if self.test.is_none() {
+            return Err(format!(
+                "Rezept {n}: testprogramme brauchen einen Testschritt"
+            ));
+        }
+        liste_pruefen("testprogramme.muster", n, &t.muster)?;
+        let endungen = self.sprache.sprache().endungen();
+        for m in &t.muster {
+            if !endungen.iter().any(|e| m.ends_with(e)) {
+                return Err(format!(
+                    "Rezept {n}: Testprogramm {m:?} passt nicht zur Sprache ({})",
+                    endungen.join(" ")
+                ));
+            }
+            if !self.dateien.iter().any(|d| muster_deckt(d, m)) {
+                return Err(format!(
+                    "Rezept {n}: Testprogramm {m:?} ist durch kein Muster in dateien gedeckt"
+                ));
+            }
+            // Sonst entstuende dieselbe Datei zweimal, einmal davon mit einem zweiten `main`
+            if self
+                .quellen
+                .iter()
+                .any(|q| muster_deckt(q, m) || muster_deckt(m, q))
+            {
+                return Err(format!(
+                    "Rezept {n}: Testprogramm {m:?} steht auch in quellen"
+                ));
+            }
+            if self.beigaben.iter().any(|b| muster_passt(m, &b.name)) {
+                return Err(format!(
+                    "Rezept {n}: Testprogramm {m:?} trifft eine Beigabe"
+                ));
+            }
+        }
+        if !self.beigaben.iter().any(|b| b.name == t.huelle)
+            || endungen.iter().any(|e| t.huelle.ends_with(e))
+        {
+            return Err(format!(
+                "Rezept {n}: huelle {:?} ist keine Beigabe oder selbst eine Quelle",
+                t.huelle
+            ));
+        }
+        if t.einzeln.is_empty() || !t.einzeln.iter().all(|e| self.quellen.contains(e)) {
+            return Err(format!(
+                "Rezept {n}: testprogramme.einzeln nennt Eintraege aus quellen, mindestens einen"
+            ));
+        }
+        let erzeugt = (1..=MAX_QUELLEN)
+            .map(|i| programmquelle(self.sprache.sprache(), i))
+            .chain([TESTPROGRAMM_LISTE.to_owned()]);
+        for e in erzeugt {
+            if let Some(m) = self
+                .dateien
+                .iter()
+                .find(|m| muster_passt(&m.to_ascii_lowercase(), &e))
+            {
+                return Err(format!(
+                    "Rezept {n}: Muster {m:?} in dateien trifft {e}; diesen Namen vergibt der Kern"
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Prüft das Rezept ohne Dateisystem.
     pub fn pruefen(&self) -> Result<(), String> {
         let n = &self.name;
@@ -719,6 +974,7 @@ impl Rezept {
             }
         }
         self.erweiterung_pruefen()?;
+        self.testprogramme_pruefen()?;
         optionen_pruefen(&self.optionen).map_err(|e| format!("Rezept {n}: {e}"))?;
         link_optionen_pruefen(&self.link_optionen).map_err(|e| format!("Rezept {n}: {e}"))?;
         match &self.ziel {
@@ -752,12 +1008,22 @@ impl Rezept {
 
     /// Wählt aus den gefundenen Dateien (Name in der Kette mit `/`, ohne Abbildung der Name relativ
     /// zum Arbeitsordner, und Inhalt) die Dateien und Quellen des Rezepts aus, beide nach Namen
-    /// sortiert. Beigaben kommen aus dem Plan, nie aus `vorhanden`. Mindestens eine Quelle des
-    /// Projekts ist nötig (Beigaben allein belegen nichts).
+    /// sortiert. Beigaben kommen aus dem Plan, erzeugte Dateien ([`Testprogramme`]) vom Kern, nie aus
+    /// `vorhanden`. Mindestens eine Quelle des Projekts ist nötig (Beigaben allein belegen nichts).
     #[allow(clippy::type_complexity)]
     pub fn auswahl(
         &self,
         vorhanden: &[(String, Vec<u8>)],
+    ) -> Result<(Vec<(String, Vec<u8>)>, Vec<String>), String> {
+        self.auswahl_fuer(vorhanden, None)
+    }
+
+    /// Wie [`Rezept::auswahl`]; `einzeln`: nur dieses Testprogramm (Name in der Kette).
+    #[allow(clippy::type_complexity)]
+    pub fn auswahl_fuer(
+        &self,
+        vorhanden: &[(String, Vec<u8>)],
+        einzeln: Option<&str>,
     ) -> Result<(Vec<(String, Vec<u8>)>, Vec<String>), String> {
         let mut namen = BTreeSet::new();
         let mut dateien: Vec<(String, Vec<u8>)> = Vec::new();
@@ -765,64 +1031,128 @@ impl Rezept {
             if !namen.insert(name.as_str()) {
                 return Err(format!("Datei {name} doppelt"));
             }
-            if !self.ist_beigabe(name) && self.dateien.iter().any(|m| muster_passt(m, name)) {
+            if !self.ist_beigabe(name)
+                && !self.ist_erzeugt(name)
+                && self.dateien.iter().any(|m| muster_passt(m, name))
+            {
                 dateien.push((name.clone(), inhalt.clone()));
             }
         }
+        let (muster, programme) = match (&self.testprogramme, einzeln) {
+            (Some(t), Some(p)) => {
+                if !self.testprogramme_in(&dateien).contains(&p) {
+                    return Err(format!("Rezept {}: kein Testprogramm {p}", self.name));
+                }
+                (&t.einzeln, vec![p.to_owned()])
+            }
+            (Some(_), None) => {
+                let p = self.testprogramme_in(&dateien);
+                (&self.quellen, p.into_iter().map(str::to_owned).collect())
+            }
+            (None, Some(_)) => return Err(format!("Rezept {} hat keine Testprogramme", self.name)),
+            (None, None) => (&self.quellen, Vec::new()),
+        };
         dateien.extend(
             self.beigaben
                 .iter()
                 .map(|b| (b.name.clone(), b.inhalt.clone().into_bytes())),
         );
-        dateien.sort_by(|a, b| a.0.cmp(&b.0));
-        let quellen: Vec<String> = dateien
+        let mut quellen: Vec<String> = dateien
             .iter()
-            .filter(|(name, _)| self.quellen.iter().any(|m| muster_passt(m, name)))
+            .filter(|(name, _)| muster.iter().any(|m| muster_passt(m, name)))
             .map(|(name, _)| name.clone())
             .collect();
         if quellen.iter().all(|q| self.ist_beigabe(q)) {
             return Err(format!(
                 "Rezept {}: keine Quelle gefunden ({})",
                 self.name,
-                self.quellen.join(" ")
+                muster.join(" ")
             ));
         }
+        if let Some(t) = &self.testprogramme {
+            if let Some(d) = programme.iter().find(|p| quellen.contains(p)) {
+                return Err(format!(
+                    "Rezept {}: Testprogramm {d} ist auch eine Quelle",
+                    self.name
+                ));
+            }
+            let mut liste = String::from("/* test programs of this run */\n");
+            if einzeln.is_some() {
+                liste.push_str("#define PROGRAMM_EINZELN 1\n");
+            }
+            for (i, datei) in programme.iter().enumerate() {
+                let nr = i + 1;
+                liste.push_str(&format!(
+                    "PROGRAMM({nr}, \"{}\", \"{datei}\")\n",
+                    stamm(datei)
+                ));
+                let quelle = programmquelle(self.sprache.sprache(), nr);
+                dateien.push((
+                    quelle.clone(),
+                    format!(
+                        "#define PROGRAMM_NR {nr}\n#define PROGRAMM_DATEI \"{datei}\"\n#include \"{}\"\n",
+                        t.huelle
+                    )
+                    .into_bytes(),
+                ));
+                quellen.push(quelle);
+            }
+            dateien.push((TESTPROGRAMM_LISTE.to_owned(), liste.into_bytes()));
+            if quellen.len() > MAX_QUELLEN {
+                return Err(format!(
+                    "Rezept {}: {} Quellen, davon {} Testprogramme; hoechstens {MAX_QUELLEN} je \
+                     Lauf",
+                    self.name,
+                    quellen.len(),
+                    programme.len()
+                ));
+            }
+        }
+        dateien.sort_by(|a, b| a.0.cmp(&b.0));
+        quellen.sort_unstable();
         Ok((dateien, quellen))
     }
 
-    /// Der Auftrag ist ein Lauf dieses Rezepts: gleiche Sprache, Optionen und Ziel, jede Datei
-    /// passt auf ein Muster in `dateien`, die Quellen sind genau die Dateien, die auf ein Muster in
-    /// `quellen` passen. Version 3: jede Beigabe ist mit genau ihrem Inhalt dabei, und mindestens
-    /// eine Quelle stammt aus dem Projekt.
+    /// Der Auftrag ist ein Lauf dieses Rezepts ([`Rezept::lauf_zu`]).
     pub fn deckt(&self, a: &GccAuftrag) -> bool {
+        self.lauf_zu(a).is_some()
+    }
+
+    /// Name des Laufs ([`Rezept::laufname`]), wenn der Auftrag genau der ist, den dieses Rezept aus
+    /// den Projektdateien des Auftrags erzeugt: gleiche Sprache, Optionen und Ziel, jede Datei passt
+    /// auf ein Muster in `dateien`, die Quellen sind genau die des Rezepts, Beigaben und erzeugte
+    /// Dateien haben genau ihren Inhalt, und mindestens eine Quelle stammt aus dem Projekt.
+    pub fn lauf_zu(&self, a: &GccAuftrag) -> Option<String> {
         let ziel = match (&self.ziel, &a.ziel) {
             (PlanZiel::Objekte(true), Ziel::Objekte) => true,
             (PlanZiel::Programm(p), Ziel::Programm(q)) => p == q,
             _ => false,
         };
-        let mut erwartet: Vec<&str> = a
+        if !ziel
+            || self.sprache.sprache() != a.sprache
+            || self.optionen != a.optionen
+            || self.link_optionen != a.link_optionen
+        {
+            return None;
+        }
+        let projekt: Vec<(String, Vec<u8>)> = a
             .dateien
             .iter()
-            .map(|(n, _)| n.as_str())
-            .filter(|n| self.quellen.iter().any(|m| muster_passt(m, n)))
+            .filter(|(n, _)| !self.ist_beigabe(n) && !self.ist_erzeugt(n))
+            .cloned()
             .collect();
-        erwartet.sort_unstable();
-        let mut quellen: Vec<&str> = a.quellen.iter().map(String::as_str).collect();
+        let mut dateien = a.dateien.clone();
+        dateien.sort_by(|x, y| x.0.cmp(&y.0));
+        let mut quellen = a.quellen.clone();
         quellen.sort_unstable();
-        ziel && self.sprache.sprache() == a.sprache
-            && self.optionen == a.optionen
-            && self.link_optionen == a.link_optionen
-            && !a.dateien.is_empty()
-            && a.dateien
-                .iter()
-                .all(|(n, _)| self.dateien.iter().any(|m| muster_passt(m, n)))
-            && !quellen.iter().all(|q| self.ist_beigabe(q))
-            && erwartet == quellen
-            && self.beigaben.iter().all(|b| {
-                a.dateien
-                    .iter()
-                    .any(|(n, d)| *n == b.name && d == b.inhalt.as_bytes())
-            })
+        let passt = |einzeln: Option<&str>| {
+            self.auswahl_fuer(&projekt, einzeln)
+                .is_ok_and(|(d, q)| d == dateien && q == quellen)
+        };
+        std::iter::once(None)
+            .chain(self.testprogramme_in(&projekt).into_iter().map(Some))
+            .find(|e| passt(*e))
+            .map(|e| self.laufname(e))
     }
 
     /// Bauauftrag für eine Kette aus den gefundenen Dateien ([`Rezept::auswahl`]). Grenzen je
@@ -833,8 +1163,20 @@ impl Rezept {
         max_dauer_schritt: Duration,
         max_dauer_kette: Option<Duration>,
     ) -> Result<GccAuftrag, String> {
+        self.auftrag_einzeln(vorhanden, None, max_dauer_schritt, max_dauer_kette)
+    }
+
+    /// Wie [`Rezept::auftrag`]; `einzeln`: nur dieses Testprogramm (Name in der Kette, siehe
+    /// [`Rezept::testprogramm_finden`]).
+    pub fn auftrag_einzeln(
+        &self,
+        vorhanden: &[(String, Vec<u8>)],
+        einzeln: Option<&str>,
+        max_dauer_schritt: Duration,
+        max_dauer_kette: Option<Duration>,
+    ) -> Result<GccAuftrag, String> {
         self.pruefen()?;
-        let (dateien, quellen) = self.auswahl(vorhanden)?;
+        let (dateien, quellen) = self.auswahl_fuer(vorhanden, einzeln)?;
         Ok(GccAuftrag {
             sprache: self.sprache.sprache(),
             dateien,
@@ -862,7 +1204,19 @@ fn kopf_pruefen(
     let tests = rezepte.iter().filter(|r| r.test.is_some()).count();
     let erweitert = rezepte.iter().any(Rezept::erweitert);
     let einzeln = rezepte.iter().any(|r| !r.einzeldateien.is_empty());
+    let programme = rezepte.iter().any(|r| r.testprogramme.is_some());
     match version {
+        PLAN_VERSION..=PLAN_VERSION_EINZELDATEI if programme => {
+            return Err(format!(
+                "testprogramme erst ab Planversion {PLAN_VERSION_TESTPROGRAMME}"
+            ))
+        }
+        PLAN_VERSION_TESTPROGRAMME if !programme => {
+            return Err(format!(
+                "Planversion {PLAN_VERSION_TESTPROGRAMME} braucht mindestens ein Rezept mit \
+                 testprogrammen (sonst Version {PLAN_VERSION} bis {PLAN_VERSION_EINZELDATEI})"
+            ))
+        }
         PLAN_VERSION | PLAN_VERSION_TEST | PLAN_VERSION_ABBILDUNG if einzeln => {
             return Err(format!(
                 "einzeldateien erst ab Planversion {PLAN_VERSION_EINZELDATEI}"
@@ -896,11 +1250,11 @@ fn kopf_pruefen(
                  (sonst Version {PLAN_VERSION})"
             ))
         }
-        PLAN_VERSION..=PLAN_VERSION_EINZELDATEI => {}
+        PLAN_VERSION..=PLAN_VERSION_TESTPROGRAMME => {}
         _ => {
             return Err(format!(
                 "Planversion {version} unbekannt (erwartet {PLAN_VERSION} bis \
-                 {PLAN_VERSION_EINZELDATEI})"
+                 {PLAN_VERSION_TESTPROGRAMME})"
             ))
         }
     }
@@ -1046,6 +1400,18 @@ impl Pruefplan {
                     x.wandzeit_s
                 ));
             }
+            if let Some(p) = &r.testprogramme {
+                t.push_str(&format!(
+                    "\n  jede Datei {} ist ein eigenes Testprogramm, auch neue vom Modell (Huelle {}); \
+                     ein Lauf darf auch nur eines davon bauen, er belegt das Rezept nicht",
+                    p.muster
+                        .iter()
+                        .map(|m| r.echter_name(m))
+                        .collect::<Vec<_>>()
+                        .join(", "),
+                    p.huelle
+                ));
+            }
             for a in &r.abbildung {
                 t.push_str(&format!("\n  Ordner {} heisst im Bau {}", a.von, a.nach));
             }
@@ -1142,7 +1508,8 @@ impl PlanVorlage {
 
 /// Prüft einen Lauf aus der Ziehung `z` vor der Kette: der zuletzt vorgelegte Plan des Haupt-Task
 /// ist der gezogene (Hash nachgerechnet), Broker und Garantietabelle wie im Plan (W-8), und der
-/// Auftrag ist ein Lauf eines Rezepts. Ergebnis: Rezeptname und Dateistand des Auftrags.
+/// Auftrag ist ein Lauf eines Rezepts. Ergebnis: Name des Laufs ([`Rezept::laufname`]) und
+/// Dateistand des Auftrags.
 pub fn ziehung_pruefen(
     tm: &TaskManager,
     z: &CheckDraw,
@@ -1163,12 +1530,12 @@ pub fn ziehung_pruefen(
         return Err("vorgelegter Pruefplan passt nicht zu seinem Hash".into());
     }
     plan.broker_pruefen(broker, tabelle_version)?;
-    let rezept = plan
+    let lauf = plan
         .rezepte
         .iter()
-        .find(|r| r.deckt(a))
+        .find_map(|r| r.lauf_zu(a))
         .ok_or("Auftrag ist kein Lauf eines Rezepts des Pruefplans")?;
-    Ok((rezept.name.clone(), dateistand(&a.dateien)))
+    Ok((lauf, dateistand(&a.dateien)))
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1759,7 +2126,7 @@ mod tests {
             .contains("mindestens einen Testschritt"));
         // unbekannte Version
         let mut p = beispiel_v2();
-        p.version = 5;
+        p.version = PLAN_VERSION_TESTPROGRAMME + 1;
         assert!(p
             .pruefen(JETZT)
             .expect_err("abgelehnt")
@@ -1966,8 +2333,8 @@ mod tests {
         assert!(g.contains(teil), "{teil:?} fehlt in {g:?}");
     }
 
-    /// KK-2.2: Die Hashes der Versionen 1 und 2 bleiben; der von Version 3 ist fest (alle drei
-    /// Werte unabhängig vom Code berechnet).
+    /// KK-2.2: Die Hashes der älteren Versionen bleiben fest (alle Werte unabhängig vom Code
+    /// berechnet).
     #[test]
     fn kk_2_2_feste_hashes_je_version() {
         assert_eq!(beispiel().sha256().as_str(), BEISPIEL_SHA256);
@@ -1980,6 +2347,14 @@ mod tests {
         assert_eq!(
             p.sha256().as_str(),
             "dfd5a1f4b552b838d81cb7155479eab2971cbe76d89e319c9ec8d0a87f79b16a"
+        );
+        assert_eq!(
+            beispiel_v4().sha256().as_str(),
+            "73349cc6af4eca3fe84a7561a72197e7841bd8f8c2109e784a1c18da51401896"
+        );
+        assert_eq!(
+            beispiel_v5().sha256().as_str(),
+            "b7d50bd83ac7c73d32f7c93579abd44afa58eeaa74fd9b7c95e77361024b9eb0"
         );
         for alt in [beispiel(), beispiel_v2()] {
             let k = alt.kanonisch();
@@ -2272,11 +2647,11 @@ mod tests {
             assert!(g.contains("mindestens eine einzelne Datei"), "{g}");
         }
         let mut neu = p.clone();
-        neu.version = 5;
+        neu.version = PLAN_VERSION_TESTPROGRAMME + 1;
         assert!(neu
             .pruefen(JETZT)
             .expect_err("unbekannt")
-            .contains("Planversion 5"));
+            .contains("Planversion 6"));
         // der Mensch sieht jede einzelne Datei, und jede Änderung ergibt einen anderen Hash
         let z = p.zusammenfassung();
         assert!(
@@ -2488,5 +2863,369 @@ mod tests {
         // ohne neue Felder bleibt jeder Text, wie er ist
         let alt = &beispiel().rezepte[0];
         assert_eq!(alt.echte_pfade("src/a.c:1: x", &d), "src/a.c:1: x");
+    }
+
+    // --- Paket 1, MA-03: Version 5 mit eigenen Testprogrammen ------------------------------------
+
+    /// Das Beispiel der Version 4; jede Datei `unit/test_*.c` ist ein eigenes Testprogramm.
+    fn beispiel_v5() -> Pruefplan {
+        let mut p = beispiel_v4();
+        p.version = PLAN_VERSION_TESTPROGRAMME;
+        let r = &mut p.rezepte[0];
+        r.dateien.push(s("huelle.h"));
+        r.beigaben.push(Beigabe {
+            name: s("huelle.h"),
+            inhalt: s("#include PROGRAMM_DATEI\n"),
+        });
+        r.beigaben[1].inhalt = s("#include \"programme.inc\"\n");
+        r.testprogramme = Some(Testprogramme {
+            muster: vec![s("unit/test_*.c")],
+            huelle: s("huelle.h"),
+            einzeln: vec![s("src/*.c")],
+        });
+        p
+    }
+
+    /// Dateien in der Kette: eine Quelle, ein Header, zwei Testprogramme, eine Hilfsdatei.
+    fn projekt_v5() -> Vec<(String, Vec<u8>)> {
+        [
+            ("unit/test_b.c", "int main(void) { return 0; }\n"),
+            ("src/a.c", "int a(void) { return 1; }\n"),
+            ("unit/hilfe.c", "/* nicht uebersetzt */\n"),
+            ("inc/clib/core/a.h", "int a(void);\n"),
+            ("unit/test_a.c", "int main(void) { return 0; }\n"),
+        ]
+        .map(|(n, i)| (s(n), i.as_bytes().to_vec()))
+        .to_vec()
+    }
+
+    fn inhalt(d: &[(String, Vec<u8>)], name: &str) -> String {
+        let (_, b) = d.iter().find(|(n, _)| n == name).expect(name);
+        String::from_utf8(b.clone()).expect("Text")
+    }
+
+    /// Version und Feld passen zusammen; ältere Pläne behalten Form und Hash (feste Werte: siehe
+    /// `kk_2_2_feste_hashes_je_version`).
+    #[test]
+    fn v5_version_und_testprogramme_passen_zusammen() {
+        let p = beispiel_v5();
+        p.pruefen(JETZT).expect("gueltig");
+        let k = p.kanonisch();
+        assert!(
+            k.contains(
+                r#""testprogramme":{"einzeln":["src/*.c"],"huelle":"huelle.h","muster":["unit/test_*.c"]}"#
+            ),
+            "{k}"
+        );
+        assert_eq!(Pruefplan::aus_json(&k).expect("lesbar"), p);
+        for v in PLAN_VERSION..=PLAN_VERSION_EINZELDATEI {
+            let mut alt = p.clone();
+            alt.version = v;
+            let g = alt.pruefen(JETZT).expect_err("alte Version");
+            assert!(g.contains("testprogramme erst ab Planversion 5"), "{g}");
+        }
+        for mut alt in [beispiel(), beispiel_v2(), beispiel_v3(), beispiel_v4()] {
+            assert!(!alt.kanonisch().contains("testprogramme"));
+            alt.version = PLAN_VERSION_TESTPROGRAMME;
+            let g = alt.pruefen(JETZT).expect_err("ohne Testprogramme");
+            assert!(
+                g.contains("mindestens ein Rezept mit testprogrammen"),
+                "{g}"
+            );
+        }
+        let z = p.zusammenfassung();
+        assert!(
+            z.contains(
+                "jede Datei libs/core/tests/unit/test_*.c ist ein eigenes Testprogramm, auch neue \
+                 vom Modell (Huelle huelle.h)"
+            ),
+            "{z}"
+        );
+        let mut anders = p.clone();
+        let t = anders.rezepte[0].testprogramme.as_mut().expect("t");
+        t.muster[0] = s("unit/test_a*.c");
+        assert_ne!(anders.sha256(), p.sha256());
+    }
+
+    #[test]
+    fn v5_ungueltige_testprogramme() {
+        fn abgelehnt(teil: &str, aendern: impl FnOnce(&mut Rezept)) {
+            let mut p = beispiel_v5();
+            aendern(&mut p.rezepte[0]);
+            let g = p.pruefen(JETZT).expect_err(teil);
+            assert!(g.contains(teil), "{teil:?} fehlt in {g:?}");
+        }
+        fn t(r: &mut Rezept) -> &mut Testprogramme {
+            r.testprogramme.as_mut().expect("t")
+        }
+        abgelehnt("brauchen einen Testschritt", |r| r.test = None);
+        abgelehnt("1..32 Muster", |r| t(r).muster.clear());
+        for m in ["../test_*.c", "/test_*.c", "unit/*/a.c", "unit/test_*"] {
+            abgelehnt("ungueltig", |r| t(r).muster[0] = s(m));
+        }
+        abgelehnt("passt nicht zur Sprache", |r| {
+            t(r).muster[0] = s("inc/clib/core/*.h")
+        });
+        abgelehnt("durch kein Muster in dateien gedeckt", |r| {
+            t(r).muster[0] = s("fremd/test_*.c")
+        });
+        abgelehnt("steht auch in quellen", |r| {
+            t(r).muster[0] = s("src/test_*.c")
+        });
+        abgelehnt("steht auch in quellen", |r| {
+            r.quellen.push(s("unit/test_a.c"))
+        });
+        for h in ["fehlt.h", "alle.c", "inc/clib/core/a.h"] {
+            abgelehnt("ist keine Beigabe oder selbst eine Quelle", |r| {
+                t(r).huelle = s(h)
+            });
+        }
+        abgelehnt("nennt Eintraege aus quellen", |r| t(r).einzeln.clear());
+        abgelehnt("nennt Eintraege aus quellen", |r| {
+            t(r).einzeln.push(s("unit/hilfe.c"))
+        });
+        // Namen, die der Kern vergibt
+        for d in [
+            "prog_1.c",
+            "prog*.c",
+            "Prog_32.c",
+            "programme.inc",
+            "p*.inc",
+        ] {
+            abgelehnt("diesen Namen vergibt der Kern", |r| r.dateien.push(s(d)));
+        }
+    }
+
+    /// Ganzer Lauf: jede passende Datei wird Testprogramm, auch eine, die es bei der Freigabe noch
+    /// nicht gab. Der Wortlaut der erzeugten Dateien ist fest (bench/k2/vorlagen_pruefen.sh bildet
+    /// ihn nach).
+    #[test]
+    fn v5_ganzer_lauf_baut_jede_testdatei() {
+        let p = beispiel_v5();
+        let r = &p.rezepte[0];
+        let (d, q) = r.auswahl(&projekt_v5()).expect("auswahl");
+        assert_eq!(q, ["alle.c", "prog_1.c", "prog_2.c", "src/a.c"]);
+        assert_eq!(
+            inhalt(&d, TESTPROGRAMM_LISTE),
+            "/* test programs of this run */\n\
+             PROGRAMM(1, \"test_a\", \"unit/test_a.c\")\n\
+             PROGRAMM(2, \"test_b\", \"unit/test_b.c\")\n"
+        );
+        assert_eq!(
+            inhalt(&d, "prog_2.c"),
+            "#define PROGRAMM_NR 2\n#define PROGRAMM_DATEI \"unit/test_b.c\"\n#include \"huelle.h\"\n"
+        );
+        let namen: Vec<&str> = d.iter().map(|(n, _)| n.as_str()).collect();
+        assert!(namen.is_sorted(), "{namen:?}");
+        let stand = dateistand(&d);
+
+        let mut neu = projekt_v5();
+        neu.push((s("unit/test_neu.c"), b"int main(void);\n".to_vec()));
+        let (d, q) = r.auswahl(&neu).expect("auswahl");
+        assert!(q.contains(&s("prog_3.c")), "{q:?}");
+        assert!(inhalt(&d, "prog_3.c").contains("unit/test_neu.c"));
+        assert_ne!(dateistand(&d), stand);
+
+        // Dateien mit Namen des Kerns kommen nie aus dem Projekt
+        let mut falsch = projekt_v5();
+        falsch.push((s("prog_1.c"), b"boese".to_vec()));
+        falsch.push((s("PROGRAMME.INC"), b"boese".to_vec()));
+        assert_eq!(
+            r.auswahl(&falsch).expect("auswahl"),
+            r.auswahl(&projekt_v5()).expect("auswahl")
+        );
+        // Ohne Testprogramme bleibt die Liste leer; der Treiber des Plans entscheidet
+        let ohne = &projekt_v5()[1..4];
+        let (d, q) = r.auswahl(ohne).expect("auswahl");
+        assert_eq!(q, ["alle.c", "src/a.c"]);
+        assert_eq!(
+            inhalt(&d, TESTPROGRAMM_LISTE),
+            "/* test programs of this run */\n"
+        );
+        // Zu viele Quellen: Fehler vor der Ziehung, mit der Zahl der Testprogramme
+        let mut viele = projekt_v5();
+        viele.extend((0..30).map(|i| (format!("unit/test_v{i}.c"), b"x".to_vec())));
+        let g = r.auswahl(&viele).expect_err("zu viele");
+        assert!(g.contains("34 Quellen, davon 32 Testprogramme"), "{g}");
+    }
+
+    /// Lauf mit einem Testprogramm: nur dieses und die Quellen aus `einzeln`, eigener Name, eigener
+    /// Dateistand.
+    #[test]
+    fn v5_einzelnes_testprogramm() {
+        let p = beispiel_v5();
+        let r = &p.rezepte[0];
+        let d = projekt_v5();
+        assert_eq!(r.testprogramme_in(&d), ["unit/test_a.c", "unit/test_b.c"]);
+        for w in [
+            "test_b",
+            "test_b.c",
+            "unit/test_b.c",
+            "libs/core/tests/unit/test_b.c",
+        ] {
+            assert_eq!(r.testprogramm_finden(&d, w).as_deref(), Ok("unit/test_b.c"));
+        }
+        for w in [
+            "",
+            "test_c",
+            "b",
+            "test_*",
+            "hilfe",
+            "../unit/test_b.c",
+            "a",
+        ] {
+            assert_eq!(
+                r.testprogramm_finden(&d, w),
+                Err(vec![s("test_a"), s("test_b")]),
+                "{w}"
+            );
+        }
+        let (dateien, q) = r.auswahl_fuer(&d, Some("unit/test_b.c")).expect("auswahl");
+        assert_eq!(q, ["prog_1.c", "src/a.c"]);
+        assert_eq!(
+            inhalt(&dateien, TESTPROGRAMM_LISTE),
+            "/* test programs of this run */\n#define PROGRAMM_EINZELN 1\n\
+             PROGRAMM(1, \"test_b\", \"unit/test_b.c\")\n"
+        );
+        assert!(!dateien.iter().any(|(n, _)| n == "prog_2.c"));
+        assert_ne!(
+            dateistand(&dateien),
+            dateistand(&r.auswahl(&d).expect("auswahl").0)
+        );
+        for f in ["unit/hilfe.c", "src/a.c", "unit/test_c.c"] {
+            assert!(r.auswahl_fuer(&d, Some(f)).is_err(), "{f}");
+        }
+        assert!(beispiel_v4().rezepte[0]
+            .auswahl_fuer(&d, Some("unit/test_b.c"))
+            .is_err());
+        // Gleiche Namen in zwei Ordnern: nur der ganze Pfad ist eindeutig
+        let mut p = beispiel_v5();
+        let r = &mut p.rezepte[0];
+        r.dateien.push(s("mehr/*.c"));
+        let t = r.testprogramme.as_mut().expect("t");
+        t.muster.push(s("mehr/*.c"));
+        p.pruefen(JETZT).expect("gueltig");
+        let mut d = d;
+        d.push((s("mehr/test_b.c"), b"x".to_vec()));
+        let r = &p.rezepte[0];
+        assert_eq!(
+            r.testprogramm_finden(&d, "test_b"),
+            Err(vec![
+                s("mehr/test_b.c"),
+                s("test_a"),
+                s("libs/core/tests/unit/test_b.c")
+            ])
+        );
+        assert_eq!(
+            r.testprogramm_finden(&d, "mehr/test_b.c").as_deref(),
+            Ok("mehr/test_b.c")
+        );
+    }
+
+    /// Der Kern erkennt am Auftrag, ob es der ganze Lauf oder der eines Testprogramms ist, und lehnt
+    /// jede Abweichung ab.
+    #[test]
+    fn v5_nur_genau_diese_auftraege() {
+        let p = beispiel_v5();
+        let r = &p.rezepte[0];
+        let frist = Duration::from_secs(60);
+        let d = projekt_v5();
+        let ganz = r.auftrag(&d, frist, None).expect("auftrag");
+        assert_eq!(r.lauf_zu(&ganz).as_deref(), Some("core"));
+        let einzeln = r
+            .auftrag_einzeln(&d, Some("unit/test_b.c"), frist, None)
+            .expect("auftrag");
+        assert_eq!(r.lauf_zu(&einzeln).as_deref(), Some("core:unit/test_b.c"));
+        crate::gcc::auftrag_pruefen(
+            &ganz,
+            &["gcc", "cc1", "as", "ld"].map(|p| Programmname::neu(p).expect("name")),
+        )
+        .expect("zulaessig");
+
+        let setzen = |a: &GccAuftrag, name: &str, text: &str| {
+            let mut a = a.clone();
+            let (_, b) = a.dateien.iter_mut().find(|(n, _)| n == name).expect(name);
+            *b = text.as_bytes().to_vec();
+            a
+        };
+        for a in [
+            // Liste oder Quelle des Kerns geändert, auch zu etwas, das es für ein anderes Programm gibt
+            setzen(
+                &ganz,
+                TESTPROGRAMM_LISTE,
+                "/* test programs of this run */\n",
+            ),
+            setzen(&ganz, "prog_1.c", "int main(void) { return 0; }\n"),
+            setzen(&einzeln, "prog_1.c", &inhalt(&ganz.dateien, "prog_1.c")),
+            setzen(
+                &einzeln,
+                TESTPROGRAMM_LISTE,
+                &inhalt(&ganz.dateien, TESTPROGRAMM_LISTE),
+            ),
+        ] {
+            assert_eq!(r.lauf_zu(&a), None);
+        }
+        let mut ohne = ganz.clone();
+        ohne.quellen.retain(|q| q != "prog_2.c");
+        assert_eq!(r.lauf_zu(&ohne), None, "Testprogramm nicht uebersetzt");
+        ohne.dateien.retain(|(n, _)| n != "prog_2.c");
+        assert_eq!(r.lauf_zu(&ohne), None, "Testprogramm fehlt");
+        let mut mehr = einzeln.clone();
+        mehr.quellen.push(s("alle.c"));
+        assert_eq!(r.lauf_zu(&mehr), None, "Quelle ausserhalb von einzeln");
+    }
+
+    /// MA-03: „gelesen“ ist nicht „übersetzt“.
+    #[test]
+    fn abdeckung_unterscheidet_gelesen_und_uebersetzt() {
+        let p = beispiel_v5();
+        let r = &p.rezepte[0];
+        for (pfad, soll) in [
+            ("libs/core/src/a.c", Abdeckung::Uebersetzt),
+            ("libs/core/tests/unit/test_neu.c", Abdeckung::Uebersetzt),
+            ("libs/core/include/clib/core/a.h", Abdeckung::Uebersetzt),
+            ("libs/core/library.json", Abdeckung::Uebersetzt),
+            ("libs/core/tests/unit/hilfe.c", Abdeckung::NurGelesen),
+            ("libs/core/README.md", Abdeckung::Nicht),
+            ("unit/test_neu.c", Abdeckung::Nicht),
+            ("alle.c", Abdeckung::Nicht),
+        ] {
+            assert_eq!(r.abdeckung(pfad, false), soll, "{pfad}");
+        }
+        assert_eq!(
+            r.abdeckung("Libs/Core/tests/unit/HILFE.c", true),
+            Abdeckung::NurGelesen
+        );
+        // Ein älterer Plan: übersetzt ist, was eine Beigabe einbindet, eine neue Testdatei nicht
+        let p = beispiel_v4();
+        let r = &p.rezepte[0];
+        assert_eq!(
+            r.abdeckung("libs/core/tests/unit/test_a.c", false),
+            Abdeckung::Uebersetzt
+        );
+        assert_eq!(
+            r.abdeckung("libs/core/tests/unit/test_neu.c", false),
+            Abdeckung::NurGelesen
+        );
+        assert!(Abdeckung::Nicht < Abdeckung::NurGelesen);
+        assert!(Abdeckung::NurGelesen < Abdeckung::Uebersetzt);
+    }
+
+    /// Erzeugte Dateien heißen für das Modell wie Beigaben, Testdateien wie im Arbeitsordner.
+    #[test]
+    fn v5_echte_pfade_kennzeichnen_erzeugte_dateien() {
+        let p = beispiel_v5();
+        let r = &p.rezepte[0];
+        let (d, _) = r.auswahl(&projekt_v5()).expect("auswahl");
+        assert_eq!(
+            r.echte_pfade(
+                "In file included from huelle.h:1,\n from prog_1.c:3:\nunit/test_a.c:9:6: error: x\n\
+                 FAILED: unit/test_b.c",
+                &d
+            ),
+            "In file included from huelle.h (check plan file):1,\n from prog_1.c (check plan \
+             file):3:\nlibs/core/tests/unit/test_a.c:9:6: error: x\n\
+             FAILED: libs/core/tests/unit/test_b.c"
+        );
     }
 }

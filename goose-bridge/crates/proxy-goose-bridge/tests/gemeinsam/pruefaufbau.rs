@@ -16,7 +16,8 @@ use proxy_sandbox::prueflauf::Fristen;
 use proxy_sandbox::pruefling::{PrueflingAblage, SpeicherAblage};
 use proxy_sandbox::pruefplan::{
     Abbildung, Beigabe, BrokerBindung, PlanSprache, PlanZiel, Pruefplan, Rezept, Testschritt,
-    PLAN_VERSION_ABBILDUNG, PLAN_VERSION_EINZELDATEI, PLAN_VERSION_TEST, PRUEFLING,
+    PLAN_VERSION_ABBILDUNG, PLAN_VERSION_EINZELDATEI, PLAN_VERSION_TEST,
+    PLAN_VERSION_TESTPROGRAMME, PRUEFLING,
 };
 use proxy_sandbox::testbroker::{self, TestBroker, KONFIG};
 use proxy_tasks::{
@@ -118,6 +119,7 @@ pub fn rezept(dateien: &[&str]) -> Rezept {
         ziel: PlanZiel::Objekte(true),
         abbildung: Vec::new(),
         einzeldateien: Vec::new(),
+        testprogramme: None,
         beigaben: Vec::new(),
         test: None,
     }
@@ -148,7 +150,9 @@ pub const FEST_H: &str = "#define FEST 1\n";
 
 /// Planversion, die zu den Rezepten passt.
 pub fn version_fuer(rezepte: &[Rezept]) -> u32 {
-    if rezepte.iter().any(|r| !r.einzeldateien.is_empty()) {
+    if rezepte.iter().any(|r| r.testprogramme.is_some()) {
+        PLAN_VERSION_TESTPROGRAMME
+    } else if rezepte.iter().any(|r| !r.einzeldateien.is_empty()) {
         PLAN_VERSION_EINZELDATEI
     } else if rezepte.iter().any(Rezept::erweitert) {
         PLAN_VERSION_ABBILDUNG

@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Prüfplan-Vorlagen der Messung K2 bauen (AP 4.K-a, K-V2, F-K8; ADR-028; AP 4.K-d, V4 und V5).
+# Prüfplan-Vorlagen der Messung K2 bauen (AP 4.K-a, K-V2, F-K8; ADR-028; AP 4.K-d, V4 und V5;
+# Paket 1, MA-03; ADR-033).
 #
 #   vorlagen_bauen.sh <lokaler-klon-von-clib> <ausgabe-ordner>
 #
-# Schreibt zwei Vorlagen (PlanVorlage, Prüfplan Version 4 und 3) für `proxy-goose plan vorlegen
+# Schreibt zwei Vorlagen (PlanVorlage, Prüfplan Version 5 und 3) für `proxy-goose plan vorlegen
 # --vorlage`:
 #   vorlage-core.json  Bibliothek libs/core, Testrahmen mit seinem Selbsttest, sichtbare Tests und
 #                      Beispiele und der Vergleich der Header mit library.json als ein Programm, das
@@ -13,11 +14,15 @@
 # `arbeitsordner` ist der Platzhalter @ARBEITSORDNER@; der Messablauf setzt ihn je Aufgabe ein. Ohne
 # `max_laeufe` setzt `plan vorlegen` 8 Läufe je Schritt des Arbeitsplans ein (höchstens 32).
 #
+# Geprüft wird wie im Projekt (MA-03): mit den Warnschaltern aus cmake/ClibWarnings.cmake, und jede
+# Datei libs/core/tests/unit/test_*.c, libs/core/examples/*.c und tests/framework/selftest/test_*.c ist
+# ein eigenes Testprogramm mit eigenem main, auch wenn das Modell sie erst anlegt. Zu jeder erzeugt der
+# Kern eine kleine Quelle (prog_<n>.c) und eine Zeile in programme.inc (Feld testprogramme).
+#
 # Die festen Dateien (Beigaben) stehen im Plan und gehören so zum freigegebenen Hash:
 #   gen/clib/core_{version,export}.h  was CMake aus cmake/clib_*.h.in erzeugt
-#   h_<name>.c                        Hülle je Test und Beispiel: benennt dessen main um; fehlt die
-#                                     Datei, passiert nichts (test_buffer.c und buffer_basics.c
-#                                     nennt der Auftrag von F01)
+#   huelle.h                          bindet ein Testprogramm ein und gibt seinem main einen eigenen
+#                                     Namen
 #   h_register.c                      vergleicht die Funktionen der öffentlichen Header mit
 #                                     library.json, mit dem Code von clib selbst (clib_meta check);
 #                                     liest die Dateien beim Übersetzen mit #embed (GCC 15)
@@ -31,9 +36,6 @@ klon=$(cd "$1" && pwd)
 mkdir -p "$2"
 aus=$(cd "$2" && pwd)
 commit=db1a0e0cc3577a2a8b135818a9267038be735a89
-tests="allocator checked status version buffer"
-beispiele="allocator_basics status_and_checks buffer_basics"
-selbsttests="allocator assertions failure"
 kopfdateien="allocator buffer checked export status version"
 
 # Kopfdatei aus der Vorlage von CMake, mit den Werten aus libs/core/CMakeLists.txt
@@ -50,21 +52,29 @@ kopfdatei() {
         -e "s/@CLIB_MODULE_VERSION@/$version/g"
 }
 
-# Hülle: <datei in der Kette> <name>
-huelle() {
-    cat <<C
-/* Check plan: makes the main function of $1 callable, if the file exists. */
-#if __has_include("$1")
-#define main main_$2
-#include "$1"
-#undef main
-#define PROGRAMM (void (*)(void))main_$2
-#else
-#define PROGRAMM 0
-#endif
+# Warnschalter des Projekts für GCC (mit -Werror, wie CI und Presets bauen), eine je Zeile
+warnschalter() {
+    git -C "$klon" show "$commit:cmake/ClibWarnings.cmake" | grep -oE -- '-W[a-z][a-z0-9=-]*' |
+        awk '!gesehen[$0]++'
+}
+[ "$(warnschalter | grep -cxE -- '-Wall|-Wstrict-prototypes|-Werror')" = 3 ] || {
+    echo "FEHLER: Warnschalter in cmake/ClibWarnings.cmake nicht gefunden" >&2
+    exit 1
+}
 
-extern void (*const programm_$2)(void);
-void (*const programm_$2)(void) = PROGRAMM;
+# Hülle eines Testprogramms. Nur der Name im Objekt ändert sich (Assembler-Name): Für den Compiler
+# bleibt es main, mit denselben Warnungen wie im Projekt und in jeder erlaubten Schreibweise.
+huelle() {
+    cat <<'C'
+/* Check plan: one test program. Its main gets a name of its own, so that all of them fit into the one
+   program that the check run starts. The compiler still sees main, with all warnings. */
+#define PROGRAMM_TEXT_(x) #x
+#define PROGRAMM_TEXT(x) PROGRAMM_TEXT_(x)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wstrict-prototypes"
+int main() __asm__("main_" PROGRAMM_TEXT(PROGRAMM_NR));
+#pragma GCC diagnostic pop
+#include PROGRAMM_DATEI
 C
 }
 
@@ -79,6 +89,9 @@ register() {
 #include "meta/json.c"
 #include "meta/cscan.c"
 
+/* #embed is newer than C11; only the lines that read the files are exempt from -Wpedantic */
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wpedantic"
 typedef struct Datei
 {
     const char *name;
@@ -105,6 +118,7 @@ static const unsigned char kopf_${n}[] = {
 #endif
 C
     done
+    echo '#pragma GCC diagnostic pop'
     echo 'static const Datei dateien[] = {'
     echo '    {"clib/core.h", kopf, sizeof kopf},'
     for n in $kopfdateien; do echo "    KOPF_$n"; done
@@ -172,23 +186,42 @@ void (*const programm_register)(void) = (void (*)(void))vergleichen;
 C
 }
 
-# Treiber: ein Eintrag je Test und Beispiel. Er ruft jedes main wie die C-Laufzeit mit argc und argv
-# auf, auch wenn es als main(void) geschrieben ist. selftest/test_failure.c muss scheitern (so will es
-# clib, WILL_FAIL). Es läuft zuletzt: Scheitert vorher etwas, stehen seine erwarteten Meldungen nicht
-# in der Ausgabe. Endet das Programm mit exit, bevor alles gelaufen ist, zählt das als Fehler.
+# Treiber: ruft jedes main aus programme.inc wie die C-Laufzeit mit argc und argv auf, auch wenn es als
+# main(void) geschrieben ist. Reihenfolge: Selbsttests des Testrahmens, Tests, Beispiele, Vergleich mit
+# library.json. selftest/test_failure.c muss scheitern (so will es clib, WILL_FAIL). Es läuft zuletzt:
+# Scheitert vorher etwas, stehen seine erwarteten Meldungen nicht in der Ausgabe. Endet das Programm mit
+# exit, bevor alles gelaufen ist, zählt das als Fehler. Bei nur einem Testprogramm (PROGRAMM_EINZELN)
+# entfällt der Vergleich.
 treiber() {
-    local n
     cat <<'C'
-/* Check plan: runs all tests and examples, stops at the first failure. */
+/* Check plan: runs the test programs listed in programme.inc, stops at the first failure. */
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-typedef void (*Programm)(void);
-C
-    for n in $tests $beispiele register; do echo "extern const Programm programm_$n;"; done
-    for n in $selbsttests; do echo "extern const Programm programm_selftest_$n;"; done
-    cat <<'C'
+typedef void (*Start)(void);
+typedef struct Programm
+{
+    const char *datei;
+    Start start;
+} Programm;
 
+#define PROGRAMM(nr, name, datei) extern void main_##nr(void);
+#include "programme.inc"
+#undef PROGRAMM
+
+/* The last entry is empty */
+static const Programm programme[] = {
+#define PROGRAMM(nr, name, datei) {datei, main_##nr},
+#include "programme.inc"
+#undef PROGRAMM
+    {NULL, NULL}};
+
+#ifndef PROGRAMM_EINZELN
+extern const Start programm_register;
+#endif
+
+static const char muss_scheitern[] = "fw/selftest/test_failure.c";
 static int fertig;
 
 static void ende(void)
@@ -200,35 +233,70 @@ static void ende(void)
     }
 }
 
-static int starten(const char *name, Programm programm, int argc, char **argv)
+static int gescheitert(const char *was)
 {
-    if (programm == NULL || ((int (*)(int, char **))programm)(argc, argv) == 0)
-    {
-        return 0;
-    }
-    printf("FAILED: %s\n", name);
+    printf("FAILED: %s\n", was);
     fertig = 1;
     return 1;
 }
 
+static int starten(Start start, int argc, char **argv)
+{
+    return ((int (*)(int, char **))start)(argc, argv);
+}
+
+/* Runs the programs whose file name starts with ordner. Returns their number, or -1 after a failure. */
+static int alle_in(const char *ordner, int argc, char **argv)
+{
+    const Programm *p;
+    int anzahl = 0;
+    for (p = programme; p->datei != NULL; p++)
+    {
+        if (strncmp(p->datei, ordner, strlen(ordner)) != 0 || strcmp(p->datei, muss_scheitern) == 0)
+        {
+            continue;
+        }
+        if (starten(p->start, argc, argv) != 0)
+        {
+            gescheitert(p->datei);
+            return -1;
+        }
+        anzahl++;
+    }
+    return anzahl;
+}
+
 int main(int argc, char **argv)
 {
+    const Programm *p;
+    int tests;
+
     setvbuf(stdout, NULL, _IONBF, 0);
     atexit(ende);
-C
-    for n in allocator assertions; do printf '    if (starten("selftest/test_%s", programm_selftest_%s, argc, argv)) return 1;\n' "$n" "$n"; done
-    for n in $tests; do printf '    if (starten("test_%s", programm_%s, argc, argv)) return 1;\n' "$n" "$n"; done
-    for n in $beispiele; do printf '    if (starten("example %s", programm_%s, argc, argv)) return 1;\n' "$n" "$n"; done
-    echo '    if (starten("library.json and the public headers differ", programm_register, argc, argv)) return 1;'
-    cat <<'C'
-    printf("The failures of the next two tests are expected.\n");
-    if (programm_selftest_failure != NULL && ((int (*)(int, char **))programm_selftest_failure)(argc, argv) == 0)
+    if (alle_in("fw/", argc, argv) < 0) return 1;
+    tests = alle_in("unit/", argc, argv);
+    if (tests < 0 || alle_in("ex/", argc, argv) < 0) return 1;
+#ifndef PROGRAMM_EINZELN
+    if (tests == 0) return gescheitert("there is no test program in unit/");
+    if (starten(programm_register, argc, argv) != 0)
     {
-        printf("FAILED: selftest/test_failure reports no failure, but it has to\n");
-        fertig = 1;
-        return 1;
+        return gescheitert("library.json and the public headers differ");
     }
+#endif
+    for (p = programme; p->datei != NULL; p++)
+    {
+        if (strcmp(p->datei, muss_scheitern) != 0) continue;
+        printf("The failures of the next two tests are expected.\n");
+        if (starten(p->start, argc, argv) == 0)
+        {
+            return gescheitert("selftest/test_failure reports no failure, but it has to");
+        }
+    }
+#ifdef PROGRAMM_EINZELN
+    printf("this test program passed\n");
+#else
     printf("all tests and examples passed\n");
+#endif
     fertig = 1;
     return 0;
 }
@@ -241,17 +309,14 @@ beigabe() { jq -n --arg name "$1" --rawfile inhalt /dev/stdin '{name: $name, inh
 beigaben=$({
     kopfdatei version | beigabe gen/clib/core_version.h
     kopfdatei export | beigabe gen/clib/core_export.h
-    for t in $tests; do huelle "unit/test_$t.c" "$t" | beigabe "h_$t.c"; done
-    for b in $beispiele; do huelle "ex/$b.c" "$b" | beigabe "h_$b.c"; done
-    for t in $selbsttests; do
-        huelle "fw/selftest/test_$t.c" "selftest_$t" | beigabe "h_selftest_$t.c"
-    done
+    huelle | beigabe huelle.h
     register | beigabe h_register.c
     treiber | beigabe alle.c
 } | jq -s .)
+warnungen=$(warnschalter | jq -R . | jq -s .)
 
-jq -n --argjson beigaben "$beigaben" '{
-  version: 4,
+jq -n --argjson beigaben "$beigaben" --argjson warnungen "$warnungen" '{
+  version: 5,
   projekt: "clib",
   arbeitsordner: "@ARBEITSORDNER@",
   rezepte: [{
@@ -271,8 +336,13 @@ jq -n --argjson beigaben "$beigaben" '{
                "ex/*.c", "ex/*.h", "fw/*.c", "fw/*.h", "fw/selftest/*.c", "meta/*.c", "meta/*.h",
                "daten/library.inc"] + ($beigaben | map(.name))),
     quellen: (["src/*.c", "fw/*.c"] + ($beigaben | map(.name) | map(select(endswith(".c"))))),
-    optionen: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O0", "-g",
-               "-DCLIB_ALLOCATOR_TRACKING", "-Iinc", "-Igen", "-Ifw"],
+    testprogramme: {
+      muster: ["unit/test_*.c", "ex/*.c", "fw/selftest/test_*.c"],
+      huelle: "huelle.h",
+      einzeln: ["src/*.c", "fw/*.c", "alle.c"]
+    },
+    optionen: (["-std=c11"] + $warnungen + ["-O0", "-g", "-DCLIB_ALLOCATOR_TRACKING",
+               "-Iinc", "-Igen", "-Ifw"]),
     link_optionen: ["-lm"],
     ziel: {programm: "tests.exe"},
     test: {argumente: [], wandzeit_s: 60}
@@ -280,7 +350,7 @@ jq -n --argjson beigaben "$beigaben" '{
   gueltigkeit_minuten: 1440
 }' > "$aus/vorlage-core.json"
 
-jq -n '{
+jq -n --argjson warnungen "$warnungen" '{
   version: 3,
   projekt: "clib",
   arbeitsordner: "@ARBEITSORDNER@",
@@ -290,7 +360,7 @@ jq -n '{
     abbildung: [{von: "tools/clib_meta/src", nach: "meta"}],
     dateien: ["meta/*.c", "meta/*.h"],
     quellen: ["meta/*.c"],
-    optionen: ["-std=c11", "-Wall", "-Wextra", "-Werror", "-O0", "-g", "-Imeta"],
+    optionen: (["-std=c11"] + $warnungen + ["-O0", "-g", "-Imeta"]),
     link_optionen: [],
     ziel: {programm: "clib_meta.exe"}
   }],

@@ -183,6 +183,18 @@ pub(crate) fn geaenderte(tm: &TaskManager, task_id: &str) -> Result<BTreeSet<Str
         .collect())
 }
 
+/// Anzahl der erfolgreichen Schreibaufrufe des Modells im Task `task_id` (MA-02: hat sich seit dem
+/// letzten `build` etwas geändert?).
+pub(crate) fn anzahl(tm: &TaskManager, task_id: &str) -> Result<usize, String> {
+    Ok(tm
+        .store()
+        .task_events(task_id)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter(|e| e.kind == EREIGNIS_GEAENDERT)
+        .count())
+}
+
 /// Die Aufrufe von `edit` der letzten Assistenten-Nachricht, die ohne Treffer endeten und noch
 /// keine Hilfe bekamen.
 pub fn ohne_treffer(nachrichten: &[Message]) -> Vec<Ersetzung> {

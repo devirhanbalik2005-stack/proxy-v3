@@ -216,6 +216,30 @@ impl Zugaufbau {
         self.tm(|tm| tm.get(task).expect("task").state)
     }
 
+    /// Hängt eine Regel an, die `werkzeuge` (Kategorie `mcp`) erlaubt.
+    pub fn erlauben(&self, id: &str, werkzeuge: &[&str]) {
+        let mut r = std::fs::read_to_string(&self.regeln).expect("regeln");
+        r.push_str(&format!(
+            "\n[[rule]]\nid = \"{id}\"\neffect = \"allow\"\ncategories = [\"mcp\"]\ntools = {}\n",
+            serde_json::json!(werkzeuge)
+        ));
+        std::fs::write(&self.regeln, r).expect("regeln");
+    }
+
+    /// MA-01: alle Werkzeuge, die der letzte Zug kannte: angeboten oder mit Grund weggelassen.
+    pub fn werkzeuge_bestand(&self) -> Vec<String> {
+        let v = self.ereignisse(proxy_goose_bridge::grundanweisung::EREIGNIS_WERKZEUGE);
+        let e = v.last().expect("goose.werkzeuge");
+        let liste = |k: &str| e[k].as_array().expect(k).clone();
+        let mut alle: Vec<String> = liste("angeboten")
+            .iter()
+            .chain(liste("weggelassen").iter().map(|w| &w["werkzeug"]))
+            .map(|w| w.as_str().expect("name").to_owned())
+            .collect();
+        alle.sort();
+        alle
+    }
+
     pub fn ereignisse(&self, art: &str) -> Vec<Value> {
         self.tm(|tm| {
             tm.store()

@@ -158,6 +158,18 @@ erlaubende Regel. Tests: `s1_skills_im_projekt_erreichen_das_modell_nicht`,
 mit `!` beginnt, wäre in Goose ein direkter `shell`-Aufruf; er wird abgelehnt
 (Test `goose_eigene_wege_gehen_durch_die_richtlinie`).
 
+### Werkzeugliste und Grundanweisung (Paket 1, MA-01, ADR-033)
+
+Vor jedem Zug lässt `grundanweisung` die Werkzeuge weg, die in dieser Sitzung in
+jedem Fall abgelehnt würden (Invariante, Phase, Richtlinie ohne Pfad, `build` ohne
+geltenden Prüfplan, Registry-Werkzeuge ohne Registry). Was vom Pfad abhängt, bleibt.
+Die Liste ist keine Sicherheitsgrenze: Der Inspector prüft weiter jeden Aufruf.
+Statt der allgemeinen Vorlage von Goose bekommt das Modell einen eigenen
+Systemtext je Phase, der nur angebotene Werkzeuge nennt und sagt, dass es kein
+Terminal gibt. `goose.werkzeuge` hält je Zug fest, was angeboten wurde und warum
+etwas fehlt; `goose.werkzeug_nicht_angeboten` jeden Aufruf eines Werkzeugs, das
+nicht in der Liste stand (Goose beantwortet ihn selbst, bevor der Inspector ihn sieht).
+
 ## PLAN-Zug (AP 4.I, I-V4, ADR-024)
 
 `planen` führt einen PLAN-Zug für einen Workflow-Task aus (`src/planung.rs`):
@@ -758,6 +770,23 @@ Dateien nennen, die keine Quellen sind (`einzeldateien`:
 sie als Daten (`#embed`, ab GCC 15). Jede steht mit ihrem echten Pfad im
 freigegebenen Plan; Richtlinie, Links und Größe werden wie bei Quellen geprüft.
 
+Paket 1, MA-03 (Prüfplan Version 5, ADR-033): Ein Rezept darf `testprogramme`
+nennen (`muster`, `huelle`, `einzeln`). Jede Datei nach `muster` hat ein eigenes
+`main`; der Kern erzeugt dazu je eine kleine Quelle und die Liste
+`programme.inc`, und alle laufen nacheinander im selben Prüfprogramm. So baut der
+Lauf auch Testdateien, die das Modell neu anlegt. Mit dem Feld `test`
+(`test_status`, `test_status.c` oder der Pfad im Arbeitsordner) baut und startet
+`build` nur eines davon. Ein solcher Lauf zählt zum Kontingent, heißt
+`<rezept>:<datei>` und ist nie ein Nachweis für den Task. Ein unbekannter Name
+wird ohne Lauf abgelehnt; die Antwort nennt die vorhandenen Namen.
+
+Paket 1, MA-02 (ADR-033): Gibt es zu den aktuellen Dateien schon ein Ergebnis aus
+demselben Plan, antwortet `build` damit und zieht keinen Lauf (Ereignis
+`goose.build_ohne_lauf`). Beim dritten Aufruf ohne Änderung an einem
+gescheiterten Stand und nach zwei Ablehnungen ohne verbleibenden Lauf endet der
+Zug mit `NOT_VERIFIED`. Ein Lauf ohne Urteil (Zeitgrenze, Absturz) darf auf
+denselben Dateien wiederholt werden.
+
 ## Stop-Gate (AP 4.E-a, V-5)
 
 `stopgate::StopGate` ist eine P-B-Operation (`Bridge::operationen`, nach den
@@ -784,6 +813,10 @@ höchstens zweimal um einen echten Aufruf; der Text wird nie ausgeführt.
 `goose.datei_geaendert` fest und zeigt dem Modell nach einem `edit` ohne Treffer die
 nächstliegenden Zeilen, gelesen über dieselbe Richtlinie wie `proxy_index__read`.
 `edit` selbst braucht die Erlaubnis zum Schreiben und zum Lesen der Datei (AD-13).
+
+Seit Paket 1 (ADR-033) nennt das Gate auch geänderte Quellen, die der Prüfplan nur
+liest und nicht übersetzt. Ein bestandener Lauf zu den aktuellen Dateien gilt auch
+dann, wenn das Kontingent inzwischen verbraucht ist.
 
 Für einen Schritt-Task eines Arbeitsplans (AP 4.I, I-V6) gelten Prüfplan,
 Kontingent, Läufe, IK-2 und Lagemeldung des Workflow-Task (Inhaber des

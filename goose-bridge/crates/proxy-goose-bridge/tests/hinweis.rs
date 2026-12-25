@@ -294,14 +294,15 @@ fn zugeinstellungen() -> TurnSettings {
 
 #[test]
 fn bridge_traegt_die_operationen_einmal_ein() {
-    // Hinweise (IK-5), Änderungen (AP 4.K-d), Kontext (AP 4.H, H-V2), Aufruf als Text (AP 4.K-d) und
-    // Stop-Gate (V-5), in dieser Reihenfolge
+    // Hinweise (IK-5), Änderungen (AP 4.K-d), Kontext (AP 4.H, H-V2), Aufruf als Text (AP 4.K-d),
+    // Stop-Gate (V-5) und Werkzeuge der Sitzung (MA-01), in dieser Reihenfolge
     let erwartet = [
         NAME,
         proxy_goose_bridge::aenderungen::NAME,
         proxy_goose_bridge::kontext::NAME,
         proxy_goose_bridge::textaufruf::NAME,
         proxy_goose_bridge::stopgate::NAME,
+        proxy_goose_bridge::grundanweisung::NAME,
     ];
     let a = gemeinsam::aufbau(FakeFs::default());
     let s = a.bridge.zugeinstellungen(zugeinstellungen());

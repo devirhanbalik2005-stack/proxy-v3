@@ -30,6 +30,7 @@ use goose::agents::tool_execution::DECLINED_RESPONSE;
 use goose::conversation::message::{Message, MessageContent};
 use goose::conversation::{effective_role, Conversation, EffectiveRole};
 use goose::session::Session;
+use rmcp::model::CallToolRequestParams;
 
 use crate::abbildung::{pfadhinweis, werkzeugregel};
 
@@ -41,19 +42,25 @@ pub const PRAEFIX: &str = "[proxy policy]";
 /// Antwort von Goose auf ein Werkzeug, das die Anfrage nicht anbot (Anfang und Ende um den Namen).
 const NICHT_ANGEBOTEN: (&str, &str) = ("Tool '", "' was not available in this request");
 
-/// Hat Goose den Aufruf nicht ausgeführt, weil er abgelehnt oder gar nicht angeboten war?
-fn nicht_ausgefuehrt(text: &str) -> bool {
-    text == DECLINED_RESPONSE
-        || text
-            .strip_prefix(NICHT_ANGEBOTEN.0)
-            .is_some_and(|t| t.contains(NICHT_ANGEBOTEN.1))
+/// War das Werkzeug in der Anfrage gar nicht angeboten?
+fn nicht_angeboten(text: &str) -> bool {
+    text.strip_prefix(NICHT_ANGEBOTEN.0)
+        .is_some_and(|t| t.contains(NICHT_ANGEBOTEN.1))
 }
 
 /// Spielt Hinweise zu abgelehnten Aufrufen ein (siehe Modul).
 pub struct HinweisOperation;
 
-/// Hinweise zu den abgelehnten Aufrufen seit der letzten Assistenten-Nachricht.
-pub fn hinweise(nachrichten: &[Message]) -> Vec<String> {
+/// Ein Aufruf der letzten Assistenten-Nachricht, den Goose nicht ausgeführt hat.
+pub(crate) struct Nichtausgefuehrt<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) aufruf: &'a CallToolRequestParams,
+    /// Das Werkzeug stand nicht in der Liste der Anfrage; sonst hat ein Inspector abgelehnt.
+    pub(crate) nicht_angeboten: bool,
+}
+
+/// Die nicht ausgeführten Aufrufe seit der letzten Assistenten-Nachricht.
+pub(crate) fn nicht_ausgefuehrt(nachrichten: &[Message]) -> Vec<Nichtausgefuehrt<'_>> {
     let Some(start) = nachrichten
         .iter()
         .rposition(|m| effective_role(m) == EffectiveRole::Assistant)
@@ -68,7 +75,7 @@ pub fn hinweise(nachrichten: &[Message]) -> Vec<String> {
             _ => None,
         })
         .collect();
-    let mut ergebnis: Vec<String> = Vec::new();
+    let mut aus = Vec::new();
     for antwort in nachrichten[start + 1..]
         .iter()
         .filter(|m| m.is_agent_visible())
@@ -78,21 +85,47 @@ pub fn hinweise(nachrichten: &[Message]) -> Vec<String> {
             _ => None,
         })
     {
-        let abgelehnt = antwort.tool_result.as_ref().is_ok_and(|r| {
-            r.is_error == Some(true)
-                && r.content
-                    .iter()
-                    .any(|b| b.as_text().is_some_and(|t| nicht_ausgefuehrt(&t.text)))
-        });
-        if !abgelehnt {
-            continue;
-        }
-        let Some((_, call)) = aufrufe.iter().find(|(id, _)| **id == antwort.id) else {
+        let Some(r) = antwort
+            .tool_result
+            .as_ref()
+            .ok()
+            .filter(|r| r.is_error == Some(true))
+        else {
             continue;
         };
+        let text = |f: fn(&str) -> bool| {
+            r.content
+                .iter()
+                .any(|b| b.as_text().is_some_and(|t| f(&t.text)))
+        };
+        let fehlt = text(nicht_angeboten);
+        if !fehlt && !text(|t| t == DECLINED_RESPONSE) {
+            continue;
+        }
+        if let Some((id, aufruf)) = aufrufe.iter().find(|(id, _)| **id == antwort.id) {
+            aus.push(Nichtausgefuehrt {
+                id: id.as_str(),
+                aufruf,
+                nicht_angeboten: fehlt,
+            });
+        }
+    }
+    aus
+}
+
+/// Hinweise zu den abgelehnten Aufrufen seit der letzten Assistenten-Nachricht. Zum Pfad gibt es
+/// keinen, wenn das Werkzeug gar nicht angeboten war (MA-01): ein anderer Pfad hülfe nicht.
+pub fn hinweise(nachrichten: &[Message]) -> Vec<String> {
+    let mut ergebnis: Vec<String> = Vec::new();
+    for n in nicht_ausgefuehrt(nachrichten) {
+        let call = n.aufruf;
         let hinweis = werkzeugregel(&call.name, call.arguments.as_ref())
             .map(|regel| regel.hinweis)
-            .or_else(|| pfadhinweis(&call.name, call.arguments.as_ref()));
+            .or_else(|| {
+                (!n.nicht_angeboten)
+                    .then(|| pfadhinweis(&call.name, call.arguments.as_ref()))
+                    .flatten()
+            });
         if let Some(h) = hinweis.filter(|h| !ergebnis.contains(h)) {
             ergebnis.push(h);
         }

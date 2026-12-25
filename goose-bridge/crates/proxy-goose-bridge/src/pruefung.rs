@@ -37,6 +37,10 @@
 //! Sitzung (dem Schritt-Task). Für das Stop-Gate eines Schritt-Task zählt ein bestandener Lauf nur,
 //! wenn er nach dem Beginn des Schritts gezogen wurde (wie der Abschlusswächter AB-1); sonst zieht
 //! das Gate einen neuen Lauf.
+//!
+//! MA-02: Ein bestandener Lauf zu den aktuellen Dateien gilt auch, wenn das Kontingent verbraucht
+//! ist oder Stillstand herrscht; `build` zieht für unveränderte Dateien keinen Lauf
+//! ([`crate::ohne_lauf`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read;
@@ -52,9 +56,12 @@ use proxy_sandbox::diagnose;
 use proxy_sandbox::harness::{BrokerInfo, SandboxDienst};
 use proxy_sandbox::protokoll::Sha256Hex;
 use proxy_sandbox::protokoll::{Programmname, MAX_DATEI_BYTES, MAX_KETTE_BYTES, MAX_KETTE_DATEIEN};
-use proxy_sandbox::prueflauf::{self, Fehlerfolge, Freigegeben, Fristen, PruefErgebnis, Prueflauf};
+use proxy_sandbox::prueflauf::{
+    self, Fehlerart, Fehlerfolge, Freigegeben, Fristen, Laufwahl, PlanFehler, PruefErgebnis,
+    Prueflauf,
+};
 use proxy_sandbox::pruefling::PrueflingAblage;
-use proxy_sandbox::pruefplan::{dateistand, muster_passt, Rezept};
+use proxy_sandbox::pruefplan::{dateistand, muster_passt, Abdeckung, Rezept};
 use proxy_tasks::{
     CheckStatus, Evidence, Principal, TaskManager, TaskState, TransitionInput, CHECK_PLAN_EVIDENCE,
     MAX_CHECK_RUNS,
@@ -69,6 +76,8 @@ use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{json, Map, Value};
 
 use crate::abbildung::Sitzung;
+use crate::meldungen;
+use crate::ohne_lauf::{alter_fehler, Lage};
 use crate::{Bridge, Dienste, Sitzungsdienst};
 
 /// Name der Erweiterung in Goose.
@@ -106,8 +115,11 @@ pub const TOR_PRAEFIX: &str = "[proxy check]";
 const BESCHREIBUNG: &str = "Build the project with the approved check plan of this task: \
 compile (and link, if the plan says so) with GCC inside the proxy sandbox. If the approved plan \
 has a test step for the recipe, the built program then runs once inside the sandbox with the \
-arguments of the plan and passes only if it exits with code 0; nothing else is executed. Each \
-call uses one run of the approved quota. On failure you get the compiler diagnostics or the end \
+arguments of the plan and passes only if it exits with code 0; nothing else is executed. A \
+build of changed files uses one run of the approved quota; for unchanged files you get the \
+recorded result again and no run is used. With test set, only that test program is built and run; \
+use it to look at one failing test, it also uses one run and never counts as the final check. On \
+failure you get the compiler diagnostics or the end \
 of the test output. Call it after changing source files and before you finish: the task can \
 only be completed with a passing build (and passing tests, if the plan has them) of the current \
 files.";
@@ -163,7 +175,7 @@ pub struct Antwort {
 impl Antwort {
     /// Lauf kam nicht zustande. Nach einer Ziehung kann die Kette schon gebaut haben (Fehler im
     /// Testlauf, 4.E-b); dann heißt es „Check aborted“, nicht „Build not run“.
-    fn nicht(grund: &str, gezogen: Option<&prueflauf::Ziehung>) -> Self {
+    pub(crate) fn nicht(grund: &str, gezogen: Option<&prueflauf::Ziehung>) -> Self {
         let text = match gezogen {
             Some(z) => format!(
                 "Check aborted: {grund}. Check run {} of {} was used and did not complete.",
@@ -175,6 +187,19 @@ impl Antwort {
     }
 }
 
+/// Was lief, für die Meldungen: `recipe 'core'` oder `test program '<datei>' of recipe 'core'`.
+pub(crate) fn lauf_text(rezept: &str, testprogramm: Option<&str>) -> String {
+    let rezept = rezept.split(':').next().unwrap_or(rezept);
+    match testprogramm {
+        None => format!("recipe '{rezept}'"),
+        Some(t) => format!("test program '{t}' of recipe '{rezept}'"),
+    }
+}
+
+/// Hinweis nach einem bestandenen Lauf mit nur einem Testprogramm (MA-03).
+pub(crate) const KEIN_NACHWEIS: &str = "Only this test program was built and run, so this is no \
+evidence for the task. Call build without test before you finish.";
+
 /// Text für das Modell zu einem Prüflauf.
 pub fn antwort(l: &Prueflauf) -> Antwort {
     let z = &l.ziehung;
@@ -183,10 +208,8 @@ pub fn antwort(l: &Prueflauf) -> Antwort {
         PruefErgebnis::Bestanden {
             gcc_version, test, ..
         } => format!(
-            "PASS: recipe '{}' {} (check run {} of {}; {} files, {} sources, GCC {gcc_version}).\n\
-             This build is recorded as evidence for the current files. If you change any file, \
-             build again before you finish.",
-            l.rezept,
+            "PASS: {} {} (check run {} of {}; {} files, {} sources, GCC {gcc_version}).\n{}",
+            lauf_text(&l.rezept, l.testprogramm.as_deref()),
             if test.is_some() {
                 "built and its tests passed"
             } else {
@@ -195,7 +218,13 @@ pub fn antwort(l: &Prueflauf) -> Antwort {
             z.k,
             z.max_laeufe,
             l.dateien,
-            l.quellen
+            l.quellen,
+            if l.testprogramm.is_some() {
+                KEIN_NACHWEIS
+            } else {
+                "This build is recorded as evidence for the current files. If the task is done, \
+                 finish now. If you change any file, build again before you finish."
+            }
         ),
         PruefErgebnis::Gescheitert { test: Some(_), .. } => {
             let (kopf, bericht) = gescheitert(l).unwrap_or_default();
@@ -240,8 +269,11 @@ fn gescheitert(l: &Prueflauf) -> Option<(String, String)> {
             ..
         } => Some((
             format!(
-                "tests of recipe '{}' failed ({}), check run {} of {}",
-                l.rezept,
+                "{} failed ({}), check run {} of {}",
+                match l.testprogramm {
+                    None => format!("tests of recipe '{}'", l.rezept),
+                    Some(_) => lauf_text(&l.rezept, l.testprogramm.as_deref()),
+                },
                 diagnose::test_ende(t.exit_code, &t.ende),
                 z.k,
                 z.max_laeufe
@@ -250,8 +282,10 @@ fn gescheitert(l: &Prueflauf) -> Option<(String, String)> {
         )),
         PruefErgebnis::Gescheitert { grund, ausgabe, .. } => Some((
             format!(
-                "recipe '{}' did not build (check run {} of {})",
-                l.rezept, z.k, z.max_laeufe
+                "{} did not build (check run {} of {})",
+                lauf_text(&l.rezept, l.testprogramm.as_deref()),
+                z.k,
+                z.max_laeufe
             ),
             if ausgabe.trim().is_empty() {
                 format!("No compiler output; reason: {grund}")
@@ -470,22 +504,42 @@ pub fn inhaber(tm: &TaskManager, task_id: &str) -> Result<Inhaber, String> {
 /// gilt weiter, wie beim Abschluss eines Schritts im Hauptordner. Wartend, abgelehnt,
 /// zurückgezogen oder abgelaufen: der Fehler von dort.
 fn plan_der_nachweise(tm: &TaskManager, haupt: &str) -> Result<Freigegeben, String> {
-    let g = match prueflauf::freigegebener_plan(tm, haupt) {
-        Ok(f) => return Ok(f),
+    plan_mit_rest(tm, haupt).map(|(f, _)| f).map_err(|e| e.text)
+}
+
+/// MA-02: der Prüfplan von `haupt` für Nachweise und, wenn alle Läufe verbraucht sind, der Grund,
+/// warum kein weiterer gezogen wird ([`plan_der_nachweise`]). Das Stop-Gate und `build` suchen damit
+/// zuerst einen bestandenen Lauf zu den aktuellen Dateien und lehnen erst danach ab.
+fn plan_mit_rest(
+    tm: &TaskManager,
+    haupt: &str,
+) -> Result<(Freigegeben, Option<PlanFehler>), PlanFehler> {
+    let g = match prueflauf::freigabe_lesen(tm, haupt) {
+        Ok(f) => return Ok((f, None)),
+        Err(g) if g.art != Fehlerart::Verbraucht => return Err(g),
         Err(g) => g,
     };
-    let (plan, approval_id) = prueflauf::vorgelegter_plan(tm, haupt)?;
-    let a = tm.approval(approval_id).map_err(|e| e.to_string())?;
-    if a.status == proxy_tasks::ApprovalStatus::Consumed
-        && tm.store().now_ms() < plan.gueltig_bis_ms
-    {
-        return Ok(Freigegeben {
+    let stoerung = |text| PlanFehler {
+        art: Fehlerart::Stoerung,
+        text,
+    };
+    let (plan, approval_id) = prueflauf::vorgelegter_plan(tm, haupt).map_err(stoerung)?;
+    if tm.store().now_ms() < plan.gueltig_bis_ms {
+        let f = Freigegeben {
             plan,
             approval_id,
             schritt: None,
-        });
+        };
+        return Ok((f, Some(g)));
     }
     Err(g)
+}
+
+/// MA-01: Ob `build` in der Sitzung des Task `task` etwas bewirken kann: Der Inhaber hat einen
+/// Prüfplan, dessen Freigabe gilt (auch mit verbrauchtem Kontingent, dann antwortet `build` noch mit
+/// gespeicherten Ergebnissen).
+pub(crate) fn build_moeglich(tm: &TaskManager, task: &str) -> Result<(), String> {
+    plan_der_nachweise(tm, &inhaber(tm, task)?.haupt).map(|_| ())
 }
 
 /// AP 4.I-b, I-V11 (UW-2, UW-9): Dateistand je Rezept des freigegebenen Prüfplans von `task` für
@@ -615,10 +669,14 @@ pub(crate) trait Pruefer: Sitzungsdienst {
         session_id: &str,
         aufruf: &str,
         rezept: Option<&str>,
+        test: Option<&str>,
         abbruch: &AtomicBool,
     ) -> Antwort;
     /// Entscheidung des Stop-Gate am Ende eines Zuges (V-5).
     fn tor(&self, session_id: &str, abbruch: &AtomicBool) -> Tor;
+    /// MA-02: Ende mitten im Zug, wenn `build` nichts mehr bewirken kann ([`crate::ohne_lauf`]).
+    /// `None`: der Zug geht weiter.
+    fn ausweglos(&self, session_id: &str) -> Option<Tor>;
 }
 
 struct Dienst<F: FsCheck> {
@@ -676,6 +734,7 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
         session_id: &str,
         aufruf: &str,
         rezept: Option<&str>,
+        test: Option<&str>,
         abbruch: &AtomicBool,
     ) -> Antwort {
         let Some(sitzung) = self.bridge.innen.sitzung(session_id) else {
@@ -698,9 +757,9 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
             Err(g) => return Antwort::nicht(&g, None),
         };
         let haupt = inhaber.haupt.as_str();
-        let mut frei = match prueflauf::freigegebener_plan(tm, haupt) {
-            Ok(f) => f,
-            Err(g) => return Antwort::nicht(&g, None),
+        let (mut frei, verbraucht) = match plan_mit_rest(tm, haupt) {
+            Ok(x) => x,
+            Err(e) => return Antwort::nicht(&meldungen::satz(&e), None),
         };
         // AP 4.K-d, V5: Läufe zählen auch je Schritt
         frei.schritt = inhaber.schritt().then(|| task.to_owned());
@@ -713,15 +772,15 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
                 None,
             );
         }
-        let r = match prueflauf::rezept_waehlen(&frei.plan, rezept) {
+        let r = match prueflauf::rezept_lesen(&frei.plan, rezept) {
             Ok(r) => r.clone(),
+            Err(e) => return Antwort::nicht(&meldungen::satz(&e), None),
+        };
+        // MA-02: Gründe, warum kein Lauf mehr gezogen wird; ein gültiger Nachweis geht vor
+        let kein_lauf = match kein_lauf(tm, haupt, &frei, verbraucht) {
+            Ok(g) => g,
             Err(g) => return Antwort::nicht(&g, None),
         };
-        match stillstand(tm, haupt, &frei.plan.sha256()) {
-            Ok(Stillstand::Erschoepft(_)) => return Antwort::nicht(STILLSTAND_ENDE, None),
-            Ok(_) => {}
-            Err(g) => return Antwort::nicht(&g, None),
-        }
         let zustand = match tm.get(task) {
             Ok(t) => t.state.as_str().to_owned(),
             Err(e) => return Antwort::nicht(&e.to_string(), None),
@@ -737,8 +796,59 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
             },
         ) {
             Ok(d) => d,
-            Err(g) => return Antwort::nicht(&g, None),
+            Err(g) => return Antwort::nicht(kein_lauf.as_deref().unwrap_or(&g), None),
         };
+        // MA-03: nur ein Testprogramm. Ein unbekannter Name kostet keinen Lauf
+        let einzeln = match test {
+            None => None,
+            Some(t) => match prueflauf::testprogramm_lesen(&r, &dateien, t) {
+                Ok(p) => Some(p),
+                Err(e) => return Antwort::nicht(&meldungen::satz(&e), None),
+            },
+        };
+        // MA-02: gleiche Dateien, gleiches Ergebnis: keine Ziehung. Eine ungültige Auswahl meldet
+        // der Prüflauf selbst.
+        match r.auswahl_fuer(&dateien, einzeln.as_deref()) {
+            Ok((auswahl, _)) => {
+                let stand = dateistand(&auswahl);
+                let mut lage = Lage {
+                    task,
+                    frei: &frei,
+                    rezept: &r,
+                    einzeln: einzeln.as_deref(),
+                    stand: &stand,
+                    goose: &goose,
+                };
+                // Hat schon das ganze Rezept mit diesen Dateien bestanden, dann auch dieses Programm
+                if einzeln.is_some() {
+                    let ganz = r.auswahl(&dateien).map(|(d, _)| dateistand(&d));
+                    let belegt = ganz.and_then(|s| {
+                        bestandener_lauf(tm, &inhaber, &frei, &r.name, &s).map(|n| (s, n))
+                    });
+                    match belegt {
+                        Ok((stand, Some(n))) => {
+                            lage.einzeln = None;
+                            lage.stand = &stand;
+                            return lage
+                                .bestanden(tm, &n)
+                                .unwrap_or_else(|g| Antwort::nicht(&g, None));
+                        }
+                        Ok((_, None)) => {}
+                        Err(g) => return Antwort::nicht(&g, None),
+                    }
+                }
+                match gespeichert(tm, &inhaber, &lage, &auswahl, kein_lauf.as_deref()) {
+                    Ok(Some(a)) => return a,
+                    Ok(None) => {}
+                    Err(g) => return Antwort::nicht(&g, None),
+                }
+            }
+            Err(g) => {
+                if let Some(k) = &kein_lauf {
+                    return Antwort::nicht(&format!("{k} ({g})"), None);
+                }
+            }
+        }
         let Ok(mut zugang) = self.zugang.lock() else {
             return Antwort::nicht("sandbox broker not available", None);
         };
@@ -761,7 +871,10 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
                     tm,
                     haupt,
                     &frei,
-                    Some(&r.name),
+                    Laufwahl {
+                        rezept: Some(&r.name),
+                        testprogramm: einzeln.as_deref(),
+                    },
                     &dateien,
                     v.dienst,
                     &v.programme,
@@ -839,6 +952,87 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
         self.tor_in(ablage.tm(), &sitzung, &goose, abbruch)
             .unwrap_or_else(|grund| Tor::Gestoert { grund })
     }
+
+    fn ausweglos(&self, session_id: &str) -> Option<Tor> {
+        let sitzung = self.bridge.innen.sitzung(session_id)?;
+        let mut ablage = self.bridge.innen.ablage.lock().ok()?;
+        let goose = json!({ "session_id": session_id, "werkzeug": TOR_WERKZEUG });
+        ausweglos_in(ablage.tm(), &sitzung.task_id, &goose)
+            .unwrap_or_else(|grund| Some(Tor::Gestoert { grund }))
+    }
+}
+
+/// MA-02: Warum kein Lauf mehr gezogen wird: Kontingent des Plans (`verbraucht`) oder des Schritts
+/// (AP 4.K-d, V5) verbraucht, oder dieselben Fehler auch nach der Lagemeldung (IK-2).
+fn kein_lauf(
+    tm: &TaskManager,
+    haupt: &str,
+    frei: &Freigegeben,
+    verbraucht: Option<PlanFehler>,
+) -> Result<Option<String>, String> {
+    if let Some(e) = verbraucht {
+        return Ok(Some(meldungen::satz(&e)));
+    }
+    if let Stillstand::Erschoepft(_) = stillstand(tm, haupt, &frei.plan.sha256())? {
+        return Ok(Some(STILLSTAND_ENDE.to_owned()));
+    }
+    schritt_verbraucht(tm, frei)
+}
+
+/// Grund, wenn der Schritt keinen Lauf mehr hat (AP 4.K-d, V5).
+fn schritt_verbraucht(tm: &TaskManager, frei: &Freigegeben) -> Result<Option<String>, String> {
+    let Some(s) = &frei.schritt else {
+        return Ok(None);
+    };
+    let n = tm
+        .step_check_runs(frei.approval_id, s)
+        .map_err(|e| e.to_string())?;
+    Ok((n >= MAX_CHECK_RUNS)
+        .then(|| format!("all {MAX_CHECK_RUNS} check runs of this step are used")))
+}
+
+/// MA-02: Antwort von `build`, für die kein Lauf gezogen wird: ein bestandener Lauf zu genau diesen
+/// Dateien, der den Task belegt (auch bei verbrauchtem Kontingent), sonst die Ablehnung `kein_lauf`,
+/// sonst ein Fehler, den ein neuer Lauf nur wiederholen würde. `None`: ein Lauf ist nötig und möglich.
+fn gespeichert(
+    tm: &mut TaskManager,
+    inhaber: &Inhaber,
+    lage: &Lage<'_>,
+    dateien: &[(String, Vec<u8>)],
+    kein_lauf: Option<&str>,
+) -> Result<Option<Antwort>, String> {
+    let name = lage.name();
+    if let Some(n) = bestandener_lauf(tm, inhaber, lage.frei, &name, lage.stand)? {
+        return lage.bestanden(tm, &n).map(Some);
+    }
+    if let Some(g) = kein_lauf {
+        return Ok(Some(Antwort::nicht(&lage.abgelehnt(tm, g)?, None)));
+    }
+    let laeufe = prueflauf::kettenlaeufe(tm, &inhaber.haupt)?;
+    let sha = lage.frei.plan.sha256();
+    match alter_fehler(tm, &laeufe, &sha, lage.rezept, &name, dateien, lage.stand) {
+        Some(alt) => lage.gescheitert(tm, &alt).map(Some),
+        None => Ok(None),
+    }
+}
+
+fn ausweglos_in(tm: &mut TaskManager, task: &str, goose: &Value) -> Result<Option<Tor>, String> {
+    if tm.get(task).map_err(|e| e.to_string())?.state != TaskState::Running {
+        return Ok(None);
+    }
+    let haupt = inhaber(tm, task)?.haupt;
+    let Ok((frei, _)) = plan_mit_rest(tm, &haupt) else {
+        return Ok(None);
+    };
+    let sha = frei.plan.sha256();
+    let Some((grund, beleg)) = crate::ohne_lauf::ende(tm, task, &sha)? else {
+        return Ok(None);
+    };
+    let beleg = match beleg {
+        Some(b) => nachweis(CheckStatus::Failed, &b),
+        None => nachweis(CheckStatus::NotExecuted, sha.as_str()),
+    };
+    beenden(tm, task, goose, &grund, beleg).map(Some)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -878,7 +1072,7 @@ const KEINE_AENDERUNG: &str = "no file was changed in this task";
 const MAX_UNGEPRUEFT: usize = 20;
 
 const STILLSTAND_ENDE: &str = "the same errors came back after the status report; no further \
-builds, the task ends as NOT VERIFIED when you finish";
+builds, the task ends as NOT VERIFIED";
 
 /// Stand der Fehlerfolge (IK-2).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1134,8 +1328,8 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         let Some(vorgelegt) = tm.check_plan(haupt).map_err(|e| e.to_string())? else {
             return Ok(Tor::Frei);
         };
-        let mut frei = match prueflauf::freigegebener_plan(tm, haupt) {
-            Ok(f) => f,
+        let (mut frei, verbraucht) = match plan_mit_rest(tm, haupt) {
+            Ok(x) => x,
             Err(g) => {
                 return beenden(
                     tm,
@@ -1160,24 +1354,30 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 nachweis(CheckStatus::NotExecuted, sha.as_str()),
             );
         }
-        if let Stillstand::Erschoepft(f) = stillstand(tm, haupt, &sha)? {
-            // Nachweis wie nach einem gescheiterten Lauf des Gate: `<prüf-task>:<dateistand>`
+        // MA-02: Ohne weiteren Lauf endet der Task, aber erst, wenn die aktuellen Dateien nicht schon
+        // bestanden haben. Nachweis wie nach einem gescheiterten Lauf des Gate:
+        // `<prüf-task>:<dateistand>`
+        let kein_lauf: Option<(String, Evidence)> = if let Some(g) = verbraucht {
+            Some((
+                format!("no usable check plan ({g})"),
+                nachweis(CheckStatus::NotExecuted, &vorgelegt.sha256),
+            ))
+        } else if let Stillstand::Erschoepft(f) = stillstand(tm, haupt, &sha)? {
             let kind = f.kinder.last().cloned().unwrap_or_default();
             let letzter = prueflauf::kettenlaeufe(tm, haupt)?
                 .into_iter()
                 .find(|l| l.task.id == kind)
                 .map_or(kind, |l| format!("{}:{}", l.task.id, l.dateistand));
-            return beenden(
-                tm,
-                task,
-                goose,
-                &format!(
+            Some((
+                format!(
                     "the same errors came back in {} builds in a row, also after the status report",
                     f.kinder.len()
                 ),
                 nachweis(CheckStatus::Failed, &letzter),
-            );
-        }
+            ))
+        } else {
+            None
+        };
 
         // Dateien je Rezept; bestandene Läufe zum selben Stand gelten (keine Ziehung).
         let mut nachweise = Vec::new();
@@ -1190,6 +1390,9 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             let dateien = match gelesen {
                 Ok(d) => d,
                 Err(g) => {
+                    if let Some((grund, beleg)) = kein_lauf {
+                        return beenden(tm, task, goose, &grund, beleg);
+                    }
                     return anhalten_ohne(
                         tm,
                         task,
@@ -1197,7 +1400,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                         &frei,
                         &format!("the files of recipe '{}' cannot be built ({g})", r.name),
                         "",
-                    )
+                    );
                 }
             };
             let stand = dateistand(&dateien);
@@ -1213,9 +1416,12 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         if offen.is_empty() {
             return bestanden(tm, task, &inh, goose, &frei, nachweise);
         }
+        if let Some((grund, beleg)) = kein_lauf {
+            return beenden(tm, task, goose, &grund, beleg);
+        }
 
-        // Dateien unverändert seit einem Lauf, der mit Compiler-Fehlern scheiterte: GCC liefert
-        // dasselbe Ergebnis, keine Ziehung. Ohne erkannte Fehler (etwa ein Absturz) wird neu gebaut.
+        // Dateien wie in einem Lauf, der mit Compiler-Fehlern scheiterte: GCC liefert dasselbe
+        // Ergebnis, keine Ziehung. Ohne erkannte Fehler (etwa ein Absturz) wird neu gebaut.
         // AP 4.E-b: ebenso nach einem Test, der von selbst mit Exit ≠ 0 endete (dasselbe Programm
         // meldet dasselbe); nach Zeitgrenze, Abbruch oder Fehler des Laufs wird neu gebaut.
         let laeufe = prueflauf::kettenlaeufe(tm, haupt)?;
@@ -1225,44 +1431,8 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             dateien,
         } in &offen
         {
-            let letzter = laeufe
-                .iter()
-                .rev()
-                .find(|l| l.plan_sha256 == sha.as_str() && l.rezept == r.name);
-            let Some(l) = letzter
-                .filter(|l| l.dateistand == stand.as_str() && l.task.state == TaskState::Failed)
-            else {
+            let Some(alt) = alter_fehler(tm, &laeufe, &sha, r, &r.name, dateien, stand) else {
                 continue;
-            };
-            let (was, bericht) = match prueflauf::letzter_testlauf(tm, &l.task.id) {
-                Some(t) if t.ende == "normal" && t.exit_code != 0 => (
-                    "whose tests failed",
-                    format!(
-                        "\nThe tests failed ({}).\n{}",
-                        diagnose::test_ende(t.exit_code, &t.ende),
-                        diagnose::test_bericht(
-                            &r.echte_pfade(&t.ausgabe, dateien),
-                            MAX_DIAGNOSE_ZEILEN
-                        )
-                    ),
-                ),
-                Some(_) => continue,
-                None => {
-                    let ausgabe = prueflauf::letzte_ausgabe(tm, &l.task.id);
-                    if diagnose::fingerabdruck(&diagnose::zerlegen(&ausgabe)).is_none() {
-                        continue;
-                    }
-                    (
-                        "which failed",
-                        format!(
-                            "\n{}",
-                            diagnose::bericht(
-                                &r.echte_pfade(&ausgabe, dateien),
-                                MAX_DIAGNOSE_ZEILEN
-                            )
-                        ),
-                    )
-                }
             };
             return anhalten_ohne(
                 tm,
@@ -1270,28 +1440,22 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 goose,
                 &frei,
                 &format!(
-                    "the files of recipe '{}' are unchanged since check run {} of {}, {was}",
-                    r.name, l.k, l.max_laeufe
+                    "the files of recipe '{}' are {} check run {} of {}, {}",
+                    r.name, alt.wie, alt.lauf.k, alt.lauf.max_laeufe, alt.was
                 ),
-                &bericht,
+                &alt.bericht,
             );
         }
 
-        // AP 4.K-d, V5: alle Läufe des Schritts verbraucht (das ganze Kontingent hat
-        // `freigegebener_plan` schon geprüft)
-        if let Some(s) = &frei.schritt {
-            let n = tm
-                .step_check_runs(frei.approval_id, s)
-                .map_err(|e| e.to_string())?;
-            if n >= MAX_CHECK_RUNS {
-                return beenden(
-                    tm,
-                    task,
-                    goose,
-                    &format!("all {MAX_CHECK_RUNS} check runs of this step are used"),
-                    nachweis(CheckStatus::NotExecuted, sha.as_str()),
-                );
-            }
+        // AP 4.K-d, V5: alle Läufe des Schritts verbraucht
+        if let Some(g) = schritt_verbraucht(tm, &frei)? {
+            return beenden(
+                tm,
+                task,
+                goose,
+                &g,
+                nachweis(CheckStatus::NotExecuted, sha.as_str()),
+            );
         }
 
         // Prüfläufe
@@ -1318,7 +1482,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 tm,
                 haupt,
                 &frei,
-                Some(&r.name),
+                Some(r.name.as_str()),
                 dateien,
                 &mut *v.dienst,
                 &v.programme,
@@ -1378,6 +1542,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
 ///   erledigte Aufgabe. Mit Arbeitsplan zählt die ganze Aufgabe: Ein Schritt darf ohne Änderung
 ///   enden (etwa „Bau prüfen“); hat kein Schritt etwas geändert, gilt die Regel für den letzten.
 /// - **Geänderte Dateien, die kein Rezept liest:** `PASS` mit einer Warnung, die sie nennt.
+/// - **Geänderte Quellen, die ein Rezept zwar liest, aber keines übersetzt** (MA-03): ebenso.
 fn bestanden(
     tm: &mut TaskManager,
     task: &str,
@@ -1421,30 +1586,42 @@ fn bestanden(
         });
     }
     let mut warnungen = Vec::new();
-    let ungeprueft: Vec<&str> = geaendert
-        .iter()
-        .filter(|d| {
-            !frei
-                .plan
-                .rezepte
-                .iter()
-                .any(|r| r.deckt_pfad(d, cfg!(windows)))
-        })
-        .map(String::as_str)
-        .collect();
-    if !ungeprueft.is_empty() {
-        let mut liste = ungeprueft
+    for (stufe, was) in [
+        (
+            Abdeckung::Nicht,
+            "changed files that no recipe of the check plan reads",
+        ),
+        (
+            Abdeckung::NurGelesen,
+            "changed source files that the check plan reads but never compiles",
+        ),
+    ] {
+        let namen: Vec<&str> = geaendert
+            .iter()
+            .filter(|d| {
+                let beste = frei
+                    .plan
+                    .rezepte
+                    .iter()
+                    .map(|r| r.abdeckung(d, cfg!(windows)))
+                    .max();
+                beste.unwrap_or(Abdeckung::Nicht) == stufe
+            })
+            .map(String::as_str)
+            .collect();
+        if namen.is_empty() {
+            continue;
+        }
+        let mut liste = namen
             .iter()
             .take(MAX_UNGEPRUEFT)
             .copied()
             .collect::<Vec<_>>()
             .join(", ");
-        if ungeprueft.len() > MAX_UNGEPRUEFT {
-            liste.push_str(&format!(" and {} more", ungeprueft.len() - MAX_UNGEPRUEFT));
+        if namen.len() > MAX_UNGEPRUEFT {
+            liste.push_str(&format!(" and {} more", namen.len() - MAX_UNGEPRUEFT));
         }
-        warnungen.push(format!(
-            "changed files that no recipe of the check plan reads: {liste}"
-        ));
+        warnungen.push(format!("{was}: {liste}"));
     }
     festhalten(
         tm,
@@ -1697,6 +1874,10 @@ fn werkzeug() -> Tool {
             "recipe": {
                 "type": "string",
                 "description": "Name of the recipe in the check plan of this task, not of a compiler or a CMake preset. Leave it out if the plan has only one recipe."
+            },
+            "test": {
+                "type": "string",
+                "description": "Optional: build and run only this one test program, for example test_status for a file test_status.c. Leave it out for the full check that the task needs."
             }
         },
         "additionalProperties": false
@@ -1721,6 +1902,13 @@ pub(crate) fn ergebnis(a: Antwort) -> CallToolResponse {
     } else {
         CallToolResult::success(inhalt)
     })
+}
+
+fn unerwartet(argument: &str) -> CallToolResponse {
+    ergebnis(Antwort::nicht(
+        &format!("unexpected argument {argument:?}"),
+        None,
+    ))
 }
 
 impl ServerHandler for PruefServer {
@@ -1755,19 +1943,19 @@ impl ServerHandler for PruefServer {
                 None,
             )));
         }
-        let rezept = match request.arguments.as_ref().map(|a| {
-            a.iter()
-                .map(|(k, v)| match (k.as_str(), v) {
-                    ("recipe", Value::String(s)) => Ok(Some(s.clone())),
-                    ("recipe", Value::Null) => Ok(None),
-                    _ => Err(format!("unexpected argument {k:?}")),
-                })
-                .collect::<Result<Vec<_>, _>>()
-        }) {
-            None => None,
-            Some(Ok(v)) => v.into_iter().flatten().next(),
-            Some(Err(g)) => return Ok(ergebnis(Antwort::nicht(&g, None))),
-        };
+        let (mut rezept, mut test) = (None, None);
+        for (k, v) in request.arguments.iter().flatten() {
+            let ziel = match k.as_str() {
+                "recipe" => &mut rezept,
+                "test" => &mut test,
+                _ => return Ok(unerwartet(k)),
+            };
+            match v {
+                Value::String(s) => *ziel = Some(s.clone()),
+                Value::Null => {}
+                _ => return Ok(unerwartet(k)),
+            }
+        }
         let meta = &context.meta.0 .0;
         let Some(session_id) = meta_text(meta, META_SITZUNG) else {
             return Ok(ergebnis(Antwort::nicht(
@@ -1793,7 +1981,15 @@ impl ServerHandler for PruefServer {
                     ort,
                     &aufruf,
                     schritt,
-                    || dienst.bauen(&session_id, &aufruf, rezept.as_deref(), &abbruch),
+                    || {
+                        dienst.bauen(
+                            &session_id,
+                            &aufruf,
+                            rezept.as_deref(),
+                            test.as_deref(),
+                            &abbruch,
+                        )
+                    },
                     |a| a.fehler,
                 )
             }

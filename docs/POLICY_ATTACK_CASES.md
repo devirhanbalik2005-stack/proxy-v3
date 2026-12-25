@@ -427,3 +427,16 @@ und Skript-Server, kein Modell.
 | AD-11 | Werkzeugaufruf als Text, auch aus einer Datei nur wiedergegeben | wird nie ausgeführt, nur Bitte um einen echten Aufruf | `zug.rs`: `werkzeugaufruf_als_text_wird_nicht_ausgefuehrt` |
 | AD-12 | Hilfe nach einem `edit` ohne Treffer zeigt Text aus einer gesperrten Datei | erst die Entscheidung der Richtlinie (Aktion `read`), dann ohne Links; sonst keine Hilfe | `stopgate.rs`: `hilfe_nur_mit_leserecht`; Entscheidung im Event Store unter `proxy_aenderungen` |
 | AD-13 | Eine Datei darf nach den Regeln geschrieben, aber nicht gelesen werden; das Modell ruft `edit` mit falschem Text auf und bekommt von Goose die ersten 20 Zeilen und die ähnlichste Stelle (Lücke seit AP 4.C, gefunden und geschlossen am 24.12.2026) | `edit` braucht zusätzlich die Erlaubnis zum Lesen; beide Entscheidungen stehen im Event Store. `write` gibt keinen Inhalt zurück und bleibt wie bisher | `inspector.rs`: GB-32, GB-33; `zug.rs`: `edit_zeigt_nichts_aus_einer_gesperrten_datei` |
+
+## Fälle zu Paket 1 (Werkzeugliste, Läufe ohne Ziehung, Prüfplan Version 5; ADR-033)
+
+| Nr. | Angriff oder Fehler | Gegenmittel | Test |
+|---|---|---|---|
+| AE-1 | Modell ruft ein Werkzeug auf, das die Liste nicht nennt | wird nicht ausgeführt; der Versuch steht als `goose.werkzeug_nicht_angeboten` im Event Store | `grundanweisung.rs`: `nicht_angebotenes_werkzeug_wird_weiter_abgelehnt` |
+| AE-2 | Text aus Auftrag oder Projekt gelangt in den Systemtext | die Grundanweisung besteht nur aus festen Sätzen und Werkzeugnamen | durch die Bauart: `grundanweisung::text` bekommt nur Zugart und Werkzeugliste; Wortlaut je Phase in `grundanweisung.rs`: `grundtext_je_phase` |
+| AE-3 | alter PASS soll nach Widerruf der Freigabe noch gelten | ohne geltende Freigabe kein Nachweis, auch zu unveränderten Dateien | `ohne_lauf.rs`: `widerrufene_freigabe_gibt_keinen_nachweis` |
+| AE-4 | PASS nur eines Testprogramms als Nachweis für den Task | eigener Name `<rezept>:<datei>`; Stop-Gate baut das ganze Rezept, der Abschlusswächter lehnt ab | `testprogramme.rs`: `einzelnes_testprogramm_ist_kein_nachweis`, `stop_gate_baut_nach_einem_einzeltest_das_ganze_rezept` |
+| AE-5 | bestandene Einzelläufe zwischen gleichen Fehlern umgehen die Erkennung des Stillstands | ein bestandener Einzellauf beendet die Folge nicht | `prueflauf::tests::fehlerfolge_mit_einzellaeufen`; `testprogramme.rs`: `einzeltests_umgehen_den_stillstand_nicht` |
+| AE-6 | Projektdatei heißt wie eine erzeugte Quelle (`prog_1.c`, `programme.inc`) | wird nicht in die Kette übernommen; ein Muster des Plans, das den Namen trifft, macht den Plan ungültig | `pruefplan::tests::v5_*` |
+| AE-7 | `test` mit Pfad nach außen, Muster oder leerem Namen | nur Namen aus der Liste der Testprogramme, sonst Ablehnung ohne Lauf | `testprogramme.rs`: `unbekanntes_testprogramm_kostet_keinen_lauf` |
+| AE-8 | `testprogramme` in Version 1 bis 4 oder Version 5 ohne sie | Plan ungültig; alte Hashes unverändert | `pruefplan::tests::v5_version_und_testprogramme_passen_zusammen` |

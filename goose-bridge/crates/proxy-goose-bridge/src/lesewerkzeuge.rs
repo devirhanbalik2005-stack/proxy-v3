@@ -1130,13 +1130,20 @@ fn werkzeug(name: &str) -> Option<Tool> {
 /// Anweisung von `proxy_knowledge`: die Hinweise der Registry, wenn alle lebenden Dienste dieselben
 /// haben (ein Prozess hat eine Bridge; Goose fragt die Anweisung ohne Sitzung ab).
 fn anweisung_wissen() -> String {
+    match registry_hinweise() {
+        Some(h) => format!("{h}\n{ANWEISUNG_WISSEN}"),
+        None => ANWEISUNG_WISSEN.to_owned(),
+    }
+}
+
+/// Die Hinweise der Registry, wenn alle lebenden Dienste dieselben haben.
+pub(crate) fn registry_hinweise() -> Option<String> {
     let dienste = DIENSTE.alle();
     let mut hinweise = dienste.iter().map(|d| d.hinweise());
-    let erste = hinweise.next().flatten();
-    match erste {
-        Some(h) if hinweise.all(|x| x == Some(h)) => format!("{h}\n{ANWEISUNG_WISSEN}"),
-        _ => ANWEISUNG_WISSEN.to_owned(),
-    }
+    let erste = hinweise.next().flatten()?;
+    hinweise
+        .all(|x| x == Some(erste))
+        .then(|| erste.to_string())
 }
 
 impl ServerHandler for LeseServer {

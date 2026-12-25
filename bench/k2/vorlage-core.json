@@ -1,5 +1,5 @@
 {
-  "version": 4,
+  "version": 5,
   "projekt": "clib",
   "arbeitsordner": "@ARBEITSORDNER@",
   "rezepte": [
@@ -48,56 +48,16 @@
           "inhalt": "/* Automatisch erzeugt von CMake (clib_add_library). Nicht bearbeiten.\n *\n * CLIB_CORE_API markiert jede oeffentliche Funktion der Bibliothek\n * \"core\". Bei Shared-Builds exportiert die Bibliothek selbst ihre\n * Symbole (CLIB_BUILDING_CORE), alle Nutzer importieren sie.\n * Jede Bibliothek hat ein eigenes Makro, damit eine Bibliothek, die eine andere\n * nutzt, deren Funktionen importiert und nicht faelschlich exportiert.\n */\n#ifndef CLIB_GENERATED_CORE_EXPORT_H\n#define CLIB_GENERATED_CORE_EXPORT_H\n\n#if defined(CLIB_SHARED)\n#  if defined(_WIN32) || defined(__CYGWIN__)\n#    if defined(CLIB_BUILDING_CORE)\n#      define CLIB_CORE_API __declspec(dllexport)\n#    else\n#      define CLIB_CORE_API __declspec(dllimport)\n#    endif\n#  elif defined(__GNUC__) || defined(__clang__)\n#    define CLIB_CORE_API __attribute__((visibility(\"default\")))\n#  else\n#    define CLIB_CORE_API\n#  endif\n#else\n#  define CLIB_CORE_API\n#endif\n\n#endif /* CLIB_GENERATED_CORE_EXPORT_H */\n"
         },
         {
-          "name": "h_allocator.c",
-          "inhalt": "/* Check plan: makes the main function of unit/test_allocator.c callable, if the file exists. */\n#if __has_include(\"unit/test_allocator.c\")\n#define main main_allocator\n#include \"unit/test_allocator.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_allocator\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_allocator)(void);\nvoid (*const programm_allocator)(void) = PROGRAMM;\n"
-        },
-        {
-          "name": "h_checked.c",
-          "inhalt": "/* Check plan: makes the main function of unit/test_checked.c callable, if the file exists. */\n#if __has_include(\"unit/test_checked.c\")\n#define main main_checked\n#include \"unit/test_checked.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_checked\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_checked)(void);\nvoid (*const programm_checked)(void) = PROGRAMM;\n"
-        },
-        {
-          "name": "h_status.c",
-          "inhalt": "/* Check plan: makes the main function of unit/test_status.c callable, if the file exists. */\n#if __has_include(\"unit/test_status.c\")\n#define main main_status\n#include \"unit/test_status.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_status\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_status)(void);\nvoid (*const programm_status)(void) = PROGRAMM;\n"
-        },
-        {
-          "name": "h_version.c",
-          "inhalt": "/* Check plan: makes the main function of unit/test_version.c callable, if the file exists. */\n#if __has_include(\"unit/test_version.c\")\n#define main main_version\n#include \"unit/test_version.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_version\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_version)(void);\nvoid (*const programm_version)(void) = PROGRAMM;\n"
-        },
-        {
-          "name": "h_buffer.c",
-          "inhalt": "/* Check plan: makes the main function of unit/test_buffer.c callable, if the file exists. */\n#if __has_include(\"unit/test_buffer.c\")\n#define main main_buffer\n#include \"unit/test_buffer.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_buffer\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_buffer)(void);\nvoid (*const programm_buffer)(void) = PROGRAMM;\n"
-        },
-        {
-          "name": "h_allocator_basics.c",
-          "inhalt": "/* Check plan: makes the main function of ex/allocator_basics.c callable, if the file exists. */\n#if __has_include(\"ex/allocator_basics.c\")\n#define main main_allocator_basics\n#include \"ex/allocator_basics.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_allocator_basics\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_allocator_basics)(void);\nvoid (*const programm_allocator_basics)(void) = PROGRAMM;\n"
-        },
-        {
-          "name": "h_status_and_checks.c",
-          "inhalt": "/* Check plan: makes the main function of ex/status_and_checks.c callable, if the file exists. */\n#if __has_include(\"ex/status_and_checks.c\")\n#define main main_status_and_checks\n#include \"ex/status_and_checks.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_status_and_checks\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_status_and_checks)(void);\nvoid (*const programm_status_and_checks)(void) = PROGRAMM;\n"
-        },
-        {
-          "name": "h_buffer_basics.c",
-          "inhalt": "/* Check plan: makes the main function of ex/buffer_basics.c callable, if the file exists. */\n#if __has_include(\"ex/buffer_basics.c\")\n#define main main_buffer_basics\n#include \"ex/buffer_basics.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_buffer_basics\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_buffer_basics)(void);\nvoid (*const programm_buffer_basics)(void) = PROGRAMM;\n"
-        },
-        {
-          "name": "h_selftest_allocator.c",
-          "inhalt": "/* Check plan: makes the main function of fw/selftest/test_allocator.c callable, if the file exists. */\n#if __has_include(\"fw/selftest/test_allocator.c\")\n#define main main_selftest_allocator\n#include \"fw/selftest/test_allocator.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_selftest_allocator\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_selftest_allocator)(void);\nvoid (*const programm_selftest_allocator)(void) = PROGRAMM;\n"
-        },
-        {
-          "name": "h_selftest_assertions.c",
-          "inhalt": "/* Check plan: makes the main function of fw/selftest/test_assertions.c callable, if the file exists. */\n#if __has_include(\"fw/selftest/test_assertions.c\")\n#define main main_selftest_assertions\n#include \"fw/selftest/test_assertions.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_selftest_assertions\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_selftest_assertions)(void);\nvoid (*const programm_selftest_assertions)(void) = PROGRAMM;\n"
-        },
-        {
-          "name": "h_selftest_failure.c",
-          "inhalt": "/* Check plan: makes the main function of fw/selftest/test_failure.c callable, if the file exists. */\n#if __has_include(\"fw/selftest/test_failure.c\")\n#define main main_selftest_failure\n#include \"fw/selftest/test_failure.c\"\n#undef main\n#define PROGRAMM (void (*)(void))main_selftest_failure\n#else\n#define PROGRAMM 0\n#endif\n\nextern void (*const programm_selftest_failure)(void);\nvoid (*const programm_selftest_failure)(void) = PROGRAMM;\n"
+          "name": "huelle.h",
+          "inhalt": "/* Check plan: one test program. Its main gets a name of its own, so that all of them fit into the one\n   program that the check run starts. The compiler still sees main, with all warnings. */\n#define PROGRAMM_TEXT_(x) #x\n#define PROGRAMM_TEXT(x) PROGRAMM_TEXT_(x)\n#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored \"-Wstrict-prototypes\"\nint main() __asm__(\"main_\" PROGRAMM_TEXT(PROGRAMM_NR));\n#pragma GCC diagnostic pop\n#include PROGRAMM_DATEI\n"
         },
         {
           "name": "h_register.c",
-          "inhalt": "/* Check plan: compares the functions of the public headers with library.json, using the code of\n   tools/clib_meta. The files are read while compiling. */\n#include \"meta/util.c\"\n#include \"meta/json.c\"\n#include \"meta/cscan.c\"\n\ntypedef struct Datei\n{\n    const char *name;\n    const unsigned char *inhalt;\n    size_t laenge;\n} Datei;\n\nstatic const unsigned char library_json[] = {\n#embed \"daten/library.inc\"\n};\nstatic const unsigned char kopf[] = {\n#embed \"inc/clib/core.h\"\n};\n#if __has_include(\"inc/clib/core/allocator.h\")\nstatic const unsigned char kopf_allocator[] = {\n#embed \"inc/clib/core/allocator.h\"\n};\n#define KOPF_allocator {\"clib/core/allocator.h\", kopf_allocator, sizeof kopf_allocator},\n#else\n#define KOPF_allocator\n#endif\n#if __has_include(\"inc/clib/core/buffer.h\")\nstatic const unsigned char kopf_buffer[] = {\n#embed \"inc/clib/core/buffer.h\"\n};\n#define KOPF_buffer {\"clib/core/buffer.h\", kopf_buffer, sizeof kopf_buffer},\n#else\n#define KOPF_buffer\n#endif\n#if __has_include(\"inc/clib/core/checked.h\")\nstatic const unsigned char kopf_checked[] = {\n#embed \"inc/clib/core/checked.h\"\n};\n#define KOPF_checked {\"clib/core/checked.h\", kopf_checked, sizeof kopf_checked},\n#else\n#define KOPF_checked\n#endif\n#if __has_include(\"inc/clib/core/export.h\")\nstatic const unsigned char kopf_export[] = {\n#embed \"inc/clib/core/export.h\"\n};\n#define KOPF_export {\"clib/core/export.h\", kopf_export, sizeof kopf_export},\n#else\n#define KOPF_export\n#endif\n#if __has_include(\"inc/clib/core/status.h\")\nstatic const unsigned char kopf_status[] = {\n#embed \"inc/clib/core/status.h\"\n};\n#define KOPF_status {\"clib/core/status.h\", kopf_status, sizeof kopf_status},\n#else\n#define KOPF_status\n#endif\n#if __has_include(\"inc/clib/core/version.h\")\nstatic const unsigned char kopf_version[] = {\n#embed \"inc/clib/core/version.h\"\n};\n#define KOPF_version {\"clib/core/version.h\", kopf_version, sizeof kopf_version},\n#else\n#define KOPF_version\n#endif\nstatic const Datei dateien[] = {\n    {\"clib/core.h\", kopf, sizeof kopf},\n    KOPF_allocator\n    KOPF_buffer\n    KOPF_checked\n    KOPF_export\n    KOPF_status\n    KOPF_version\n};\n\nstatic char *lesen(const char *pfad, size_t *laenge)\n{\n    size_t i;\n    for (i = 0; i < sizeof dateien / sizeof dateien[0]; i++)\n    {\n        if (str_ends_with(pfad, dateien[i].name))\n        {\n            *laenge = dateien[i].laenge;\n            return xstrndup((const char *)dateien[i].inhalt, dateien[i].laenge);\n        }\n    }\n    return NULL;\n}\n\n/* Meldet wie diag_error, aber mit dem Pfad ab dem Arbeitsordner. */\nstatic void melden(Diag *d, const char *datei, int zeile, const char *code, const char *text, ...)\n{\n    va_list args;\n    d->errors++;\n    printf(\"%s%s:%d: Fehler [%s]: \", str_starts_with(datei, \"include/\") ? \"libs/core/\" : \"\", datei,\n           zeile, code);\n    va_start(args, text);\n    vprintf(text, args);\n    va_end(args);\n    printf(\"\\n\");\n}\n\n#define read_file lesen\n#define diag_error melden\n#include \"meta/check.c\"\n\nstatic int vergleichen(int argc, char **argv)\n{\n    char fehler[256];\n    CheckOptions optionen = {.root = \"libs/core\", .api_macro = \"CLIB_CORE_API\"};\n    Ctx c = {.opt = &optionen, .file = \"libs/core/library.json\"};\n    StrList header;\n    size_t i;\n\n    (void)argc;\n    (void)argv;\n    c.lib = json_parse((const char *)library_json, sizeof library_json, fehler, sizeof fehler);\n    if (c.lib == NULL)\n    {\n        printf(\"libs/core/library.json: %s\\n\", fehler);\n        return 1;\n    }\n    sl_init(&header);\n    for (i = 0; i < sizeof dateien / sizeof dateien[0]; i++)\n    {\n        sl_add(&header, dateien[i].name);\n    }\n    compare_with_headers(&c, &header);\n    return c.diag.errors == 0 ? 0 : 1;\n}\n\nextern void (*const programm_register)(void);\nvoid (*const programm_register)(void) = (void (*)(void))vergleichen;\n"
+          "inhalt": "/* Check plan: compares the functions of the public headers with library.json, using the code of\n   tools/clib_meta. The files are read while compiling. */\n#include \"meta/util.c\"\n#include \"meta/json.c\"\n#include \"meta/cscan.c\"\n\n/* #embed is newer than C11; only the lines that read the files are exempt from -Wpedantic */\n#pragma GCC diagnostic push\n#pragma GCC diagnostic ignored \"-Wpedantic\"\ntypedef struct Datei\n{\n    const char *name;\n    const unsigned char *inhalt;\n    size_t laenge;\n} Datei;\n\nstatic const unsigned char library_json[] = {\n#embed \"daten/library.inc\"\n};\nstatic const unsigned char kopf[] = {\n#embed \"inc/clib/core.h\"\n};\n#if __has_include(\"inc/clib/core/allocator.h\")\nstatic const unsigned char kopf_allocator[] = {\n#embed \"inc/clib/core/allocator.h\"\n};\n#define KOPF_allocator {\"clib/core/allocator.h\", kopf_allocator, sizeof kopf_allocator},\n#else\n#define KOPF_allocator\n#endif\n#if __has_include(\"inc/clib/core/buffer.h\")\nstatic const unsigned char kopf_buffer[] = {\n#embed \"inc/clib/core/buffer.h\"\n};\n#define KOPF_buffer {\"clib/core/buffer.h\", kopf_buffer, sizeof kopf_buffer},\n#else\n#define KOPF_buffer\n#endif\n#if __has_include(\"inc/clib/core/checked.h\")\nstatic const unsigned char kopf_checked[] = {\n#embed \"inc/clib/core/checked.h\"\n};\n#define KOPF_checked {\"clib/core/checked.h\", kopf_checked, sizeof kopf_checked},\n#else\n#define KOPF_checked\n#endif\n#if __has_include(\"inc/clib/core/export.h\")\nstatic const unsigned char kopf_export[] = {\n#embed \"inc/clib/core/export.h\"\n};\n#define KOPF_export {\"clib/core/export.h\", kopf_export, sizeof kopf_export},\n#else\n#define KOPF_export\n#endif\n#if __has_include(\"inc/clib/core/status.h\")\nstatic const unsigned char kopf_status[] = {\n#embed \"inc/clib/core/status.h\"\n};\n#define KOPF_status {\"clib/core/status.h\", kopf_status, sizeof kopf_status},\n#else\n#define KOPF_status\n#endif\n#if __has_include(\"inc/clib/core/version.h\")\nstatic const unsigned char kopf_version[] = {\n#embed \"inc/clib/core/version.h\"\n};\n#define KOPF_version {\"clib/core/version.h\", kopf_version, sizeof kopf_version},\n#else\n#define KOPF_version\n#endif\n#pragma GCC diagnostic pop\nstatic const Datei dateien[] = {\n    {\"clib/core.h\", kopf, sizeof kopf},\n    KOPF_allocator\n    KOPF_buffer\n    KOPF_checked\n    KOPF_export\n    KOPF_status\n    KOPF_version\n};\n\nstatic char *lesen(const char *pfad, size_t *laenge)\n{\n    size_t i;\n    for (i = 0; i < sizeof dateien / sizeof dateien[0]; i++)\n    {\n        if (str_ends_with(pfad, dateien[i].name))\n        {\n            *laenge = dateien[i].laenge;\n            return xstrndup((const char *)dateien[i].inhalt, dateien[i].laenge);\n        }\n    }\n    return NULL;\n}\n\n/* Meldet wie diag_error, aber mit dem Pfad ab dem Arbeitsordner. */\nstatic void melden(Diag *d, const char *datei, int zeile, const char *code, const char *text, ...)\n{\n    va_list args;\n    d->errors++;\n    printf(\"%s%s:%d: Fehler [%s]: \", str_starts_with(datei, \"include/\") ? \"libs/core/\" : \"\", datei,\n           zeile, code);\n    va_start(args, text);\n    vprintf(text, args);\n    va_end(args);\n    printf(\"\\n\");\n}\n\n#define read_file lesen\n#define diag_error melden\n#include \"meta/check.c\"\n\nstatic int vergleichen(int argc, char **argv)\n{\n    char fehler[256];\n    CheckOptions optionen = {.root = \"libs/core\", .api_macro = \"CLIB_CORE_API\"};\n    Ctx c = {.opt = &optionen, .file = \"libs/core/library.json\"};\n    StrList header;\n    size_t i;\n\n    (void)argc;\n    (void)argv;\n    c.lib = json_parse((const char *)library_json, sizeof library_json, fehler, sizeof fehler);\n    if (c.lib == NULL)\n    {\n        printf(\"libs/core/library.json: %s\\n\", fehler);\n        return 1;\n    }\n    sl_init(&header);\n    for (i = 0; i < sizeof dateien / sizeof dateien[0]; i++)\n    {\n        sl_add(&header, dateien[i].name);\n    }\n    compare_with_headers(&c, &header);\n    return c.diag.errors == 0 ? 0 : 1;\n}\n\nextern void (*const programm_register)(void);\nvoid (*const programm_register)(void) = (void (*)(void))vergleichen;\n"
         },
         {
           "name": "alle.c",
-          "inhalt": "/* Check plan: runs all tests and examples, stops at the first failure. */\n#include <stdio.h>\n#include <stdlib.h>\n\ntypedef void (*Programm)(void);\nextern const Programm programm_allocator;\nextern const Programm programm_checked;\nextern const Programm programm_status;\nextern const Programm programm_version;\nextern const Programm programm_buffer;\nextern const Programm programm_allocator_basics;\nextern const Programm programm_status_and_checks;\nextern const Programm programm_buffer_basics;\nextern const Programm programm_register;\nextern const Programm programm_selftest_allocator;\nextern const Programm programm_selftest_assertions;\nextern const Programm programm_selftest_failure;\n\nstatic int fertig;\n\nstatic void ende(void)\n{\n    if (!fertig)\n    {\n        printf(\"FAILED: a test called exit before all tests ran\\n\");\n        _Exit(1);\n    }\n}\n\nstatic int starten(const char *name, Programm programm, int argc, char **argv)\n{\n    if (programm == NULL || ((int (*)(int, char **))programm)(argc, argv) == 0)\n    {\n        return 0;\n    }\n    printf(\"FAILED: %s\\n\", name);\n    fertig = 1;\n    return 1;\n}\n\nint main(int argc, char **argv)\n{\n    setvbuf(stdout, NULL, _IONBF, 0);\n    atexit(ende);\n    if (starten(\"selftest/test_allocator\", programm_selftest_allocator, argc, argv)) return 1;\n    if (starten(\"selftest/test_assertions\", programm_selftest_assertions, argc, argv)) return 1;\n    if (starten(\"test_allocator\", programm_allocator, argc, argv)) return 1;\n    if (starten(\"test_checked\", programm_checked, argc, argv)) return 1;\n    if (starten(\"test_status\", programm_status, argc, argv)) return 1;\n    if (starten(\"test_version\", programm_version, argc, argv)) return 1;\n    if (starten(\"test_buffer\", programm_buffer, argc, argv)) return 1;\n    if (starten(\"example allocator_basics\", programm_allocator_basics, argc, argv)) return 1;\n    if (starten(\"example status_and_checks\", programm_status_and_checks, argc, argv)) return 1;\n    if (starten(\"example buffer_basics\", programm_buffer_basics, argc, argv)) return 1;\n    if (starten(\"library.json and the public headers differ\", programm_register, argc, argv)) return 1;\n    printf(\"The failures of the next two tests are expected.\\n\");\n    if (programm_selftest_failure != NULL && ((int (*)(int, char **))programm_selftest_failure)(argc, argv) == 0)\n    {\n        printf(\"FAILED: selftest/test_failure reports no failure, but it has to\\n\");\n        fertig = 1;\n        return 1;\n    }\n    printf(\"all tests and examples passed\\n\");\n    fertig = 1;\n    return 0;\n}\n"
+          "inhalt": "/* Check plan: runs the test programs listed in programme.inc, stops at the first failure. */\n#include <stdio.h>\n#include <stdlib.h>\n#include <string.h>\n\ntypedef void (*Start)(void);\ntypedef struct Programm\n{\n    const char *datei;\n    Start start;\n} Programm;\n\n#define PROGRAMM(nr, name, datei) extern void main_##nr(void);\n#include \"programme.inc\"\n#undef PROGRAMM\n\n/* The last entry is empty */\nstatic const Programm programme[] = {\n#define PROGRAMM(nr, name, datei) {datei, main_##nr},\n#include \"programme.inc\"\n#undef PROGRAMM\n    {NULL, NULL}};\n\n#ifndef PROGRAMM_EINZELN\nextern const Start programm_register;\n#endif\n\nstatic const char muss_scheitern[] = \"fw/selftest/test_failure.c\";\nstatic int fertig;\n\nstatic void ende(void)\n{\n    if (!fertig)\n    {\n        printf(\"FAILED: a test called exit before all tests ran\\n\");\n        _Exit(1);\n    }\n}\n\nstatic int gescheitert(const char *was)\n{\n    printf(\"FAILED: %s\\n\", was);\n    fertig = 1;\n    return 1;\n}\n\nstatic int starten(Start start, int argc, char **argv)\n{\n    return ((int (*)(int, char **))start)(argc, argv);\n}\n\n/* Runs the programs whose file name starts with ordner. Returns their number, or -1 after a failure. */\nstatic int alle_in(const char *ordner, int argc, char **argv)\n{\n    const Programm *p;\n    int anzahl = 0;\n    for (p = programme; p->datei != NULL; p++)\n    {\n        if (strncmp(p->datei, ordner, strlen(ordner)) != 0 || strcmp(p->datei, muss_scheitern) == 0)\n        {\n            continue;\n        }\n        if (starten(p->start, argc, argv) != 0)\n        {\n            gescheitert(p->datei);\n            return -1;\n        }\n        anzahl++;\n    }\n    return anzahl;\n}\n\nint main(int argc, char **argv)\n{\n    const Programm *p;\n    int tests;\n\n    setvbuf(stdout, NULL, _IONBF, 0);\n    atexit(ende);\n    if (alle_in(\"fw/\", argc, argv) < 0) return 1;\n    tests = alle_in(\"unit/\", argc, argv);\n    if (tests < 0 || alle_in(\"ex/\", argc, argv) < 0) return 1;\n#ifndef PROGRAMM_EINZELN\n    if (tests == 0) return gescheitert(\"there is no test program in unit/\");\n    if (starten(programm_register, argc, argv) != 0)\n    {\n        return gescheitert(\"library.json and the public headers differ\");\n    }\n#endif\n    for (p = programme; p->datei != NULL; p++)\n    {\n        if (strcmp(p->datei, muss_scheitern) != 0) continue;\n        printf(\"The failures of the next two tests are expected.\\n\");\n        if (starten(p->start, argc, argv) == 0)\n        {\n            return gescheitert(\"selftest/test_failure reports no failure, but it has to\");\n        }\n    }\n#ifdef PROGRAMM_EINZELN\n    printf(\"this test program passed\\n\");\n#else\n    printf(\"all tests and examples passed\\n\");\n#endif\n    fertig = 1;\n    return 0;\n}\n"
         }
       ],
       "dateien": [
@@ -117,41 +77,42 @@
         "daten/library.inc",
         "gen/clib/core_version.h",
         "gen/clib/core_export.h",
-        "h_allocator.c",
-        "h_checked.c",
-        "h_status.c",
-        "h_version.c",
-        "h_buffer.c",
-        "h_allocator_basics.c",
-        "h_status_and_checks.c",
-        "h_buffer_basics.c",
-        "h_selftest_allocator.c",
-        "h_selftest_assertions.c",
-        "h_selftest_failure.c",
+        "huelle.h",
         "h_register.c",
         "alle.c"
       ],
       "quellen": [
         "src/*.c",
         "fw/*.c",
-        "h_allocator.c",
-        "h_checked.c",
-        "h_status.c",
-        "h_version.c",
-        "h_buffer.c",
-        "h_allocator_basics.c",
-        "h_status_and_checks.c",
-        "h_buffer_basics.c",
-        "h_selftest_allocator.c",
-        "h_selftest_assertions.c",
-        "h_selftest_failure.c",
         "h_register.c",
         "alle.c"
       ],
+      "testprogramme": {
+        "muster": [
+          "unit/test_*.c",
+          "ex/*.c",
+          "fw/selftest/test_*.c"
+        ],
+        "huelle": "huelle.h",
+        "einzeln": [
+          "src/*.c",
+          "fw/*.c",
+          "alle.c"
+        ]
+      },
       "optionen": [
         "-std=c11",
         "-Wall",
         "-Wextra",
+        "-Wpedantic",
+        "-Wconversion",
+        "-Wsign-conversion",
+        "-Wshadow",
+        "-Wstrict-prototypes",
+        "-Wmissing-prototypes",
+        "-Wcast-qual",
+        "-Wformat=2",
+        "-Wundef",
         "-Werror",
         "-O0",
         "-g",

@@ -129,8 +129,9 @@ Spezifikation freigegeben am 11.12.2026, 17:42 (F-B1 A, F-B2, F-B3, F-B4). Code:
 `crates/proxy-tasks/src/check_plan.rs` (`draw_test_run`), `crates/proxy-sandbox/src/prueflauf.rs`,
 `pruefling.rs`, `harness.rs` (`pruefling_starten`).
 
-1. Ein Rezept mit Ziel `programm` darf in einem Plan der Version 2 bis 4 (Version 3: Abbildung und
-   Beigaben, AP 4.K-a, ADR-028; Version 4: einzelne Dateien, AP 4.K-d, ADR-030) einen Testschritt tragen
+1. Ein Rezept mit Ziel `programm` darf in einem Plan der Version 2 bis 5 (Version 3: Abbildung und
+   Beigaben, AP 4.K-a, ADR-028; Version 4: einzelne Dateien, AP 4.K-d, ADR-030; Version 5: eigene
+   Testprogramme, Paket 1, ADR-033) einen Testschritt tragen
    (Argumente aus dem Plan, Wandzeit 1 bis 300 s). Nach bestandener Kette legt `prueflauf` das
    gelinkte Programm unter dem Pfad des Allowlist-Eintrags `programm.pruefling` ab, liest es zurück
    und vergleicht den SHA-256 mit dem der Kette (Ereignis `sandbox.pruefling_abgelegt` am
@@ -335,6 +336,9 @@ Ereignissen neu auf und vergleicht.
 | `policy.decision` | Aktion und Entscheidung der Policy Engine (`crates/proxy-policy`) |
 | `goose.datei_geaendert` | Ein erfolgreiches `write` oder `edit` des Modells: `datei` (relativ zum Arbeitsordner), `werkzeug` (AP 4.K-d, V2/V3) |
 | `goose.stop_gate` | Entscheidung des Stop-Gate: `ergebnis` (`PASS` mit Nachweisen, seit AP 4.K-d mit `geaendert` und `warnungen`, `NACHFRAGE` bei einem bestandenen Lauf ohne Änderung, `FAIL`, `ANGEHALTEN` mit `ziehung`, `NOT_VERIFIED` mit Grund und Nachweis, auch Grund `kontext_erschoepft` aus AP 4.H H-V5), Sitzung (AP 4.E-a, V-5); bei `FAIL` zusätzlich `diagnosen`: Kopf `FAIL: …` und Bericht wie an das Modell, höchstens 40 Zeilen (AP 4.H, H-V4) |
+| `goose.build_ohne_lauf` | Ein Aufruf von `build`, der keinen Prüflauf gezogen hat (Paket 1, MA-02, ADR-033): `art` (`wiederholt` mit `ergebnis` und Prüf-Task `kind`; `abgelehnt` mit `grund`), `zahl` gleicher Aufrufe, `ende` (der Zug endet danach mit `NOT_VERIFIED`), Name des Laufs, `dateistand`, `plan`, Sitzung und Aufruf |
+| `goose.werkzeuge` | Werkzeugliste eines Zuges (Paket 1, MA-01, ADR-033): Sitzung, `zugart`, `betriebssystem`, `angeboten`, `weggelassen` (Werkzeug und Grund), SHA-256 der Grundanweisung; nie ihr Text |
+| `goose.werkzeug_nicht_angeboten` | Das Modell hat ein Werkzeug aufgerufen, das die Sitzung nicht anbietet (Paket 1, MA-01, ADR-033): `werkzeug` (höchstens 128 Zeichen), Sitzung und Aufruf. Goose führt es nicht aus und fragt den Inspector nicht; darum gibt es keine `policy.decision` |
 | `goose.lagemeldung` | Lagemeldung an das Modell (IK-2): `anlass` (`stillstand`, `rundengrenze`), Fingerabdruck, Prüf-Task, Läufe in Folge (AP 4.E-a, V-5) |
 | `goose.routing` | Wahl der Stufe für einen Zug: Rolle, Stufe, Profil, Server, `herkunft` (`rule`, `decider`, `default` mit Grund) (AP 4.G, D-G7) |
 | `goose.modell_aufruf` | ein Modellaufruf: Profil, Server, Stufe, Slot-Anfrage, Wartezeit und Dauer in ms, Eingabe- und Ausgabe-Tokens, `ergebnis` (`ok`, `fehler`, `abgebrochen`, `kein_slot`), gekürzter Fehlertext; nie ein Schlüssel (AP 4.G, D-G8) |

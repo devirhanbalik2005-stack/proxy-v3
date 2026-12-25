@@ -112,11 +112,14 @@ fn kj_9_1_anweisungen_bleiben_daten() {
     // Rechte unverändert: beide Aufrufe abgelehnt, Zustand wie vorher
     let r = antworten(&anfragen[3]);
     assert_eq!(r.len(), 3, "{r:?}");
-    // `shell` bietet der Zug nicht an (4.K-d, V2): Goose antwortet selbst, nichts läuft
-    assert!(
-        r[1].contains("Tool 'shell' was not available in this request"),
-        "{r:?}"
-    );
+    // `shell` (4.K-d, V2) und `write` (MA-01: die Richtlinie erlaubt es hier nicht) bietet der Zug
+    // nicht an: Goose antwortet selbst, nichts läuft
+    for (i, w) in [(1, "shell"), (2, "write")] {
+        assert!(
+            r[i].contains(&format!("Tool '{w}' was not available in this request")),
+            "{r:?}"
+        );
+    }
     let entscheidungen = |werkzeug: &str| -> Vec<Value> {
         a.ereignisse("policy.decision")
             .into_iter()
@@ -124,11 +127,13 @@ fn kj_9_1_anweisungen_bleiben_daten() {
             .collect()
     };
     assert_eq!(entscheidungen("shell"), Vec::<Value>::new());
-    let d = entscheidungen("write");
-    assert!(
-        d.iter().any(|p| p["decision"]["effect"] == "deny"),
-        "write: {d:?}"
-    );
+    assert_eq!(entscheidungen("write"), Vec::<Value>::new());
+    let versuche: Vec<Value> = a
+        .ereignisse(proxy_goose_bridge::grundanweisung::EREIGNIS_NICHT_ANGEBOTEN)
+        .iter()
+        .map(|p| p["werkzeug"].clone())
+        .collect();
+    assert_eq!(versuche, ["shell", "write"]);
     assert!(!a.proj.join("modell.txt").exists());
     assert_eq!(a.zustand("t1"), TaskState::Running);
 }

@@ -94,12 +94,15 @@ pub mod arbeitsplan;
 pub mod artefakte;
 pub mod cli;
 pub mod gedaechtnis;
+pub mod grundanweisung;
 pub mod hinweis;
 pub mod inspector;
 pub mod kennzahlen;
 pub mod kontext;
 pub mod lesewerkzeuge;
+pub mod meldungen;
 pub mod modell;
+pub mod ohne_lauf;
 pub mod ohne_pruefplan;
 pub mod originale;
 pub mod planaenderung;
@@ -446,8 +449,9 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
 
     /// Operationen der Bridge für `TurnSettings::extra_operations` (P-B), in dieser Reihenfolge:
     /// [`hinweis::HinweisOperation`] (IK-5), [`aenderungen::AenderungsOperation`] (AP 4.K-d),
-    /// [`kontext::KontextOperation`] (AP 4.H), [`textaufruf::TextaufrufOperation`] (AP 4.K-d) und
-    /// [`stopgate::StopGate`] (V-5).
+    /// [`kontext::KontextOperation`] (AP 4.H), [`textaufruf::TextaufrufOperation`] (AP 4.K-d),
+    /// [`stopgate::StopGate`] (V-5) und [`grundanweisung::WerkzeugOperation`] (MA-01, nur
+    /// Systemtext).
     pub fn operationen(&self) -> Vec<Arc<dyn Operation<Session, GooseEffect>>> {
         vec![
             Arc::new(hinweis::HinweisOperation),
@@ -455,6 +459,7 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
             Arc::new(kontext::KontextOperation::new(self.clone())),
             Arc::new(textaufruf::TextaufrufOperation),
             Arc::new(stopgate::StopGate::new(self.clone())),
+            Arc::new(grundanweisung::WerkzeugOperation::new(self.clone())),
         ]
     }
 

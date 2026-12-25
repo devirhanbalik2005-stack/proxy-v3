@@ -56,6 +56,7 @@ use rmcp::model::Role;
 use serde_json::{json, Value};
 
 use crate::abbildung::Sitzung;
+use crate::grundanweisung;
 use crate::modell::{
     routing_festhalten, server_pruefen, stufe_erfragen, Modellzugang, Protokoll, EREIGNIS_AUFRUF,
     PROPS_FRIST,
@@ -868,6 +869,30 @@ async fn goose_zug_ausfuehren<F: FsCheck + Send + Sync + 'static>(
     )? {
         crate::lesewerkzeuge::memory_anbieten(&mut erweiterungen);
     }
+    // MA-01: nur anbieten, was in dieser Sitzung erlaubt sein und etwas bewirken kann; die
+    // Grundanweisung passt dazu. Der Inspector prüft weiter jeden Aufruf.
+    let (erweiterungen, anweisung) = messen_sync(
+        Schritt::neu("kontext", "werkzeugliste", "kontext.werkzeugliste"),
+        || {
+            let build = bridge
+                .mit_ablage(|a| crate::pruefung::build_moeglich(a.tm(), &angaben.task_id))
+                .unwrap_or_else(|| Err("event store not available".to_owned()));
+            let (e, angebot) = grundanweisung::filtern(
+                bridge,
+                sitzung,
+                task_zustand.as_str(),
+                lesen.registry().is_some(),
+                build,
+                erweiterungen,
+            );
+            let text = grundanweisung::text(teile.art, &angebot);
+            protokoll(
+                grundanweisung::EREIGNIS_WERKZEUGE,
+                angebot.ereignis(&angaben.session_id, teile.art, &text),
+            )?;
+            Ok::<_, String>((e, text))
+        },
+    )?;
     messen(
         Schritt::neu("goose", "update_provider", "goose.sitzung"),
         async {
@@ -876,6 +901,11 @@ async fn goose_zug_ausfuehren<F: FsCheck + Send + Sync + 'static>(
             })
             .await
             .map_err(|e| format!("extensions of session {}: {e}", angaben.session_id))?;
+            sm.update(&angaben.session_id)
+                .system_prompt_override(Some(anweisung))
+                .apply()
+                .await
+                .map_err(|e| format!("instructions of session {}: {e}", angaben.session_id))?;
             services
                 .update_provider(provider as Arc<dyn Provider>, mc, &angaben.session_id)
                 .await

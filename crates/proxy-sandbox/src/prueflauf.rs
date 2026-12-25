@@ -134,7 +134,11 @@ pub struct TestFehlschlag {
 #[derive(Debug, Clone)]
 pub struct Prueflauf {
     pub ziehung: Ziehung,
+    /// Name des Laufs ([`Rezept::laufname`]).
     pub rezept: String,
+    /// MA-03: nur dieses Testprogramm lief (Name im Arbeitsordner); dann belegt der Lauf das Rezept
+    /// nicht.
+    pub testprogramm: Option<String>,
     pub dateistand: Sha256Hex,
     /// Anzahl der Dateien und Quellen des Auftrags.
     pub dateien: usize,
@@ -172,34 +176,114 @@ fn uebergang(reason: impl Into<String>) -> TransitionInput {
     }
 }
 
+/// MA-01: Warum kein Prüflauf möglich ist, als feste Art. Wer die Meldung für das Modell schreibt,
+/// richtet sich nach ihr und nicht nach dem Wortlaut von [`PlanFehler::text`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fehlerart {
+    /// Für den Task ist kein Prüfplan vorgelegt.
+    KeinPlan,
+    /// Die Freigabe wartet auf einen Menschen.
+    Wartet,
+    /// Ein Mensch hat den Plan abgelehnt.
+    Abgelehnt,
+    /// Die Freigabe wurde zurückgezogen.
+    Zurueckgezogen,
+    /// Alle freigegebenen Läufe sind gezogen.
+    Verbraucht,
+    /// Die Gültigkeit des Plans ist vorbei.
+    Abgelaufen,
+    /// Das verlangte Rezept steht nicht im Plan.
+    RezeptUnbekannt,
+    /// Der Plan hat mehrere Rezepte, und keines wurde genannt.
+    RezeptOffen,
+    /// Das verlangte Testprogramm gibt es nicht, oder der Name ist nicht eindeutig (MA-03).
+    TestUnbekannt,
+    /// Das Rezept hat keine eigenen Testprogramme (MA-03).
+    OhneTestprogramme,
+    /// Plan oder Event Store nicht lesbar oder nicht stimmig.
+    Stoerung,
+}
+
+impl Fehlerart {
+    pub const ALLE: [Fehlerart; 11] = [
+        Fehlerart::KeinPlan,
+        Fehlerart::Wartet,
+        Fehlerart::Abgelehnt,
+        Fehlerart::Zurueckgezogen,
+        Fehlerart::Verbraucht,
+        Fehlerart::Abgelaufen,
+        Fehlerart::RezeptUnbekannt,
+        Fehlerart::RezeptOffen,
+        Fehlerart::TestUnbekannt,
+        Fehlerart::OhneTestprogramme,
+        Fehlerart::Stoerung,
+    ];
+}
+
+/// MA-01: [`Fehlerart`] und der Text für Protokoll und Menschen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlanFehler {
+    pub art: Fehlerart,
+    pub text: String,
+}
+
+impl PlanFehler {
+    fn neu(art: Fehlerart, text: impl Into<String>) -> Self {
+        PlanFehler {
+            art,
+            text: text.into(),
+        }
+    }
+
+    fn stoerung(e: impl std::fmt::Display) -> Self {
+        Self::neu(Fehlerart::Stoerung, e.to_string())
+    }
+}
+
+impl std::fmt::Display for PlanFehler {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.text)
+    }
+}
+
 /// Liest den zuletzt vorgelegten Prüfplan von `haupt` und die Freigabe seines Gegenstands. Fehler,
 /// wenn es keinen Plan gibt, die Freigabe nicht erteilt (oder verbraucht, abgelehnt, zurückgezogen)
 /// oder der Plan abgelaufen ist.
 pub fn freigegebener_plan(tm: &TaskManager, haupt: &str) -> Result<Freigegeben, String> {
-    let (plan, approval_id) = vorgelegter_plan(tm, haupt)?;
-    let a = tm.approval(approval_id).map_err(|e| e.to_string())?;
-    match a.status {
-        ApprovalStatus::Granted => {}
-        ApprovalStatus::Pending => {
-            return Err(format!(
-                "Pruefplan-Freigabe {approval_id} wartet auf einen Menschen"
-            ))
-        }
-        ApprovalStatus::Consumed => {
-            return Err(format!(
-                "alle {} Laeufe der Pruefplan-Freigabe {approval_id} sind verbraucht",
-                plan.max_laeufe
-            ))
-        }
-        s => {
-            return Err(format!(
-                "Pruefplan-Freigabe {approval_id} ist {}",
-                s.as_str()
-            ))
-        }
+    freigabe_lesen(tm, haupt).map_err(|e| e.text)
+}
+
+/// Wie [`freigegebener_plan`], mit der Art des Fehlers (MA-01).
+pub fn freigabe_lesen(tm: &TaskManager, haupt: &str) -> Result<Freigegeben, PlanFehler> {
+    let (plan, approval_id) = vorlage_lesen(tm, haupt)?;
+    let a = tm.approval(approval_id).map_err(PlanFehler::stoerung)?;
+    let art = match a.status {
+        ApprovalStatus::Granted => None,
+        ApprovalStatus::Pending => Some(Fehlerart::Wartet),
+        ApprovalStatus::Consumed => Some(Fehlerart::Verbraucht),
+        ApprovalStatus::Denied => Some(Fehlerart::Abgelehnt),
+        ApprovalStatus::Cancelled => Some(Fehlerart::Zurueckgezogen),
+    };
+    if let Some(art) = art {
+        return Err(PlanFehler::neu(
+            art,
+            match art {
+                Fehlerart::Wartet => {
+                    format!("Pruefplan-Freigabe {approval_id} wartet auf einen Menschen")
+                }
+                Fehlerart::Verbraucht => format!(
+                    "alle {} Laeufe der Pruefplan-Freigabe {approval_id} sind verbraucht",
+                    plan.max_laeufe
+                ),
+                _ => format!("Pruefplan-Freigabe {approval_id} ist {}", a.status.as_str()),
+            },
+        ));
     }
     if tm.store().now_ms() >= plan.gueltig_bis_ms {
-        return Err(format!("Pruefplan {} ist abgelaufen", plan.sha256()));
+        return Err(PlanFehler::neu(
+            Fehlerart::Abgelaufen,
+            format!("Pruefplan {} ist abgelaufen", plan.sha256()),
+        ));
     }
     Ok(Freigegeben {
         plan,
@@ -212,32 +296,51 @@ pub fn freigegebener_plan(tm: &TaskManager, haupt: &str) -> Result<Freigegeben, 
 /// angeforderten Freigabe seines Gegenstands, in jedem Zustand. Für die Entscheidung eines
 /// Menschen (`proxy-goose plan freigeben`, AP 4.G) und für [`freigegebener_plan`].
 pub fn vorgelegter_plan(tm: &TaskManager, haupt: &str) -> Result<(Pruefplan, i64), String> {
+    vorlage_lesen(tm, haupt).map_err(|e| e.text)
+}
+
+/// Wie [`vorgelegter_plan`], mit der Art des Fehlers (MA-01).
+fn vorlage_lesen(tm: &TaskManager, haupt: &str) -> Result<(Pruefplan, i64), PlanFehler> {
     let vorgelegt = tm
         .check_plan(haupt)
-        .map_err(|e| e.to_string())?
-        .ok_or_else(|| format!("fuer {haupt} ist kein Pruefplan vorgelegt"))?;
+        .map_err(PlanFehler::stoerung)?
+        .ok_or_else(|| {
+            PlanFehler::neu(
+                Fehlerart::KeinPlan,
+                format!("fuer {haupt} ist kein Pruefplan vorgelegt"),
+            )
+        })?;
     let plan: Pruefplan = serde_json::from_value(vorgelegt.plan)
-        .map_err(|e| format!("vorgelegter Pruefplan ungueltig: {e}"))?;
+        .map_err(|e| PlanFehler::stoerung(format!("vorgelegter Pruefplan ungueltig: {e}")))?;
     if plan.sha256().as_str() != vorgelegt.sha256 {
-        return Err("vorgelegter Pruefplan passt nicht zu seinem Hash".into());
+        return Err(PlanFehler::stoerung(
+            "vorgelegter Pruefplan passt nicht zu seinem Hash",
+        ));
     }
     let gegenstand = plan.gegenstand();
     let approval_id = tm
         .store()
         .task_events(haupt)
-        .map_err(|e| e.to_string())?
+        .map_err(PlanFehler::stoerung)?
         .into_iter()
         .filter(|e| e.kind == "approval.requested")
         .filter_map(|e| serde_json::from_str::<Value>(&e.payload).ok())
         .filter(|p| p["subject"].as_str() == Some(gegenstand.as_str()))
         .filter_map(|p| p["approval_id"].as_i64())
         .next_back()
-        .ok_or_else(|| format!("keine Freigabe fuer {gegenstand} angefordert"))?;
+        .ok_or_else(|| {
+            PlanFehler::stoerung(format!("keine Freigabe fuer {gegenstand} angefordert"))
+        })?;
     Ok((plan, approval_id))
 }
 
 /// Rezept nach Namen; ohne Namen das einzige Rezept des Plans.
 pub fn rezept_waehlen<'a>(plan: &'a Pruefplan, name: Option<&str>) -> Result<&'a Rezept, String> {
+    rezept_lesen(plan, name).map_err(|e| e.text)
+}
+
+/// Wie [`rezept_waehlen`], mit der Art des Fehlers (MA-01).
+pub fn rezept_lesen<'a>(plan: &'a Pruefplan, name: Option<&str>) -> Result<&'a Rezept, PlanFehler> {
     let namen = || {
         plan.rezepte
             .iter()
@@ -246,15 +349,65 @@ pub fn rezept_waehlen<'a>(plan: &'a Pruefplan, name: Option<&str>) -> Result<&'a
             .join(", ")
     };
     match name {
-        Some(n) => plan
-            .rezept(n)
-            .ok_or_else(|| format!("Rezept {n:?} steht nicht im Pruefplan ({})", namen())),
+        Some(n) => plan.rezept(n).ok_or_else(|| {
+            PlanFehler::neu(
+                Fehlerart::RezeptUnbekannt,
+                format!("Rezept {n:?} steht nicht im Pruefplan ({})", namen()),
+            )
+        }),
         None if plan.rezepte.len() == 1 => Ok(&plan.rezepte[0]),
-        None => Err(format!(
-            "der Pruefplan hat mehrere Rezepte, eines waehlen: {}",
-            namen()
+        None => Err(PlanFehler::neu(
+            Fehlerart::RezeptOffen,
+            format!(
+                "der Pruefplan hat mehrere Rezepte, eines waehlen: {}",
+                namen()
+            ),
         )),
     }
+}
+
+/// Was ein Prüflauf bauen soll: ein Rezept des Plans (`None`: das einzige), davon alles oder nur ein
+/// Testprogramm (MA-03, Name in der Kette nach [`testprogramm_lesen`]).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Laufwahl<'a> {
+    pub rezept: Option<&'a str>,
+    pub testprogramm: Option<&'a str>,
+}
+
+impl<'a> From<Option<&'a str>> for Laufwahl<'a> {
+    fn from(rezept: Option<&'a str>) -> Self {
+        Laufwahl {
+            rezept,
+            testprogramm: None,
+        }
+    }
+}
+
+/// Das Testprogramm von `rezept` unter `vorhanden`, das `wunsch` meint, als Name in der Kette
+/// ([`Rezept::testprogramm_finden`]).
+pub fn testprogramm_lesen(
+    rezept: &Rezept,
+    vorhanden: &[(String, Vec<u8>)],
+    wunsch: &str,
+) -> Result<String, PlanFehler> {
+    if rezept.testprogramme.is_none() {
+        return Err(PlanFehler::neu(
+            Fehlerart::OhneTestprogramme,
+            format!("Rezept {} hat keine Testprogramme", rezept.name),
+        ));
+    }
+    rezept
+        .testprogramm_finden(vorhanden, wunsch)
+        .map_err(|namen| {
+            PlanFehler::neu(
+                Fehlerart::TestUnbekannt,
+                format!(
+                    "Rezept {}: Testprogramm {wunsch:?} nicht (eindeutig) gefunden; vorhanden: {}",
+                    rezept.name,
+                    namen.join(", ")
+                ),
+            )
+        })
 }
 
 /// Nächste freie Kennung `<haupt>.pruef-<n>` (Test-Tasks `<haupt>.pruef-<n>.test` zählen nicht).
@@ -368,6 +521,13 @@ pub struct Kettenlauf {
     pub max_laeufe: u32,
 }
 
+impl Kettenlauf {
+    /// Lief nur ein Testprogramm ([`Rezept::laufname`])?
+    pub fn einzeln(&self) -> bool {
+        self.rezept.contains(':')
+    }
+}
+
 /// Die Prüfläufe von `haupt` mit Kette, ältester zuerst. Prüf-Tasks ohne Kette (Ziehung
 /// gescheitert, vor der Kette abgebrochen) fehlen.
 pub fn kettenlaeufe(tm: &TaskManager, haupt: &str) -> Result<Vec<Kettenlauf>, String> {
@@ -418,7 +578,8 @@ pub struct Fehlerfolge {
 /// Die Folge gleicher Fehler am Ende der Prüfläufe von `haupt` aus dem Prüfplan `plan_sha256`,
 /// wenn der letzte Lauf mit Kette mit Compiler-Fehlern oder mit einem gescheiterten Test (AP 4.E-b)
 /// endete ([`fehler_fingerabdruck`]). Läufe ohne Kette zählen nicht; ein bestandener, anders
-/// gescheiterter oder aus einem anderen Plan gezogener Lauf beendet die Folge.
+/// gescheiterter oder aus einem anderen Plan gezogener Lauf beendet die Folge. Ein bestandener Lauf
+/// mit nur einem Testprogramm (MA-03) beendet sie nicht: Er sagt nichts über den Fehler.
 pub fn fehlerfolge(
     tm: &TaskManager,
     haupt: &str,
@@ -426,6 +587,9 @@ pub fn fehlerfolge(
 ) -> Result<Option<Fehlerfolge>, String> {
     let mut folge: Option<Fehlerfolge> = None;
     for l in kettenlaeufe(tm, haupt)?.into_iter().rev() {
+        if l.einzeln() && l.task.state == TaskState::Completed {
+            continue;
+        }
         let fp = if l.task.state == TaskState::Failed && l.plan_sha256 == plan_sha256.as_str() {
             fehler_fingerabdruck(tm, &l.task.id)
         } else {
@@ -448,13 +612,15 @@ pub fn fehlerfolge(
 /// Führt einen Prüflauf für den Haupt-Task `haupt` aus (siehe Modul). `vorhanden`: Dateien aus dem
 /// Arbeitsordner (Name relativ mit `/`, Inhalt); `programme` und `broker` aus `hello` des
 /// abgeglichenen Brokers; `ablage`: Ablageort des Prüflings (nur für Rezepte mit Testschritt
-/// nötig, AP 4.E-b).
+/// nötig, AP 4.E-b). Ein Lauf mit nur einem Testprogramm ([`Laufwahl`], MA-03) heißt überall
+/// [`Rezept::laufname`]; sein Nachweis nennt diesen Namen statt des Rezepts und genügt dem
+/// Abschlusswächter darum nicht.
 #[allow(clippy::too_many_arguments)]
-pub fn ausfuehren(
+pub fn ausfuehren<'a>(
     tm: &mut TaskManager,
     haupt: &str,
     frei: &Freigegeben,
-    rezept: Option<&str>,
+    wahl: impl Into<Laufwahl<'a>>,
     vorhanden: &[(String, Vec<u8>)],
     dienst: &mut dyn SandboxDienst,
     programme: &[Programmname],
@@ -464,7 +630,10 @@ pub fn ausfuehren(
     ablage: Option<&mut dyn PrueflingAblage>,
 ) -> Result<Prueflauf, PruefFehler> {
     // 1. ohne Ziehung: Rezept, Auftrag, Broker (W-8); bei Testschritt Ablage und Allowlist
-    let r = rezept_waehlen(&frei.plan, rezept).map_err(PruefFehler::vorher)?;
+    let wahl = wahl.into();
+    let r = rezept_waehlen(&frei.plan, wahl.rezept).map_err(PruefFehler::vorher)?;
+    let name = r.laufname(wahl.testprogramm);
+    let testprogramm = wahl.testprogramm.map(|p| r.echter_name(p));
     if r.test.is_some() {
         if ablage.is_none() {
             return Err(PruefFehler::vorher(
@@ -476,7 +645,12 @@ pub fn ausfuehren(
             .map_err(PruefFehler::vorher)?;
     }
     let a = r
-        .auftrag(vorhanden, fristen.schritt, Some(fristen.kette))
+        .auftrag_einzeln(
+            vorhanden,
+            wahl.testprogramm,
+            fristen.schritt,
+            Some(fristen.kette),
+        )
         .map_err(PruefFehler::vorher)?;
     auftrag_pruefen(&a, programme).map_err(PruefFehler::vorher)?;
     frei.plan
@@ -487,20 +661,14 @@ pub fn ausfuehren(
     // 2. Prüf-Task anlegen und ziehen
     let sys = Principal::System;
     let kind = kind_kennung(tm, haupt).map_err(PruefFehler::vorher)?;
-    tm.create(
-        &kind,
-        &format!("Prueflauf {}", r.name),
-        Some(haupt),
-        &[],
-        &sys,
-    )
-    .map_err(|e| PruefFehler::vorher(format!("Pruef-Task nicht angelegt: {e}")))?;
+    tm.create(&kind, &format!("Prueflauf {name}"), Some(haupt), &[], &sys)
+        .map_err(|e| PruefFehler::vorher(format!("Pruef-Task nicht angelegt: {e}")))?;
     for z in [
         TaskState::Analyzing,
         TaskState::Planning,
         TaskState::AwaitingApproval,
     ] {
-        if let Err(e) = tm.transition(&kind, z, uebergang(format!("Prueflauf {}", r.name)), &sys) {
+        if let Err(e) = tm.transition(&kind, z, uebergang(format!("Prueflauf {name}")), &sys) {
             let grund = format!("Pruef-Task {kind}: {e}");
             abbrechen(tm, &kind, &grund);
             return Err(PruefFehler::vorher(grund));
@@ -510,7 +678,7 @@ pub fn ausfuehren(
         &kind,
         frei.approval_id,
         frei.schritt.as_deref(),
-        &format!("Prueflauf {} (Pruefplan {})", r.name, frei.plan.sha256()),
+        &format!("Prueflauf {name} (Pruefplan {})", frei.plan.sha256()),
         &sys,
     ) {
         Ok((_, d)) => d,
@@ -545,6 +713,7 @@ pub fn ausfuehren(
             let lage = TestLage {
                 kind: &kind,
                 rezept: r,
+                name: &name,
                 dateien: &a.dateien,
                 test: t,
                 plan_sha256: frei.plan.sha256(),
@@ -554,7 +723,8 @@ pub fn ausfuehren(
             testlauf(tm, &lage, &bericht, dienst, broker, abbruch, ablage).map(|ergebnis| {
                 Prueflauf {
                     ziehung: ziehung.clone(),
-                    rezept: r.name.clone(),
+                    rezept: name.clone(),
+                    testprogramm: testprogramm.clone(),
                     dateistand: stand.clone(),
                     dateien: a.dateien.len(),
                     quellen: a.quellen.len(),
@@ -574,13 +744,13 @@ pub fn ausfuehren(
                 TaskState::Completed,
                 TransitionInput {
                     reason: format!(
-                        "Prueflauf {}/{}: Rezept {} gebaut (GCC {})",
-                        draw.k, draw.max_runs, r.name, bericht.gcc_version
+                        "Prueflauf {}/{}: Rezept {name} gebaut (GCC {})",
+                        draw.k, draw.max_runs, bericht.gcc_version
                     ),
                     evidence: vec![
                         nachweis(BUILD_NACHWEIS, bericht.kette_id.as_str()),
                         nachweis(FILE_STATE_EVIDENCE, stand.as_str()),
-                        nachweis(RECIPE_EVIDENCE, &r.name),
+                        nachweis(RECIPE_EVIDENCE, &name),
                     ],
                     ..Default::default()
                 },
@@ -592,7 +762,8 @@ pub fn ausfuehren(
             })?;
             Ok(Prueflauf {
                 ziehung,
-                rezept: r.name.clone(),
+                rezept: name.clone(),
+                testprogramm,
                 dateistand: stand.clone(),
                 dateien: a.dateien.len(),
                 quellen: a.quellen.len(),
@@ -605,7 +776,8 @@ pub fn ausfuehren(
             })
         }
         Err(HarnessFehler::Kette { grund, endzustand }) => Ok(Prueflauf {
-            rezept: r.name.clone(),
+            rezept: name.clone(),
+            testprogramm,
             dateistand: stand,
             dateien: a.dateien.len(),
             quellen: a.quellen.len(),
@@ -633,6 +805,8 @@ pub fn ausfuehren(
 struct TestLage<'a> {
     kind: &'a str,
     rezept: &'a Rezept,
+    /// Name des Laufs ([`Rezept::laufname`]), für den Nachweis und die Meldungen.
+    name: &'a str,
     /// Dateien der Kette (fuer die Pfade in der Ausgabe an das Modell).
     dateien: &'a [(String, Vec<u8>)],
     test: &'a Testschritt,
@@ -893,7 +1067,7 @@ fn testlauf(
                     TransitionInput {
                         reason: format!(
                             "Prueflauf {}/{}: Rezept {} gebaut (GCC {}) und getestet",
-                            l.ziehung.k, l.ziehung.max_laeufe, l.rezept.name, bericht.gcc_version
+                            l.ziehung.k, l.ziehung.max_laeufe, l.name, bericht.gcc_version
                         ),
                         evidence: vec![
                             nachweis(
@@ -902,7 +1076,7 @@ fn testlauf(
                                 bericht.kette_id.as_str(),
                             ),
                             nachweis(FILE_STATE_EVIDENCE, CheckStatus::Passed, l.stand.as_str()),
-                            nachweis(RECIPE_EVIDENCE, CheckStatus::Passed, &l.rezept.name),
+                            nachweis(RECIPE_EVIDENCE, CheckStatus::Passed, l.name),
                             nachweis(TEST_EVIDENCE, CheckStatus::Passed, &test_id),
                         ],
                         ..Default::default()
@@ -925,7 +1099,7 @@ fn testlauf(
     }
     let grund = format!(
         "Test von Rezept {} gescheitert (Ende {ende}, Exit {exit_code})",
-        l.rezept.name
+        l.name
     );
     scheitern(tm, &test_id, &grund);
     scheitern(tm, kind, &grund);
@@ -966,6 +1140,7 @@ mod tests {
             ziel: PlanZiel::Objekte(true),
             abbildung: Vec::new(),
             einzeldateien: Vec::new(),
+            testprogramme: None,
             beigaben: Vec::new(),
             test: None,
         }
@@ -1440,6 +1615,7 @@ mod tests {
             ziel: PlanZiel::Programm(s("tests.exe")),
             abbildung: Vec::new(),
             einzeldateien: Vec::new(),
+            testprogramme: None,
             beigaben: Vec::new(),
             test: Some(Testschritt {
                 argumente: argumente.iter().map(|a| s(a)).collect(),
@@ -1635,6 +1811,7 @@ mod tests {
                 nach: s("src"),
             }],
             einzeldateien: Vec::new(),
+            testprogramme: None,
             beigaben: vec![
                 crate::pruefplan::Beigabe {
                     name: s("fest/f.h"),
@@ -1915,5 +2092,185 @@ mod tests {
             .expect_err("keine Testziehung");
         assert!(e.to_string().contains("Testziehung"), "{e}");
         assert_eq!(b.starts, 0);
+    }
+
+    /// Rezept der Version 5: `unit/test_*.c` sind eigene Testprogramme.
+    fn rezept_v5() -> Rezept {
+        let beigabe = |name: &str, inhalt: &str| crate::pruefplan::Beigabe {
+            name: s(name),
+            inhalt: s(inhalt),
+        };
+        let mut r = rezept_mit_test(&[]);
+        r.dateien = vec![
+            s("src/*.c"),
+            s("unit/*.c"),
+            s("include/*.h"),
+            s("huelle.h"),
+            s("alle.c"),
+        ];
+        r.quellen = vec![s("src/*.c"), s("alle.c")];
+        r.beigaben = vec![
+            beigabe("huelle.h", "#include PROGRAMM_DATEI\n"),
+            beigabe("alle.c", "#include \"programme.inc\"\n"),
+        ];
+        r.testprogramme = Some(crate::pruefplan::Testprogramme {
+            muster: vec![s("unit/test_*.c")],
+            huelle: s("huelle.h"),
+            einzeln: vec![s("src/*.c"), s("alle.c")],
+        });
+        r
+    }
+
+    /// MA-03: Ein bestandener Lauf mit nur einem Testprogramm belegt das Rezept nicht: Er heißt
+    /// anders, und der Abschlusswächter lehnt ihn als Nachweis ab. Der ganze Lauf danach genügt.
+    #[test]
+    fn einzelnes_testprogramm_ist_kein_nachweis_fuer_das_rezept() {
+        let (_d, mut tm) = manager();
+        let mut ablage = SpeicherAblage::default();
+        let (mut b, starts) = broker_mit_pruefling(&mut tm, &ablage);
+        let p = plan_in_version(
+            &tm,
+            &b,
+            8,
+            vec![rezept_v5()],
+            crate::pruefplan::PLAN_VERSION_TESTPROGRAMME,
+        );
+        vorlegen(&mut tm, &p, true);
+        let mut d = dateien(false);
+        for t in ["unit/test_a.c", "unit/test_b.c"] {
+            d.push((s(t), b"int main(void) { return 0; }\n".to_vec()));
+        }
+        let mut lauf = |tm: &mut TaskManager, programm: Option<&str>| {
+            let frei = freigegebener_plan(tm, "h").expect("frei");
+            let pr = b.programmnamen();
+            ausfuehren(
+                tm,
+                "h",
+                &frei,
+                Laufwahl {
+                    rezept: None,
+                    testprogramm: programm,
+                },
+                &d,
+                &mut b,
+                &pr,
+                &info(),
+                Fristen::default(),
+                &AtomicBool::new(false),
+                Some(&mut ablage),
+            )
+        };
+        // Unbekanntes Testprogramm: kein Lauf, keine Ziehung
+        let e = lauf(&mut tm, Some("unit/test_c.c")).expect_err("unbekannt");
+        assert!(
+            e.ziehung.is_none() && e.grund.contains("test_c"),
+            "{}",
+            e.grund
+        );
+        assert_eq!(pruef_tasks(&tm, "h").expect("tasks").len(), 0);
+
+        let l = lauf(&mut tm, Some("unit/test_b.c")).expect("lauf");
+        assert_eq!(l.rezept, "tests:unit/test_b.c");
+        assert_eq!(l.testprogramm.as_deref(), Some("unit/test_b.c"));
+        let PruefErgebnis::Bestanden { nachweis, .. } = &l.ergebnis else {
+            panic!("PASS erwartet: {:?}", l.ergebnis);
+        };
+        let kette = &kettenlaeufe(&tm, "h").expect("laeufe")[0];
+        assert_eq!(kette.rezept, "tests:unit/test_b.c");
+        let frei = freigegebener_plan(&tm, "h").expect("frei");
+        assert_eq!(
+            bestandener_lauf(&tm, "h", &frei, "tests", &l.dateistand).expect("lesen"),
+            None
+        );
+        assert_eq!(
+            bestandener_lauf(&tm, "h", &frei, &l.rezept, &l.dateistand).expect("lesen"),
+            Some(nachweis.clone())
+        );
+        abschluss(&mut tm, &[nachweis]).expect_err("kein Abschluss mit einem Einzeltest");
+        assert_ne!(tm.get("h").expect("h").state, TaskState::Completed);
+
+        let l = lauf(&mut tm, None).expect("lauf");
+        assert_eq!((l.rezept.as_str(), l.ziehung.k), ("tests", 2));
+        assert_eq!(l.testprogramm, None);
+        let PruefErgebnis::Bestanden { nachweis, .. } = &l.ergebnis else {
+            panic!("PASS erwartet: {:?}", l.ergebnis);
+        };
+        abschluss(&mut tm, &[nachweis]).expect("abschluss");
+        assert_eq!(starts.lock().expect("s").argv.len(), 2);
+        assert!(tm.projection_matches_events().expect("proj"));
+    }
+
+    /// MA-03: Ein bestandener Einzellauf zwischen zwei gleichen Fehlern beendet die Folge nicht; ein
+    /// gescheiterter zählt mit.
+    #[test]
+    fn fehlerfolge_mit_einzellaeufen() {
+        let (_d, mut tm) = manager();
+        let mut ablage = SpeicherAblage::default();
+        let (mut b, _) = broker_mit_pruefling(&mut tm, &ablage);
+        let p = plan_in_version(
+            &tm,
+            &b,
+            8,
+            vec![rezept_v5()],
+            crate::pruefplan::PLAN_VERSION_TESTPROGRAMME,
+        );
+        vorlegen(&mut tm, &p, true);
+        let mut d = dateien(false);
+        d.push((
+            s("unit/test_a.c"),
+            b"int main(void) { return 0; }\n".to_vec(),
+        ));
+        d.push((s("unit/test_b.c"), b"int main(void) { FEHLER }\n".to_vec()));
+        for (programm, folge) in [
+            (None, 1),
+            (Some("unit/test_a.c"), 1),
+            (None, 2),
+            (Some("unit/test_a.c"), 2),
+            (Some("unit/test_b.c"), 3),
+        ] {
+            let frei = freigegebener_plan(&tm, "h").expect("frei");
+            let pr = b.programmnamen();
+            let l = ausfuehren(
+                &mut tm,
+                "h",
+                &frei,
+                Laufwahl {
+                    rezept: None,
+                    testprogramm: programm,
+                },
+                &d,
+                &mut b,
+                &pr,
+                &info(),
+                Fristen::default(),
+                &AtomicBool::new(false),
+                Some(&mut ablage),
+            )
+            .expect("lauf");
+            assert_eq!(
+                matches!(l.ergebnis, PruefErgebnis::Bestanden { .. }),
+                programm == Some("unit/test_a.c"),
+                "{:?}",
+                l.ergebnis
+            );
+            let f = fehlerfolge(&tm, "h", &p.sha256())
+                .expect("f")
+                .expect("Folge");
+            assert_eq!(f.kinder.len(), folge, "{programm:?}: {f:?}");
+        }
+    }
+
+    #[test]
+    fn testprogramm_lesen_nennt_die_art_des_fehlers() {
+        let d = vec![(s("unit/test_a.c"), b"x".to_vec())];
+        assert_eq!(
+            testprogramm_lesen(&rezept_v5(), &d, "test_a").as_deref(),
+            Ok("unit/test_a.c")
+        );
+        let e = testprogramm_lesen(&rezept_v5(), &d, "test_z").expect_err("unbekannt");
+        assert_eq!(e.art, Fehlerart::TestUnbekannt);
+        assert!(e.text.contains("vorhanden: test_a"), "{e}");
+        let e = testprogramm_lesen(&rezept_mit_test(&[]), &d, "test_a").expect_err("ohne");
+        assert_eq!(e.art, Fehlerart::OhneTestprogramme);
     }
 }

@@ -2077,3 +2077,56 @@ nicht anders angegeben.
 - **Nachweis:** `crates/proxy-diagnostics/tests/auswertung.rs`, `goose-bridge/.../tests/spur.rs`,
   `ressourcen/tests/`, `crates/proxy-sandbox/tests/architektur.rs`. Die 91 Läufe von K2 ergeben in der
   Auswertung dieselben Summen wie `proxy-goose kennzahlen` (1.365 Werte, Daten außerhalb des Repositorys).
+
+## ADR-033: Werkzeugliste, Prüfläufe und Prüfplan nach der Ursachenanalyse (Paket 1, MA-01 bis MA-03)
+
+- **Status:** Verbesserungsplan `ap4/AP4_ANALYSE_LEISTUNGSEINBUSSEN.md`, Paket 1 freigegeben am 25.12.2026,
+  14:28 („Broker, Sandbox und Richtlinie bleiben gleich“). Umgesetzt, noch nicht abgenommen.
+- **Kontext:** K2 und K2b zeigen drei Ursachen, die im Proxy selbst liegen. Goose stellt sich dem Modell als
+  Agent mit Terminal vor und bietet Werkzeuge an, die der Proxy immer ablehnt. `build` und Stop-Gate zogen
+  Prüfläufe für unveränderte Dateien, und ein verbrauchtes Kontingent nahm einem bestandenen Stand den
+  Nachweis. Der Prüfplan baute neue Testdateien nicht und ohne die Warnschalter des Projekts; Läufe endeten
+  mit PASS und fielen in der verdeckten Prüfung durch.
+- **Entscheidung (Werkzeugliste, MA-01):** Vor jedem Zug fehlt, was in dieser Sitzung in jedem Fall abgelehnt
+  würde (Invariante, Phase, Richtlinie ohne Pfad, `build` ohne geltenden Prüfplan, Registry-Werkzeuge ohne
+  Registry). Hängt die Entscheidung vom Pfad ab, bleibt das Werkzeug. Die Liste ist keine Sicherheitsgrenze:
+  Der Inspector entscheidet weiter über jeden Aufruf.
+- **Entscheidung (Grundanweisung, MA-01):** Der Proxy ersetzt den Systemtext von Goose über
+  `system_prompt_override` der Sitzung und die Abschnitte der Erweiterungen über `Operation::prompt_parts`;
+  Goose bleibt ohne neuen Patch. Der Text nennt nur angebotene Werkzeuge und enthält nie Text aus Auftrag
+  oder Projekt. Er ist je Phase fest, damit der Anfang der Anfrage gleich bleibt (H-V9).
+- **Entscheidung (Meldungen, MA-01):** Jeder Fehler vor einem Prüflauf hat eine Art
+  (`prueflauf::Fehlerart`) und zu jeder Art einen nächsten Schritt; die Zuordnung ist ein `match` ohne
+  Auffangfall.
+- **Entscheidung (kein Lauf ohne Änderung, MA-02):** Gibt es zum aktuellen Dateistand schon ein Ergebnis aus
+  demselben Plan, antworten `build` und Stop-Gate damit, ohne Ziehung. Ein Lauf ohne Urteil (Zeitgrenze,
+  Absturz) zählt nicht als Ergebnis. Ein bestandener Stand behält seinen Nachweis, auch wenn das Kontingent
+  verbraucht ist; Widerruf und Ablauf der Freigabe gelten weiter. Dreimal derselbe Fehler ohne Änderung oder
+  zwei Ablehnungen ohne verbleibenden Lauf beenden den Zug mit `NOT_VERIFIED`.
+- **Entscheidung (Prüfplan Version 5, MA-03):** Ein Rezept kann `testprogramme` nennen: `muster` für Dateien
+  mit eigenem `main`, eine `huelle` aus den Beigaben und `einzeln`, die Quellen eines Laufs mit nur einem
+  Programm. Der Kern erzeugt je Datei eine kleine Quelle und die Liste `programme.inc`. So wird auch eine
+  Testdatei gebaut und ausgeführt, die es bei der Freigabe noch nicht gab. Ein Plan hat Version 5 genau dann,
+  wenn ein Rezept das Feld nennt; die kanonische Form und die Hashes der Versionen 1 bis 4 bleiben gleich.
+- **Entscheidung (ein Prüfprogramm statt vieler):** Die Testprogramme laufen nacheinander in einem Programm,
+  jedes mit eigenem `main` unter einem anderen Assembler-Namen. Ein Programm je Datei hätte je Datei eine
+  Ziehung gebraucht oder den Broker geändert.
+- **Entscheidung (Feld `test`):** `build` mit `test` baut und startet nur dieses Testprogramm. Der Lauf zählt
+  zum Kontingent und heißt `<rezept>:<datei>`. Weil ein Rezeptname nie einen Doppelpunkt enthält, belegt er
+  das Rezept weder für das Stop-Gate noch für den Abschlusswächter. Ein bestandener Einzellauf beendet auch
+  keine Folge gleicher Fehler (IK-2).
+- **Entscheidung (gelesen ist nicht übersetzt):** `Rezept::abdeckung` unterscheidet drei Stufen. Eine geänderte
+  Quelle, die der Plan nur liest, steht als Warnung am Abschluss (`COMPLETED_WITH_WARNINGS`).
+- **Entscheidung (Warnschalter):** `vorlagen_bauen.sh` liest die Schalter aus `cmake/ClibWarnings.cmake` am
+  festen Commit. Die Vorlage ist damit so streng wie das Projekt.
+- **Verworfen:** eigene Werkzeugliste als Patch in Goose; ein CMake-Lauf im Container (neue Programme in der
+  Allowlist); den Prüfplan nach jeder neuen Testdatei neu freigeben (hielte jeden Lauf an).
+- **Grenzen:** Eine Testdatei, die das Projekt nicht in `CMakeLists.txt` einträgt, baut der Proxy trotzdem;
+  ihr Fehler macht den Lauf rot, obwohl das Projekt ihn nicht sähe. Rein inhaltliche Fehler, die kein
+  sichtbarer Test zeigt, bleiben unentdeckt. Höchstens 32 Quellen je Lauf (`gcc::MAX_QUELLEN`). Die Vorlage
+  `meta` (B05) baut weiter nur.
+- **Nicht geändert:** Broker, Sandbox, Allowlist, Richtlinie und ihre Regeln, Freigaben, Zahl der Läufe je
+  Freigabe, Goose und seine Patches, Aufgabenpaket.
+- **Nachweis:** `goose-bridge/.../tests/grundanweisung.rs`, `ohne_lauf.rs`, `testprogramme.rs`;
+  `pruefplan::tests::v5_*`, `prueflauf::tests::einzelnes_testprogramm_ist_kein_nachweis_fuer_das_rezept`;
+  `crates/proxy-sandbox/tests/k2_vorlagen.rs`; `bench/k2/vorlagen_pruefen.sh` (17 Aufgaben, 5 Gegenproben).

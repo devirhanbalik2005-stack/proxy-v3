@@ -178,7 +178,12 @@ fn kj_8_1_und_8_3_nur_gueltige_eintraege_als_daten() {
         r[6]
     );
     assert!(r[7].contains("unexpected argument"), "{}", r[7]);
-    assert!(r[8].contains("NOT_SUPPORTED"), "ohne Registry: {}", r[8]);
+    // Ohne Registry steht das Werkzeug seit MA-01 nicht in der Liste; Goose antwortet selbst
+    assert!(
+        r[8].contains("Tool 'proxy_knowledge__find_function' was not available in this request"),
+        "ohne Registry: {}",
+        r[8]
+    );
     let alle = anfragen[9].to_string();
     for geheim in [
         "GEHEIM-DREI",

@@ -50,7 +50,7 @@ pub const BYTES_JE_TOKEN: usize = 3;
 /// E-V4: Die Originale dürfen höchstens diesen Teil des Kontexts belegen (ein Viertel).
 pub const ANTEIL_KONTEXT: usize = 4;
 
-fn sha256(text: &str) -> String {
+pub(crate) fn sha256(text: &str) -> String {
     Sha256Hex::von_bytes(text.as_bytes()).as_str().to_owned()
 }
 
