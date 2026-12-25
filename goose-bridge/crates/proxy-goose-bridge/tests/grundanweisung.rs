@@ -154,6 +154,7 @@ fn liste_und_text_je_plan_und_richtlinie() {
         assert_eq!(angeboten(&anfragen[0]), sortiert(&soll), "{fall}");
         anfragen.iter().for_each(text_passt_zur_liste);
         let s = system(&anfragen[0]);
+        assert_eq!(s.matches(ABLEHNUNG).count(), 1, "{fall}: {s}");
         assert_eq!(
             s.contains("Nothing can be compiled or tested in this session."),
             !plan,
@@ -335,6 +336,46 @@ fn grundtext_je_phase() {
         // kürzer als der Text, den Goose bisher schickte (3.206 Zeichen)
         assert!(t.len() < 2_400, "{} Zeichen", t.len());
         assert!(!t.contains('{') && !t.contains('}'), "Vorlagenzeichen: {t}");
+    }
+}
+
+/// Regel zu abgelehnten Aufrufen, wörtlich nach der Vorgabe vom 25.12.2026: Ein anderer Weg ist nur
+/// erlaubt, wenn er für sich zulässig ist und die Ablehnung nicht umgeht.
+const ABLEHNUNG: &str = "If a call is refused, read the reason. Do not repeat the refused call or \
+try another tool to bypass the restriction. Use another method only if it is independently \
+permitted and does not circumvent the refusal. Otherwise, stop and explain what is missing.";
+
+/// Die Regel steht in jeder Fassung der Grundanweisung genau einmal, mit und ohne Prüfplan und in
+/// der Planung, und die frühere Aufforderung, einen anderen Weg zu nehmen, in keiner.
+#[test]
+fn regel_zu_abgelehnten_aufrufen_in_jeder_fassung() {
+    let mit = |n: &[&str]| Angebot {
+        angeboten: n.iter().map(|s| (*s).to_owned()).collect(),
+        weggelassen: Vec::new(),
+    };
+    for (fassung, t) in [
+        (
+            "mit Prüfplan",
+            grundanweisung::text(Zugart::Ausfuehrung, &mit(&["edit", WERKZEUG_VOLL])),
+        ),
+        (
+            "ohne Prüfplan",
+            grundanweisung::text(Zugart::Ausfuehrung, &mit(&["edit"])),
+        ),
+        (
+            "Schritt",
+            grundanweisung::text(Zugart::Schritt, &mit(&["edit", WERKZEUG_VOLL])),
+        ),
+        (
+            "Planung",
+            grundanweisung::text(Zugart::Plan, &mit(&["tree", EINREICHEN])),
+        ),
+    ] {
+        let zeile = format!("\n- {ABLEHNUNG}\n");
+        assert_eq!(t.matches(&zeile).count(), 1, "{fassung}: {t}");
+        for alt in ["use another way", "The same call is refused again"] {
+            assert!(!t.contains(alt), "{fassung}: {alt:?} in {t}");
+        }
     }
 }
 

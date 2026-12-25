@@ -2095,6 +2095,11 @@ nicht anders angegeben.
   `system_prompt_override` der Sitzung und die Abschnitte der Erweiterungen über `Operation::prompt_parts`;
   Goose bleibt ohne neuen Patch. Der Text nennt nur angebotene Werkzeuge und enthält nie Text aus Auftrag
   oder Projekt. Er ist je Phase fest, damit der Anfang der Anfrage gleich bleibt (H-V9).
+- **Entscheidung (Regel zu abgelehnten Aufrufen, 25.12.2026, 18:21):** Der erste Entwurf forderte nach einer
+  Ablehnung dazu auf, einen anderen Weg zu nehmen („use another way“). Das konnte als Aufforderung zum
+  Umgehen gelesen werden. Jetzt ist ein anderer Weg nur zulässig, wenn er für sich erlaubt ist und die
+  Ablehnung nicht umgeht; sonst endet die Arbeit mit einer Erklärung. Der Satz gilt in jeder Fassung, auch in
+  der Planung. Er ist eine Anweisung an das Modell; die Sperre bleibt allein die Richtlinie (AE-9).
 - **Entscheidung (Meldungen, MA-01):** Jeder Fehler vor einem Prüflauf hat eine Art
   (`prueflauf::Fehlerart`) und zu jeder Art einen nächsten Schritt; die Zuordnung ist ein `match` ohne
   Auffangfall.
@@ -2124,9 +2129,10 @@ nicht anders angegeben.
 - **Grenzen:** Eine Testdatei, die das Projekt nicht in `CMakeLists.txt` einträgt, baut der Proxy trotzdem;
   ihr Fehler macht den Lauf rot, obwohl das Projekt ihn nicht sähe. Rein inhaltliche Fehler, die kein
   sichtbarer Test zeigt, bleiben unentdeckt. Höchstens 32 Quellen je Lauf (`gcc::MAX_QUELLEN`). Die Vorlage
-  `meta` (B05) baut weiter nur.
+  `meta` (B05) baut weiter nur. Offen und schon vor Paket 1 so: `tree` auf einen Ordner zeigt auch Namen und
+  Zeilenzahl aus einem darunter gesperrten Ordner (AE-10).
 - **Nicht geändert:** Broker, Sandbox, Allowlist, Richtlinie und ihre Regeln, Freigaben, Zahl der Läufe je
   Freigabe, Goose und seine Patches, Aufgabenpaket.
-- **Nachweis:** `goose-bridge/.../tests/grundanweisung.rs`, `ohne_lauf.rs`, `testprogramme.rs`;
+- **Nachweis:** `goose-bridge/.../tests/grundanweisung.rs`, `ausweichen.rs`, `ohne_lauf.rs`, `testprogramme.rs`;
   `pruefplan::tests::v5_*`, `prueflauf::tests::einzelnes_testprogramm_ist_kein_nachweis_fuer_das_rezept`;
   `crates/proxy-sandbox/tests/k2_vorlagen.rs`; `bench/k2/vorlagen_pruefen.sh` (17 Aufgaben, 5 Gegenproben).

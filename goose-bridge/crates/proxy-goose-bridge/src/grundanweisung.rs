@@ -294,8 +294,9 @@ fn text_fuer(art: Zugart, angebot: &Angebot, system: &str) -> String {
         });
     }
     regeln.push(
-        "If a call is refused, read the reason and use another way. The same call is refused \
-         again.",
+        "If a call is refused, read the reason. Do not repeat the refused call or try another tool \
+         to bypass the restriction. Use another method only if it is independently permitted and \
+         does not circumvent the refusal. Otherwise, stop and explain what is missing.",
     );
     regeln.push("If something cannot be done here, say in your answer what is missing.");
     regeln.push("Paths are relative to the project directory and use `/`.");

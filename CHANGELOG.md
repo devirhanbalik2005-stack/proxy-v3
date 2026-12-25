@@ -827,6 +827,8 @@
 - Paket 1 aus der Ursachenanalyse (ADR-033), MA-01: Modul `grundanweisung` mit Werkzeugliste je Zug und eigenem
   Systemtext statt der Vorlage von Goose; Ereignisse `goose.werkzeuge` und `goose.werkzeug_nicht_angeboten`;
   Modul `meldungen` mit einem nächsten Schritt zu jeder `prueflauf::Fehlerart`.
+- Paket 1, MA-01: Die Regel zu abgelehnten Aufrufen im Systemtext verbietet, eine Ablehnung zu umgehen; ein
+  anderer Weg nur, wenn er für sich erlaubt ist. Neue Tests `ausweichen.rs` (AE-9).
 - Paket 1, MA-02: `build` und Stop-Gate antworten zu unveränderten Dateien mit dem festgehaltenen Ergebnis, ohne
   Prüflauf (Modul `ohne_lauf`, Ereignis `goose.build_ohne_lauf`).
 - Paket 1, MA-03: Prüfplan Version 5 mit `testprogramme`; Werkzeug `build` mit dem Feld `test` für ein einzelnes
