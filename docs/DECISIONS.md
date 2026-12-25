@@ -2129,8 +2129,8 @@ nicht anders angegeben.
 - **Grenzen:** Eine Testdatei, die das Projekt nicht in `CMakeLists.txt` einträgt, baut der Proxy trotzdem;
   ihr Fehler macht den Lauf rot, obwohl das Projekt ihn nicht sähe. Rein inhaltliche Fehler, die kein
   sichtbarer Test zeigt, bleiben unentdeckt. Höchstens 32 Quellen je Lauf (`gcc::MAX_QUELLEN`). Die Vorlage
-  `meta` (B05) baut weiter nur. Offen und schon vor Paket 1 so: `tree` auf einen Ordner zeigt auch Namen und
-  Zeilenzahl aus einem darunter gesperrten Ordner (AE-10).
+  `meta` (B05) baut weiter nur. Schon vor Paket 1 so: `tree` auf einen Ordner zeigt auch Namen und
+  Zeilenzahl aus einem darunter gesperrten Ordner (AE-10; geschlossen mit ADR-035).
 - **Nicht geändert:** Broker, Sandbox, Allowlist, Richtlinie und ihre Regeln, Freigaben, Zahl der Läufe je
   Freigabe, Goose und seine Patches, Aufgabenpaket.
 - **Nachweis:** `goose-bridge/.../tests/grundanweisung.rs`, `ausweichen.rs`, `ohne_lauf.rs`, `testprogramme.rs`;
@@ -2173,3 +2173,48 @@ nicht anders angegeben.
 - **Nachweis:** `.github/ci/stufe_pruefen.sh` (44 Fälle, 9 Gegenproben von Hand). Nachgerechnet mit 174
   früheren Pushes: 35 Dokumente, 66 normal, 73 Messpaket, 1.317 statt 2.123 Aufträge; jeder Lauf mit einem
   Fehler wäre auch mit der Auswahl rot geworden.
+
+## ADR-035: Warten auf den Event Store, `tree` über gesperrten Ordnern
+
+- **Status:** Plan `ap4/AP4_SCHRITT4_PLAN.md` freigegeben am 25.12.2026, 20:29 (`tree` mit Weg A).
+- **Kontext (Event Store):** Der Test mit zwei Verbindungen scheiterte in der Windows-CI vereinzelt mit
+  „database is locked“, erst nach der ganzen Wartezeit. SQLite reiht Wartende nicht ein: Wer fragt, während
+  die Sperre frei ist, bekommt sie. Die eingebaute Wartefunktion (`busy_timeout`) fragt bald nur noch alle
+  100 ms. Schreibt die andere Verbindung ohne Pause auf eine langsame Platte, ist die Sperre jeweils nur
+  Mikrosekunden frei, und die Fragen gehen daneben. Mit einer künstlich verlangsamten Platte ließ sich das
+  unter Linux nachstellen.
+- **Entscheidung (Warten):** Wer wartet, fragt alle 0,5 bis 3 ms. Wer 50 ms lang ohne Lücke geschrieben hat,
+  macht vor der nächsten Transaktion 5 ms Pause; in dieser Lücke fragt jeder Wartende mindestens einmal.
+  Häufiger fragen allein genügte nicht: Bei 40 ms je Transaktion blieb es Glück, die Lücke zu treffen.
+  Einzelne Schreibvorgänge und kurze Folgen warten nie.
+- **Gleich geblieben:** Grenze von 10 s, danach derselbe Fehler; Format, Schema und Hash-Kette; Lesen.
+- **Kontext (`tree`, AE-10):** Das Werkzeug von Goose läuft selbst durch die Unterordner. Die Richtlinie sah nur
+  den genannten Pfad; so kamen Namen und Zeilenzahl aus einem gesperrten Unterordner zum Modell, nie der
+  Inhalt.
+- **Entscheidung (`tree`, Weg A):** Vor jedem erlaubten `tree` geht der Inspector dieselben Ordner durch, so tief
+  wie das Werkzeug, und fragt die Regeln nach jedem Eintrag (`proxy-goose-bridge::baum`). Ist einer gesperrt
+  oder braucht er eine Freigabe, wird der ganze Aufruf abgelehnt. Die Entscheidung über den Eintrag steht mit
+  Pfad als `policy.decision` im Event Store. Das Modell liest, dass es einen anderen Unterordner oder eine
+  kleinere Tiefe nehmen kann, aber nicht, was gesperrt ist.
+- **Entscheidung (im Zweifel sichtbar):** Einträge in `.gitignore` zählen mit, obwohl Goose sie weglässt. Namen
+  mit Punkt am Anfang zeigt Goose nur, wenn ein Muster mit `!` sie zurückholt; sie zählen, sobald ein solches
+  Muster passen könnte oder dieselbe Nachricht des Modells Dateien schreibt. Mehr als 200.000 Einträge:
+  Ablehnung.
+- **Ohne Sperre wie bisher:** Hat die Regeldatei nur `allow`-Regeln, liest die Prüfung nichts. Das gilt auch für
+  die Regeln der Messungen (`bench/k2/regeln.toml`).
+- **Verworfen:** ein eigenes `tree` (doppelte Funktion, neue Abhängigkeit oder ungenaue Regeln zu `.gitignore`);
+  ein Patch in Goose; Namen aus der fertigen Ausgabe streichen (sie stünde vorher in der Sitzung von Goose).
+- **Entscheidung (Einbinden im Bau, AE-11):** Vorerst nur ein Test. G-09 bindet mit dem echten Broker und GCC 15.2
+  Dateien mit absolutem Pfad ein: aus dem Benutzerprofil und aus fremden Ordnern auf den Laufwerken (erwartet:
+  nicht lesbar) und aus Windows (erwartet: lesbar). Danach wird über die Grenze entschieden.
+- **Grenzen:** `tree` wird auch abgelehnt, wenn der gesperrte Ordner in `.gitignore` steht. Nicht gelesen werden
+  Muster mit `!` in der Git-Konfiguration des Benutzers (`core.excludesFile`). Die Prüfung gilt für den
+  Zeitpunkt des Aufrufs. `analyze` von Goose liefe ebenso durch Unterordner; keine Proxy-Sitzung bietet es an,
+  und seine Prüfung sieht weiter nur den genannten Pfad.
+- **Nicht geändert:** Broker, Sandbox, `proxy-policy` und Regeldateien, Freigaben, Goose und seine Patches,
+  Abhängigkeiten, Aufgabenpaket. Kein Test entfernt oder abgeschwächt; `ausweichen.rs` prüft jetzt auch Namen.
+- **Nachweis:** `proxy-store`: `a_busy_writer_does_not_starve_another_connection`,
+  `waiting_for_a_lock_ends_after_ten_seconds`, zwei Einheitentests; `two_connections_…` unverändert, auch mit
+  25, 45 und 60 ms je Schreibvorgang der Platte. `baum::tests`, darunter `wie_das_echte_werkzeug` (1.000
+  zufällige Ordner gegen das echte `tree`); `inspector.rs`: `tree_zeigt_nichts_gesperrtes`; `ausweichen.rs`;
+  `hinweis.rs`. Neun Gegenproben, alle erkannt. G-09 läuft nur in der Windows-CI.

@@ -8,7 +8,7 @@ use gemeinsam::{anfrage, aufbau, aufbau_mit, erlaubt, pruefen, unter, wurzel};
 use goose::conversation::message::ToolRequest;
 use goose::permission::permission_judge::PermissionCheckResult;
 use goose::tool_inspection::apply_inspection_results_to_permissions;
-use proxy_goose_bridge::inspector::NAME;
+use proxy_goose_bridge::inspector::{GRUND_GESPERRTER_EINTRAG, NAME};
 use proxy_goose_bridge::{Bridge, Sitzung};
 use proxy_policy::fs::FakeFs;
 use proxy_tasks::Principal;
@@ -540,6 +540,113 @@ async fn schreiben_nur_im_zustand_running() {
         e[0].reason
     );
     assert!(erlaubt(&e[1]), "{}", e[1].reason);
+}
+
+/// AE-10 (ADR-035): Ein erlaubtes `tree` wird abgelehnt, wenn weiter unten etwas gesperrt ist oder
+/// eine Freigabe verlangt. Im Event Store steht die Entscheidung mit dem Pfad, im Ergebnis nicht.
+#[tokio::test]
+async fn tree_zeigt_nichts_gesperrtes() {
+    let ordner = tempfile::tempdir().expect("tempdir");
+    let proj = gemeinsam::pruefaufbau::real(ordner.path()).join("proj");
+    for rel in [
+        "src/lib/a.c",
+        "daten/tief/geheim/x.c",
+        "frage/f.c",
+        ".punkt/p.c",
+    ] {
+        let p = proj.join(rel);
+        std::fs::create_dir_all(p.parent().expect("Ordner")).expect("mkdir");
+        std::fs::write(p, "x\n").expect("Datei");
+    }
+    let regel = |id: &str, wirkung: &str, rel: &str| {
+        format!(
+            "[[rule]]\nid = \"{id}\"\neffect = \"{wirkung}\"\ncategories = [\"read\"]\n\
+             paths = ['{}']\n",
+            proj.join(rel).display()
+        )
+    };
+    let toml = [
+        "version = 1\n[[rule]]\nid = \"w\"\neffect = \"allow\"\ncategories = [\"mcp\"]\n\
+         tools = [\"tree\", \"developer__tree\", \"write\"]\n"
+            .to_owned(),
+        regel("lesen", "allow", ""),
+        regel("geheim", "deny", "daten/tief/geheim"),
+        regel("frage", "require_approval", "frage"),
+        regel("punkt", "deny", ".punkt"),
+    ]
+    .concat();
+    let a = aufbau_mit(FakeFs::default(), &toml);
+    a.bridge
+        .sitzung_anmelden(
+            "s2",
+            Sitzung {
+                arbeitsordner: proj.clone(),
+                ..gemeinsam::sitzung("t1")
+            },
+        )
+        .expect("anmelden");
+    let bridge = &a.bridge;
+    let frage = |id: &str, name: &str, args: Value| {
+        let anfragen = [anfrage(id, name, args)];
+        async move { pruefen(bridge, "s2", &anfragen).await.remove(0) }
+    };
+    for (id, name, args, soll) in [
+        ("1", "tree", json!({"path": "daten", "depth": 1}), false),
+        ("2", "tree", json!({"path": "daten"}), false),
+        ("3", "developer__tree", json!({"path": "daten/tief"}), false),
+        ("4", "tree", json!({"path": ".", "depth": 1}), false),
+        ("5", "tree", json!({"path": "src", "depth": 0}), true),
+        ("6", "tree", json!({"path": "daten/tief/geheim"}), false),
+    ] {
+        let e = frage(id, name, args.clone()).await;
+        assert_eq!(erlaubt(&e), soll, "{id} {name} {args}: {}", e.reason);
+        assert!(
+            soll || id == "6" || e.reason == GRUND_GESPERRTER_EINTRAG,
+            "{id}: {}",
+            e.reason
+        );
+    }
+    let eintraege = |id: &str| -> Vec<(String, String)> {
+        policy_ereignisse(&a.bridge)
+            .into_iter()
+            .filter(|(_, p)| p["goose"]["tool_request_id"] == id)
+            .filter(|(_, p)| !p["goose"]["datei"].is_null())
+            .map(|(task, p)| {
+                assert_eq!(task.as_deref(), Some("t1"));
+                let rel = p["goose"]["datei"].as_str().expect("datei").to_owned();
+                let pfad = p["action"]["path"].as_str().expect("path");
+                assert!(pfad.replace('\\', "/").ends_with(&rel), "{pfad} {rel}");
+                let effekt = p["decision"]["effect"].as_str().expect("effect");
+                (rel, effekt.to_owned())
+            })
+            .collect()
+    };
+    let nein = |rel: &str| vec![(rel.to_owned(), "deny".to_owned())];
+    assert_eq!(eintraege("2"), nein("tief/geheim"));
+    assert_eq!(eintraege("3"), nein("geheim"));
+    assert_eq!(
+        eintraege("4"),
+        [("frage".to_owned(), "require_approval".to_owned())]
+    );
+    assert_eq!(eintraege("5"), []);
+
+    // `.punkt` zeigt `tree` nicht. Schreibt dieselbe Nachricht Dateien, könnte `.gitignore` ihn
+    // erst noch zurückholen: dann zählt er.
+    std::fs::remove_dir_all(proj.join("daten")).expect("daten");
+    std::fs::remove_dir_all(proj.join("frage")).expect("frage");
+    let e = frage("7", "tree", json!({"path": "."})).await;
+    assert!(erlaubt(&e), "{}", e.reason);
+    let anfragen = [
+        anfrage("8", "tree", json!({"path": "."})),
+        anfrage(
+            "9",
+            "write",
+            json!({"path": ".gitignore", "content": "!.punkt"}),
+        ),
+    ];
+    let e = pruefen(&a.bridge, "s2", &anfragen).await;
+    assert!(!erlaubt(&e[0]));
+    assert_eq!(eintraege("8"), nein(".punkt"));
 }
 
 #[tokio::test]

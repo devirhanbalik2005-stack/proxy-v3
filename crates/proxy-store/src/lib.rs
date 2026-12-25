@@ -10,8 +10,9 @@
 //! * Payloads are stored in canonical JSON ([`canonical_json`]): object keys sorted,
 //!   no whitespace, independent of the `serde_json` features of the build.
 
+use std::cell::Cell;
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use rusqlite::{params, Connection, OpenFlags, OptionalExtension, TransactionBehavior};
 use serde_json::Value;
@@ -207,11 +208,110 @@ fn check_version(found: i64, needed: i64) -> Result<()> {
     }
 }
 
+/// How long an access waits for another connection before it fails with "database is locked".
+const BUSY_LIMIT: Duration = Duration::from_secs(10);
+
+/// A connection that has written without a gap for this long offers one ([`Turn`]).
+const BUSY_STRETCH: Duration = Duration::from_millis(50);
+
+/// Length of a gap in which a waiting connection is sure to ask at least once: longer than the
+/// longest pause of [`wait_for_lock`].
+const GAP: Duration = Duration::from_millis(5);
+
+/// SQLite calls this while another connection holds the lock; `false` gives up. `attempt` is 0 at
+/// the first call of a wait.
+///
+/// The handler built into SQLite (`busy_timeout`) soon asks only every 100 ms. That is too seldom
+/// to find the lock free while another connection writes without a pause (ADR-035). This one asks
+/// every 0.5 to 3 ms, and [`Turn`] makes sure that there is a gap to find.
+fn wait_for_lock(attempt: i32) -> bool {
+    thread_local!(static SINCE: Cell<Option<Instant>> = const { Cell::new(None) });
+    let now = Instant::now();
+    let since = match SINCE.get() {
+        Some(t) if attempt > 0 => t,
+        _ => {
+            SINCE.set(Some(now));
+            now
+        }
+    };
+    if now.duration_since(since) >= BUSY_LIMIT {
+        return false;
+    }
+    std::thread::sleep(pause_between_questions(attempt));
+    true
+}
+
+/// 0.5 to 3 ms, varying so that two waiting connections do not stay in step.
+fn pause_between_questions(attempt: i32) -> Duration {
+    let step = u64::from(attempt.unsigned_abs()).wrapping_mul(7) % 11;
+    Duration::from_micros(500 + 250 * step)
+}
+
+/// Lets waiting connections have their turn (ADR-035).
+///
+/// SQLite does not queue: whoever asks while the lock is free gets it. A connection that writes
+/// one transaction after the other frees it only for microseconds, and on a slow disk another one
+/// waited 10 s in vain. So a writer that found no gap for [`BUSY_STRETCH`] pauses for [`GAP`]
+/// before its next transaction. Single writes and short bursts never pause.
+#[derive(Default)]
+struct Turn {
+    /// End of the last transaction.
+    last_end: Option<Instant>,
+    /// Start of the current stretch of transactions without a gap.
+    stretch: Option<Instant>,
+}
+
+impl Turn {
+    /// Pause needed before a transaction that starts at `now`.
+    fn pause(&mut self, now: Instant) -> Option<Duration> {
+        let gap = self.last_end.is_none_or(|e| now.duration_since(e) >= GAP);
+        match self.stretch {
+            Some(s) if !gap => {
+                if now.duration_since(s) < BUSY_STRETCH {
+                    return None;
+                }
+                self.stretch = Some(now + GAP);
+                Some(GAP)
+            }
+            _ => {
+                self.stretch = Some(now);
+                None
+            }
+        }
+    }
+
+    fn begin(&mut self) {
+        if let Some(d) = self.pause(Instant::now()) {
+            std::thread::sleep(d);
+        }
+    }
+
+    fn end(&mut self) {
+        self.last_end = Some(Instant::now());
+    }
+}
+
 /// The event store.
 pub struct Store {
     conn: Connection,
     clock: Box<dyn Clock>,
     read_only: bool,
+    turn: Turn,
+}
+
+/// Runs `f` in one `BEGIN IMMEDIATE` transaction; any error rolls it back.
+fn write<T, E: From<StoreError>>(
+    conn: &mut Connection,
+    clock: &dyn Clock,
+    f: impl FnOnce(&mut StoreTx<'_>) -> std::result::Result<T, E>,
+) -> std::result::Result<T, E> {
+    let tx = conn
+        .transaction_with_behavior(TransactionBehavior::Immediate)
+        .map_err(StoreError::from)?;
+    let mut stx = StoreTx { tx, clock };
+    let out = f(&mut stx)?;
+    stx.tx.commit().map_err(StoreError::from)?;
+    Ok(out)
 }
 
 impl Store {
@@ -228,8 +328,8 @@ impl Store {
 
     /// Like [`open`](Self::open) with an explicit clock (tests).
     pub fn open_with_clock(path: &Path, clock: Box<dyn Clock>) -> Result<Self> {
-        let conn = Connection::open(path)?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        let mut conn = Connection::open(path)?;
+        conn.busy_handler(Some(wait_for_lock))?;
         let mode: String = conn.query_row("PRAGMA journal_mode = WAL", [], |r| r.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
             return Err(StoreError::NotWal(mode));
@@ -242,6 +342,7 @@ impl Store {
             conn,
             clock,
             read_only: false,
+            turn: Turn::default(),
         };
         store.migrate()?;
         Ok(store)
@@ -251,11 +352,11 @@ impl Store {
     /// Never creates, migrates or changes the store; everything read through the returned value is
     /// one snapshot (a single read transaction that lasts as long as the value).
     pub fn open_read_only(path: &Path) -> Result<Self> {
-        let conn = Connection::open_with_flags(
+        let mut conn = Connection::open_with_flags(
             path,
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )?;
-        conn.busy_timeout(std::time::Duration::from_secs(10))?;
+        conn.busy_handler(Some(wait_for_lock))?;
         conn.execute_batch("BEGIN DEFERRED")?;
         let found: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
         check_version(found, STORE_SCHEMA_VERSION)?;
@@ -263,6 +364,7 @@ impl Store {
             conn,
             clock: Box::new(SystemClock),
             read_only: true,
+            turn: Turn::default(),
         })
     }
 
@@ -351,16 +453,7 @@ impl Store {
     /// Runs `f` in one `BEGIN IMMEDIATE` transaction. Events appended and
     /// projection rows written inside `f` are committed together or not at all.
     pub fn transaction<T>(&mut self, f: impl FnOnce(&mut StoreTx<'_>) -> Result<T>) -> Result<T> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut stx = StoreTx {
-            tx,
-            clock: self.clock.as_ref(),
-        };
-        let out = f(&mut stx)?;
-        stx.tx.commit()?;
-        Ok(out)
+        self.transaction_with(f)
     }
 
     /// Like [`transaction`](Self::transaction), for callers with their own error type (for
@@ -370,17 +463,10 @@ impl Store {
         &mut self,
         f: impl FnOnce(&mut StoreTx<'_>) -> std::result::Result<T, E>,
     ) -> std::result::Result<T, E> {
-        let tx = self
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(StoreError::from)?;
-        let mut stx = StoreTx {
-            tx,
-            clock: self.clock.as_ref(),
-        };
-        let out = f(&mut stx)?;
-        stx.tx.commit().map_err(StoreError::from)?;
-        Ok(out)
+        self.turn.begin();
+        let out = write(&mut self.conn, self.clock.as_ref(), f);
+        self.turn.end();
+        out
     }
 
     /// Read access to the underlying connection (queries on projections).
@@ -581,5 +667,43 @@ impl StoreTx<'_> {
     /// The transaction, for projection reads and writes.
     pub fn sql(&self) -> &rusqlite::Transaction<'_> {
         &self.tx
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ms(n: u64) -> Duration {
+        Duration::from_millis(n)
+    }
+
+    /// ADR-035: only a writer without gaps pauses, and then about every 50 ms.
+    #[test]
+    fn a_writer_pauses_only_after_a_long_stretch_without_a_gap() {
+        let t0 = Instant::now();
+        let mut turn = Turn::default();
+        let mut at = |start: u64, end: u64| {
+            let p = turn.pause(t0 + ms(start));
+            turn.last_end = Some(t0 + ms(end));
+            p
+        };
+        assert_eq!(at(0, 20), None, "first write");
+        assert_eq!(at(21, 40), None, "short burst");
+        assert_eq!(at(41, 60), None, "stretch of 41 ms");
+        assert_eq!(at(60, 85), Some(GAP), "stretch of 60 ms");
+        assert_eq!(at(86, 100), None, "new stretch after the pause");
+        assert_eq!(at(101, 116), None, "36 ms after the pause");
+        assert_eq!(at(116, 140), Some(GAP), "51 ms after the pause");
+        assert_eq!(at(145, 200), None, "a gap of 5 ms starts a new stretch");
+        assert_eq!(at(1000, 1400), None, "single write");
+        assert_eq!(at(1400, 1800), Some(GAP), "one long transaction before");
+    }
+
+    /// The longest pause between two questions is shorter than the gap.
+    #[test]
+    fn a_waiting_connection_asks_at_least_once_per_gap() {
+        assert!((0..1000).all(|n| pause_between_questions(n) <= GAP * 3 / 5));
+        assert!((0..1000).all(|n| pause_between_questions(n) >= Duration::from_micros(500)));
     }
 }

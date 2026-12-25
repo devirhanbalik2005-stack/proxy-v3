@@ -11,7 +11,8 @@
 //! AP 4.K-d, V2 (Messung K2): Zwei weitere Fälle bekommen einen Hinweis.
 //! - Ein abgelehntes Dateiwerkzeug, dessen Pfad mit einem Schrägstrich beginnt (`/libs/…` statt
 //!   `libs/…`, [`crate::abbildung::pfadhinweis`]). Der Hinweis nennt nur die Schreibweise, nicht den
-//!   Grund der Richtlinie; für andere Ablehnungen der Richtlinie gibt es weiter keinen.
+//!   Grund der Richtlinie; für andere Ablehnungen der Richtlinie gibt es weiter keinen, außer für
+//!   `tree` (AE-10, ADR-035, [`crate::abbildung::ordnerhinweis`]): Ein anderer Ordner kann helfen.
 //! - Ein gesperrtes Werkzeug, das die Sitzung gar nicht anbietet: Goose antwortet dann selbst
 //!   „Tool '…' was not available in this request“, noch vor den Inspectors.
 //!
@@ -32,7 +33,7 @@ use goose::conversation::{effective_role, Conversation, EffectiveRole};
 use goose::session::Session;
 use rmcp::model::CallToolRequestParams;
 
-use crate::abbildung::{pfadhinweis, werkzeugregel};
+use crate::abbildung::{ordnerhinweis, pfadhinweis, werkzeugregel};
 
 /// Name der Operation.
 pub const NAME: &str = "proxy_hinweise";
@@ -123,7 +124,10 @@ pub fn hinweise(nachrichten: &[Message]) -> Vec<String> {
             .map(|regel| regel.hinweis)
             .or_else(|| {
                 (!n.nicht_angeboten)
-                    .then(|| pfadhinweis(&call.name, call.arguments.as_ref()))
+                    .then(|| {
+                        pfadhinweis(&call.name, call.arguments.as_ref())
+                            .or_else(|| ordnerhinweis(&call.name).map(str::to_owned))
+                    })
                     .flatten()
             });
         if let Some(h) = hinweis.filter(|h| !ergebnis.contains(h)) {

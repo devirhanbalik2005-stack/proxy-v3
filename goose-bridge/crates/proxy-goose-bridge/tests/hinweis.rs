@@ -250,6 +250,39 @@ fn hinweis_zum_schraegstrich_am_anfang() {
     assert!(h("proxy_index__read", json!({"path": "/libs/x.c"})).is_empty());
 }
 
+/// AE-10 (ADR-035): Zu einem abgelehnten `tree` kommt der Rat, einen anderen Unterordner zu nehmen.
+/// Er wiederholt den Pfad nicht und nennt nichts Gesperrtes. Beginnt der Pfad mit einem
+/// Schrägstrich, gilt weiter nur der Hinweis dazu.
+#[test]
+fn hinweis_zu_abgelehntem_tree() {
+    let h = |name: &str, pfad: &str, antwort| {
+        hinweise(&[
+            Message::user().with_text("x"),
+            Message::assistant().with_tool_request("a", aufruf(name, json!({ "path": pfad }))),
+            Message::user().with_tool_response("a", antwort),
+        ])
+    };
+    for (name, pfad) in [("tree", "."), ("developer__tree", "geheim")] {
+        let z = h(name, pfad, abgelehnt());
+        assert_eq!(z.len(), 1, "{z:?}");
+        assert!(
+            z[0].contains("Call tree on the subdirectory you need"),
+            "{z:?}"
+        );
+        assert!(!z[0].contains("geheim"), "{z:?}");
+    }
+    let z = h("tree", "/libs", abgelehnt());
+    assert!(
+        z.len() == 1 && z[0].contains("starts with a slash"),
+        "{z:?}"
+    );
+    assert!(h("tree", ".", gelaufen("src/")).is_empty());
+    assert!(h("andere__tree", ".", abgelehnt()).is_empty());
+    let nicht_da = "Tool 'tree' was not available in this request.";
+    let antwort = Ok(CallToolResult::error(vec![ContentBlock::text(nicht_da)]));
+    assert!(h("tree", ".", antwort).is_empty());
+}
+
 /// AP 4.K-d, V2: Ein gesperrtes Werkzeug, das die Sitzung nicht anbietet, beantwortet Goose selbst;
 /// der Hinweis kommt trotzdem. Für ein unbekanntes Werkzeug gibt es keinen.
 #[test]

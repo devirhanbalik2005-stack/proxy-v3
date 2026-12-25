@@ -1,5 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use proxy_store::{canonical_json, event_hash, NewEvent, Store, StoreError, GENESIS_HASH};
@@ -293,6 +295,86 @@ fn two_connections_append_concurrently_and_keep_one_chain() {
             .count();
         assert_eq!(n, 250);
     }
+}
+
+/// ADR-035: a connection that writes without a pause does not starve another one. The writer holds
+/// the lock for 40 ms per transaction, like a commit on a slow disk, and frees it only between two
+/// transactions. The other connection used to miss these gaps and gave up after 10 s with
+/// "database is locked".
+#[test]
+fn a_busy_writer_does_not_starve_another_connection() {
+    let (_d, p) = tmp_db();
+    let mut s = Store::open(&p).expect("create");
+    let stop = Arc::new(AtomicBool::new(false));
+    let (started, ready) = std::sync::mpsc::channel();
+    let writer = {
+        let (p, stop) = (p.clone(), Arc::clone(&stop));
+        std::thread::spawn(move || {
+            let mut w = Store::open(&p).expect("open");
+            let mut n = 0u32;
+            while !stop.load(Ordering::Relaxed) {
+                w.transaction(|tx| {
+                    tx.append(NewEvent::new(None, "busy.writer", json!(n)))?;
+                    std::thread::sleep(Duration::from_millis(40));
+                    Ok(())
+                })
+                .expect("writer");
+                n += 1;
+                let _ = started.send(());
+            }
+            n
+        })
+    };
+    ready.recv().expect("writer runs");
+    let begin = Instant::now();
+    let result: Result<Vec<_>, _> = (0..20)
+        .map(|i| s.append(NewEvent::new(None, "busy.other", json!(i))))
+        .collect();
+    let waited = begin.elapsed();
+    stop.store(true, Ordering::Relaxed);
+    let n = writer.join().expect("writer thread");
+    result.expect("append beside a busy writer");
+    println!("20 events beside {n} transactions in {waited:?}");
+    assert!(waited < Duration::from_secs(10), "waited {waited:?}");
+    assert_eq!(s.verify_chain().expect("chain"), i64::from(n) + 20);
+}
+
+/// ADR-035: the wait still ends. A lock that is not freed gives an error after 10 seconds, and the
+/// next access waits anew.
+#[test]
+fn waiting_for_a_lock_ends_after_ten_seconds() {
+    let (_d, p) = tmp_db();
+    let mut s = Store::open(&p).expect("create");
+    let (locked, ready) = std::sync::mpsc::channel();
+    let holder = {
+        let p = p.clone();
+        std::thread::spawn(move || {
+            let mut h = Store::open(&p).expect("open");
+            h.transaction(|tx| {
+                tx.append(NewEvent::new(None, "held", json!(1)))?;
+                locked.send(()).expect("send");
+                std::thread::sleep(Duration::from_secs(12));
+                Ok(())
+            })
+            .expect("holder");
+        })
+    };
+    ready.recv().expect("locked");
+    let begin = Instant::now();
+    let e = s.append(NewEvent::new(None, "late", json!(2)));
+    let waited = begin.elapsed();
+    assert!(
+        matches!(&e, Err(StoreError::Sqlite(x)) if x.to_string().contains("locked")),
+        "{e:?}"
+    );
+    assert!(
+        waited >= Duration::from_secs(10),
+        "gave up after {waited:?}"
+    );
+    s.append(NewEvent::new(None, "after", json!(3)))
+        .expect("a new wait has its own 10 seconds");
+    holder.join().expect("holder thread");
+    assert_eq!(s.verify_chain().expect("chain"), 2);
 }
 
 /// AP 4.K-a (ADR-028): a read-only store reads while another connection writes, sees one snapshot,

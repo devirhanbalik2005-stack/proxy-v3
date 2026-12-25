@@ -114,6 +114,16 @@ Inhalte. Links werden schon von der Richtlinie abgelehnt; gelesen wird über
 den Index (keine Links, nur normale Dateien, Größengrenze). Fälle: A13 bis A18
 in `docs/POLICY_ATTACK_CASES.md`.
 
+## `tree` über gesperrten Ordnern (ADR-035)
+
+`tree` von Goose zeigt auch die Unterordner. Darum prüft die Goose-Bridge vor
+jedem erlaubten Aufruf jeden Eintrag, den das Werkzeug zeigen würde, mit der
+Aktion `read`. Sperrt eine Regel einen davon oder verlangt sie eine Freigabe,
+wird der ganze Aufruf abgelehnt; die Entscheidung steht mit dem Pfad des
+Eintrags im Event Store. Das gilt auch, wenn der gesperrte Ordner in
+`.gitignore` steht. Wer im Projekt etwas sperrt, legt es am besten in einen
+eigenen Ordner neben den Quellen: `tree` auf `src` bleibt dann möglich.
+
 ## Werkzeuge je Phase (AP 4.I, I-V4)
 
 Die Goose-Bridge sperrt nach dem Zustand des Task, **vor** jeder Regel

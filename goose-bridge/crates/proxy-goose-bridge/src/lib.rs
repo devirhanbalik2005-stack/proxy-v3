@@ -85,6 +85,8 @@
 //!
 //! AP 4.L, L-1: Messpunkte der Diagnose ([`spur`]), nur mit `--spur` und nur beobachtend.
 //!
+//! AP 4, Schritt 4 (ADR-035): `tree` von Goose zeigt nichts aus einem gesperrten Ordner ([`baum`]).
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
@@ -92,6 +94,7 @@ pub mod ablauf;
 pub mod aenderungen;
 pub mod arbeitsplan;
 pub mod artefakte;
+mod baum;
 pub mod cli;
 pub mod gedaechtnis;
 pub mod grundanweisung;
@@ -140,6 +143,8 @@ pub use verknuepfung::{Verknuepfung, VerknuepfungsFehler};
 /// Gemeinsamer Zustand von Bridge und Inspector.
 pub(crate) struct Innen<F: FsCheck> {
     pub(crate) engine: Engine<F>,
+    /// AE-10: dieselben Regeln für die Einträge, die `tree` zeigen würde ([`baum`]).
+    pub(crate) baum: baum::Baumregeln,
     pub(crate) ablage: Mutex<Ablage>,
     sitzungen: RwLock<HashMap<String, Sitzung>>,
     /// AP 4.H, H-V4: laufende Züge je Sitzung (`Bridge::kontext_zug`).
@@ -315,6 +320,7 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         let straenge = strang::laden(ablage.tm(), &aktiv);
         Ok(Bridge {
             innen: Arc::new(Innen {
+                baum: baum::Baumregeln::neu(&policy),
                 engine: Engine::new(policy, fs),
                 ablage: Mutex::new(ablage),
                 sitzungen: RwLock::new(aktiv),

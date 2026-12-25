@@ -835,6 +835,9 @@
   Testprogramm; Warnung zu geänderten Quellen, die der Plan nur liest.
 
 ### Sicherheit
+- `tree` von Goose zeigt keine Namen mehr aus einem gesperrten Unterordner (AE-10, ADR-035, freigegeben am
+  25.12.2026, 20:29): Der Inspector prüft vorher jeden Eintrag, den das Werkzeug zeigen würde, und lehnt sonst ab.
+  Das Modell bekommt den Rat, einen anderen Unterordner zu nehmen.
 - AP 4.K-d, AD-13 (Verschärfung, freigegeben am 24.12.2026, 23:44): `edit` braucht zusätzlich zur Erlaubnis
   zum Schreiben die zum Lesen. Goose zeigt bei einem `edit` ohne Treffer Teile der Datei; bisher ging das
   auch bei Dateien, die nach den Regeln nicht gelesen werden dürfen.
@@ -885,7 +888,13 @@
   Ablehnungen ohne verbleibenden Lauf (MA-02). Vorlage `core` in Version 5 und beide Vorlagen mit den
   Warnschaltern des Projekts, neue Plan-Hashes (MA-03).
 
+### Behoben
+- Event Store: Eine Verbindung wartet nicht mehr vergeblich, während eine andere ohne Pause schreibt („database
+  is locked“, ADR-035). Sie fragt häufiger, und wer lange schreibt, lässt ihr eine kurze Lücke. Die Grenze von
+  10 s bleibt.
+
 ### CI
+- Neuer Fall G-09 im Job `gcc-einzelschritte`: was eine Quelle mit einem absoluten `#include` lesen kann (AE-11).
 - Windows First (ADR-034): vier Prüfstufen. Der neue Job `stufe` wählt sie nach den Dateien, die sich seit dem
   letzten bestandenen Lauf geändert haben (`.github/ci/`); alles auf drei Systemen startet man von Hand mit
   `umfang=vollstaendig`. Ein neuer Push bricht ältere Läufe desselben Zweigs ab. `cargo deny` der Bridge läuft

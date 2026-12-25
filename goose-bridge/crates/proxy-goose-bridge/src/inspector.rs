@@ -15,6 +15,9 @@
 //!   außerhalb der eigenen Kopie oder ein physischer Befund (Link, Abzweigung,
 //!   Schreibweise, harter Verweis) wird ohne Regelprüfung abgelehnt. Der physische
 //!   Pfad steht als `goose.strang_pfad` in der Entscheidung.
+//! - AE-10 (ADR-035): Ein erlaubtes `tree` wird abgelehnt, wenn es einen gesperrten Eintrag weiter
+//!   unten zeigen würde ([`crate::baum`]). Die Entscheidung über diesen Eintrag steht mit seinem
+//!   Pfad im Event Store, der Grund im Ergebnis nennt ihn nicht.
 
 use std::sync::Arc;
 
@@ -25,17 +28,25 @@ use goose::tool_inspection::{InspectionAction, InspectionResult, ToolInspector};
 use proxy_policy::fs::FsCheck;
 use proxy_policy::{decision_payload, Action, Category, Decision, Effect};
 use proxy_tasks::Principal;
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 
-use crate::abbildung::{planen, Plan, Sitzung};
+use crate::abbildung::{ist_tree, planen, schreibt, Plan, Sitzung};
+use crate::baum::{Befund, MAX_EINTRAEGE};
 use crate::Innen;
 
 /// Name des Inspectors in Goose.
 pub const NAME: &str = "proxy_policy";
 
+/// Grund, wenn `tree` einen gesperrten Eintrag zeigen würde; der Name steht nur im Event Store.
+pub const GRUND_GESPERRTER_EINTRAG: &str = "tree would list an entry that the policy blocks";
+
 /// Der Inspector. Erzeugt über [`crate::Bridge::inspector`].
 pub struct PolicyInspector<F: FsCheck> {
     pub(crate) innen: Arc<Innen<F>>,
+}
+
+fn zu_gross() -> String {
+    format!("tree would list more than {MAX_EINTRAEGE} entries, too many to check")
 }
 
 /// Entscheidung über einen Werkzeugaufruf.
@@ -55,7 +66,8 @@ impl Urteil {
 
 impl<F: FsCheck + Send + Sync + 'static> PolicyInspector<F> {
     /// Entscheidet über einen Aufruf und hält jede Entscheidung fest.
-    fn urteilen(&self, session_id: &str, anfrage: &ToolRequest) -> Urteil {
+    /// `mit_schreiben`: Ein anderer Aufruf derselben Nachricht schreibt Dateien.
+    fn urteilen(&self, session_id: &str, anfrage: &ToolRequest, mit_schreiben: bool) -> Urteil {
         let goose = |werkzeug: &str| {
             json!({
                 "session_id": session_id,
@@ -124,6 +136,20 @@ impl<F: FsCheck + Send + Sync + 'static> PolicyInspector<F> {
             gesamt = gesamt.max(entscheidung.effect);
             gruende.push(entscheidung.reason);
         }
+        if gesamt == Effect::Allow && ist_tree(name) {
+            // Der Durchlauf kann dauern: solange bleibt der Event Store frei.
+            drop(ablage);
+            if let Some(nein) = self.baum_urteil(
+                &sitzung,
+                name,
+                argumente,
+                &aktionen,
+                mit_schreiben,
+                goose(name),
+            ) {
+                return nein;
+            }
+        }
         let grund = gruende.join("; ");
         match gesamt {
             Effect::Allow => Urteil {
@@ -134,6 +160,45 @@ impl<F: FsCheck + Send + Sync + 'static> PolicyInspector<F> {
                 Urteil::nein(format!("Freigabe nötig, nur über den Proxy: {grund}"))
             }
             Effect::Deny => Urteil::nein(grund),
+        }
+    }
+
+    /// AE-10: Ablehnung, wenn ein erlaubtes `tree` einen gesperrten Eintrag zeigen würde.
+    fn baum_urteil(
+        &self,
+        sitzung: &Sitzung,
+        name: &str,
+        argumente: Option<&Map<String, Value>>,
+        aktionen: &[(Action, Option<String>)],
+        mit_schreiben: bool,
+        goose: Value,
+    ) -> Option<Urteil> {
+        let (aktion, physisch) = aktionen
+            .iter()
+            .find(|(a, _)| a.category == Category::Read)?;
+        match self
+            .innen
+            .baum
+            .pruefen(aktion, physisch.as_deref(), argumente, mit_schreiben)?
+        {
+            Befund::ZuGross => Some(self.gesperrt(Some(sitzung), name, &zu_gross(), goose)),
+            Befund::Gesperrt(g) => {
+                let festgehalten = match self.innen.ablage.lock() {
+                    Ok(mut ablage) => crate::entscheidung_festhalten(
+                        ablage.tm(),
+                        &sitzung.task_id,
+                        &g.aktion,
+                        &g.entscheidung,
+                        &crate::mit_strang_pfad(&goose, physisch.as_deref()),
+                        &g.rel,
+                    ),
+                    Err(_) => Err("event store not available".to_owned()),
+                };
+                Some(Urteil::nein(match festgehalten {
+                    Ok(()) => GRUND_GESPERRTER_EINTRAG.to_owned(),
+                    Err(e) => format!("{GRUND_GESPERRTER_EINTRAG}; {e}"),
+                }))
+            }
         }
     }
 
@@ -182,11 +247,14 @@ impl<F: FsCheck + Send + Sync + 'static> ToolInspector for PolicyInspector<F> {
         _messages: &[Message],
         _goose_mode: GooseMode,
     ) -> anyhow::Result<Vec<InspectionResult>> {
+        let mit_schreiben = tool_requests
+            .iter()
+            .any(|a| a.tool_call.as_ref().is_ok_and(|c| schreibt(&c.name)));
         Ok(tool_requests
             .iter()
             .map(|anfrage| {
                 let beginn = std::time::Instant::now();
-                let urteil = self.urteilen(session_id, anfrage);
+                let urteil = self.urteilen(session_id, anfrage, mit_schreiben);
                 // AP 4.L: nur Dauer und Ausgang; das Urteil steht schon fest
                 crate::spur::entscheidung(beginn, anfrage, urteil.erlaubt);
                 InspectionResult {

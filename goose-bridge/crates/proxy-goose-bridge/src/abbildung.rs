@@ -122,6 +122,16 @@ fn datei_werkzeug(name: &str) -> Option<(Category, &'static str)> {
     })
 }
 
+/// Ist das `tree` der Erweiterung `developer`?
+pub(crate) fn ist_tree(name: &str) -> bool {
+    datei_werkzeug(name).is_some() && basisname(name) == "tree"
+}
+
+/// Schreibt dieses Werkzeug von Goose Dateien?
+pub(crate) fn schreibt(name: &str) -> bool {
+    datei_werkzeug(name).is_some_and(|(k, _)| k == Category::Write)
+}
+
 /// Bildformate, die `read_image` liest (`developer/image.rs`: png, jpeg, gif, webp).
 const BILDER: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
 /// C und C++: kennt `analyze` in `9cb35ed` nicht (`analyze/languages.rs`).
@@ -322,6 +332,19 @@ pub fn pfadhinweis(name: &str, argumente: Option<&Map<String, Value>>) -> Option
              the working directory and have no leading slash, for example libs/core/src/list.c."
         )
     })
+}
+
+/// Hinweis zu einem abgelehnten `tree` (AE-10, ADR-035). Er sagt nicht, was gesperrt ist, und gilt
+/// auch, wenn der genannte Ordner selbst gesperrt ist.
+const HINWEIS_TREE: &str =
+    "The tree call was not executed: tree is denied for a directory that is \
+blocked or has a blocked entry below it. Call tree on the subdirectory you need, for example src, \
+or with a smaller depth. proxy_index__search and proxy_index__symbols find text, functions and \
+types in all files you may read, if they are in your tool list.";
+
+/// Hinweis zu einem Werkzeug, das die Richtlinie wegen seines Pfads ablehnt; bisher nur `tree`.
+pub fn ordnerhinweis(name: &str) -> Option<&'static str> {
+    ist_tree(name).then_some(HINWEIS_TREE)
 }
 
 /// Grund der Phasen-Invariante in `PLANNING`.

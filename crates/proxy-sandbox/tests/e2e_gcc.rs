@@ -16,6 +16,7 @@
 //! * `PSB_ERHOEHT_ERLAUBT=ci`
 //!
 //! G-07 (P-1): DLL-Dateien als Eingabe werden abgelehnt.
+//! G-09 (AE-11): was eine Quelle mit einem absoluten `#include` lesen kann.
 //!
 //! Fehlt `PSB_GCC_BROKER`, meldet der Test "NICHT AUSGEFUEHRT"; die CI prueft die letzte Kennung.
 #![cfg(windows)]
@@ -482,6 +483,85 @@ fn gcc_einzelschritte_e2e() {
     assert_eq!(tm.get("g7").expect("t").state, TaskState::Ready);
     assert_eq!(starts_im_journal(&u.zustand), vorher, "nichts gestartet");
     println!("G-07 ok: DLL/EXE/Manifest als Eingabe abgelehnt, nichts gestartet");
+
+    // --- G-09 (AE-11, ADR-035): `#include` mit absolutem Pfad ausserhalb des Kettenordners --------
+    // Die Meldung des Compilers zeigt Zeilen der eingebundenen Datei. Die Grenze ist, was der
+    // Container lesen darf: weder das Benutzerprofil noch einen fremden Ordner auf einem
+    // Laufwerk, wohl aber Dateien von Windows. Gegenprobe: ausserhalb sind alle lesbar.
+    {
+        const MARKE: &str = "ae11_inhalt";
+        let name = format!("psb_ae11_{}", JobId::zufaellig().expect("zufall").as_str());
+        let umgebung = |n: &str| PathBuf::from(std::env::var_os(n).expect(n));
+        let mut ordner = vec![
+            umgebung("USERPROFILE").join(&name),
+            PathBuf::from(format!("{}\\", umgebung("SystemDrive").display())).join(&name),
+        ];
+        // Das Laufwerk des Projekts, wenn es ein anderes ist (auf dem Zielrechner liegt es auf E:)
+        let hier = std::env::current_dir().expect("Ordner");
+        let wurzel = hier.ancestors().last().expect("Laufwerk").join(&name);
+        if !ordner.contains(&wurzel) {
+            ordner.push(wurzel);
+        }
+        let mut faelle: Vec<(PathBuf, &str, bool)> = Vec::new();
+        for o in &ordner {
+            std::fs::create_dir(o).unwrap_or_else(|e| panic!("{o:?}: {e}"));
+            let kopf = o.join("kopf.h");
+            std::fs::write(&kopf, format!("#error {MARKE}\n")).expect("kopf.h");
+            faelle.push((kopf, MARKE, false));
+        }
+        let hosts = umgebung("SystemRoot").join(r"System32\drivers\etc\hosts");
+        faelle.push((hosts, "Copyright", true));
+
+        let mut ergebnisse = Vec::new();
+        for (i, (pfad, _, _)) in faelle.iter().enumerate() {
+            let quelle = format!(
+                "#include \"{}\"\n",
+                pfad.display().to_string().replace('\\', "/")
+            );
+            let ad = tempfile::tempdir().expect("tempdir");
+            std::fs::write(ad.path().join("t.c"), &quelle).expect("t.c");
+            let mut gcc = Command::new(u.toolchain.join("bin").join("gcc.exe"));
+            gcc.args(["-fsyntax-only", "t.c"]).current_dir(ad.path());
+            mit_pfad(&mut gcc, &u.toolchain);
+            let aussen = gcc.output().expect("GCC ausserhalb").stderr;
+            let id = format!("g9-{i}");
+            bis_ready(&mut tm, &id);
+            let innen = gcc_kette_ausfuehren(
+                &mut tm,
+                &id,
+                &mut c,
+                &auftrag(
+                    Sprache::C,
+                    vec![(s("t.c"), quelle.into_bytes())],
+                    &["t.c"],
+                    &[],
+                    &[],
+                    Ziel::Objekte,
+                ),
+                &programme,
+                &info(),
+                &abbruch,
+            );
+            ergebnisse.push((String::from_utf8_lossy(&aussen).into_owned(), innen));
+        }
+        // Erst aufraeumen, dann pruefen
+        for o in &ordner {
+            std::fs::remove_dir_all(o).unwrap_or_else(|e| panic!("{o:?}: {e}"));
+        }
+        for ((pfad, inhalt, lesbar), (aussen, innen)) in faelle.iter().zip(ergebnisse) {
+            let Err(HarnessFehler::Kette { grund, .. }) = innen else {
+                panic!("G-09 {pfad:?}: Kettenfehler erwartet: {innen:?}");
+            };
+            println!("G-09 {}: im Container: {grund}", pfad.display());
+            assert!(aussen.contains(inhalt), "Gegenprobe {pfad:?}: {aussen}");
+            assert_eq!(grund.contains(inhalt), *lesbar, "{pfad:?}: {grund}");
+            let fehlt = ["Permission denied", "No such file"]
+                .iter()
+                .any(|t| grund.contains(t));
+            assert_eq!(fehlt, !lesbar, "{pfad:?}: {grund}");
+        }
+        println!("G-09 ok: Profil und fremde Ordner nicht lesbar, Dateien von Windows lesbar");
+    }
 
     // --- G-06: Gegenprobe Kind-Richtlinie: der GCC-Treiber selbst kann cc1 nicht starten -------
     // Roher Client (am Harness vorbei, deshalb zuletzt): gcc -c im Container muss scheitern.

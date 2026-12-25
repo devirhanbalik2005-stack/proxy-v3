@@ -20,7 +20,7 @@ sie, statt eigene Typen einzuführen.
 ## proxy-store
 
 - Eine SQLite-Datei, geöffnet mit `journal_mode=WAL`, `synchronous=FULL`,
-  `foreign_keys=ON`, `busy_timeout=10s`. Ein Store, der nicht in WAL wechseln
+  `foreign_keys=ON`, höchstens 10 s Warten auf die Sperre (ADR-035). Ein Store, der nicht in WAL wechseln
   kann, wird abgelehnt (`NotWal`).
 - Tabelle `events(seq, ts_ms, task_id, kind, payload, prev_hash, hash)`.
   Trigger verbieten `UPDATE` und `DELETE`; die Tabelle ist append-only.

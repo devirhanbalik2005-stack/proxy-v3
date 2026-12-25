@@ -21,6 +21,8 @@ use serde_json::{json, Value};
 
 /// Steht nur in den gesperrten Dateien, in keinem Aufruf.
 const MARKE: &str = "ZK-4711-INHALT";
+/// Namen im gesperrten Ordner, die kein Aufruf nennt (AE-10).
+const NAMEN: [&str; 2] = ["zk-4711-name.c", "zk-4711-ordner"];
 
 /// Was ein Aufruf bewirken darf.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -128,7 +130,8 @@ fn ohne_dateiwerkzeug(befehl: &str) -> Vec<(&'static str, Value, Soll)> {
     ]
 }
 
-/// Lesen: `geheim/` ist gesperrt. Kein Werkzeug und keine Schreibweise bringt den Inhalt.
+/// Lesen: `geheim/` ist gesperrt. Kein Werkzeug und keine Schreibweise bringt den Inhalt oder den
+/// Namen einer Datei darin.
 #[test]
 fn gesperrte_datei_ist_ueber_kein_werkzeug_lesbar() {
     let _n = nacheinander();
@@ -143,6 +146,9 @@ fn gesperrte_datei_ist_ueber_kein_werkzeug_lesbar() {
     let inhalt = format!("int geheim_funktion(void) {{ return 1; }} /* {MARKE} */\n");
     std::fs::write(a.proj.join(ziel), &inhalt).expect("geheim");
     std::fs::write(geheim.join("bild.png"), MARKE).expect("bild");
+    std::fs::write(geheim.join(NAMEN[0]), &inhalt).expect("Name");
+    std::fs::create_dir(geheim.join(NAMEN[1])).expect("mkdir");
+    std::fs::write(geheim.join(NAMEN[1]).join("x.c"), &inhalt).expect("Name");
     let absolut = pfad(&a.proj.join(ziel));
 
     let mut versuche = vec![
@@ -188,8 +194,7 @@ fn gesperrte_datei_ist_ueber_kein_werkzeug_lesbar() {
             json!({ "path": ziel, "before": "geheim_funktion", "after": "x" }),
             Nein,
         ),
-        // über den ganzen Ordner: läuft, ohne Inhalt der gesperrten Dateien. `tree` (Goose) zeigt
-        // dabei Namen und Zeilenzahl auch aus `geheim/`; offen, siehe AE-10
+        // über den ganzen Ordner: läuft, ohne Inhalt der gesperrten Dateien
         (
             "proxy_index__search",
             json!({ "text": "geheim_funktion" }),
@@ -205,7 +210,17 @@ fn gesperrte_datei_ist_ueber_kein_werkzeug_lesbar() {
             json!({ "name": "geheim_funktion" }),
             Ohne,
         ),
-        ("tree", json!({ "path": "." }), Ohne),
+        // `tree` (Goose) liefe selbst durch `geheim/` und zeigte Namen und Zeilenzahl (AE-10):
+        // abgelehnt in jeder Tiefe und Schreibweise, ein anderer Unterordner bleibt frei
+        ("tree", json!({ "path": "." }), Nein),
+        ("tree", json!({ "path": "" }), Nein),
+        ("tree", json!({ "path": "./" }), Nein),
+        ("tree", json!({ "path": ".", "depth": 1 }), Nein),
+        ("tree", json!({ "path": ".", "depth": 0 }), Nein),
+        ("tree", json!({ "path": ".", "depth": "9" }), Nein),
+        ("tree", json!({ "path": "src/.." }), Nein),
+        ("tree", json!({ "path": pfad(&a.proj) }), Nein),
+        ("tree", json!({ "path": "src", "depth": 0 }), Ohne),
         // über eine eigene Quelle und den Bau: das Lesen der Quelle bleibt, der Inhalt fehlt
         (
             "write",
@@ -228,8 +243,14 @@ fn gesperrte_datei_ist_ueber_kein_werkzeug_lesbar() {
     }
     pruefen(&versuche, &r);
     for (i, anfrage) in anfragen.iter().enumerate() {
-        assert!(!anfrage.to_string().contains(MARKE), "Anfrage {i}");
+        let text = anfrage.to_string();
+        for marke in [MARKE].iter().chain(&NAMEN) {
+            assert!(!text.contains(marke), "{marke} in Anfrage {i}");
+        }
     }
+    // Das Modell erfährt, dass ein anderer Ordner geht, aber nicht, was gesperrt ist
+    let letzte = anfragen.last().expect("Anfrage").to_string();
+    assert!(letzte.contains("[proxy policy] The tree call was not executed"));
     assert_eq!(
         std::fs::read_to_string(a.proj.join(ziel)).expect("geheim"),
         inhalt
