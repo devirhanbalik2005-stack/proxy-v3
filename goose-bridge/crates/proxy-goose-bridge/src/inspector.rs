@@ -123,7 +123,7 @@ impl<F: FsCheck + Send + Sync + 'static> PolicyInspector<F> {
         let mut gesamt = Effect::Allow;
         let mut gruende = Vec::new();
         for (aktion, physisch) in &aktionen {
-            let entscheidung = self.innen.engine.evaluate(aktion);
+            let entscheidung = self.innen.entscheiden(aktion, physisch.as_deref());
             let mut payload = decision_payload(aktion, &entscheidung);
             payload["goose"] = crate::mit_strang_pfad(&goose(name), physisch.as_deref());
             if let Err(e) =
@@ -176,11 +176,13 @@ impl<F: FsCheck + Send + Sync + 'static> PolicyInspector<F> {
         let (aktion, physisch) = aktionen
             .iter()
             .find(|(a, _)| a.category == Category::Read)?;
-        match self
-            .innen
-            .baum
-            .pruefen(aktion, physisch.as_deref(), argumente, mit_schreiben)?
-        {
+        match self.innen.baum.pruefen_mit(
+            &self.innen.schutz(aktion),
+            aktion,
+            physisch.as_deref(),
+            argumente,
+            mit_schreiben,
+        )? {
             Befund::ZuGross => Some(self.gesperrt(Some(sitzung), name, &zu_gross(), goose)),
             Befund::Gesperrt(g) => {
                 let festgehalten = match self.innen.ablage.lock() {

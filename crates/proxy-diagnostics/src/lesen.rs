@@ -85,8 +85,17 @@ pub fn text(name: &str, inhalt: &str) -> Result<Spurdatei, String> {
 
 /// Alle Dateien `spur-*.jsonl` eines Ordners, nach Beginn geordnet.
 pub fn ordner(pfad: &Path) -> Result<Vec<Spurdatei>, String> {
+    let (dateien, unlesbar) = ordner_teilweise(pfad)?;
+    match unlesbar.into_iter().next() {
+        Some(g) => Err(g),
+        None => Ok(dateien),
+    }
+}
+
+/// Wie [`ordner`], mit jeder lesbaren Datei; dazu je unlesbarer der Grund.
+pub fn ordner_teilweise(pfad: &Path) -> Result<(Vec<Spurdatei>, Vec<String>), String> {
     let fehler = |e: std::io::Error| format!("--spur {}: {e}", pfad.display());
-    let mut aus = Vec::new();
+    let (mut aus, mut unlesbar) = (Vec::new(), Vec::new());
     for e in std::fs::read_dir(pfad).map_err(fehler)? {
         let e = e.map_err(fehler)?;
         let name = e.file_name().to_string_lossy().into_owned();
@@ -94,13 +103,20 @@ pub fn ordner(pfad: &Path) -> Result<Vec<Spurdatei>, String> {
             continue;
         }
         if e.metadata().map_err(fehler)?.len() > MAX_BYTES {
-            return Err(format!("{name}: larger than {MAX_BYTES} bytes"));
+            unlesbar.push(format!("{name}: larger than {MAX_BYTES} bytes"));
+            continue;
         }
-        let bytes = std::fs::read(e.path()).map_err(fehler)?;
-        aus.push(text(&name, &String::from_utf8_lossy(&bytes))?);
+        match std::fs::read(e.path())
+            .map_err(fehler)
+            .and_then(|b| text(&name, &String::from_utf8_lossy(&b)))
+        {
+            Ok(d) => aus.push(d),
+            Err(g) => unlesbar.push(g),
+        }
     }
+    unlesbar.sort();
     aus.sort_by(|a, b| (a.kopf.utc_us, &a.kopf.prozess).cmp(&(b.kopf.utc_us, &b.kopf.prozess)));
-    Ok(aus)
+    Ok((aus, unlesbar))
 }
 
 #[cfg(test)]

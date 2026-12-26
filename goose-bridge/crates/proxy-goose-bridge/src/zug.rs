@@ -222,6 +222,8 @@ pub struct Zugergebnis {
     pub antworten: Vec<String>,
     /// Notizen an den Benutzer (etwa vom Stop-Gate).
     pub notizen: Vec<String>,
+    /// MA-08: vom Modell geänderte Dateien ohne Nachweis ([`crate::pruefung::ungeprueft`]).
+    pub nicht_geprueft: Vec<String>,
     /// Letzte Entscheidung des Stop-Gate in diesem Zug (`goose.stop_gate`).
     pub tor: Option<Value>,
     /// Modellaufrufe in diesem Zug (`goose.modell_aufruf`, auch die Frage an den Entscheider).
@@ -399,6 +401,7 @@ pub fn zug_pruefen_als<F: FsCheck + Send + Sync + 'static>(
             zustand_pruefen(tm, &angaben.task_id, art)?;
             // AP 4.I, I-V6: ein Schritt-Task baut mit dem Prüfplan seines Workflow
             let haupt = crate::pruefung::inhaber(tm, &angaben.task_id)?.haupt;
+            crate::projekt::ort_pruefen(tm, &haupt)?;
             if let Some(p) = tm.check_plan(&haupt).map_err(|e| e.to_string())? {
                 let ordner = p.plan["arbeitsordner"].as_str().unwrap_or_default();
                 if !gleicher_ordner(Path::new(ordner), &logisch) {
@@ -659,6 +662,8 @@ pub(crate) struct Rohzug {
     pub(crate) beginn: i64,
     pub(crate) antworten: Vec<String>,
     pub(crate) notizen: Vec<String>,
+    /// MA-08: siehe [`Zugergebnis::nicht_geprueft`].
+    pub(crate) nicht_geprueft: Vec<String>,
     /// Fehler im Strom von Goose (der Zug brach ab).
     pub(crate) fehler: Option<String>,
     /// AP 4.K-a, K-V4: Die Frist hat den Zug beendet ([`Zugsteuerung::frist`]).
@@ -1035,6 +1040,25 @@ async fn goose_zug_ausfuehren<F: FsCheck + Send + Sync + 'static>(
     } else {
         Ausgang::OhneGate
     };
+    // MA-08: Was das Modell zuletzt geändert hat, steht auch dann im Event Store, wenn der Zug mitten
+    // in der Arbeit endete (Grenze, Frist, Fehler); danach steht fest, was ohne Nachweis bleibt.
+    let gespraech = sm
+        .get_session(&angaben.session_id, true)
+        .await
+        .map_err(|e| format!("Goose session {}: {e}", angaben.session_id))?
+        .conversation;
+    if let Some(c) = &gespraech {
+        crate::aenderungen::nachtragen(bridge, &angaben.session_id, c.messages())?;
+    }
+    let nicht_geprueft = bridge
+        .mit_ablage(|a| {
+            crate::pruefung::ungeprueft(a.tm(), &angaben.task_id, ausgang == Ausgang::GatePass)
+        })
+        .ok_or("event store not available")??;
+    if let Some(n) = &nicht_geprueft {
+        notizen.extend(n.notiz.clone());
+    }
+    let nicht_geprueft = nicht_geprueft.map_or_else(Vec::new, |n| n.dateien);
     // J-V2: Stand der geschriebenen Dateien am Ende (Pfad und SHA-256, jede Datei mit der
     // Richtlinie geprüft); Grundlage für den Vergleich bei der Wiederaufnahme
     let dateien = messen_sync(
@@ -1076,6 +1100,7 @@ async fn goose_zug_ausfuehren<F: FsCheck + Send + Sync + 'static>(
         beginn,
         antworten,
         notizen,
+        nicht_geprueft,
         fehler,
         frist_abgelaufen,
     })
@@ -1276,6 +1301,7 @@ async fn zug_mit<F: FsCheck + Send + Sync + 'static>(
         wahl: roh.wahl,
         antworten: roh.antworten,
         notizen: roh.notizen,
+        nicht_geprueft: roh.nicht_geprueft,
         tor,
         modell_aufrufe,
         zustand: zustand(bridge, &angaben.task_id)?,
@@ -1305,6 +1331,7 @@ pub fn als_json(task_id: &str, e: &Zugergebnis) -> Value {
         "wahl": wahl_json(&e.wahl),
         "antworten": e.antworten,
         "notizen": e.notizen,
+        "nicht_geprueft": e.nicht_geprueft,
         "stop_gate": e.tor,
         "modell_aufrufe": e.modell_aufrufe,
         "zustand": e.zustand.as_str(),

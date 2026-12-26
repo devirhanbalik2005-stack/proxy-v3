@@ -16,10 +16,15 @@
 //! - Ein gesperrtes Werkzeug, das die Sitzung gar nicht anbietet: Goose antwortet dann selbst
 //!   „Tool '…' was not available in this request“, noch vor den Inspectors.
 //!
+//! Schritt 6 (ADR-037): In einem eigenen Projekt sagt [`sperrhinweise`] dem Modell, welche Datei die
+//! feste Sperre betrifft und dass es ohne sie weiterarbeiten soll.
+//!
 //! Die Operation hat keinen eigenen Zustand: Sie leitet die Hinweise aus dem
 //! Gespräch ab (Aufrufe der letzten Assistenten-Nachricht, deren Antwort die
 //! Ablehnung von Goose ist) und greift nach ihrer eigenen Nachricht nicht
 //! mehr. Sie entscheidet nichts: Gesperrt hat schon der Inspector.
+
+use std::collections::BTreeSet;
 
 use anyhow::Result;
 use async_trait::async_trait;
@@ -31,9 +36,14 @@ use goose::agents::tool_execution::DECLINED_RESPONSE;
 use goose::conversation::message::{Message, MessageContent};
 use goose::conversation::{effective_role, Conversation, EffectiveRole};
 use goose::session::Session;
+use proxy_policy::fs::FsCheck;
 use rmcp::model::CallToolRequestParams;
 
 use crate::abbildung::{ordnerhinweis, pfadhinweis, werkzeugregel};
+use crate::startwirkung::{
+    GRUND_AUSSERHALB, GRUND_SKRIPT, GRUND_STARTWIRKUNG, GRUND_VERSIONSVERWALTUNG,
+};
+use crate::Bridge;
 
 /// Name der Operation.
 pub const NAME: &str = "proxy_hinweise";
@@ -137,6 +147,78 @@ pub fn hinweise(nachrichten: &[Message]) -> Vec<String> {
     ergebnis
 }
 
+/// Hinweis zu einem Grund der Sperre für eigene Projekte.
+fn sperrhinweis(grund: &str) -> Option<&'static str> {
+    Some(match grund {
+        GRUND_VERSIONSVERWALTUNG => {
+            "The folders .git, .svn and .hg are locked for every task, also for reading. Go on \
+             without them."
+        }
+        GRUND_STARTWIRKUNG => {
+            "This file is locked: build tools, editors, Git or Windows could start programs from \
+             it. Another name or folder does not help. Go on without it and say in your final \
+             answer what the user has to change there."
+        }
+        GRUND_SKRIPT => {
+            "Existing scripts are locked. Go on without changing this file and say in your final \
+             answer what the user has to change there."
+        }
+        GRUND_AUSSERHALB => "Write only inside the project folder.",
+        _ => return None,
+    })
+}
+
+/// Hinweise zu Aufrufen der letzten Assistenten-Nachricht, die die Sperre für eigene Projekte
+/// abgelehnt hat; der Grund steht in der festgehaltenen Entscheidung. Außerhalb eigener Projekte
+/// leer.
+pub(crate) fn sperrhinweise<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    aufrufe: &BTreeSet<String>,
+) -> Result<Vec<String>, String> {
+    let Some(sitzung) = bridge
+        .innen
+        .sitzung(session_id)
+        .filter(|s| !aufrufe.is_empty() && bridge.innen.im_projekt(&s.task_id))
+    else {
+        return Ok(Vec::new());
+    };
+    let mut aus: Vec<String> = Vec::new();
+    for (_, p) in crate::kontext::ereignisse(bridge, &sitzung.task_id, "policy.decision")? {
+        let g = &p["goose"];
+        if g["session_id"] != session_id
+            || !g["tool_request_id"]
+                .as_str()
+                .is_some_and(|id| aufrufe.contains(id))
+        {
+            continue;
+        }
+        if let Some(h) = p["decision"]["reason"].as_str().and_then(sperrhinweis) {
+            if !aus.iter().any(|a| a == h) {
+                aus.push(h.to_owned());
+            }
+        }
+    }
+    Ok(aus)
+}
+
+/// Spielt `hinweise` als eine Nachricht nur für das Modell ein; ohne Hinweise geschieht nichts.
+pub(crate) fn einspielen(
+    hinweise: &[String],
+    emit: &Emitter,
+) -> Result<OperationResult<GooseEffect>> {
+    if hinweise.is_empty() {
+        return not_applicable();
+    }
+    let text = hinweise
+        .iter()
+        .map(|h| format!("{PRAEFIX} {h}"))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let nachricht = Message::user().with_text(text).agent_only();
+    applied([GooseEffect::from(emit.message(nachricht))])
+}
+
 #[async_trait]
 impl Operation<Session, GooseEffect> for HinweisOperation {
     fn name(&self) -> &'static str {
@@ -154,16 +236,6 @@ impl Operation<Session, GooseEffect> for HinweisOperation {
         if last_effective_role(nachrichten)? != EffectiveRole::Tool {
             return not_applicable();
         }
-        let hinweise = hinweise(nachrichten);
-        if hinweise.is_empty() {
-            return not_applicable();
-        }
-        let text = hinweise
-            .iter()
-            .map(|h| format!("{PRAEFIX} {h}"))
-            .collect::<Vec<_>>()
-            .join("\n");
-        let nachricht = Message::user().with_text(text).agent_only();
-        applied([GooseEffect::from(emit.message(nachricht))])
+        einspielen(&hinweise(nachrichten), emit)
     }
 }

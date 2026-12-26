@@ -210,6 +210,31 @@ jobs:
           retention-days: 7
           if-no-files-found: error
 
+  # Format und Clippy der Bridge neben den Tests statt davor (ADR-037): Clippy uebersetzt Goose
+  # ohnehin ein eigenes Mal, und ein Befund steht so nach etwa sechs Minuten da.
+  bridge-lint:
+    name: bridge-lint (${{ matrix.os }})
+    needs: stufe
+    if: needs.stufe.outputs.code == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: ${{ fromJSON(needs.stufe.outputs.bruecke) }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install pinned toolchain
+        run: rustup toolchain install --profile minimal --component clippy,rustfmt
+      - name: Goose holen (9cb35ed mit P-A, P-B, P-C)
+        run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
+      - name: Bridge Format
+        working-directory: goose-bridge
+        run: cargo fmt --all --check
+      - name: Bridge Clippy
+        working-directory: goose-bridge
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+
   # AP 4.C G-1 (ADR-018): eigener Workspace goose-bridge/. goose-holen holt Goose
   # fest auf 9cb35ed (nur github.com, flach, nur crates/) und wendet P-A/P-B/P-C an;
   # der entstandene Baum wird gegen den erwarteten geprueft.
@@ -227,6 +252,9 @@ jobs:
       # Wie die Goose-CI: tiefe async-Stapel in den Goose-Tests.
       RUST_MIN_STACK: "8388608"
       GOOSE_DISABLE_KEYRING: "1"
+      # Von den Debuginfos braucht ein Testlauf nur die Zeilennummern; rund 70 Testprogramme sind so
+      # schneller gebunden. An den Tests aendert das nichts.
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
     steps:
       - uses: actions/checkout@v7
       - name: Install pinned toolchain
@@ -239,12 +267,6 @@ jobs:
           cargo test --locked
       - name: Goose holen (9cb35ed mit P-A, P-B, P-C)
         run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
-      - name: Bridge Format
-        working-directory: goose-bridge
-        run: cargo fmt --all --check
-      - name: Bridge Clippy
-        working-directory: goose-bridge
-        run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: Bridge Tests
         working-directory: goose-bridge
         run: cargo test --workspace --locked
@@ -795,7 +817,7 @@ jobs:
           foreach ($k in @('MB-01 ok', 'MB-02 ok', 'MB-03 ok', 'MB-04 ok', 'MB-05 ok', 'MB-06 ok', 'MB-ENDE ok')) {
             if (-not ($aus | Select-String $k)) { throw "KK-3.3: $k fehlt" }
           }
-      - name: Auftrag E2E (Schritt 5, projekt neu, auftrag, bericht; Skript-Server statt Modell)
+      - name: Auftrag E2E (Schritt 5 und 6, projekt neu, auftrag, bericht, Einsicht, Arbeitsordner; Skript-Server statt Modell)
         working-directory: goose-bridge
         env:
           RUST_MIN_STACK: "8388608"
@@ -804,8 +826,8 @@ jobs:
           New-Item -ItemType Directory -Force $env:PSB_AUF_ARBEIT | Out-Null
           cargo test -p proxy-goose-bridge --test e2e_auftrag --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($k in @('AUFTRAG-00 ok', 'AUFTRAG-01 ok', 'AUFTRAG-02 ok', 'AUFTRAG-03 ok', 'AUFTRAG-04 ok', 'AUFTRAG-ENDE ok')) {
-            if (-not ($aus | Select-String $k)) { throw "Schritt 5: $k fehlt" }
+          foreach ($k in @('AUFTRAG-00 ok', 'AUFTRAG-01 ok', 'AUFTRAG-02 ok', 'AUFTRAG-03 ok', 'AUFTRAG-04 ok', 'AUFTRAG-05 ok', 'AUFTRAG-06 ok', 'AUFTRAG-07 ok', 'AUFTRAG-08 ok', 'AUFTRAG-ENDE ok')) {
+            if (-not ($aus | Select-String $k)) { throw "Schritt 5 und 6: $k fehlt" }
           }
       - uses: actions/download-artifact@v7
         with:

@@ -91,6 +91,9 @@
 //! ([`einstellungen`]), Bericht ([`bericht`]) und der geführte Befehl `proxy-goose auftrag`, der die
 //! vorhandenen Befehle der Reihe nach aufruft ([`cli`]).
 //!
+//! AP 4, Schritt 6 (ADR-037): feste Sperre für `.git` und Dateien mit Startwirkung in eigenen
+//! Projekten, in jeder Tiefe und bei jedem Zugriff ([`startwirkung`]).
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
@@ -101,6 +104,7 @@ pub mod artefakte;
 mod baum;
 pub mod bericht;
 pub mod cli;
+pub mod einsicht;
 pub mod einstellungen;
 pub mod gedaechtnis;
 pub mod grundanweisung;
@@ -119,6 +123,7 @@ pub mod planung;
 pub mod projekt;
 pub mod pruefung;
 pub mod spur;
+pub mod startwirkung;
 pub mod steuerung;
 pub mod stopgate;
 pub mod strang;
@@ -127,6 +132,7 @@ pub mod umgebung;
 pub mod verdichtung;
 pub mod verknuepfung;
 pub mod wiederaufnahme;
+pub mod wiederholung;
 pub mod zug;
 pub mod zusammenfassung;
 
@@ -160,6 +166,8 @@ pub(crate) struct Innen<F: FsCheck> {
     straenge: RwLock<HashMap<String, strang::Strangpfade>>,
     /// AP 4.L, L-1: Ort der Spur je laufendem Zug (nur mit `--spur`; reine Beobachtung).
     pub(crate) orte: spur::Orte,
+    /// Schritt 6 (ADR-037): Sperre je Task ([`startwirkung`]).
+    schutz: RwLock<HashMap<String, startwirkung::Schutz>>,
 }
 
 impl<F: FsCheck> Innen<F> {
@@ -168,6 +176,40 @@ impl<F: FsCheck> Innen<F> {
             .read()
             .ok()
             .and_then(|s| s.get(session_id).cloned())
+    }
+
+    /// Bestimmt die Sperre für `task`, falls sie noch nicht feststeht (ADR-037). Vor der ersten
+    /// Entscheidung für einen Task nötig: Solange sie fehlt, gilt er als eigenes, unbekanntes Projekt.
+    pub(crate) fn schutz_bestimmen(&self, tm: &proxy_tasks::TaskManager, task: &str) {
+        if self.schutz.read().is_ok_and(|s| s.contains_key(task)) {
+            return;
+        }
+        let neu = startwirkung::schutz(tm, task);
+        if let Ok(mut s) = self.schutz.write() {
+            s.insert(task.to_owned(), neu);
+        }
+    }
+
+    /// `task` gehört zu einem eigenen Projekt (ADR-037).
+    pub(crate) fn im_projekt(&self, task: &str) -> bool {
+        self.schutz
+            .read()
+            .is_ok_and(|s| s.get(task) != Some(&startwirkung::Schutz::Keiner))
+    }
+
+    /// Die Sperre für den Task von `aktion`.
+    pub(crate) fn schutz(&self, aktion: &Action) -> startwirkung::Schutz {
+        aktion
+            .task_id
+            .as_ref()
+            .and_then(|t| self.schutz.read().ok()?.get(t).cloned())
+            .unwrap_or(startwirkung::Schutz::Projekt(None))
+    }
+
+    /// Entscheidung über `aktion`: die Regeln und die Sperre für eigene Projekte. `physisch`: Pfad
+    /// derselben Datei in einer Arbeitskopie.
+    pub(crate) fn entscheiden(&self, aktion: &Action, physisch: Option<&str>) -> Decision {
+        startwirkung::entscheiden(&self.engine, &self.schutz(aktion), aktion, physisch)
     }
 
     /// AP 4.I-b, I-V11: Pfade des Strangs, wenn die Sitzung in der Arbeitskopie ihres Schritt-Task
@@ -325,6 +367,13 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
             .map(|v| (v.session_id, v.sitzung))
             .collect();
         let straenge = strang::laden(ablage.tm(), &aktiv);
+        let schutz = aktiv
+            .values()
+            .map(|s| &s.task_id)
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .map(|t| (t.clone(), startwirkung::schutz(ablage.tm(), t)))
+            .collect();
         Ok(Bridge {
             innen: Arc::new(Innen {
                 baum: baum::Baumregeln::neu(&policy),
@@ -334,6 +383,7 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
                 zuege: Mutex::new(HashMap::new()),
                 straenge: RwLock::new(straenge),
                 orte: spur::Orte::default(),
+                schutz: RwLock::new(schutz),
             }),
         })
     }
@@ -356,7 +406,11 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
         session_id: &str,
         sitzung: Sitzung,
     ) -> Result<(), VerknuepfungsFehler> {
-        self.mit_tm(|tm| verknuepfung::anmelden(tm, session_id, &sitzung))?;
+        self.mit_tm(|tm| {
+            verknuepfung::anmelden(tm, session_id, &sitzung)?;
+            self.innen.schutz_bestimmen(tm, &sitzung.task_id);
+            Ok(())
+        })?;
         let mut s =
             self.innen.sitzungen.write().map_err(|_| {
                 VerknuepfungsFehler::Ungueltig("Sitzungsliste nicht verfügbar".into())
@@ -392,7 +446,9 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
             verknuepfung::anmelden_mit(tm, session_id, &sitzung, |t| {
                 t.record_goose(&task, strang::EREIGNIS_STRANG, nutzlast, &Principal::System)
                     .map(|_| ())
-            })
+            })?;
+            self.innen.schutz_bestimmen(tm, &task);
+            Ok(())
         })
         .map_err(|e| e.to_string())?;
         if let Ok(mut s) = self.innen.straenge.write() {
@@ -461,16 +517,17 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
     }
 
     /// Operationen der Bridge für `TurnSettings::extra_operations` (P-B), in dieser Reihenfolge:
-    /// [`hinweis::HinweisOperation`] (IK-5), [`aenderungen::AenderungsOperation`] (AP 4.K-d),
-    /// [`kontext::KontextOperation`] (AP 4.H), [`textaufruf::TextaufrufOperation`] (AP 4.K-d),
+    /// [`wiederholung::WiederholungOperation`] (MA-07) mit [`hinweis::HinweisOperation`] (IK-5),
+    /// [`aenderungen::AenderungsOperation`] (AP 4.K-d), [`kontext::KontextOperation`] (AP 4.H),
+    /// [`textaufruf::TextaufrufOperation`] (AP 4.K-d, MA-07),
     /// [`stopgate::StopGate`] (V-5) und [`grundanweisung::WerkzeugOperation`] (MA-01, nur
     /// Systemtext).
     pub fn operationen(&self) -> Vec<Arc<dyn Operation<Session, GooseEffect>>> {
         vec![
-            Arc::new(hinweis::HinweisOperation),
+            Arc::new(wiederholung::WiederholungOperation::new(self.clone())),
             Arc::new(aenderungen::AenderungsOperation::new(self.clone())),
             Arc::new(kontext::KontextOperation::new(self.clone())),
-            Arc::new(textaufruf::TextaufrufOperation),
+            Arc::new(textaufruf::TextaufrufOperation::new(self.clone())),
             Arc::new(stopgate::StopGate::new(self.clone())),
             Arc::new(grundanweisung::WerkzeugOperation::new(self.clone())),
         ]
@@ -523,13 +580,13 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
             ..Action::new(Principal::Agent(sitzung.rolle.clone()), Category::Read)
         };
         let Some(sp) = self.innen.strangpfade(sitzung) else {
-            let d = self.innen.engine.evaluate(&aktion);
+            let d = self.innen.entscheiden(&aktion, None);
             return (aktion, d, None);
         };
         match sp.abbilden(pfad, self.innen.engine.policy().flavor()) {
             Ok(logisch) => {
                 aktion.path = Some(logisch);
-                let d = self.innen.engine.evaluate(&aktion);
+                let d = self.innen.entscheiden(&aktion, Some(pfad));
                 (aktion, d, Some(pfad.to_owned()))
             }
             Err(grund) => {
@@ -586,8 +643,8 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
                     .aktionen_abbilden(sitzung, a)
                     .ok()?
                     .into_iter()
-                    .map(|(x, _)| {
-                        let d = self.innen.engine.evaluate(&x);
+                    .map(|(x, physisch)| {
+                        let d = self.innen.entscheiden(&x, physisch.as_deref());
                         (x, d)
                     })
                     .collect(),

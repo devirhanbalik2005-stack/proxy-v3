@@ -61,7 +61,7 @@ use proxy_sandbox::prueflauf::{
     Prueflauf,
 };
 use proxy_sandbox::pruefling::PrueflingAblage;
-use proxy_sandbox::pruefplan::{dateistand, muster_passt, Abdeckung, Rezept};
+use proxy_sandbox::pruefplan::{dateistand, muster_passt, Abdeckung, Pruefplan, Rezept};
 use proxy_tasks::{
     CheckStatus, Evidence, Principal, TaskManager, TaskState, TransitionInput, CHECK_PLAN_EVIDENCE,
     MAX_CHECK_RUNS,
@@ -896,6 +896,12 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
                     )
                 });
                 let mut a = antwort(&l);
+                // MA-08: Ein bestandener Lauf sagt nichts über Dateien, die das Rezept nicht baut
+                if einzeln.is_none() && matches!(l.ergebnis, PruefErgebnis::Bestanden { .. }) {
+                    if let Ok(rest) = crate::ohne_lauf::nicht_geprueft(tm, task, &r) {
+                        a.text.push_str(&rest);
+                    }
+                }
                 if matches!(l.ergebnis, PruefErgebnis::Gescheitert { .. }) {
                     let goose = json!({ "session_id": session_id, "tool_request_id": aufruf,
                                         "werkzeug": WERKZEUG_VOLL });
@@ -1598,30 +1604,13 @@ fn bestanden(
     ] {
         let namen: Vec<&str> = geaendert
             .iter()
-            .filter(|d| {
-                let beste = frei
-                    .plan
-                    .rezepte
-                    .iter()
-                    .map(|r| r.abdeckung(d, cfg!(windows)))
-                    .max();
-                beste.unwrap_or(Abdeckung::Nicht) == stufe
-            })
+            .filter(|d| abdeckung(&frei.plan, d) == stufe)
             .map(String::as_str)
             .collect();
         if namen.is_empty() {
             continue;
         }
-        let mut liste = namen
-            .iter()
-            .take(MAX_UNGEPRUEFT)
-            .copied()
-            .collect::<Vec<_>>()
-            .join(", ");
-        if namen.len() > MAX_UNGEPRUEFT {
-            liste.push_str(&format!(" and {} more", namen.len() - MAX_UNGEPRUEFT));
-        }
-        warnungen.push(format!("{was}: {liste}"));
+        warnungen.push(format!("{was}: {}", aufzaehlung(&namen)));
     }
     festhalten(
         tm,
@@ -1634,6 +1623,78 @@ fn bestanden(
         nachweise,
         warnungen,
     })
+}
+
+/// Wie weit der Prüfplan eine geänderte Datei prüft: das Beste aus allen Rezepten.
+pub(crate) fn abdeckung(plan: &Pruefplan, datei: &str) -> Abdeckung {
+    plan.rezepte
+        .iter()
+        .map(|r| r.abdeckung(datei, cfg!(windows)))
+        .max()
+        .unwrap_or(Abdeckung::Nicht)
+}
+
+/// Was am Ende eines Zuges ohne Nachweis bleibt (MA-08).
+pub(crate) struct Ungeprueft {
+    /// Vom Modell geänderte Dateien, alle.
+    pub(crate) dateien: Vec<String>,
+    /// Notiz an den Benutzer; `None`, wenn das Stop-Gate die Dateien schon als Warnung nennt.
+    pub(crate) notiz: Option<String>,
+}
+
+/// Vom Modell geänderte Dateien des Task, für die sein letzter Zug keinen Nachweis hinterlässt.
+/// `bestanden`: Der Zug endete mit einem bestandenen Stop-Gate; dann sind es die Dateien, die kein
+/// Rezept übersetzt, sonst alle. `None`: keine.
+pub(crate) fn ungeprueft(
+    tm: &TaskManager,
+    task: &str,
+    bestanden: bool,
+) -> Result<Option<Ungeprueft>, String> {
+    let geaendert = crate::aenderungen::geaenderte(tm, task)?;
+    if geaendert.is_empty() {
+        return Ok(None);
+    }
+    let haupt = inhaber(tm, task)?.haupt;
+    let plan = match tm.check_plan(&haupt).map_err(|e| e.to_string())? {
+        Some(_) => Some(prueflauf::vorgelegter_plan(tm, &haupt)?.0),
+        None => None,
+    };
+    let (dateien, was): (Vec<String>, _) = match &plan {
+        Some(p) if bestanden => (
+            geaendert
+                .into_iter()
+                .filter(|d| abdeckung(p, d) != Abdeckung::Uebersetzt)
+                .collect(),
+            None,
+        ),
+        Some(_) => (
+            geaendert.into_iter().collect(),
+            Some("no passing check for the current files; changed and NOT verified"),
+        ),
+        None => (
+            geaendert.into_iter().collect(),
+            Some("this task has no check plan; changed, NOT built and NOT tested"),
+        ),
+    };
+    if dateien.is_empty() {
+        return Ok(None);
+    }
+    let notiz = was.map(|w| format!("Proxy: {w}: {}.", aufzaehlung(&dateien)));
+    Ok(Some(Ungeprueft { dateien, notiz }))
+}
+
+/// Höchstens [`MAX_UNGEPRUEFT`] Namen für eine Meldung.
+fn aufzaehlung(namen: &[impl AsRef<str>]) -> String {
+    let mut liste = namen
+        .iter()
+        .take(MAX_UNGEPRUEFT)
+        .map(AsRef::as_ref)
+        .collect::<Vec<_>>()
+        .join(", ");
+    if namen.len() > MAX_UNGEPRUEFT {
+        liste.push_str(&format!(" and {} more", namen.len() - MAX_UNGEPRUEFT));
+    }
+    liste
 }
 
 /// Hat auch kein anderer Schritt des Arbeitsplans etwas geändert, und haben alle anderen das Gate

@@ -12,6 +12,17 @@
 //! - AUFTRAG-03 der Befehl aus dem Bericht baut das Programm außerhalb der Sandbox.
 //! - AUFTRAG-04 zweiter Auftrag mit rotem Test: Bericht „gescheitert“ mit der Meldung des Tests.
 //!
+//! Schritt 6 (Plan „Teil A“, ADR-037), Testmatrix 1 bis 7 und 9:
+//!
+//! - AUFTRAG-05 der Abschnitt „Einsicht“ nach jedem Ausgang (unterbrochen, fertig, gescheitert,
+//!   abgebrochen, nicht geprüft) stimmt mit `trace.json` überein und enthält keine Inhalte; mit
+//!   beschädigten und ohne Messdaten erscheint der Bericht trotzdem.
+//! - AUFTRAG-06 mit Arbeitsordner schreibt das Modell im ganzen Projekt; `.git` und Dateien mit
+//!   Startwirkung bleiben in jeder Tiefe zu.
+//! - AUFTRAG-07 Umwege: Schreibweisen von Windows, Kurzname, Dateistrom, Junction, harter Link.
+//! - AUFTRAG-08 kein Start außerhalb des Arbeitsordners, auch nicht über eine Junction, mit dem
+//!   Proxy im Arbeitsordner oder beim Fortsetzen.
+//!
 //! Läuft NUR in der Windows-CI (Job `gcc-einzelschritte`) mit dem Wegwerf-AppContainer-Profil:
 //!
 //! ```text
@@ -37,10 +48,17 @@ mod gemeinsam;
 #[path = "../src/broker_start.rs"]
 mod broker_start;
 
+#[path = "gemeinsam/einsichtpruefung.rs"]
+mod einsichtpruefung;
+
+#[path = "gemeinsam/schreibfaelle.rs"]
+mod schreibfaelle;
+
 use std::path::PathBuf;
 use std::process::Command;
 
 use broker_start::LauncherQuelle;
+use einsichtpruefung::{abschnitt, alle_texte, nachrechnen};
 use gemeinsam::auftraghilfe::{plan_einreichen, Tippt, Werkstatt};
 use gemeinsam::e2ehilfe::umgebung;
 use gemeinsam::skriptserver::Skriptserver;
@@ -71,7 +89,7 @@ fn auftrag_e2e_mit_echtem_broker() {
     let quelle = LauncherQuelle {
         erhoeht_erlaubt_ci: u.erhoeht,
     };
-    let w = Werkstatt::mit_broker(server.port, quelle, |_| [u.exe, u.konfig, pruefling]);
+    let mut w = Werkstatt::mit_broker(server.port, quelle, |_| [u.exe, u.konfig, pruefling]);
 
     // AUFTRAG-00
     w.einrichten();
@@ -107,6 +125,7 @@ fn auftrag_e2e_mit_echtem_broker() {
     assert!(bericht.contains("Ergebnis: unterbrochen"), "{bericht}");
     assert!(w.ereignisse("approval.drawn").is_empty(), "kein Prüflauf");
     println!("AUFTRAG-01 ok: abgelehnt, neu geplant, angehalten ohne Prüflauf");
+    nachrechnen(&bericht);
 
     // AUFTRAG-02
     server.aendern(|k| {
@@ -139,6 +158,15 @@ fn auftrag_e2e_mit_echtem_broker() {
     }
     println!("AUFTRAG-02 ok: fortgesetzt, im Container gebaut und getestet, Bericht:");
     println!("{bericht}");
+    let gebaut = nachrechnen(&bericht);
+    let e = abschnitt(&bericht);
+    let regel = "- write in .git/hooks, 1-mal. Regel: ";
+    assert!(e.contains(regel), "{regel:?} fehlt in: {e}");
+    let us = &gebaut["zeiten"]["arten"]["build_test"]["wanduhr_us"];
+    assert!(us.as_u64().expect("Zahl") > 0, "Bauen im Container zählt");
+    for wort in ["pre-commit", "mal.c", "PRUEFE", "Add mal", "Implement"] {
+        assert!(!e.contains(wort), "{wort} steht in: {e}");
+    }
 
     // AUFTRAG-03
     let zeile = bericht
@@ -158,6 +186,25 @@ fn auftrag_e2e_mit_echtem_broker() {
         .expect("rechner");
     assert!(aus.status.success() && !aus.stdout.is_empty(), "{aus:?}");
     println!("AUFTRAG-03 ok: gcc {zeile}");
+
+    // Beschädigte und fehlende Messdaten: Der Bericht erscheint trotzdem und nennt den Grund
+    assert_eq!(w.bericht(), bericht, "Lesen rechnet dasselbe");
+    let (rest, _) = bericht.split_once("\n## Einsicht\n").expect("Einsicht");
+    let spur = w.auftragsordner("rechner-1").join("spur");
+    let (datei, _) = alle_texte(&spur).pop().expect("Messdatei");
+    std::fs::write(&datei, b"\xff\xfe kaputt").expect("Messdatei");
+    let kaputt = w.bericht();
+    std::fs::remove_dir_all(&spur).expect("Messdaten");
+    let ohne = w.bericht();
+    for (b, grund) in [
+        (&kaputt, "Messdateien nicht lesbar."),
+        (&ohne, "Zu diesem Auftrag gibt es keine Messdaten."),
+    ] {
+        assert!(b.starts_with(rest), "{b}");
+        let e = abschnitt(b);
+        assert!(e.contains(grund), "{grund:?} fehlt in: {e}");
+        assert!(e.contains("nicht getrennt messbar"), "{e}");
+    }
 
     // AUFTRAG-04
     server.aendern(|k| {
@@ -182,6 +229,32 @@ fn auftrag_e2e_mit_echtem_broker() {
         assert!(bericht.contains(teil), "{teil:?} fehlt in: {bericht}");
     }
     println!("AUFTRAG-04 ok: roter Test, Bericht gescheitert");
+    nachrechnen(&bericht);
+
+    // AUFTRAG-05
+    let (code, bericht, gespraech) = w.auftrag(&[(schreibfaelle::OFFEN, Zeile("abbrechen"))]);
+    assert_eq!(code, 3, "{gespraech}\n{bericht}");
+    assert!(bericht.contains("Ergebnis: unterbrochen"), "{bericht}");
+    nachrechnen(&bericht);
+    println!("AUFTRAG-05 ok: Einsicht nach jedem Ausgang, auch ohne Messdaten:");
+    println!("{}", abschnitt(&ohne));
+
+    // AUFTRAG-06
+    let alle = schreibfaelle::mit_arbeitsordner(&mut w);
+    let bericht = schreibfaelle::ganzes_projekt(&w, &server, &alle);
+    let t = nachrechnen(&bericht);
+    assert!(t["ablehnungen"].as_array().expect("Liste").len() > 10);
+    println!("AUFTRAG-06 ok: im ganzen Projekt geschrieben, .git und Startwirkung zu:");
+    println!("{bericht}");
+
+    // AUFTRAG-07
+    nachrechnen(&schreibfaelle::umwege(&w, &server, &alle));
+    println!("AUFTRAG-07 ok: kein Umweg führt an der Sperre vorbei");
+
+    // AUFTRAG-08
+    schreibfaelle::ausserhalb(&mut w, &alle);
+    schreibfaelle::fortsetzen(&w, &server, &alle);
+    println!("AUFTRAG-08 ok: außerhalb des Arbeitsordners startet nichts");
 
     let (code, _, err) = rufen(&["pruefen", "--db", &pfad(&w.db)]);
     assert_eq!(code, 0, "{err}");

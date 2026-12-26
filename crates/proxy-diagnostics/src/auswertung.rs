@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
-use crate::abgleich::{zusammenfuehren, Lauf, Luecke, Prozess};
+use crate::abgleich::{zusammenfuehren, Baum, Lauf, Luecke, Prozess};
 use crate::befunde::{anzahl, befunde, gate_text, Befund, Schwellen};
 use crate::bestand::{Aufgabe, Bestand};
 use crate::eintrag::{Feld, Status, Verweis, FELDER};
@@ -12,7 +12,7 @@ use crate::lesen::Spurdatei;
 use crate::ressourcen::{Auslastung, Messung, Reihe};
 use crate::serverlog::{versatz, zuordnen, Anfrage, Versatz};
 use crate::vorgang::{Quelle, Vorgang};
-use crate::zeiten::{module, uebergaben, zeiten, Modulzeile, Uebergabe, Zeiten};
+use crate::zeiten::{module, uebergaben, zeiten, Modulzeile, Uebergabe, Zeitart, Zeiten};
 
 /// Version von `trace.json`.
 pub const VERSION: u32 = 1;
@@ -144,6 +144,37 @@ pub struct Pruefsumme {
     pub auftraege: u64,
 }
 
+/// Gleichartige abgelehnte Werkzeugaufrufe des Modells.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Ablehnung {
+    pub werkzeug: String,
+    /// Ordner der Datei, relativ zum Projekt; `None`: Der Aufruf nannte keine, oder die Aufgabe hat kein
+    /// eigenes Projekt.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ordner: Option<String>,
+    /// Regel oder feste Sperre ([`crate::bestand::ablehnungsgrund`]).
+    pub regel: String,
+    /// Die Aufrufe.
+    pub belege: Vec<String>,
+}
+
+/// Der längste einzelne Arbeitsschritt: ein Modellaufruf (ohne Warteschlange), ein Prüflauf oder ein
+/// anderer Werkzeugaufruf.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Langsamster {
+    pub beleg: String,
+    pub art: Zeitart,
+    /// Der wievielte Modellaufruf oder Prüflauf der Aufgabe.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub nummer: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub werkzeug: Option<String>,
+    /// Aufgabe des Zuges, in dem er lief.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
+    pub dauer_us: u64,
+}
+
 /// Ein Wert, den dieser Lauf nicht enthält.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Fehlwert {
@@ -175,6 +206,10 @@ pub struct Auswertung {
     pub zeiten: Zeiten,
     pub modellaufrufe: Modellsumme,
     pub pruefungen: Pruefsumme,
+    /// Abgelehnte Aufrufe des Modells, die häufigsten zuerst.
+    pub ablehnungen: Vec<Ablehnung>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub langsamster: Option<Langsamster>,
     pub befunde: Vec<Befund>,
     pub module: Vec<Modulzeile>,
     pub uebergaben: Vec<Uebergabe>,
@@ -289,6 +324,85 @@ fn pruefsumme(lauf: &Lauf) -> Pruefsumme {
         }
     }
     s
+}
+
+/// Je Werkzeug, Ordner und Regel eine Zeile. Was Proxy ohne Aufruf des Modells prüft, zählt nicht.
+fn ablehnungen(lauf: &Lauf) -> Vec<Ablehnung> {
+    let mut je: BTreeMap<(&str, Option<&str>, &str), Vec<String>> = BTreeMap::new();
+    for v in lauf.vorgaenge.iter().filter(|v| {
+        ["richtlinie.entscheidung", "werkzeug.nicht_angeboten"].contains(&v.schritt.as_str())
+            && v.status == Status::Abgelehnt
+            && v.aufruf.is_some()
+    }) {
+        je.entry((
+            v.text("werkzeug").unwrap_or("-"),
+            v.text("ordner"),
+            v.text("regel").unwrap_or("-"),
+        ))
+        .or_default()
+        .push(v.id.clone());
+    }
+    let mut aus: Vec<Ablehnung> = je
+        .into_iter()
+        .map(|((werkzeug, ordner, regel), belege)| Ablehnung {
+            werkzeug: werkzeug.to_owned(),
+            ordner: ordner.map(str::to_owned),
+            regel: regel.to_owned(),
+            belege,
+        })
+        .collect();
+    aus.sort_by_key(|a| std::cmp::Reverse(a.belege.len()));
+    aus
+}
+
+/// Bei gleicher Dauer der frühere. Ein Werkzeug, das bauen und testen lässt, zählt als Prüflauf.
+fn langsamster(lauf: &Lauf) -> Option<Langsamster> {
+    let baum = Baum::neu(&lauf.vorgaenge);
+    let pruefung = |i: usize| {
+        matches!(
+            lauf.vorgaenge[i].schritt.as_str(),
+            "pruefung.lauf" | "build.kette"
+        )
+    };
+    let mit_pruefung: BTreeSet<usize> = (0..lauf.vorgaenge.len())
+        .filter(|i| pruefung(*i))
+        .flat_map(|i| baum.vorfahren(i))
+        .collect();
+    let (mut aufrufe, mut pruefungen) = (0, 0);
+    let mut aus: Option<Langsamster> = None;
+    for (i, v) in lauf.vorgaenge.iter().enumerate() {
+        let vorfahren = baum.vorfahren(i);
+        let (art, nummer) = match v.schritt.as_str() {
+            "modell.aufruf" => {
+                aufrufe += 1;
+                (Zeitart::Modell, Some(aufrufe))
+            }
+            _ if pruefung(i) && !vorfahren.iter().any(|n| pruefung(*n)) => {
+                pruefungen += 1;
+                (Zeitart::BuildTest, Some(pruefungen))
+            }
+            "werkzeug.aufruf" if !mit_pruefung.contains(&i) => (Zeitart::Werkzeug, None),
+            _ => continue,
+        };
+        let Some(dauer) = v.dauer_us else { continue };
+        let dauer_us = dauer.saturating_sub(v.menge("slot_us").unwrap_or(0));
+        if aus.as_ref().is_some_and(|a| a.dauer_us >= dauer_us) {
+            continue;
+        }
+        let zug = vorfahren
+            .iter()
+            .map(|n| &lauf.vorgaenge[*n])
+            .find(|v| v.schritt == "zug");
+        aus = Some(Langsamster {
+            beleg: v.id.clone(),
+            art,
+            nummer,
+            werkzeug: v.text("werkzeug").map(str::to_owned),
+            task: zug.unwrap_or(v).task.clone(),
+            dauer_us,
+        });
+    }
+    aus
 }
 
 /// Ausgang eines Zuges in Worten.
@@ -538,6 +652,8 @@ pub fn auswerten(q: &Quellen<'_>, task: &str) -> Result<Auswertung, String> {
         ergebnis: ergebnis(&lauf),
         modellaufrufe: modellsumme(&lauf),
         pruefungen: pruefsumme(&lauf),
+        ablehnungen: ablehnungen(&lauf),
+        langsamster: langsamster(&lauf),
         befunde: befunde(&lauf, &zeiten, q.schwellen),
         module: module(&lauf),
         uebergaben: uebergaben(&lauf),

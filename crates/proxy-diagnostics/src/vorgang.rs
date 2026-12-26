@@ -149,6 +149,12 @@ impl Vorgang {
         self.werte.get(name).and_then(Wert::ja)
     }
 
+    /// Der Mensch ist an der Reihe: Eine Freigabe ist offen, oder der geführte Ablauf hat gefragt. In
+    /// dieser Zeit arbeitet nichts.
+    pub fn wartet_auf_menschen(&self) -> bool {
+        matches!(self.schritt.as_str(), "freigabe" | "rueckfrage")
+    }
+
     /// Zeitraum eines beendeten Abschnitts.
     pub fn zeitraum(&self) -> Option<(i64, i64)> {
         self.ende_us

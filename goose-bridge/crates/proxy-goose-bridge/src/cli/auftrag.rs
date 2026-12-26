@@ -20,9 +20,11 @@
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use proxy_sandbox::prueflauf::{freigabe_lesen, Fehlerart};
 use proxy_sandbox::pruefplan::{PlanZiel, Pruefplan};
+use proxy_tasks::Principal;
 use serde_json::{json, Value};
 
 use super::{
@@ -30,6 +32,7 @@ use super::{
 };
 use crate::arbeitsplan::{self, MAX_AUFTRAG, MAX_GRUND};
 use crate::bericht::{self, fremde_zeilen, ortszeit, saeubern, Ergebnis, FREMD};
+use crate::einsicht;
 use crate::einstellungen::{self, Diagnose, Einstellungen};
 use crate::projekt::{self, zeige, Projekt, ORDNER};
 use crate::zug::MODELLFEHLER;
@@ -46,6 +49,9 @@ const ROLLE_CODER: &str = "coder";
 const MAX_TITEL: usize = 80;
 /// Höchstens so viele Zeilen einer Antwort des Modells.
 const MAX_ANTWORT_ZEILEN: usize = 12;
+/// Der Ablauf wartete auf den Menschen: `frage` (Stelle im Ablauf), `antwort` (das gewählte Wort,
+/// `keine`, oder bei einer Begründung `text` und `leer`), `dauer_ms`. Der Zeitpunkt ist die Antwort.
+pub const EREIGNIS_RUECKFRAGE: &str = "goose.rueckfrage";
 /// Exit-Code, wenn der Auftrag nicht fertig und geprüft endete.
 pub const NICHT_FERTIG: i32 = 3;
 
@@ -99,7 +105,13 @@ pub(super) fn bericht(args: &[String], out: &mut dyn Write) -> Result<i32, Strin
         }
         _ => return Err("--projekt oder --task ist nötig, nicht beides.".into()),
     };
-    let text = bericht::erstellen(&tm, &wf)?.text()?;
+    let mut text = bericht::erstellen(&tm, &wf)?.text()?;
+    text.push_str(&einsicht::abschnitt(
+        &tm,
+        &wf,
+        &verzeichnis(&db, &wf)?,
+        einsicht::Art::Lesen,
+    ));
     write!(out, "{text}").map_err(|e| e.to_string())?;
     Ok(0)
 }
@@ -120,7 +132,12 @@ pub(super) fn auftrag(
     let o = optionen(args, AUFTRAG)?;
     let eingabe = eingabe.ok_or("Dieser Befehl braucht einen Menschen an der Eingabe.")?;
     let e = einstellungen_aus(&o)?;
-    let projekt = Projekt::oeffnen(Path::new(noetig(&o, "projekt")?))?;
+    let mut projekt = Projekt::oeffnen(Path::new(noetig(&o, "projekt")?))?;
+    if let Some(a) = &e.arbeitsordner {
+        projekt = projekt.im_arbeitsordner(a)?;
+        let datei = einstellungen::ort(wert(&o, "einstellungen").map(Path::new))?;
+        eigene_dateien_draussen(projekt.arbeitsbereich.as_deref().unwrap_or(a), &e, &datei)?;
+    }
     if !ORDNER.iter().any(|o| projekt.ordner.join(o).is_dir()) {
         return Err(format!(
             "In {ordner} gibt es keinen der Ordner app, src und tests. Legen Sie zuerst die \
@@ -159,6 +176,50 @@ pub(super) fn auftrag(
             Ok(1)
         }
     }
+}
+
+/// Keine Datei des Proxy liegt im Arbeitsordner `a` (Schritt 6, ADR-037): Dort schreibt das Modell in
+/// jedem Projekt, und der Proxy soll sich über einen Auftrag nie selbst ändern.
+fn eigene_dateien_draussen(a: &Path, e: &Einstellungen, datei: &Path) -> Result<(), String> {
+    let programm = std::env::current_exe().map_err(|e| format!("Programmdatei: {e}"))?;
+    for (was, p) in [
+        ("das Programm proxy-goose", programm.as_path()),
+        ("die Einstellungsdatei", datei),
+        ("der Event Store", &e.event_store),
+        ("das Modellprofil", &e.modellprofil),
+        ("der Broker", &e.broker),
+        ("die Konfiguration des Brokers", &e.broker_konfig),
+        ("der Prüfling", &e.pruefling),
+    ] {
+        let echt = echter_pfad(p);
+        if echt.starts_with(a) {
+            return Err(format!(
+                "Im Arbeitsordner {} liegt {was} ({}). Nehmen Sie als Arbeitsordner einen eigenen \
+                 Ordner, in dem nur Ihre Projekte liegen.",
+                zeige(a),
+                zeige(&echt)
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// `p` ohne Links und Kurznamen, soweit es den Weg gibt; der Rest bleibt, wie er ist.
+fn echter_pfad(p: &Path) -> PathBuf {
+    for oben in p.ancestors() {
+        if let (Ok(o), Ok(rest)) = (projekt::echter_ordner(oben), p.strip_prefix(oben)) {
+            return o.join(rest);
+        }
+    }
+    p.to_path_buf()
+}
+
+/// Ordner des Auftrags `wf` neben dem Event Store.
+fn verzeichnis(event_store: &Path, wf: &str) -> Result<PathBuf, String> {
+    let oben = event_store
+        .parent()
+        .ok_or("event_store hat keinen Ordner.")?;
+    Ok(oben.join("auftraege").join(wf))
 }
 
 /// Wert für eine Befehlszeile, die der Mensch kopiert.
@@ -235,9 +296,42 @@ impl Fuehrung<'_> {
         Ok((n > 0).then(|| z.trim_end_matches(['\n', '\r']).to_owned()))
     }
 
-    /// Fragt nach genau einem der Worte (Wort, Bedeutung). Alles andere entscheidet nichts und wird
-    /// höchstens [`VERSUCHE`]-mal gefragt; dann, und am Ende der Eingabe, `None`.
-    fn waehlen(&mut self, worte: &[(&str, &str)]) -> Result<Option<usize>, String> {
+    /// Hält fest, wie lange der Ablauf auf den Menschen wartete ([`EREIGNIS_RUECKFRAGE`]). `antwort`
+    /// ist eines der angebotenen Worte, nie ein eingegebener Text.
+    fn gewartet(&self, wf: &str, frage: &str, antwort: &str, seit: Instant) -> Result<(), String> {
+        let ms = u64::try_from(seit.elapsed().as_millis()).unwrap_or(u64::MAX);
+        super::aufgaben::ablage_oeffnen(&self.e.event_store)?
+            .tm()
+            .record_goose(
+                wf,
+                EREIGNIS_RUECKFRAGE,
+                json!({ "frage": frage, "antwort": antwort, "dauer_ms": ms }),
+                &Principal::System,
+            )
+            .map(|_| ())
+            .map_err(|e| format!("Die Wartezeit ließ sich nicht festhalten: {e}"))
+    }
+
+    /// Fragt zum Auftrag `wf` nach genau einem der Worte (Wort, Bedeutung). Alles andere entscheidet
+    /// nichts und wird höchstens [`VERSUCHE`]-mal gefragt; dann, und am Ende der Eingabe, `None`.
+    /// `frage` nennt die Stelle im Ablauf für das Protokoll.
+    fn waehlen(
+        &mut self,
+        wf: &str,
+        frage: &str,
+        worte: &[(&str, &str)],
+    ) -> Result<Option<usize>, String> {
+        let seit = Instant::now();
+        let wahl = self.worte_fragen(worte)?;
+        // Hinter `ja` steht der Code des Plans; er gehört nicht ins Protokoll
+        let antwort = wahl
+            .and_then(|i| worte[i].0.split(' ').next())
+            .unwrap_or("keine");
+        self.gewartet(wf, frage, antwort, seit)?;
+        Ok(wahl)
+    }
+
+    fn worte_fragen(&mut self, worte: &[(&str, &str)]) -> Result<Option<usize>, String> {
         let breite = worte
             .iter()
             .map(|(w, _)| w.chars().count())
@@ -265,18 +359,22 @@ impl Fuehrung<'_> {
     }
 
     /// Zustimmung zum Plan mit dem SHA-256 `sha` (siehe Modul).
-    fn zustimmen(&mut self, sha: &str) -> Result<Antwort, String> {
+    fn zustimmen(&mut self, wf: &str, frage: &str, sha: &str) -> Result<Antwort, String> {
         let code = sha
             .get(..CODE_ZEICHEN)
             .filter(|_| sha.len() == 64)
             .ok_or("Der Plan hat keinen lesbaren SHA-256.")?;
         let ja = format!("ja {code}");
         Ok(
-            match self.waehlen(&[
-                (&ja, "zustimmen"),
-                ("nein", "ablehnen"),
-                ("pause", "später entscheiden"),
-            ])? {
+            match self.waehlen(
+                wf,
+                frage,
+                &[
+                    (&ja, "zustimmen"),
+                    ("nein", "ablehnen"),
+                    ("pause", "später entscheiden"),
+                ],
+            )? {
                 Some(0) => Antwort::Ja,
                 Some(1) => Antwort::Nein,
                 _ => Antwort::Pause,
@@ -285,14 +383,19 @@ impl Fuehrung<'_> {
     }
 
     /// Eine Zeile Begründung; leer am Ende der Eingabe. Nicht erlaubte Zeichen fallen weg.
-    fn grund(&mut self, frage: &str) -> Result<String, String> {
+    fn grund(&mut self, wf: &str, frage: &str) -> Result<String, String> {
         self.sagen(frage)?;
+        let seit = Instant::now();
         let z = self.zeile()?.unwrap_or_default();
-        Ok(z.trim()
+        let grund: String = z
+            .trim()
             .chars()
             .filter(|c| !proxy_plan::verbotenes_zeichen(*c))
             .take(MAX_GRUND)
-            .collect())
+            .collect();
+        let antwort = if grund.is_empty() { "leer" } else { "text" };
+        self.gewartet(wf, "grund", antwort, seit)?;
+        Ok(grund)
     }
 
     // --- Vorhandene Befehle -----------------------------------------------------------------
@@ -334,12 +437,7 @@ impl Fuehrung<'_> {
 
     /// Ordner des Auftrags neben dem Event Store, außerhalb des Projekts.
     fn verzeichnis(&self, wf: &str) -> Result<PathBuf, String> {
-        let oben = self
-            .e
-            .event_store
-            .parent()
-            .ok_or("event_store hat keinen Ordner.")?;
-        Ok(oben.join("auftraege").join(wf))
+        verzeichnis(&self.e.event_store, wf)
     }
 
     /// Schreibt eine Datei in den Ordner des Auftrags; nur für den eigenen Benutzer (unter Windows
@@ -368,14 +466,27 @@ impl Fuehrung<'_> {
     }
 
     /// Regeln und Prüfplan entstehen bei jedem Aufruf neu aus der Vorlage des Programms: Was im
-    /// Ordner des Auftrags liegt, ist nur eine Kopie zum Nachlesen.
+    /// Ordner des Auftrags liegt, ist nur eine Kopie zum Nachlesen. Im ganzen Projekt schreibt das
+    /// Modell nur, wenn der Auftrag mit einem Arbeitsordner angelegt wurde und jetzt noch einer
+    /// eingestellt ist.
     fn regeln(&self, wf: &str) -> Result<String, String> {
-        self.ablegen(wf, "regeln.toml", &projekt::regeln(&self.projekt))
+        let mut p = self.projekt.clone();
+        p.arbeitsbereich = p
+            .arbeitsbereich
+            .and(self.auftragsprojekt(wf)?.arbeitsbereich);
+        self.ablegen(wf, "regeln.toml", &projekt::regeln(&p))
+    }
+
+    /// Das Projekt, wie es beim Anlegen des Auftrags festgehalten wurde.
+    fn auftragsprojekt(&self, wf: &str) -> Result<Projekt, String> {
+        projekt::ausgangslage(&lesend(&self.e.event_store)?, wf)?
+            .map(|a| a.projekt)
+            .ok_or_else(|| format!("Der Auftrag {wf} nennt kein Projekt."))
     }
 
     /// `--spur`, wenn die Einstellungen sie verlangen.
     fn spur<'b>(&self, ordner: &'b str) -> Vec<(&'static str, &'b str)> {
-        match self.e.diagnose {
+        match self.e.spur() {
             Diagnose::Aus => Vec::new(),
             Diagnose::Technik => vec![("spur", ordner)],
             Diagnose::Inhalte => vec![("spur", ordner), ("spur-inhalte", "ja")],
@@ -470,7 +581,22 @@ impl Fuehrung<'_> {
             )
         };
         match v["lage"].as_str() {
-            Some("bereit") => self.sagen("Modellserver und Sandbox sind bereit."),
+            Some("bereit") => {
+                self.sagen("Modellserver und Sandbox sind bereit.")?;
+                let wo = match &self.projekt.arbeitsbereich {
+                    Some(a) => format!(
+                        "Arbeitsordner: {}. Das Modell darf im ganzen Projekt schreiben, außer in \
+                         .git und in Dateien, die Programme starten können.",
+                        zeige(a)
+                    ),
+                    None => {
+                        "Es ist kein Arbeitsordner eingestellt. Das Modell darf nur in app, src \
+                             und tests schreiben."
+                            .to_owned()
+                    }
+                };
+                self.sagen(&wo)
+            }
             Some("recovery") => Err(format!(
                 "In der Sandbox hängt noch ein Prüflauf aus einem früheren Aufruf. Schließen Sie \
                  ihn ab, danach geht es mit demselben Befehl weiter:\n{}",
@@ -510,14 +636,18 @@ impl Fuehrung<'_> {
         for w in &b.warum {
             self.sagen(w)?;
         }
-        let wahl = self.waehlen(&[
-            ("weiter", "diesen Auftrag fortsetzen"),
-            (
-                "abbrechen",
-                "diesen Auftrag aufgeben, die Dateien bleiben, wie sie sind",
-            ),
-            ("pause", "nichts tun"),
-        ])?;
+        let wahl = self.waehlen(
+            &wf,
+            "offener_auftrag",
+            &[
+                ("weiter", "diesen Auftrag fortsetzen"),
+                (
+                    "abbrechen",
+                    "diesen Auftrag aufgeben, die Dateien bleiben, wie sie sind",
+                ),
+                ("pause", "nichts tun"),
+            ],
+        )?;
         Ok(match wahl {
             Some(0) => Offen::Weiter(wf),
             Some(1) => {
@@ -598,17 +728,20 @@ impl Fuehrung<'_> {
                 .ok_or("Keine freie Kennung für den Auftrag.")?
         };
         let ablage = self.ablegen(&wf, "auftrag.txt", &text)?;
-        self.rufen(
-            &["aufgabe", "anlegen"],
-            &[
-                ("db", &self.db()),
-                ("task", &wf),
-                ("titel", &titel),
-                ("auftrag-datei", &ablage),
-                ("projektordner", &zeige(&self.projekt.ordner)),
-                ("von", &self.von),
-            ],
-        )?;
+        let bereich = self.projekt.arbeitsbereich.as_deref().map(zeige);
+        let (db, ordner) = (self.db(), zeige(&self.projekt.ordner));
+        let mut o = vec![
+            ("db", db.as_str()),
+            ("task", &wf),
+            ("titel", &titel),
+            ("auftrag-datei", &ablage),
+            ("projektordner", &ordner),
+            ("von", &self.von),
+        ];
+        if let Some(b) = &bereich {
+            o.push(("arbeitsbereich", b));
+        }
+        self.rufen(&["aufgabe", "anlegen"], &o)?;
         self.sagen(&format!("Auftrag {wf} angelegt."))?;
         Ok(wf)
     }
@@ -712,7 +845,7 @@ impl Fuehrung<'_> {
             zeige(&self.projekt.ordner),
             zeige(&self.e.modellprofil),
         );
-        let spur = zeige(&self.verzeichnis(wf)?.join("spur"));
+        let spur = zeige(&self.verzeichnis(wf)?.join(einsicht::SPUR));
         let mut o = vec![
             ("db", db.as_str()),
             ("task", wf),
@@ -727,11 +860,15 @@ impl Fuehrung<'_> {
             return Ok(true);
         }
         if self.modellfehler(&v)? {
-            let i = self.waehlen(&[
-                ("weiter", "das Modell noch einmal planen lassen"),
-                ("einfach", "einen Plan mit einem einzigen Schritt nehmen"),
-                ("pause", "anhalten, der Auftrag bleibt offen"),
-            ])?;
+            let i = self.waehlen(
+                wf,
+                "modellfehler",
+                &[
+                    ("weiter", "das Modell noch einmal planen lassen"),
+                    ("einfach", "einen Plan mit einem einzigen Schritt nehmen"),
+                    ("pause", "anhalten, der Auftrag bleibt offen"),
+                ],
+            )?;
             match i {
                 Some(0) => return Ok(true),
                 Some(1) => {}
@@ -851,7 +988,7 @@ impl Fuehrung<'_> {
             ("sha256", &sha),
             ("von", &self.von.clone()),
         ];
-        match self.zustimmen(&sha)? {
+        match self.zustimmen(wf, "arbeitsplan", &sha)? {
             Antwort::Pause => Ok(false),
             Antwort::Ja => {
                 self.rufen(&["arbeitsplan", "freigeben"], &entscheiden)?;
@@ -860,6 +997,7 @@ impl Fuehrung<'_> {
             }
             Antwort::Nein => {
                 let grund = self.grund(
+                    wf,
                     "Was soll anders werden? Eine Zeile, das Modell bekommt sie für den neuen Plan.",
                 )?;
                 let mut o = entscheiden.to_vec();
@@ -920,7 +1058,7 @@ impl Fuehrung<'_> {
             ("sha256", &sha),
             ("von", &self.von.clone()),
         ];
-        match self.zustimmen(&sha)? {
+        match self.zustimmen(wf, "pruefplan", &sha)? {
             Antwort::Pause => Ok(false),
             Antwort::Ja => {
                 self.rufen(&["plan", "freigeben"], &entscheiden)?;
@@ -967,7 +1105,7 @@ impl Fuehrung<'_> {
             zeige(&self.e.broker_konfig),
             zeige(&self.e.pruefling),
         );
-        let spur = zeige(&self.verzeichnis(wf)?.join("spur"));
+        let spur = zeige(&self.verzeichnis(wf)?.join(einsicht::SPUR));
         let mut o = vec![
             ("db", db.as_str()),
             ("task", wf),
@@ -1004,6 +1142,15 @@ impl Fuehrung<'_> {
 
         // Der Zug endete, ohne dass der Schritt fertig ist (Grenze, Störung)
         self.sagen("Der Schritt ist noch nicht fertig.")?;
+        if let Some(id) = id.as_str() {
+            let ende = bericht::offenes_ende(
+                &lesend(&self.e.event_store)?,
+                &proxy_plan::schritt_task_id(wf, id),
+            )?;
+            for s in ende.saetze {
+                self.sagen(&s)?;
+            }
+        }
         for r in v["runde"].as_array().into_iter().flatten() {
             if let Some(g) = r["fehler"].as_str() {
                 self.sagen(&format!("Fehler: {}", saeubern(g)))?;
@@ -1025,11 +1172,15 @@ impl Fuehrung<'_> {
             }
             self.fremd_sagen(&z)?;
         }
-        match self.waehlen(&[
-            ("weiter", "am selben Schritt weiterarbeiten lassen"),
-            ("neu", "neuen Arbeitsplan verlangen"),
-            ("pause", "anhalten, der Auftrag bleibt offen"),
-        ])? {
+        match self.waehlen(
+            wf,
+            "schritt",
+            &[
+                ("weiter", "am selben Schritt weiterarbeiten lassen"),
+                ("neu", "neuen Arbeitsplan verlangen"),
+                ("pause", "anhalten, der Auftrag bleibt offen"),
+            ],
+        )? {
             Some(0) => Ok(true),
             Some(1) => {
                 self.neu_planen(wf, "Der Schritt wurde nicht fertig.")?;
@@ -1065,14 +1216,18 @@ impl Fuehrung<'_> {
             self.sagen(w)?;
         }
         self.fremd_sagen(&b.ausgabe)?;
-        match self.waehlen(&[
-            ("neu", "neuen Arbeitsplan verlangen"),
-            (
-                "abbrechen",
-                "diesen Auftrag aufgeben, die Dateien bleiben, wie sie sind",
-            ),
-            ("pause", "anhalten, der Auftrag bleibt offen"),
-        ])? {
+        match self.waehlen(
+            wf,
+            "blockiert",
+            &[
+                ("neu", "neuen Arbeitsplan verlangen"),
+                (
+                    "abbrechen",
+                    "diesen Auftrag aufgeben, die Dateien bleiben, wie sie sind",
+                ),
+                ("pause", "anhalten, der Auftrag bleibt offen"),
+            ],
+        )? {
             Some(0) => {
                 self.neu_planen(wf, "Der Schritt endete ohne bestandenen Prüflauf.")?;
                 Ok(true)
@@ -1087,8 +1242,10 @@ impl Fuehrung<'_> {
 
     /// `arbeitsplan neu` mit der Begründung des Menschen; ohne eine gilt `sonst`.
     fn neu_planen(&mut self, wf: &str, sonst: &str) -> Result<(), String> {
-        let grund = self
-            .grund("Was soll der neue Plan anders machen? Eine Zeile, das Modell bekommt sie.")?;
+        let grund = self.grund(
+            wf,
+            "Was soll der neue Plan anders machen? Eine Zeile, das Modell bekommt sie.",
+        )?;
         let grund = if grund.is_empty() { sonst } else { &grund };
         self.rufen(
             &["arbeitsplan", "neu"],
@@ -1108,7 +1265,14 @@ impl Fuehrung<'_> {
             let tm = lesend(&self.e.event_store)?;
             let b = bericht::erstellen(&tm, wf)?;
             let offen = !tm.get(wf).map_err(|e| e.to_string())?.state.is_final();
-            (b.text()?, b.ergebnis, offen)
+            let mut text = b.text()?;
+            text.push_str(&einsicht::abschnitt(
+                &tm,
+                wf,
+                &self.verzeichnis(wf)?,
+                einsicht::Art::Schreiben,
+            ));
+            (text, b.ergebnis, offen)
         };
         let datei = self.ablegen(wf, "bericht.md", &text)?;
         self.sagen("")?;

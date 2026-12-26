@@ -911,6 +911,8 @@ pub struct Schrittzug {
     pub wahl: proxy_models::Wahl,
     pub antworten: Vec<String>,
     pub notizen: Vec<String>,
+    /// MA-08: vom Modell geänderte Dateien ohne Nachweis ([`crate::pruefung::ungeprueft`]).
+    pub nicht_geprueft: Vec<String>,
     /// Letzte Entscheidung des Stop-Gate in diesem Zug.
     pub tor: Option<Value>,
     pub modell_aufrufe: usize,
@@ -1309,6 +1311,7 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         wahl: roh.wahl,
         antworten: roh.antworten,
         notizen: roh.notizen,
+        nicht_geprueft: roh.nicht_geprueft,
         tor,
         modell_aufrufe,
         zustand: schritt_zustand,
@@ -1457,6 +1460,7 @@ fn zug_json(z: &Schrittzug) -> Value {
         "wahl": wahl_json(&z.wahl),
         "antworten": z.antworten,
         "notizen": z.notizen,
+        "nicht_geprueft": z.nicht_geprueft,
         "stop_gate": z.tor,
         "modell_aufrufe": z.modell_aufrufe,
         "zustand": z.zustand.as_str(),
@@ -2287,6 +2291,7 @@ pub async fn runde<F: FsCheck + Send + Sync + 'static>(
                 wahl: roh.wahl,
                 antworten: roh.antworten,
                 notizen: roh.notizen,
+                nicht_geprueft: roh.nicht_geprueft,
                 tor,
                 modell_aufrufe,
                 zustand: schritt_zustand,

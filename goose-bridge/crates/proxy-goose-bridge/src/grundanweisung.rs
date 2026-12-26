@@ -139,7 +139,7 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
             tool: Some(werkzeug.to_owned()),
             ..Action::new(Principal::Agent(sitzung.rolle.clone()), Category::Mcp)
         };
-        let d = self.innen.engine.evaluate(&aufruf);
+        let d = self.innen.entscheiden(&aufruf, None);
         // Auch `require_approval` lehnt der Inspector ab
         (d.effect != Effect::Allow).then_some(d.reason)
     }

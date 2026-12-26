@@ -200,6 +200,30 @@ fn schreiben(pfad: &Path, text: &str) -> Result<(), String> {
         .map_err(|e| format!("{}: {e}", pfad.display()))
 }
 
+/// Schreibt eine Auswertung ohne Inhalte nach `ziel/<Aufgabe>/` und gibt diesen Ordner zurück.
+pub fn ablegen(a: &Auswertung, ziel: &Path) -> Result<PathBuf, String> {
+    let ordner = daten_ablegen(a, ziel)?;
+    schreiben(&ordner.join("bericht.html"), &seite::bericht(a, false))?;
+    Ok(ordner)
+}
+
+/// Alles außer den Seiten für Menschen.
+fn daten_ablegen(a: &Auswertung, ziel: &Path) -> Result<PathBuf, String> {
+    let ordner = ziel.join(ordnername(&a.task));
+    let fehler = |e: std::io::Error| format!("{}: {e}", ordner.display());
+    ordner_anlegen(ziel).map_err(fehler)?;
+    ordner_anlegen(&ordner).map_err(fehler)?;
+    let mut json = String::new();
+    let wert = serde_json::to_string(a).map_err(|e| e.to_string())?;
+    let _ = writeln!(json, "{wert}");
+    schreiben(&ordner.join("trace.json"), &json)?;
+    schreiben(&ordner.join("ereignisse.csv"), &ereignisse_csv(a))?;
+    if let Some(csv) = ressourcen_csv(a) {
+        schreiben(&ordner.join("ressourcen.csv"), &csv)?;
+    }
+    Ok(ordner)
+}
+
 /// Wertet `task` aus und schreibt den Bericht nach `ziel/<Aufgabe>/`. `spurordner`: dort liegen die
 /// abgelegten Inhalte; `mit_inhalten` schreibt zusätzlich `inhalte.html`.
 pub fn erstellen(
@@ -210,18 +234,7 @@ pub fn erstellen(
     mit_inhalten: bool,
 ) -> Result<(PathBuf, Auswertung), String> {
     let a = auswerten(q, task)?;
-    let ordner = ziel.join(ordnername(&a.task));
-    let fehler = |e: std::io::Error| format!("{}: {e}", ordner.display());
-    ordner_anlegen(ziel).map_err(fehler)?;
-    ordner_anlegen(&ordner).map_err(fehler)?;
-    let mut json = String::new();
-    let wert = serde_json::to_string(&a).map_err(|e| e.to_string())?;
-    let _ = writeln!(json, "{wert}");
-    schreiben(&ordner.join("trace.json"), &json)?;
-    schreiben(&ordner.join("ereignisse.csv"), &ereignisse_csv(&a))?;
-    if let Some(csv) = ressourcen_csv(&a) {
-        schreiben(&ordner.join("ressourcen.csv"), &csv)?;
-    }
+    let ordner = daten_ablegen(&a, ziel)?;
     if mit_inhalten {
         let texte = q.bestand.inhalte(&a.task);
         let seite = seite::inhalte(&a, &texte, |sha| lesen(spurordner?, sha));

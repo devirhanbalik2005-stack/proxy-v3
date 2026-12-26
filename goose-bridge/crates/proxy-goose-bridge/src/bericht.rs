@@ -4,13 +4,16 @@
 //! nicht. Das Ergebnis ist genau eines von vieren ([`Ergebnis`]). „Fertig und geprüft“ gibt es nur,
 //! wenn der Kern den Auftrag mit Nachweis abgeschlossen hat **und** jede vom Modell geänderte Datei
 //! in einem Rezept des Prüfplans übersetzt wurde; auch Änderungen aus verworfenen Plänen zählen.
+//! Endete ein Schritt mit einem Schreibaufruf, der nur als Text dastand, ist der Auftrag ebenfalls
+//! nicht geprüft: Was dieser Aufruf tun sollte, ist nicht geschehen (MA-07).
 //!
 //! Der Bericht nennt immer, was nicht geprüft ist, zum Beispiel Tests, die das Modell selbst
 //! geschrieben hat. Texte des Modells (Ziel und Schritte des Arbeitsplans, Ausgaben gebauter
 //! Programme) stehen gekennzeichnet und gesäubert da ([`saeubern`]): Sie können weder das Terminal
 //! steuern noch wie eine Zeile des Berichts aussehen.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use proxy_sandbox::prueflauf::{self, Kettenlauf};
 use proxy_sandbox::pruefplan::Abdeckung;
@@ -20,7 +23,7 @@ use proxy_tasks::{
 };
 use serde_json::Value;
 
-use crate::projekt::{self, zeige, REZEPT_PROGRAMM, REZEPT_TESTS};
+use crate::projekt::{self, zeige, ORDNER, REZEPT_PROGRAMM, REZEPT_TESTS};
 
 /// Höchstens so viele Zeilen aus der Ausgabe eines gescheiterten Laufs.
 const MAX_AUSGABE_ZEILEN: usize = 8;
@@ -241,6 +244,70 @@ fn fehlerausgabe(tm: &TaskManager, l: &Kettenlauf) -> Vec<String> {
     }
 }
 
+/// Womit das Modell einen Schritt zuletzt beendete, ohne dass es zählt (MA-07).
+#[derive(Debug, Default)]
+pub(crate) struct OffenesEnde {
+    /// Ganze Sätze, in eigenen Worten.
+    pub(crate) saetze: Vec<String>,
+    /// Ein Aufruf, der etwas geschrieben hätte (oder dessen Werkzeug nicht lesbar ist), stand am
+    /// Schluss nur als Text da.
+    pub(crate) schreiben_fehlt: bool,
+}
+
+/// Was nach dem letzten Modellaufruf des Schritts `task` im Protokoll steht.
+pub(crate) fn offenes_ende(tm: &TaskManager, task: &str) -> Result<OffenesEnde, String> {
+    let mut aus = OffenesEnde::default();
+    for e in tm.store().task_events(task).map_err(fehler)?.iter().rev() {
+        match e.kind.as_str() {
+            crate::modell::EREIGNIS_AUFRUF => break,
+            crate::textaufruf::EREIGNIS_TEXTAUFRUF => {
+                let p = e.payload_value().map_err(fehler)?;
+                if p["zugende"] != true || p["bitte"] != 0 {
+                    continue;
+                }
+                let namen: Vec<String> = p["werkzeuge"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(saeubern)
+                    .collect();
+                aus.schreiben_fehlt |= p["am_ende"] == true
+                    && namen
+                        .iter()
+                        .any(|n| n == "?" || crate::abbildung::schreibt(n));
+                aus.saetze.push(format!(
+                    "Das Modell schrieb zuletzt einen Werkzeugaufruf nur als Text ({}). Er wurde \
+                     nicht ausgeführt.",
+                    namen.join(", ")
+                ));
+            }
+            crate::wiederholung::EREIGNIS_WIEDERHOLT => {
+                let p = e.payload_value().map_err(fehler)?;
+                if p["ende"] == true {
+                    aus.saetze.push(format!(
+                        "Das Modell machte denselben Aufruf ({}) {}-mal und bekam jedes Mal \
+                         denselben Fehler. Deshalb hielt der Proxy den Schritt an.",
+                        saeubern(p["werkzeug"].as_str().unwrap_or("?")),
+                        p["zahl"].as_u64().unwrap_or_default()
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    aus.saetze.reverse();
+    Ok(aus)
+}
+
+/// `pfad` relativ zum Projektordner, mit `/`; sonst unverändert.
+fn im_projekt(ordner: Option<&Path>, pfad: &str) -> String {
+    ordner
+        .and_then(|o| Path::new(pfad).strip_prefix(zeige(o)).ok())
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|| pfad.to_owned())
+}
+
 /// Der Schritt, an dem die Aufgabe ohne Nachweis stehen blieb: sein Task, und ob ein Lauf
 /// gescheitert ist.
 fn blockade(tm: &TaskManager, schritte: &[Task]) -> Result<Option<(Task, bool, String)>, String> {
@@ -271,8 +338,8 @@ fn blockade(tm: &TaskManager, schritte: &[Task]) -> Result<Option<(Task, bool, S
 
 /// Entscheidungen von Menschen über Pläne dieser Aufgabe.
 fn entscheidungen(tm: &TaskManager, wf: &str) -> Result<Vec<(i64, String)>, String> {
-    let mut gegenstand: std::collections::BTreeMap<i64, String> = Default::default();
-    let mut versionen: std::collections::BTreeMap<String, u64> = Default::default();
+    let mut gegenstand: BTreeMap<i64, String> = BTreeMap::new();
+    let mut versionen: BTreeMap<String, u64> = BTreeMap::new();
     let mut aus = Vec::new();
     for e in tm.store().task_events(wf).map_err(fehler)? {
         let kind = e.kind.as_str();
@@ -352,15 +419,25 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
     });
 
     // Geändert: über alle Schritte, auch die verworfener Pläne (die Dateien liegen noch da)
-    let mut dateien = crate::aenderungen::geaenderte(tm, wf)?;
-    for t in &schritte {
-        dateien.extend(crate::aenderungen::geaenderte(tm, &t.id)?);
-    }
-    let vorher = lage.as_ref().and_then(|l| l.dateien.as_ref());
-    let geaendert: Vec<(String, bool)> = dateien
-        .iter()
-        .map(|d| (saeubern(d), vorher.is_some_and(|v| !v.contains(d))))
+    let alle_tasks: Vec<&str> = std::iter::once(wf)
+        .chain(schritte.iter().map(|t| t.id.as_str()))
         .collect();
+    let herkunft = crate::aenderungen::geaenderte_mit_herkunft(tm, &alle_tasks)?;
+    // Beim Anlegen festgehalten sind nur Dateien in app, src und tests; sonst sagt es der Aufruf
+    let vorher = lage.as_ref().and_then(|l| l.dateien.as_ref());
+    let bekannt = |d: &str| {
+        d.split_once('/')
+            .is_some_and(|(oben, _)| ORDNER.contains(&oben))
+    };
+    let neu = |d: &str, laut_aufruf: Option<bool>| match vorher.filter(|_| bekannt(d)) {
+        Some(v) => !v.contains(d),
+        None => laut_aufruf == Some(true),
+    };
+    let geaendert: Vec<(String, bool)> = herkunft
+        .iter()
+        .map(|(d, n)| (saeubern(d), neu(d, *n)))
+        .collect();
+    let dateien: BTreeSet<String> = herkunft.into_keys().collect();
 
     // Was kein Rezept des letzten Prüfplans übersetzt
     let plan = match tm.check_plan(wf).map_err(fehler)? {
@@ -370,15 +447,20 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
     let ungedeckt: Vec<String> = dateien
         .iter()
         .filter(|d| {
-            let beste = plan
-                .iter()
-                .flat_map(|p| &p.rezepte)
-                .map(|r| r.abdeckung(d, cfg!(windows)))
-                .max();
-            beste != Some(Abdeckung::Uebersetzt)
+            plan.as_ref()
+                .is_none_or(|p| crate::pruefung::abdeckung(p, d) != Abdeckung::Uebersetzt)
         })
         .map(|d| saeubern(d))
         .collect();
+
+    // Womit die Schritte des geltenden Plans endeten
+    let mut offene_enden = Vec::new();
+    for s in wp.iter().flat_map(|w| &w.plan.schritte) {
+        if let Some(t) = schritt_tasks.get(&s.id) {
+            offene_enden.push(offenes_ende(tm, &t.id)?);
+        }
+    }
+    let schreiben_fehlt = offene_enden.iter().any(|o| o.schreiben_fehlt);
 
     // Prüfläufe: beim Abschluss die Nachweise, sonst je Rezept der letzte ganze Lauf
     let laeufe: Vec<Kettenlauf> = prueflauf::kettenlaeufe(tm, wf)?
@@ -418,12 +500,23 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
     let mut warum = Vec::new();
     let mut ausgabe = Vec::new();
     let ergebnis = match task.state {
-        s if s.is_successful() && ungedeckt.is_empty() => Ergebnis::FertigUndGeprueft,
+        s if s.is_successful() && ungedeckt.is_empty() && !schreiben_fehlt => {
+            Ergebnis::FertigUndGeprueft
+        }
         s if s.is_successful() => {
-            warum.push(
-                "Bau und Tests sind bestanden, aber sie decken nicht alle geänderten Dateien ab."
-                    .to_owned(),
-            );
+            if !ungedeckt.is_empty() {
+                warum.push(
+                    "Bau und Tests sind bestanden, aber sie decken nicht alle geänderten Dateien ab."
+                        .to_owned(),
+                );
+            }
+            if schreiben_fehlt {
+                warum.push(
+                    "Bau und Tests sind bestanden, aber ein Schritt endete mit einem Schreibaufruf, \
+                     der nicht ausgeführt wurde."
+                        .to_owned(),
+                );
+            }
             Ergebnis::NichtGeprueft
         }
         TaskState::Blocked
@@ -490,17 +583,56 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
     // Nicht geprüft
     let mut nicht_geprueft = Vec::new();
     if !ungedeckt.is_empty() {
-        nicht_geprueft.push(format!(
-            "Kein Rezept des Prüfplans übersetzt diese geänderten Dateien: {}.",
-            ungedeckt.join(", ")
-        ));
+        nicht_geprueft.push(if plan.is_some() {
+            format!(
+                "Kein Rezept des Prüfplans übersetzt diese geänderten Dateien: {}.",
+                ungedeckt.join(", ")
+            )
+        } else {
+            format!(
+                "Es gibt keinen Prüfplan. Nicht gebaut und nicht getestet: {}.",
+                ungedeckt.join(", ")
+            )
+        });
     }
     if !fertig && !dateien.is_empty() {
-        nicht_geprueft.push(
-            "Der jetzige Stand der Dateien: Nach dem letzten Prüflauf kann das Modell weiter \
-             geändert haben."
-                .to_owned(),
-        );
+        let namen: Vec<String> = dateien.iter().map(|d| saeubern(d)).collect();
+        nicht_geprueft.push(format!(
+            "Der jetzige Stand der Dateien {}: {}",
+            namen.join(", "),
+            if laeufe.is_empty() {
+                "Es gab noch keinen Prüflauf."
+            } else {
+                "Nach dem letzten Prüflauf kann das Modell weiter geändert haben."
+            }
+        ));
+    }
+    let ordner = lage.as_ref().map(|l| l.projekt.ordner.as_path());
+    let mut vielleicht = BTreeSet::new();
+    for t in &alle_tasks {
+        for p in crate::aenderungen::ungewiss(tm, t)? {
+            vielleicht.insert(saeubern(&im_projekt(ordner, &p)));
+        }
+    }
+    if !vielleicht.is_empty() {
+        let namen: Vec<String> = vielleicht.into_iter().collect();
+        nicht_geprueft.push(format!(
+            "Ein Schritt brach mitten in der Arbeit ab. Vielleicht noch geändert, ohne dass es im \
+             Protokoll steht: {}.",
+            namen.join(", ")
+        ));
+    }
+    // Solange der Auftrag läuft, erklärt es den Halt; danach sagt es, was fehlt
+    let ziel = if fertig {
+        &mut nicht_geprueft
+    } else {
+        &mut warum
+    };
+    let mut gesehen = BTreeSet::new();
+    for s in offene_enden.iter().flat_map(|o| &o.saetze) {
+        if gesehen.insert(s) {
+            ziel.push(s.clone());
+        }
     }
     let test_vom_modell: Vec<String> = dateien
         .iter()

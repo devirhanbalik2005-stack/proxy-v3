@@ -17,7 +17,7 @@
 //!    denselben Grenzen. Ist das Lesen nicht erlaubt oder nicht möglich, gibt es keine Hilfe. Sie
 //!    ändert keine Datei und wiederholt keinen Aufruf.
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use anyhow::{anyhow, Result};
 use async_trait::async_trait;
@@ -31,20 +31,25 @@ use goose::session::Session;
 use proxy_index::Grenzen;
 use proxy_policy::fs::FsCheck;
 use proxy_tasks::TaskManager;
-use rmcp::model::CallToolRequestParams;
+use rmcp::model::{CallToolRequestParams, CallToolResult};
 use serde_json::json;
 
 use crate::Bridge;
 
 /// Name der Operation und Werkzeug ihrer Leseentscheidungen im Event Store.
 pub const NAME: &str = "proxy_aenderungen";
-/// Ein erfolgreicher Schreibaufruf des Modells: `datei` (relativ zum Arbeitsordner), `werkzeug`.
+/// Ein erfolgreicher Schreibaufruf des Modells: `datei` (relativ zum Arbeitsordner), `werkzeug`,
+/// `neu` (es gab die Datei vorher nicht; `null`, wenn die Antwort es nicht sagt).
 pub const EREIGNIS_GEAENDERT: &str = "goose.datei_geaendert";
 /// Anfang jeder Nachricht der Operation.
 pub const PRAEFIX: &str = "[proxy edit]";
 /// Höchstens so viele Aufrufe je Nachricht des Modells bekommen Hilfe.
 pub const MAX_JE_NACHRICHT: usize = 3;
 
+/// Anfänge der Antworten von Goose auf ein gelungenes `write` (`developer/edit.rs`): Die Datei gab es
+/// noch nicht, oder es gab sie.
+const ANGELEGT: &str = "Created ";
+const ERSETZT: &str = "Wrote ";
 /// Anfang der Antwort von Goose auf ein `edit` ohne Treffer (`developer/edit.rs`).
 const OHNE_TREFFER: &str = "No match found for the specified text.";
 
@@ -80,6 +85,21 @@ pub struct Schreibaufruf {
     pub aufruf: String,
     pub werkzeug: &'static str,
     pub pfad: String,
+    /// Gab es die Datei vorher nicht? `None`: Die Antwort sagt es nicht.
+    pub neu: Option<bool>,
+}
+
+/// [`Schreibaufruf::neu`] aus der Antwort auf einen gelungenen Aufruf.
+fn neu(werkzeug: &str, antwort: &CallToolResult) -> Option<bool> {
+    if werkzeug == "edit" {
+        return Some(false);
+    }
+    let text = &antwort.content.first()?.as_text()?.text;
+    match (text.starts_with(ANGELEGT), text.starts_with(ERSETZT)) {
+        (true, _) => Some(true),
+        (_, true) => Some(false),
+        _ => None,
+    }
 }
 
 /// Alle erfolgreichen Aufrufe von `write` und `edit` im ganzen Gespräch (auch vor einer
@@ -102,17 +122,21 @@ pub fn erfolgreiche(nachrichten: &[Message]) -> Vec<Schreibaufruf> {
                                 aufruf: r.id.clone(),
                                 werkzeug,
                                 pfad,
+                                neu: None,
                             },
                         );
                     }
                 }
             }
             MessageContent::ToolResponse(a) => {
-                if let Some(s) = offen.remove(a.id.as_str()) {
-                    if a.tool_result
+                if let Some(mut s) = offen.remove(a.id.as_str()) {
+                    if let Some(r) = a
+                        .tool_result
                         .as_ref()
-                        .is_ok_and(|r| r.is_error != Some(true))
+                        .ok()
+                        .filter(|r| r.is_error != Some(true))
                     {
+                        s.neu = neu(s.werkzeug, r);
                         aus.push(s);
                     }
                 }
@@ -162,11 +186,23 @@ fn festhalten<F: FsCheck + Send + Sync + 'static>(
             &json!({
                 "datei": datei,
                 "werkzeug": a.werkzeug,
+                "neu": a.neu,
                 "goose": { "session_id": session_id, "tool_request_id": a.aufruf },
             }),
         )?;
     }
     Ok(())
+}
+
+/// MA-08: Am Ende eines Zuges festhalten, was in ihm noch gelang. Die Operation sieht die letzten
+/// Antworten nicht mehr, wenn der Zug an seiner Grenze, durch eine Frist oder mit einem Fehler endet.
+pub(crate) fn nachtragen<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    session_id: &str,
+    nachrichten: &[Message],
+) -> Result<(), String> {
+    festhalten(bridge, session_id, &erfolgreiche(nachrichten))
+        .map_err(|e| format!("changed files not recorded: {e}"))
 }
 
 /// Vom Modell geänderte Dateien des Task `task_id` (relativ zum Arbeitsordner), nach
@@ -181,6 +217,65 @@ pub(crate) fn geaenderte(tm: &TaskManager, task_id: &str) -> Result<BTreeSet<Str
         .filter_map(|e| e.payload_value().ok())
         .filter_map(|p| p["datei"].as_str().map(str::to_owned))
         .collect())
+}
+
+/// Wie [`geaenderte`] für mehrere Tasks, mit [`Schreibaufruf::neu`] der ersten Änderung je Datei.
+pub(crate) fn geaenderte_mit_herkunft(
+    tm: &TaskManager,
+    tasks: &[&str],
+) -> Result<BTreeMap<String, Option<bool>>, String> {
+    let mut alle = Vec::new();
+    for t in tasks {
+        alle.extend(tm.store().task_events(t).map_err(|e| e.to_string())?);
+    }
+    alle.retain(|e| e.kind == EREIGNIS_GEAENDERT);
+    alle.sort_by_key(|e| e.seq);
+    let mut aus = BTreeMap::new();
+    for p in alle.iter().filter_map(|e| e.payload_value().ok()) {
+        if let Some(d) = p["datei"].as_str() {
+            aus.entry(d.to_owned()).or_insert(p["neu"].as_bool());
+        }
+    }
+    Ok(aus)
+}
+
+/// Pfade der erlaubten Schreibaufrufe, deren Ausgang niemand festhielt, weil der letzte Zug des Task
+/// mittendrin abbrach: Vielleicht haben sie noch geschrieben.
+pub(crate) fn ungewiss(tm: &TaskManager, task_id: &str) -> Result<BTreeSet<String>, String> {
+    let mut offen: BTreeMap<String, String> = BTreeMap::new();
+    let mut erledigt: HashSet<String> = HashSet::new();
+    let mut im_zug = false;
+    for e in tm.store().task_events(task_id).map_err(|e| e.to_string())? {
+        if ![
+            crate::zug::EREIGNIS_ZUG,
+            EREIGNIS_GEAENDERT,
+            "policy.decision",
+        ]
+        .contains(&e.kind.as_str())
+        {
+            continue;
+        }
+        let p = e.payload_value().map_err(|e| e.to_string())?;
+        let aufruf = p["goose"]["tool_request_id"].as_str().unwrap_or_default();
+        if e.kind == crate::zug::EREIGNIS_ZUG {
+            im_zug = p["phase"] == "beginn";
+            offen.clear();
+        } else if e.kind == EREIGNIS_GEAENDERT || p["decision"]["effect"] != "allow" {
+            // Zu einem Aufruf kann es mehrere Entscheidungen geben; eine Ablehnung genügt
+            offen.remove(aufruf);
+            erledigt.insert(aufruf.to_owned());
+        } else if let Some(pfad) = p["action"]["path"]
+            .as_str()
+            .filter(|_| p["action"]["category"] == "write" && !erledigt.contains(aufruf))
+        {
+            offen.insert(aufruf.to_owned(), pfad.to_owned());
+        }
+    }
+    Ok(if im_zug {
+        offen.into_values().collect()
+    } else {
+        BTreeSet::new()
+    })
 }
 
 /// Anzahl der erfolgreichen Schreibaufrufe des Modells im Task `task_id` (MA-02: hat sich seit dem

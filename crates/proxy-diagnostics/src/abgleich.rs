@@ -417,6 +417,12 @@ pub fn zusammenfuehren(
                 a.vergeben.insert(i);
                 let v = &mut a.spur[i];
                 v.beleg = Some(e.id);
+                // Die Spur kennt nur das Urteil vor dem Werkzeug. Lehnte die Richtlinie danach noch
+                // seinen Pfad ab (Lesewerkzeuge), steht das nur im Event Store.
+                if e.schritt == "richtlinie.entscheidung" && e.status == Status::Abgelehnt {
+                    v.status = e.status;
+                    v.werte.remove("wirkung");
+                }
                 for (k, w) in e.werte {
                     v.werte.entry(k).or_insert(w);
                 }
@@ -487,7 +493,7 @@ pub fn zusammenfuehren(
         .max()
         .unwrap_or(0);
     for v in &mut rest {
-        if v.eltern.is_some() || v.schritt == "zug" || v.schritt == "freigabe" {
+        if v.eltern.is_some() || v.schritt == "zug" || v.wartet_auf_menschen() {
             continue;
         }
         let zeit = v.ende_us.unwrap_or(v.beginn_us);

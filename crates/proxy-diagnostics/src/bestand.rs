@@ -8,7 +8,7 @@ use proxy_store::{Event, Store};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::eintrag::{kennung, Kennzeichen, Status, Verweis};
+use crate::eintrag::{kennung, Kennzeichen, Status, Verweis, Wert};
 use crate::vorgang::{Quelle, Vorgang};
 
 /// Hash des ersten Ereignisses (Grundlage der Trace-ID).
@@ -314,6 +314,101 @@ struct Umwandlung {
     freigaben: HashMap<i64, usize>,
     /// Entscheidungen zu demselben Werkzeugaufruf.
     entscheidungen: HashMap<String, usize>,
+    /// Ordner des eigenen Projekts (`goose.projekt`), in Teilen.
+    projekt: Option<Vec<String>>,
+}
+
+/// Teile eines Pfades, gleich welcher Trenner.
+fn teile(pfad: &str) -> Vec<String> {
+    pfad.split(['/', '\\'])
+        .filter(|t| !t.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+/// Ordner der Datei `pfad`, relativ zu `projekt`, mit `/`; `.` ist das Projekt selbst.
+fn ordner_im_projekt(projekt: &[String], pfad: &str) -> String {
+    let t = teile(pfad);
+    // Windows unterscheidet Groß- und Kleinschreibung nicht; hier geht es nur um die Anzeige
+    let darin = t.len() >= projekt.len()
+        && t.iter()
+            .zip(projekt)
+            .all(|(a, b)| a.to_lowercase() == b.to_lowercase());
+    if !darin {
+        return "außerhalb des Projekts".to_owned();
+    }
+    let rest = &t[projekt.len()..];
+    match rest.split_last() {
+        Some((_, ordner)) if !ordner.is_empty() => anzeigbar(&ordner.join("/")),
+        _ => ".".to_owned(),
+    }
+}
+
+/// Text für die Anzeige: ohne Steuerzeichen, höchstens 120 Zeichen.
+fn anzeigbar(t: &str) -> String {
+    let kurz: String = t.chars().filter(|c| !c.is_control()).take(120).collect();
+    if kurz.len() < t.len() {
+        format!("{kurz}…")
+    } else {
+        kurz
+    }
+}
+
+/// Ein Text, der als Wert unverändert bleibt: feste Worte oder ein Ordner nach [`anzeigbar`].
+fn name(t: &str) -> Wert {
+    Wert::Name(t.to_owned())
+}
+
+/// Warum die Richtlinie abgelehnt hat, in festen Worten: der Name der Regel oder die Art der Sperre.
+/// Der Wortlaut des Grundes kann Pfade enthalten und kommt deshalb nicht vor.
+pub fn ablehnungsgrund(grund: &str) -> String {
+    // Sperren eigener Projekte (`goose-bridge`, `startwirkung.rs`): Der Name sagt schon alles
+    const IM_PROJEKT: [(&str, &str); 4] = [
+        (
+            "version control data is locked",
+            "geschützte Versionsverwaltung",
+        ),
+        ("this file can start programs", "Datei mit Startwirkung"),
+        ("an existing script", "vorhandenes Skript"),
+        (
+            "writing only inside the project",
+            "Schreiben nur im Projekt",
+        ),
+    ];
+    const SPERREN: [(&str, &str); 9] = [
+        ("path goes through a link", "Link im Pfad"),
+        (" is spelled differently on disk", "andere Schreibweise"),
+        (
+            "file has more than one hard link",
+            "zweiter Verweis auf die Datei",
+        ),
+        ("agents never get admin", "Verwaltung"),
+        ("Goose-Werkzeug", "Werkzeug von Goose"),
+        ("read_image", "Bild aus dem Netz"),
+        ("phase PLAN", "Planung ist nur lesend"),
+        ("proxy_plan__", "Planung ist nur lesend"),
+        ("a strand works only inside", "außerhalb der Arbeitskopie"),
+    ];
+    for vorn in ["Deny by rule(s) ", "RequireApproval by rule(s) "] {
+        if let Some(namen) = grund.strip_prefix(vorn) {
+            let namen: Vec<String> = namen.split(", ").map(kennung).collect();
+            return format!("Regel {}", namen.join(", "));
+        }
+    }
+    if grund.starts_with("no rule allows") {
+        return "keine Regel erlaubt es".to_owned();
+    }
+    if let Some(rest) = grund.strip_prefix("invariant: ") {
+        if let Some((_, w)) = IM_PROJEKT.iter().find(|(m, _)| rest.starts_with(m)) {
+            return (*w).to_owned();
+        }
+        let was = SPERREN.iter().find(|(muster, _)| rest.contains(muster));
+        return format!("feste Sperre: {}", was.map_or("Richtlinie", |(_, w)| w));
+    }
+    if grund.starts_with("path") || grund.contains("not allowed") {
+        return "unzulässiger Pfad".to_owned();
+    }
+    "anderer Grund".to_owned()
 }
 
 impl Umwandlung {
@@ -352,6 +447,34 @@ impl Umwandlung {
                     v.ein
                         .extend(verweis("auftrag", &p["sha256"], &p["zeichen"]));
                     v
+                });
+            }
+            // Goose lehnt es ab, bevor die Richtlinie gefragt wird
+            "goose.werkzeug_nicht_angeboten" => {
+                let i = self.neu(e, ["goose", "-", "werkzeug.nicht_angeboten"]);
+                self.setzen(i, |mut v| {
+                    v.sitzung = p["goose"]["session_id"].as_str().map(kennung);
+                    v.aufruf = p["goose"]["tool_request_id"].as_str().map(kennung);
+                    v.status = Status::Abgelehnt;
+                    v.wert("werkzeug", kennung(&text("werkzeug")).as_str())
+                        .wert("regel", name("feste Sperre: Werkzeug nicht angeboten"))
+                });
+            }
+            "goose.projekt" => {
+                self.projekt = p["ordner"].as_str().map(teile);
+                self.neu(e, ["goose-bridge", "-", "ereignis.goose.projekt"]);
+            }
+            // Zeitpunkt der Antwort; gefragt wurde `dauer_ms` vorher
+            "goose.rueckfrage" => {
+                let i = self.neu(e, ["ablauf", "auftrag", "rueckfrage"]);
+                let ms = p["dauer_ms"].as_u64();
+                self.setzen(i, |mut v| {
+                    let ende = v.beginn_us;
+                    v.beginn_us =
+                        ende.saturating_sub_unsigned(ms.unwrap_or(0).saturating_mul(1000));
+                    v.bis(Some(ende), Kennzeichen::Gemessen)
+                        .wert("frage", kennung(&text("frage")).as_str())
+                        .wert("antwort", kennung(&text("antwort")).as_str())
                 });
             }
             "approval.requested" => {
@@ -605,12 +728,25 @@ impl Umwandlung {
             _ => ("abgelehnt", Status::Abgelehnt),
         };
         let aufruf = goose["tool_request_id"].as_str().map(kennung);
+        let ordner = p["action"]["path"]
+            .as_str()
+            .zip(self.projekt.as_ref())
+            .map(|(pfad, projekt)| ordner_im_projekt(projekt, pfad));
+        // Regel und Ordner nur bei einer Ablehnung: Sie erklären, warum
+        let erklaeren = |v: Vorgang| {
+            let grund = ablehnungsgrund(p["decision"]["reason"].as_str().unwrap_or_default());
+            let v = v.wert("regel", name(&grund));
+            match &ordner {
+                Some(o) => v.wert("ordner", name(o)),
+                None => v,
+            }
+        };
         if let Some(&i) = aufruf.as_ref().and_then(|a| self.entscheidungen.get(a)) {
             self.setzen(i, |mut v| {
                 let n = v.zahl("entscheidungen").unwrap_or(1) + 1;
                 if status != Status::Ok && v.status == Status::Ok {
                     v.status = status;
-                    v = v.wert("wirkung", wirkung);
+                    v = erklaeren(v.wert("wirkung", wirkung));
                 }
                 v.wert("entscheidungen", n)
             });
@@ -625,9 +761,15 @@ impl Umwandlung {
                 .as_str()
                 .or_else(|| p["action"]["tool"].as_str())
                 .unwrap_or("-");
-            v.wert("werkzeug", name)
+            let v = v
+                .wert("werkzeug", name)
                 .wert("wirkung", wirkung)
-                .wert("entscheidungen", 1_i64)
+                .wert("entscheidungen", 1_i64);
+            if status == Status::Ok {
+                v
+            } else {
+                erklaeren(v)
+            }
         });
         if let Some(a) = aufruf {
             self.entscheidungen.insert(a, i);

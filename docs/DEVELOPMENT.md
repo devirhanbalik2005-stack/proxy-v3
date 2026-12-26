@@ -70,7 +70,7 @@ mit dem vorigen Push. Die Zusammenfassung des Laufs zeigt Stufe, Grund und Datei
 | Stufe | Wann | Was läuft | Dauer |
 |---|---|---|---|
 | Dokumente | nur Dateien in `docs/` und die Lies-mich-Dateien aus `.github/ci/stufe.sh` | Kerntests unter Windows, weil zwei davon `docs/` mit dem Code vergleichen | rund 3 Minuten |
-| Normal | jede andere Änderung | alle Prüfungen unter Windows (Kern, Anbindung, beide Broker-Bauten, Gesamtprobe, GCC im echten Container), Vorlagen und Messpaket, Lizenzen und Sicherheitsmeldungen | rund 16 Minuten |
+| Normal | jede andere Änderung | alle Prüfungen unter Windows (Kern, Anbindung mit Clippy als eigenem Auftrag `bridge-lint`, beide Broker-Bauten, Gesamtprobe, GCC im echten Container), Vorlagen und Messpaket, Lizenzen und Sicherheitsmeldungen | rund 16 Minuten |
 | Messpaket | Änderung an `bench/`, `abnahme/`, `.github/` oder `rust-toolchain.toml` | zusätzlich Abnahmepaket, Programmpaket, Auswertung und passende Linux-Prüfungen | 22 bis 35 Minuten |
 | Vollständig | nur von Hand | alles auf Windows, Linux und macOS | rund 35 Minuten, mit Wartezeit auf macOS auch länger |
 

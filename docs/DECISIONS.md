@@ -2266,3 +2266,58 @@ nicht anders angegeben.
 - **Nachweis:** `tests/auftrag.rs` (15 Abläufe mit Testbroker und Skript-Server), neun Gegenproben, alle erkannt; Einheitentests in `projekt.rs`,
   `einstellungen.rs`, `bericht.rs`; `tests/e2e_auftrag.rs` mit echtem Broker und GCC 15.2 nur in der Windows-CI
   (AUFTRAG-00 bis AUFTRAG-ENDE). Mit echtem Modell prüft es erst die Praxisprobe.
+
+## ADR-037: Ganzes Projekt beschreibbar, Einsicht nach jedem Auftrag, nichts Ungeprüftes sieht fertig aus
+
+- **Status:** Teil A mit F-1 bis F-7 freigegeben am 26.12.2026, 16:44 (Karte „Wie empfohlen freigeben“, Plan „Teil A:
+  Bestandsaufnahme und Umsetzungsplan“), zusammen mit Schritt 6 der Strategie (MA-07, kleiner Teil von MA-08).
+- **Kontext:** Das Modell durfte nur in `app`, `src` und `tests` schreiben. Für echte Projekte ist das zu eng, für die
+  Sicherheit aber nötig gewesen: Eine Regel nennt Pfade, keine Namen in beliebiger Tiefe. Auch in den drei Ordnern blieb
+  eine Lücke (AF-3), und ein Ordner mit `HEAD`, `config`, `objects` und `refs` ist für Git ein Repository, das niemand
+  `.git` nennen muss. Dazu wollte der Nutzer nach jedem Auftrag sehen, wo Zeit blieb und wo es hakte.
+- **Entscheidung (Schreibregel, F-1):** Liegt das Projekt im eingestellten Arbeitsordner (`arbeitsordner` in der
+  Einstellungsdatei), darf das Modell im ganzen Projekt schreiben. Ohne die Einstellung bleibt es bei den drei Ordnern,
+  und der Start sagt es. Geändert ist nur die Vorlage der Regeln, nicht `proxy-policy`.
+- **Entscheidung (feste Sperre, F-2 und F-3):** `proxy-goose-bridge::startwirkung` sperrt in eigenen Projekten zusätzlich
+  zu den Regeln, in jeder Tiefe: `.git`, `.svn`, `.hg` (auch zum Lesen); Ordner, Namen und Endungen, die ein Programm
+  außerhalb der Sandbox starten können; vorhandene Skripte (`#!`, unter Linux und macOS auch das Ausführrecht); alles
+  außerhalb des Projektordners. Verglichen wird ohne Groß- und Kleinschreibung und ohne Zeichen, die ein Dateisystem
+  weglässt. `startwirkung::entscheiden` ist die einzige Stelle der Anbindung, die die Regeln fragt; ein Test hält das fest.
+  Damit gilt die Sperre bei jedem Zugriff und auch für die Übernahme aus einer Arbeitskopie. Für Aufgaben ohne eigenes
+  Projekt (Messungen, einzelne Befehle) ändert sich nichts.
+- **Entscheidung (Arbeitsordner):** Ein Projekt außerhalb startet nicht. Verglichen werden die wirklichen Ordner, Teil für
+  Teil. Geprüft wird bei jedem Aufruf von `auftrag` und noch einmal vor jedem Zug, auch bei `zug`, `planen` und
+  `schritt`. Keine Datei des Proxy darf im Arbeitsordner liegen. Ein begonnener Auftrag bekommt durch eine spätere
+  Einstellung nie mehr Rechte. Kein Laufwerk steht fest im Programm.
+- **Entscheidung (Einsicht, F-4 und F-5):** Der Bericht endet immer mit dem Abschnitt „Einsicht“: Laufzeit und ihre Teile,
+  Warten auf den Menschen, abgelehnte Aufrufe mit Ordner und Regel, langsamster Schritt, Verweis auf den ausführlichen
+  Bericht. Beide entstehen aus demselben `Auswertung`-Objekt; es gibt keine zweite Berechnung. Die Messung ist dafür bei
+  Aufträgen an (`diagnose = technik`, ohne Texte), abschaltbar mit `diagnose = aus`. Neues Ereignis `goose.rueckfrage`
+  (welche Frage, welche Antwort, wie lange), ohne den eingegebenen Text. Fehlen Messdaten oder sind sie beschädigt, steht
+  das mit Grund da; der Bericht scheitert daran nie.
+- **Entscheidung (MA-07):** Ein Werkzeugaufruf, der nur als Text kommt, wird nie ausgeführt. Jeder steht als
+  `goose.textaufruf` im Event Store; das Modell bekommt höchstens zwei Bitten je Zug, danach sieht der Mensch eine
+  Notiz. Derselbe Aufruf mit demselben Fehler: ab dem dritten Mal eine andere Rückmeldung, beim fünften Mal endet der Zug
+  sichtbar (`goose.wiederholter_fehler`).
+- **Entscheidung (MA-08, kleiner Teil):** Jede geänderte Datei, die kein Rezept übersetzt, steht im Ergebnis, und dieses
+  ist dann höchstens „nicht geprüft“. Ohne Bau steht da „nicht gebaut und nicht getestet“. Der Proxy fragt das Modell
+  dazu höchstens einmal je Schritt, bei reinen Textänderungen nie.
+- **Entscheidung (CI, F-6):** Format und Clippy der Anbindung laufen als eigener Auftrag `bridge-lint` neben den Tests. Die
+  Tests übersetzen mit Zeilennummern statt vollen Debuginfos. Kein Test fällt weg. Ziel: ein gewöhnlicher Push in
+  höchstens 20 Minuten.
+- **Korrekturen dabei:** `abgleich.rs` ließ einen abgelehnten Aufruf als „ok“ stehen, wenn die Spur ihn vor der
+  Entscheidung beendet hatte. Die Doppelerkennung von Textaufrufen verschluckte den dritten bei gleicher
+  Nachrichtenkennung. `GIT~1` (Kurzname von `.git` auf NTFS) gilt auch unter Linux als `.git`.
+- **Verworfen:** Regeln mit Mustern in beliebiger Tiefe in `proxy-policy` (Änderung am Kern der Richtlinie, für jede
+  Regeldatei); eine Prüfung nur beim Start; eine eigene Zeitrechnung im Bericht; Laufwerk des Proxy als Grenze (das
+  entscheidet Teil B nach der Praxisprobe).
+- **Grenzen:** Die Liste der Namen kann nicht vollständig sein: Ein Programm, das eine hier unbekannte Datei von selbst
+  ausführt, kennt sie nicht. Quelltext ist gewollt frei; `gcc` außerhalb der Sandbox führt ihn erst aus, wenn der Mensch das
+  Ergebnis startet. Zwischen Prüfung und Schreiben kann ein anderes Programm des Nutzers einen Ordner austauschen (O-3).
+  `Makefile` und `CMakeLists.txt` trägt der Mensch selbst ein. Löschen und Umbenennen kann das Modell weiter nicht.
+- **Nicht geändert:** Broker, Sandbox, `proxy-policy`, Goose und seine Patches, Abhängigkeiten, Regeln und Pläne der
+  Messungen, Aufgabenpaket. Kein Test entfernt oder abgeschwächt; `e2e_auftrag.rs` ist nur ergänzt.
+- **Nachweis:** `tests/arbeitsordner.rs`, `einsicht.rs`, `ungeprueft.rs`, `textaufruf.rs`, `wiederholung.rs`;
+  `startwirkung::tests`, `projekt::tests`, `einsicht::tests`; `crates/proxy-diagnostics/tests/kurzfassung.rs`;
+  `tests/e2e_auftrag.rs` (AUFTRAG-05 bis -08) mit echtem Broker nur in der Windows-CI. 21 Gegenproben, alle erkannt
+  (eine erst nach einem schärferen Test). Mit echtem Modell prüft es erst die Praxisprobe.

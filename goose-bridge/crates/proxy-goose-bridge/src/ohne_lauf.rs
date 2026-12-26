@@ -121,6 +121,44 @@ fn alle(tm: &TaskManager, task: &str) -> Result<Vec<Value>, String> {
         .collect())
 }
 
+/// Vom Modell geänderte Dateien, die dieses Rezept nicht liest oder (MA-03) nur liest und nicht
+/// übersetzt, als Sätze (oder leer).
+pub(crate) fn nicht_geprueft(
+    tm: &TaskManager,
+    task: &str,
+    rezept: &Rezept,
+) -> Result<String, String> {
+    let geaendert = crate::aenderungen::geaenderte(tm, task)?;
+    let mut aus = String::new();
+    for (stufe, satz) in [
+        (
+            Abdeckung::Nicht,
+            "You changed files that this recipe does not read, so no build of it can check them",
+        ),
+        (
+            Abdeckung::NurGelesen,
+            "This recipe reads these changed files but does not compile them",
+        ),
+    ] {
+        let namen: Vec<&str> = geaendert
+            .iter()
+            .filter(|d| rezept.abdeckung(d, cfg!(windows)) == stufe)
+            .map(String::as_str)
+            .collect();
+        if namen.is_empty() {
+            continue;
+        }
+        let mehr = namen.len().saturating_sub(MAX_GENANNT);
+        let liste = namen[..namen.len() - mehr].join(", ");
+        aus.push_str(&format!(" {satz}: {liste}"));
+        if mehr > 0 {
+            aus.push_str(&format!(" and {mehr} more"));
+        }
+        aus.push('.');
+    }
+    Ok(aus)
+}
+
 /// Worum es bei einem Aufruf geht.
 pub(crate) struct Lage<'a> {
     /// Task der Sitzung.
@@ -154,40 +192,6 @@ impl Lage<'_> {
             .map_err(|e| format!("build call not recorded: {e}"))
     }
 
-    /// Vom Modell geänderte Dateien, die dieses Rezept nicht liest oder (MA-03) nur liest und nicht
-    /// übersetzt, als Sätze (oder leer).
-    fn nicht_geprueft(&self, tm: &TaskManager) -> Result<String, String> {
-        let geaendert = crate::aenderungen::geaenderte(tm, self.task)?;
-        let mut aus = String::new();
-        for (stufe, satz) in [
-            (
-                Abdeckung::Nicht,
-                "You changed files that this recipe does not read, so no build of it can check them",
-            ),
-            (
-                Abdeckung::NurGelesen,
-                "This recipe reads these changed files but does not compile them",
-            ),
-        ] {
-            let namen: Vec<&str> = geaendert
-                .iter()
-                .filter(|d| self.rezept.abdeckung(d, cfg!(windows)) == stufe)
-                .map(String::as_str)
-                .collect();
-            if namen.is_empty() {
-                continue;
-            }
-            let mehr = namen.len().saturating_sub(MAX_GENANNT);
-            let liste = namen[..namen.len() - mehr].join(", ");
-            aus.push_str(&format!(" {satz}: {liste}"));
-            if mehr > 0 {
-                aus.push_str(&format!(" and {mehr} more"));
-            }
-            aus.push('.');
-        }
-        Ok(aus)
-    }
-
     /// Antwort zu einem bestandenen Lauf (`nachweis`: `<prüf-task>:<dateistand>`).
     pub(crate) fn bestanden(
         &self,
@@ -200,7 +204,7 @@ impl Lage<'_> {
             .filter(|p| p["ergebnis"] == "PASS" && p["kind"] == kind)
             .count()
             + 1;
-        let rest = self.nicht_geprueft(tm)?;
+        let rest = nicht_geprueft(tm, self.task, self.rezept)?;
         self.festhalten(
             tm,
             json!({ "art": ART_WIEDERHOLT, "ergebnis": "PASS", "kind": kind, "zahl": zahl,
@@ -246,7 +250,7 @@ impl Lage<'_> {
              {} of {}, {}",
             alt.lauf.k, alt.lauf.max_laeufe, alt.was
         );
-        let rest = self.nicht_geprueft(tm)?;
+        let rest = nicht_geprueft(tm, self.task, self.rezept)?;
         self.festhalten(
             tm,
             json!({ "art": ART_WIEDERHOLT, "ergebnis": "FAIL", "kind": kind, "zahl": zahl,

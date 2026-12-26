@@ -23,6 +23,8 @@ use proxy_policy::path::{canonicalize, PathFlavor};
 use proxy_policy::{Action, Decision, Effect, Engine, Policy};
 use serde_json::{Map, Value};
 
+use crate::startwirkung::{entscheiden, Schutz};
+
 /// So viele Einträge prüft ein Aufruf höchstens; darüber wird er abgelehnt.
 pub const MAX_EINTRAEGE: usize = 200_000;
 
@@ -39,8 +41,13 @@ impl FsCheck for NurRegeln {
     }
 }
 
-/// Die Regeln, wenn überhaupt eine etwas sperrt oder eine Freigabe verlangt.
-pub(crate) struct Baumregeln(Option<Engine<NurRegeln>>);
+/// Die Regeln für die Einträge eines Ordners.
+pub(crate) struct Baumregeln {
+    engine: Engine<NurRegeln>,
+    /// Eine Regel sperrt etwas oder verlangt eine Freigabe. Sonst gibt es außerhalb eigener Projekte
+    /// nichts zu prüfen.
+    sperrt: bool,
+}
 
 /// Warum `tree` nicht laufen darf.
 #[derive(Debug)]
@@ -71,33 +78,47 @@ struct Ordner {
 
 impl Baumregeln {
     pub(crate) fn neu(policy: &Policy) -> Self {
-        let sperrt = policy.rules().iter().any(|r| r.effect != Effect::Allow);
-        Baumregeln(sperrt.then(|| Engine::new(policy.clone(), NurRegeln)))
+        Baumregeln {
+            engine: Engine::new(policy.clone(), NurRegeln),
+            sperrt: policy.rules().iter().any(|r| r.effect != Effect::Allow),
+        }
     }
 
     /// Prüft, was `tree` mit `argumente` unter dem Pfad von `aktion` zeigen würde. `physisch`:
     /// der Ordner auf der Platte, wenn er ein anderer ist (Arbeitskopie). `mit_schreiben`: In
     /// derselben Nachricht steht ein Schreibaufruf. Er könnte Namen mit Punkt erst zurückholen,
-    /// darum zählen dann alle.
-    pub(crate) fn pruefen(
+    /// darum zählen dann alle. `schutz`: die Sperre für eigene Projekte (ADR-037).
+    pub(crate) fn pruefen_mit(
         &self,
+        schutz: &Schutz,
         aktion: &Action,
         physisch: Option<&str>,
         argumente: Option<&Map<String, Value>>,
         mit_schreiben: bool,
     ) -> Option<Befund> {
-        self.pruefen_bis(aktion, physisch, argumente, mit_schreiben, MAX_EINTRAEGE)
+        self.durchgehen(
+            schutz,
+            aktion,
+            physisch,
+            argumente,
+            mit_schreiben,
+            MAX_EINTRAEGE,
+        )
     }
 
-    fn pruefen_bis(
+    fn durchgehen(
         &self,
+        schutz: &Schutz,
         aktion: &Action,
         physisch: Option<&str>,
         argumente: Option<&Map<String, Value>>,
         mit_schreiben: bool,
         max: usize,
     ) -> Option<Befund> {
-        let engine = self.0.as_ref()?;
+        if !self.sperrt && *schutz == Schutz::Keiner {
+            return None;
+        }
+        let engine = &self.engine;
         let flavor = engine.policy().flavor();
         let genannt = aktion.path.as_deref()?;
         // Beide Pfade hat die Richtlinie schon angenommen.
@@ -162,7 +183,7 @@ impl Baumregeln {
                     path: Some(pfad),
                     ..aktion.clone()
                 };
-                let entscheidung = engine.evaluate(&aktion);
+                let entscheidung = entscheiden(engine, schutz, &aktion, None);
                 if entscheidung.effect != Effect::Allow {
                     return Some(Befund::Gesperrt(Box::new(Gesperrt {
                         aktion,
@@ -267,6 +288,37 @@ mod tests {
     use proxy_policy::Category;
     use proxy_tasks::Principal;
     use serde_json::json;
+
+    /// Ohne eigenes Projekt: Es zählen nur die Regeln.
+    impl Baumregeln {
+        fn pruefen(
+            &self,
+            aktion: &Action,
+            physisch: Option<&str>,
+            argumente: Option<&Map<String, Value>>,
+            mit_schreiben: bool,
+        ) -> Option<Befund> {
+            self.pruefen_mit(&Schutz::Keiner, aktion, physisch, argumente, mit_schreiben)
+        }
+
+        fn pruefen_bis(
+            &self,
+            aktion: &Action,
+            physisch: Option<&str>,
+            argumente: Option<&Map<String, Value>>,
+            mit_schreiben: bool,
+            max: usize,
+        ) -> Option<Befund> {
+            self.durchgehen(
+                &Schutz::Keiner,
+                aktion,
+                physisch,
+                argumente,
+                mit_schreiben,
+                max,
+            )
+        }
+    }
 
     /// Projektordner mit `dateien`; Lesen erlaubt, außer unter den Pfaden in `gesperrt`.
     struct Fall {

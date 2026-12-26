@@ -838,8 +838,16 @@
   ein Projekt an, `proxy-goose auftrag` führt mit einem Befehl vom Auftrag bis zum Bericht, `proxy-goose bericht` zeigt
   ihn erneut. Zustimmung mit `ja` und vier angezeigten Zeichen. Dazu `aufgabe abbrechen`, `aufgabe anlegen
   --projektordner` und eine Einstellungsdatei für die Pfade.
+- Schritt 6 (ADR-037, freigegeben am 26.12.2026, 16:44): Mit der Einstellung `arbeitsordner` schreibt das Modell im ganzen
+  Projekt; Projekte außerhalb starten nicht. Jeder Bericht endet mit „Einsicht“ (Zeiten, Ablehnungen, langsamster
+  Schritt, Verweis auf den ausführlichen Bericht). Die Messung ist bei Aufträgen an, ohne Texte.
+- Schritt 6, MA-07 und MA-08: Als Text geschriebene Werkzeugaufrufe und gleiche Fehler stehen im Event Store und halten
+  sichtbar an; der Bericht nennt jede ungeprüfte Datei.
 
 ### Sicherheit
+- Schritt 6: feste Sperre in eigenen Projekten, in jeder Tiefe und durch keine Regel aufzuheben: `.git`, Dateien mit
+  Startwirkung, vorhandene Skripte, alles außerhalb des Projekts (AG-1 bis AG-14). Schließt AF-3 und den Weg über ein
+  Git-Repository ohne den Namen `.git`.
 - Schritt 5: In eigenen Projekten schreibt das Modell nur in `app`, `src` und `tests`; `.git` ist auch zum Lesen
   gesperrt (AF-1 bis AF-3).
 - `tree` von Goose zeigt keine Namen mehr aus einem gesperrten Unterordner (AE-10, ADR-035, freigegeben am
@@ -900,10 +908,15 @@
   is locked“, ADR-035). Sie fragt häufiger, und wer lange schreibt, lässt ihr eine kurze Lücke. Die Grenze von
   10 s bleibt.
 
+- Diagnose: Ein abgelehnter Aufruf galt als ausgeführt, wenn die Spur ihn vor der Entscheidung beendet hatte. Jetzt zählt
+  der Event Store.
+
 - Ein Fehler des Modellservers, mit dem Goose einen Zug beendet, steht jetzt in den `notizen` der Ausgabe
   (`model error: …`). Vorher endete der Zug ohne Angabe eines Grundes.
 
 ### CI
+- Format und Clippy der Anbindung laufen als eigener Job `bridge-lint` neben den Tests; die Tests übersetzen mit
+  Zeilennummern statt vollen Debuginfos. „Auftrag E2E“ prüft zusätzlich AUFTRAG-05 bis -08 mit echtem Broker.
 - Neuer Schritt „Auftrag E2E“ im Job `gcc-einzelschritte` (Schritt 5).
 - Neuer Fall G-09 im Job `gcc-einzelschritte`: was eine Quelle mit einem absoluten `#include` lesen kann (AE-11).
 - Windows First (ADR-034): vier Prüfstufen. Der neue Job `stufe` wählt sie nach den Dateien, die sich seit dem

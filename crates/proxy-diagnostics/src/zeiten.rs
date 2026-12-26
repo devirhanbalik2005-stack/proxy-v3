@@ -103,6 +103,19 @@ impl Zeitart {
         }
     }
 
+    /// Zeile der Kurzfassung, in der diese Zeit steht.
+    pub fn gruppe(self) -> Gruppe {
+        match self {
+            Zeitart::Modell | Zeitart::Warteschlange => Gruppe::Modell,
+            Zeitart::BuildTest => Gruppe::BuildTest,
+            Zeitart::Werkzeug => Gruppe::Werkzeuge,
+            Zeitart::Kontext | Zeitart::Goose | Zeitart::Proxy | Zeitart::OhneZuordnung => {
+                Gruppe::Proxy
+            }
+            Zeitart::NichtGetrennt => Gruppe::NichtGetrennt,
+        }
+    }
+
     fn von(v: &Vorgang) -> Zeitart {
         match v.schritt.as_str() {
             "modell.aufruf" => Zeitart::Modell,
@@ -114,6 +127,28 @@ impl Zeitart {
             s if s.starts_with("kontext.") => Zeitart::Kontext,
             "operation" if v.modul == "proxy_kontext" => Zeitart::Kontext,
             _ => Zeitart::Proxy,
+        }
+    }
+}
+
+/// Die Zeiten der Kurzfassung für Menschen: wenige Zeilen, zusammen die ganze Laufzeit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum Gruppe {
+    Modell,
+    BuildTest,
+    Werkzeuge,
+    Proxy,
+    NichtGetrennt,
+}
+
+impl Gruppe {
+    pub fn name(self) -> &'static str {
+        match self {
+            Gruppe::Modell => "Modell",
+            Gruppe::BuildTest => "Bauen und Testen",
+            Gruppe::Werkzeuge => "Werkzeuge",
+            Gruppe::Proxy => "Proxy selbst",
+            Gruppe::NichtGetrennt => "Nicht getrennt messbar",
         }
     }
 }
@@ -138,10 +173,23 @@ pub struct Zeiten {
     pub pause_us: u64,
     /// In den Pausen: eine Freigabe war angefragt und noch nicht entschieden.
     pub freigabe_us: u64,
+    /// In den Pausen: eine Freigabe war offen, oder der geführte Ablauf wartete auf eine Eingabe.
+    pub antwort_us: u64,
     /// Aufteilung von `aktiv_us`.
     pub arten: BTreeMap<Zeitart, Anteil>,
     /// Abschnitte ohne Ende; ihre Zeit zählt bis zum letzten Eintrag des Prozesses.
     pub ohne_ende: usize,
+}
+
+impl Zeiten {
+    /// Die Laufzeit nach [`Gruppe`], jeder Augenblick einmal: Die Summe ist `aktiv_us`.
+    pub fn gruppen(&self) -> BTreeMap<Gruppe, u64> {
+        let mut aus = BTreeMap::new();
+        for (art, t) in &self.arten {
+            *aus.entry(art.gruppe()).or_default() += t.wanduhr_us;
+        }
+        aus
+    }
 }
 
 /// Zeit eines Moduls.
@@ -214,7 +262,7 @@ fn enden(lauf: &Lauf, baum: &Baum<'_>) -> Vec<i64> {
 
 fn warten(v: &Vorgang) -> u64 {
     match v.schritt.as_str() {
-        "freigabe" => v.dauer_us.unwrap_or(0),
+        "freigabe" | "rueckfrage" => v.dauer_us.unwrap_or(0),
         _ => v
             .menge("slot_us")
             .unwrap_or(0)
@@ -251,7 +299,7 @@ pub fn zeiten(lauf: &Lauf) -> Zeiten {
         .min()
         .unwrap_or(letztes);
     // Abschnitte, während derer gearbeitet wurde
-    let zaehlt = |v: &Vorgang| v.abschnitt && v.schritt != "freigabe";
+    let zaehlt = |v: &Vorgang| v.abschnitt && !v.wartet_auf_menschen();
     let belegt: Vec<Zeitraum> = vorgaenge
         .iter()
         .zip(&enden)
@@ -308,13 +356,15 @@ pub fn zeiten(lauf: &Lauf) -> Zeiten {
         vorher = Some(zeit);
     }
 
-    let freigaben = vereinigen(
-        vorgaenge
+    // In den Pausen, in denen einer dieser Vorgänge offen war
+    let gewartet = |wer: &dyn Fn(&Vorgang) -> bool| {
+        let offen = vorgaenge
             .iter()
-            .filter(|v| v.schritt == "freigabe")
+            .filter(|v| wer(v))
             .filter_map(Vorgang::zeitraum)
-            .collect(),
-    );
+            .collect();
+        laenge(&abziehen(&vereinigen(offen), &aktiv))
+    };
     let gesamt = letztes.abs_diff(erstes);
     let aktiv_us = laenge(&aktiv);
     Zeiten {
@@ -323,7 +373,8 @@ pub fn zeiten(lauf: &Lauf) -> Zeiten {
         gesamt_us: gesamt,
         aktiv_us,
         pause_us: gesamt.saturating_sub(aktiv_us),
-        freigabe_us: laenge(&abziehen(&freigaben, &aktiv)),
+        freigabe_us: gewartet(&|v| v.schritt == "freigabe"),
+        antwort_us: gewartet(&Vorgang::wartet_auf_menschen),
         arten,
         ohne_ende: vorgaenge
             .iter()
@@ -353,8 +404,9 @@ pub fn module(lauf: &Lauf) -> Vec<Modulzeile> {
         if v.abschnitt {
             z.anzahl += 1;
             z.dauer_us += v.dauer_us.unwrap_or(0);
-            // Ohne Ende gibt es keine Dauer, also auch keine Eigenzeit; eine Freigabe ist nur Warten
-            if v.ende_us.is_some() && v.schritt != "freigabe" {
+            // Ohne Ende gibt es keine Dauer, also auch keine Eigenzeit; Freigabe und Rückfrage sind
+            // nur Warten
+            if v.ende_us.is_some() && !v.wartet_auf_menschen() {
                 z.eigen_us += laenge(&eigene_teile(lauf, &baum, i, &enden));
             }
         } else {

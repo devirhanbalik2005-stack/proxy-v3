@@ -188,6 +188,13 @@ Store. `src/projekt.rs` enthält Vorlage, Prüfplan und Regeln eines C-Projekts,
 Benutzers, `src/bericht.rs` den Bericht (nur lesend). Neue Ereignisart `goose.projekt` am Auftrag: Ordner, Name und
 die Dateien zu Beginn. Kern, Event Store und Richtlinie bleiben unverändert.
 
+Schritt 6 (ADR-037) ergänzt zwei Module. `src/startwirkung.rs` enthält die feste Sperre eigener Projekte und mit
+`entscheiden` die einzige Stelle der Anbindung, die die Regeln fragt: Inspector, Lesewerkzeuge, `tree`, Hinweise und die
+Übernahme aus Arbeitskopien gehen alle dort durch. `src/einsicht.rs` schreibt den letzten Abschnitt des Berichts aus
+einer `proxy_diagnostics::auswertung::Auswertung`; aus demselben Objekt entsteht der ausführliche Bericht unter
+`auftraege/<Auftrag>/diagnose/<Nr.>/`. Neue Ereignisarten: `goose.rueckfrage`, `goose.textaufruf`,
+`goose.wiederholter_fehler`.
+
 ## proxy-diagnostics (AP 4.L, ADR-032)
 
 Beobachtet Aufgaben und macht sie nachträglich untersuchbar. Kein zweiter Task Manager: Zustände,

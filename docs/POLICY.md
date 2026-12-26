@@ -131,14 +131,32 @@ eigenen Ordner neben den Quellen: `tree` auf `src` bleibt dann möglich.
 sie je Auftrag außerhalb des Projekts ab:
 
 - Lesen im ganzen Projekt, außer in `.git`.
-- Schreiben nur in `app`, `src` und `tests` und nur, während ein Schritt läuft;
-  nie in ein `.git` direkt darin.
+- Schreiben nur, während ein Schritt läuft: im ganzen Projekt, wenn es im
+  eingestellten Arbeitsordner liegt, sonst nur in `app`, `src` und `tests`.
 - Werkzeuge: Lesewerkzeuge, `write`, `edit`, `tree`, der Prüflauf, einen
   Arbeitsplan einreichen (nur beim Planen), einen neuen Plan verlangen (nur im
   Schritt). Alles andere ist ohne Regel verboten.
 
-`.git/hooks`, `Makefile`, `.vscode` und andere Dateien, die außerhalb der Sandbox
-etwas starten können, kann das Modell damit nicht ändern.
+### Feste Sperre in eigenen Projekten (Schritt 6, ADR-037)
+
+Zusätzlich zu den Regeln sperrt die Goose-Bridge
+(`goose-bridge/crates/proxy-goose-bridge/src/startwirkung.rs`) in jedem Ordner des
+Projekts, und keine Regel hebt das auf:
+
+| Was | Lesen | Schreiben | Grund im Protokoll |
+|---|---|---|---|
+| `.git`, `.svn`, `.hg` und alles darin | nein | nein | `invariant: version control data is locked …` |
+| Dateien und Ordner mit Startwirkung: Baudateien (`Makefile`, `CMakeLists.txt`, `Cargo.toml` …), Skripte und Programme nach Endung (`.bat`, `.ps1`, `.sh`, `.exe` …), Projektdateien und Ordner von Editoren und CI (`.vscode`, `.github`, `*.vcxproj` …), Namen von Git (`HEAD`, Hooks, `.gitattributes`) | ja | nein | `invariant: this file can start programs …` |
+| vorhandene Datei, die mit `#!` beginnt oder (Linux, macOS) ohne Endung ausführbar ist | ja | nein | `invariant: an existing script is not changed` |
+| alles außerhalb des Projektordners | nach den Regeln | nein | `invariant: writing only inside the project folder …` |
+
+Die vollständigen Listen stehen im Quelltext, jeder Eintrag mit einem Test in
+mehreren Tiefen. Verglichen wird ohne Groß- und Kleinschreibung und ohne
+unsichtbare Zeichen, Punkte und Leerzeichen am Ende und Dateiströme. Die Sperre
+gilt bei jedem Zugriff, auch für die Lesewerkzeuge, `tree` und die Übernahme aus
+einer Arbeitskopie. Für Aufgaben ohne eigenes Projekt gelten nur die Regeln.
+
+Braucht ein Projekt eine neue Zeile im `Makefile`, trägt der Mensch sie ein.
 
 ## Werkzeuge je Phase (AP 4.I, I-V4)
 

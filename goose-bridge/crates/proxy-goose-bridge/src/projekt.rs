@@ -4,8 +4,9 @@
 //! `test_*.c`. [`anlegen`] legt dafür einmal eine Vorlage an und überschreibt nie etwas. Aus dem
 //! Ordner entstehen je Auftrag zwei Dateien außerhalb des Projekts:
 //!
-//! - [`regeln`]: Lesen im Projekt außer `.git`, Schreiben nur in [`ORDNER`]. Alles, was kein Rezept
-//!   baut, bleibt dem Modell damit verschlossen (Bauskripte, `.git/hooks`).
+//! - [`regeln`]: Lesen im Projekt außer `.git`, Schreiben im ganzen Projekt, wenn es im
+//!   eingestellten Arbeitsordner liegt ([`Projekt::im_arbeitsordner`]), sonst nur in [`ORDNER`]. In
+//!   beiden Fällen sperrt [`crate::startwirkung`] `.git` und Dateien mit Startwirkung.
 //! - [`pruefplan`]: Vorlage der Version 5 mit den Rezepten `programm` (baut `app` und `src`) und
 //!   `tests` (baut `src` und jedes `tests/test_*.c` und führt sie nacheinander aus).
 //!
@@ -25,11 +26,11 @@ use proxy_sandbox::pruefplan::{
 use proxy_tasks::{Task, TaskManager};
 use serde_json::{json, Value};
 
-/// Projekt eines Auftrags und Ausgangsstand (`ordner`, `name`, `dateien` oder `null`), einmal beim
-/// Anlegen der Aufgabe.
+/// Projekt eines Auftrags und Ausgangsstand (`ordner`, `name`, `dateien` oder `null`,
+/// `arbeitsbereich` oder `null`), einmal beim Anlegen der Aufgabe.
 pub const EREIGNIS_PROJEKT: &str = "goose.projekt";
 
-/// Ordner mit Quelltext; nur hier darf das Modell schreiben.
+/// Ordner mit Quelltext; ohne Arbeitsordner darf das Modell nur hier schreiben.
 pub const ORDNER: [&str; 3] = ["app", "src", "tests"];
 /// Rezept, das das Programm baut.
 pub const REZEPT_PROGRAMM: &str = "programm";
@@ -91,6 +92,9 @@ pub struct Projekt {
     pub ordner: PathBuf,
     /// Name aus dem letzten Teil des Ordners (`[A-Za-z0-9._-]`).
     pub name: String,
+    /// Der eingestellte Arbeitsordner, in dem das Projekt liegt (absolut, ohne Links). `None`: Es ist
+    /// keiner eingestellt, das Modell schreibt nur in [`ORDNER`].
+    pub arbeitsbereich: Option<PathBuf>,
 }
 
 /// Was [`anlegen`] getan hat (Namen relativ zum Projekt).
@@ -167,7 +171,42 @@ impl Projekt {
         Ok(Projekt {
             name: name_aus(&echt)?,
             ordner: echt,
+            arbeitsbereich: None,
         })
+    }
+
+    /// Dasselbe Projekt im eingestellten Arbeitsordner `arbeitsordner` (Schritt 6, ADR-037); `Err`: Es
+    /// liegt nicht darin. Verglichen werden die wirklichen Ordner, Teil für Teil: Ein Link aus dem
+    /// Arbeitsordner heraus zählt nicht, ein ähnlicher Name auch nicht.
+    pub fn im_arbeitsordner(mut self, arbeitsordner: &Path) -> Result<Projekt, String> {
+        let a = echter_ordner(arbeitsordner).map_err(|e| format!("Arbeitsordner {e}"))?;
+        if !self.ordner.starts_with(&a) {
+            return Err(format!(
+                "Das Projekt {} liegt nicht im Arbeitsordner {}. Verschieben Sie das Projekt dorthin \
+                 oder ändern Sie arbeitsordner in der Einstellungsdatei.",
+                zeige(&self.ordner),
+                zeige(&a)
+            ));
+        }
+        self.arbeitsbereich = Some(a);
+        Ok(self)
+    }
+
+    /// Das Projekt liegt noch am selben Ort, nicht hinter einem Link, und in seinem Arbeitsordner. Vor
+    /// jedem Zug, nicht nur beim Start des Auftrags.
+    pub(crate) fn an_seinem_ort(&self) -> Result<(), String> {
+        let jetzt = Projekt::oeffnen(&self.ordner)?;
+        if jetzt.ordner != self.ordner {
+            return Err(format!(
+                "Der Projektordner {} führt jetzt nach {}. Der Auftrag gilt nur für den alten Ort.",
+                zeige(&self.ordner),
+                zeige(&jetzt.ordner)
+            ));
+        }
+        match &self.arbeitsbereich {
+            Some(a) => jetzt.im_arbeitsordner(a).map(|_| ()),
+            None => Ok(()),
+        }
     }
 
     /// Projekt und Verwaltung des Proxy (Ordner des Event Store) liegen getrennt: Sonst könnte ein
@@ -256,6 +295,7 @@ impl Projekt {
             "ordner": zeige(&self.ordner),
             "name": self.name,
             "dateien": self.dateien()?,
+            "arbeitsbereich": self.arbeitsbereich.as_deref().map(zeige),
         }))
     }
 }
@@ -287,6 +327,7 @@ pub fn ausgangslage(tm: &TaskManager, wf: &str) -> Result<Option<Ausgangslage>, 
         projekt: Projekt {
             ordner: PathBuf::from(ordner),
             name: name.to_owned(),
+            arbeitsbereich: p["arbeitsbereich"].as_str().map(PathBuf::from),
         },
         dateien: p["dateien"].as_array().map(|l| {
             l.iter()
@@ -295,6 +336,11 @@ pub fn ausgangslage(tm: &TaskManager, wf: &str) -> Result<Option<Ausgangslage>, 
                 .collect()
         }),
     }))
+}
+
+/// Vor jedem Zug für `wf`: Ein eigenes Projekt liegt noch an seinem Ort und in seinem Arbeitsordner.
+pub(crate) fn ort_pruefen(tm: &TaskManager, wf: &str) -> Result<(), String> {
+    ausgangslage(tm, wf)?.map_or(Ok(()), |a| a.projekt.an_seinem_ort())
 }
 
 /// Alle Aufträge im Projektordner `ordner`, ältester zuerst.
@@ -397,9 +443,15 @@ pub fn anlegen(ordner: &Path) -> Result<(Projekt, Angelegt), String> {
     Ok((p, a))
 }
 
-/// Regeln der Richtlinie für einen Auftrag in `p` (TOML).
+/// Regeln der Richtlinie für einen Auftrag in `p` (TOML). Schreiben im ganzen Projekt nur, wenn es in
+/// einem eingestellten Arbeitsordner liegt.
 pub fn regeln(p: &Projekt) -> String {
+    let schreiben = match p.arbeitsbereich {
+        Some(_) => "'@PROJEKT@'".to_owned(),
+        None => ORDNER.map(|o| format!("'@PROJEKT@/{o}'")).join(", "),
+    };
     REGELN
+        .replace("@SCHREIBEN@", &schreiben)
         .replace(
             "@PROJEKT@/",
             &format!("{}{MAIN_SEPARATOR}", zeige(&p.ordner)),
@@ -609,6 +661,75 @@ mod tests {
         for v in [&innen, &o, &o.parent().expect("oben").to_path_buf()] {
             let g = p.getrennt_von(v).expect_err("ineinander");
             assert!(g.contains("nicht ineinander"), "{g}");
+        }
+    }
+
+    /// Arbeitsordner: der wirkliche Ordner zählt, Teil für Teil; der Arbeitsordner selbst geht auch.
+    #[test]
+    fn nur_im_arbeitsordner() {
+        let (_t, o) = ordner();
+        let (p, _) = anlegen(&o).expect("anlegen");
+        let oben = o.parent().expect("oben").to_path_buf();
+        for a in [&oben, &o] {
+            let q = p.clone().im_arbeitsordner(a).expect("darin");
+            assert_eq!(q.arbeitsbereich.as_ref(), Some(a));
+            q.an_seinem_ort().expect("noch da");
+        }
+        // `rechner-2` beginnt mit denselben Buchstaben und liegt doch daneben
+        let (daneben, _) = anlegen(&o.with_file_name("rechner-2")).expect("anlegen");
+        for a in [&o, &o.join("src")] {
+            let g = daneben.clone().im_arbeitsordner(a).expect_err("daneben");
+            assert!(g.contains("liegt nicht im Arbeitsordner"), "{g}");
+        }
+        assert!(p.clone().im_arbeitsordner(&oben.join("fehlt")).is_err());
+        #[cfg(unix)]
+        {
+            let a = oben.join("arbeit");
+            std::fs::create_dir(&a).expect("mkdir");
+            std::os::unix::fs::symlink(&o, a.join("rechner")).expect("Link");
+            let q = Projekt::oeffnen(&a.join("rechner")).expect("oeffnen");
+            assert!(q.im_arbeitsordner(&a).is_err(), "der Link führt hinaus");
+        }
+    }
+
+    /// Wird der Ordner nach dem Start durch einen Link ersetzt, läuft kein Zug mehr.
+    #[cfg(unix)]
+    #[test]
+    fn ersetzter_ordner_haelt_an() {
+        let (_t, o) = ordner();
+        let (p, _) = anlegen(&o).expect("anlegen");
+        let fremd = o.with_file_name("fremd");
+        std::fs::rename(&o, &fremd).expect("mv");
+        assert!(p.an_seinem_ort().is_err(), "Ordner fehlt");
+        std::os::unix::fs::symlink(&fremd, &o).expect("Link");
+        let g = p.an_seinem_ort().expect_err("Link");
+        assert!(g.contains("führt jetzt nach"), "{g}");
+    }
+
+    /// Schreibregel: ohne Arbeitsordner die drei Ordner, mit ihm das ganze Projekt, sonst gleich.
+    #[test]
+    fn schreibregel() {
+        let (_t, o) = ordner();
+        let (p, _) = anlegen(&o).expect("anlegen");
+        let schmal = regeln(&p);
+        let weit = regeln(&p.clone().im_arbeitsordner(&o).expect("darin"));
+        let wo = |d: &str| zeige(&o.join(d));
+        assert!(schmal.contains(&format!(
+            "paths = ['{}', '{}', '{}']",
+            wo("app"),
+            wo("src"),
+            wo("tests")
+        )));
+        assert!(
+            !schmal.contains('@') && !weit.contains('@'),
+            "{schmal}{weit}"
+        );
+        let anders: Vec<&str> = weit.lines().filter(|z| !schmal.contains(z)).collect();
+        assert!(anders.is_empty(), "{anders:?}");
+        let anders = schmal.lines().zip(weit.lines()).filter(|(a, b)| a != b);
+        assert_eq!(anders.count(), 1);
+        for t in [&schmal, &weit] {
+            proxy_policy::Policy::from_toml(t, PathFlavor::native()).expect("gueltig");
         }
     }
 

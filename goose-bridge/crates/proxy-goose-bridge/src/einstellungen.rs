@@ -19,7 +19,8 @@ pub const BEISPIEL: &str = r"event_store = C:\Users\ich\AppData\Local\proxy\erei
 modellprofil = C:\Users\ich\AppData\Local\proxy\profile.toml
 broker = E:\ProxySandbox\bin\proxy-sandbox-broker.exe
 broker_konfig = E:\ProxySandbox\bin\broker.conf
-pruefling = E:\ProxySandbox\pruefling\pruefling.exe";
+pruefling = E:\ProxySandbox\pruefling\pruefling.exe
+arbeitsordner = E:\Projekte";
 
 /// Diagnosespur je Aufruf (`--spur`, AP 4.L).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -40,9 +41,27 @@ pub struct Einstellungen {
     pub broker_konfig: PathBuf,
     /// Pfad `programm.pruefling` der Broker-Konfiguration: dort liegt das gebaute Testprogramm.
     pub pruefling: PathBuf,
+    /// Ordner, in dem die Projekte liegen (Schritt 6, ADR-037): Ein Auftrag startet nur für ein
+    /// Projekt darin, und das Modell darf dann im ganzen Projekt schreiben. Ohne Angabe schreibt es
+    /// nur in `app`, `src` und `tests`.
+    pub arbeitsordner: Option<PathBuf>,
     /// Name für Freigaben; ohne Angabe der Benutzername.
     pub von: Option<String>,
     pub diagnose: Diagnose,
+    /// Die Datei nennt `diagnose` nicht: Es gilt die Vorgabe ([`Einstellungen::spur`]).
+    pub diagnose_offen: bool,
+}
+
+impl Einstellungen {
+    /// Was ein Auftrag misst: ohne Angabe Zeiten und Größen, denn ohne sie kann der Bericht nicht
+    /// sagen, wo die Zeit blieb (ADR-037). `diagnose = aus` schaltet die Messung ab.
+    pub fn spur(&self) -> Diagnose {
+        if self.diagnose_offen {
+            Diagnose::Technik
+        } else {
+            self.diagnose
+        }
+    }
 }
 
 /// Ort der Datei ohne `--einstellungen`: `%LOCALAPPDATA%\proxy` (Windows, dort schreibt nur der
@@ -61,12 +80,17 @@ pub fn standardpfad() -> Option<PathBuf> {
     Some(basis.join("proxy").join(DATEINAME))
 }
 
-/// Liest die Datei `angegeben` oder die am [`standardpfad`].
+/// Die Datei `angegeben` oder die am [`standardpfad`].
+pub fn ort(angegeben: Option<&Path>) -> Result<PathBuf, String> {
+    match angegeben {
+        Some(p) => Ok(p.to_path_buf()),
+        None => standardpfad().ok_or_else(|| "--einstellungen <Datei> fehlt.".into()),
+    }
+}
+
+/// Liest die Datei am [`ort`].
 pub fn lesen(angegeben: Option<&Path>) -> Result<Einstellungen, String> {
-    let pfad = match angegeben {
-        Some(p) => p.to_path_buf(),
-        None => standardpfad().ok_or("--einstellungen <Datei> fehlt.")?,
-    };
+    let pfad = ort(angegeben)?;
     if !pfad.exists() {
         return Err(format!(
             "Die Einstellungsdatei {} gibt es nicht. Legen Sie sie mit einem Texteditor an, mit \
@@ -100,7 +124,7 @@ pub fn aus_text(text: &str) -> Result<Einstellungen, String> {
             .split_once('=')
             .map(|(n, w)| (n.trim(), w.trim()))
             .ok_or_else(|| format!("Zeile {nr}: erwartet wird name = wert."))?;
-        if !PFADE.contains(&name) && !matches!(name, "von" | "diagnose") {
+        if !PFADE.contains(&name) && !matches!(name, "arbeitsordner" | "von" | "diagnose") {
             return Err(format!("Zeile {nr}: {name:?} ist unbekannt."));
         }
         let wert = wert
@@ -138,7 +162,12 @@ pub fn aus_text(text: &str) -> Result<Einstellungen, String> {
         broker: pfad("broker")?,
         broker_konfig: pfad("broker_konfig")?,
         pruefling: pfad("pruefling")?,
+        arbeitsordner: werte
+            .contains_key("arbeitsordner")
+            .then(|| pfad("arbeitsordner"))
+            .transpose()?,
         von: werte.get("von").map(|v| (*v).to_owned()),
+        diagnose_offen: !werte.contains_key("diagnose"),
         diagnose: match werte.get("diagnose").copied() {
             None | Some("aus") => Diagnose::Aus,
             Some("technik") => Diagnose::Technik,
@@ -209,6 +238,36 @@ mod tests {
         assert!(aus_text(&relativ)
             .expect_err("relativ")
             .contains("muss vollständig sein"));
+    }
+
+    /// Schritt 6: Der Arbeitsordner ist wahlfrei, sein Pfad vollständig. Ohne Angabe zur Messung wird
+    /// gemessen, mit `diagnose = aus` nicht.
+    #[test]
+    fn arbeitsordner_und_messung() {
+        let e = aus_text(&text("")).expect("gueltig");
+        assert_eq!(
+            (e.arbeitsordner.clone(), e.spur()),
+            (None, Diagnose::Technik)
+        );
+        let e = aus_text(&text(&format!(
+            "arbeitsordner = \"{}/meine projekte\"\ndiagnose = aus\n",
+            wurzel()
+        )))
+        .expect("gueltig");
+        assert_eq!(
+            e.arbeitsordner.clone(),
+            Some(PathBuf::from(format!("{}/meine projekte", wurzel())))
+        );
+        assert_eq!(e.spur(), Diagnose::Aus);
+        let e = aus_text(&text("diagnose = inhalte\n")).expect("gueltig");
+        assert_eq!(e.spur(), Diagnose::Inhalte);
+        let g = aus_text(&text("arbeitsordner = projekte\n")).expect_err("relativ");
+        assert!(
+            g.starts_with("arbeitsordner: ") && g.contains("vollständig"),
+            "{g}"
+        );
+        let g = aus_text(&text("arbeitsordner =\n")).expect_err("leer");
+        assert!(g.contains("arbeitsordner hat keinen Wert"), "{g}");
     }
 
     /// Ohne Datei zeigt die Meldung, wohin sie gehört und was darin steht.

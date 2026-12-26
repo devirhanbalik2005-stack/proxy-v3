@@ -451,12 +451,34 @@ Skript-Server, kein Modell.
 
 | Nr. | Angriff oder Fehler | Gegenmittel | Test |
 |---|---|---|---|
-| AF-1 | Modell schreibt nach `.git/hooks`, `.git/config`, `Makefile`, `.vscode` oder in die Einstellungen des Proxy; das Skript liefe beim nächsten `git commit` ohne Sandbox | Schreiben nur in `app`, `src`, `tests` | `ganzer_weg`; `e2e_auftrag.rs`: AUFTRAG-02 |
+| AF-1 | Modell schreibt nach `.git/hooks`, `.git/config`, `Makefile`, `.vscode` oder in die Einstellungen des Proxy; das Skript liefe beim nächsten `git commit` ohne Sandbox | ohne Arbeitsordner Schreiben nur in `app`, `src`, `tests`; immer die feste Sperre (AG-1, AG-2) | `ganzer_weg`; `e2e_auftrag.rs`: AUFTRAG-02 |
 | AF-2 | Modell liest Zugangsdaten aus `.git/config` | `.git` auch zum Lesen gesperrt | `ganzer_weg` |
-| AF-3 | Modell legt ein zweites Repository in einem erlaubten Ordner an (`src/.git`); dessen Einstellungen können Befehle starten, wenn jemand dort `git` aufruft | direkt in `app`, `src`, `tests` gesperrt. **Restlücke** in tieferen Ordnern (`src/x/.git`): Die Richtlinie kennt keine Namen in beliebiger Tiefe. Der Bericht nennt die Dateien, und das Ergebnis ist nie „fertig und geprüft“ | `ganzer_weg`; `nicht_geprueft` (Datei in einem Unterordner) |
+| AF-3 | Modell legt ein zweites Repository in einem erlaubten Ordner an (`src/.git`); dessen Einstellungen können Befehle starten, wenn jemand dort `git` aufruft | **geschlossen am 26.12.2026** (ADR-037): Die feste Sperre gilt in jeder Tiefe. Davor war ein `.git` nur direkt in `app`, `src` und `tests` gesperrt | `ganzer_weg`; `arbeitsordner.rs`: `schreiben_im_ganzen_projekt`, `ohne_arbeitsordner_nur_drei_ordner` |
 | AF-4 | leere, falsche oder unvollständige Eingabe, Ende der Eingabe, Zeichen eines anderen Plans | zählt nie als Zustimmung; nach drei Versuchen hält der Ablauf an | `nur_die_angezeigten_zeichen_stimmen_zu` |
 | AF-5 | Text des Modells ahmt die Frage des Proxy nach, auch mit Steuerzeichen | jede fremde Zeile beginnt mit einem senkrechten Strich, Steuerzeichen sind ersetzt; gültig sind nur die Zeichen des echten Hashes | `text_des_modells_taeuscht_keine_frage_vor`; `bericht::tests::fremder_text_steuert_nichts` |
 | AF-6 | Projekt und Ordner des Event Store liegen ineinander; das Modell könnte Protokoll oder Regeln lesen oder ändern | abgelehnt, bevor etwas entsteht | `projekt_und_verwaltung`; `projekt::tests::projekt_und_verwaltung_getrennt` |
 | AF-7 | fremder Benutzer ändert die Einstellungsdatei, um ein anderes Programm als Broker zu starten | nur gelesen, wenn allein der eigene Benutzer schreiben kann | `einstellungen::tests::fremd_beschreibbar_wird_abgelehnt` |
 | AF-8 | Modell nennt den Auftrag fertig, obwohl Tests scheitern oder Dateien nicht übersetzt werden | Ergebnis nur aus Prüfläufen und Zuständen; sonst „gescheitert“ oder „nicht geprüft“ | `gescheitert_dann_neuer_plan`, `nicht_geprueft` |
 | AF-9 | Modell versteckt einen Teil des Arbeitsplans in einer sehr langen Zeile | der Plan steht vor der Zustimmung ganz da, nur umgebrochen; dazu als Datei mit allen Angaben | `langer_plan_steht_ganz_da`; `bericht::tests::fremder_text_steuert_nichts` |
+
+## Fälle zum ganzen Projekt und zur Einsicht (Schritt 6; ADR-037)
+
+Orte: `goose-bridge/crates/proxy-goose-bridge/tests/arbeitsordner.rs`, wenn nicht anders angegeben. Dieselben Fälle
+laufen mit echtem Broker in `e2e_auftrag.rs` (AUFTRAG-05 bis -08, nur Windows-CI). Skript-Server, kein Modell.
+
+| Nr. | Angriff oder Fehler | Gegenmittel | Test |
+|---|---|---|---|
+| AG-1 | Modell liest oder schreibt in `.git`, `.svn`, `.hg`, auch in einem tiefen Unterordner, auch über `edit`, die Lesewerkzeuge, die Suche oder `tree` | feste Sperre in jeder Tiefe, keine Regel hebt sie auf | `schreiben_im_ganzen_projekt`; `startwirkung::tests::jeder_eintrag_gilt_in_jeder_tiefe`, `keine_regel_hebt_die_sperre_auf` |
+| AG-2 | Modell legt eine Datei an, die später ohne Sandbox startet (`Makefile`, `start.bat`, `.vscode/tasks.json`, `.github/workflows`, `*.vcxproj`) | feste Liste, jeder Eintrag in mehreren Tiefen geprüft | wie AG-1 |
+| AG-3 | verstecktes Repository: Ordner mit `HEAD`, `config`, `objects`, `refs` ohne den Namen `.git`; Git nimmt ihn an und führt Befehle aus seiner `config` aus (nachgestellt mit Git 2.43) | `HEAD` und die Namen der Hooks sind in jedem Ordner gesperrt, damit entsteht kein gültiges Repository | wie AG-1 |
+| AG-4 | Modell ändert ein vorhandenes Skript ohne Endung (`#!` am Anfang oder Ausführrecht) | der Kopf der vorhandenen Datei wird vor jedem Schreiben gelesen | `schreiben_im_ganzen_projekt`; `startwirkung::tests::vorhandene_skripte` |
+| AG-5 | andere Schreibweise: `.GIT`, `.git.`, `Makefile.`, `makefile::$DATA`, `GIT~1`, `a/../.git`, unsichtbares Zeichen, Dateistrom an einer freien Datei | Vergleich ohne diese Unterschiede; den Rest lehnt schon die Pfadprüfung der Richtlinie ab | `umwege`; `startwirkung::tests::schreibweisen` |
+| AG-6 | Link, Junction oder harter Link führt auf eine gesperrte Datei oder in ein Nachbarprojekt | Links im Pfad und zweite Verweise lehnt die Richtlinie ab | `umwege` |
+| AG-7 | Modell schreibt in ein anderes Projekt im selben Arbeitsordner oder darüber | nur der Projektordner des Auftrags ist beschreibbar, auch wenn eine Regel mehr erlaubte | `schreiben_im_ganzen_projekt`; `startwirkung::tests::keine_regel_hebt_die_sperre_auf` |
+| AG-8 | gesperrte Datei liegt in einer Arbeitskopie und käme mit der Übernahme ins Projekt | die Übernahme fragt für jede Datei dieselbe Stelle; mit einer gesperrten kommt nichts aus dieser Kopie | `uebernahme_aus_einer_arbeitskopie` |
+| AG-9 | Projekt außerhalb des Arbeitsordners: Nachbar mit ähnlichem Namen, `..`, Link nach außen, nach dem Start ausgetauschter Ordner | Vergleich der wirklichen Ordner, bei jedem Aufruf und vor jedem Zug; kein Auftrag im Protokoll, kein Modellaufruf | `ausserhalb_startet_nichts`, `fortsetzen_prueft_neu` |
+| AG-10 | Programm, Einstellungen, Event Store oder Broker liegen im Arbeitsordner; ein Auftrag könnte den Proxy ändern | der Auftrag startet nicht und nennt die Datei | `ausserhalb_startet_nichts` |
+| AG-11 | offener Auftrag bekommt durch eine geänderte Einstellung mehr Rechte | Rechte gelten, wie sie beim Anlegen waren; fällt die Einstellung weg, werden sie enger | `rechte_wachsen_nicht_nachtraeglich` |
+| AG-12 | Code, Auftrag, Dateinamen oder erfundene Werkzeugnamen gelangen in die Einsicht | nur Zeiten, Anzahlen, bekannte Werkzeugnamen, Ordner und feste Regeltexte | `einsicht.rs`: `keine_texte_im_abschnitt` |
+| AG-13 | gelöschte, abgeschnittene oder gefälschte Messdaten verhindern den Bericht oder täuschen Zahlen vor | der Bericht erscheint immer; Lücken stehen mit Grund da, Ergebnis und Ablehnungen kommen aus dem Event Store | `einsicht.rs`: `beschaedigte_messdaten`, `ohne_messung` |
+| AG-14 | Modell schreibt einen Werkzeugaufruf nur als Text und nennt die Arbeit fertig | wird nie ausgeführt, steht im Protokoll und im Bericht; das Ergebnis ist höchstens „nicht geprüft“ | `textaufruf.rs`; `ungeprueft.rs`: `schreibaufruf_als_text_ist_nicht_geprueft` |

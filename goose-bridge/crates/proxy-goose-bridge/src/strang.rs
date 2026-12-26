@@ -566,6 +566,7 @@ fn lesen_erlaubt<F: FsCheck + Send + Sync + 'static>(
     // Werkzeug der Aktion wie im Ereignis: `proxy_strang` beim Anlegen, `proxy_uebernahme` beim
     // Übernehmen
     let werkzeug = goose["werkzeug"].as_str().unwrap_or(WERKZEUG);
+    bridge.innen.schutz_bestimmen(tm, &vorlage.task_id);
     let (aktion, d) = bridge.lesen_entscheiden(vorlage, "RUNNING", werkzeug, text(&e.pfad)?);
     crate::entscheidung_festhalten(tm, &vorlage.task_id, &aktion, &d, goose, &e.rel)?;
     if d.effect != Effect::Allow && d.reason.starts_with(INVARIANTE) {
@@ -594,7 +595,8 @@ fn schreiben_erlaubt<F: FsCheck + Send + Sync + 'static>(
         tool: Some(WERKZEUG_UEBERNAHME.to_owned()),
         ..Action::new(Principal::Agent(vorlage.rolle.clone()), Category::Write)
     };
-    let d: Decision = bridge.innen.engine.evaluate(&aktion);
+    bridge.innen.schutz_bestimmen(tm, &vorlage.task_id);
+    let d: Decision = bridge.innen.entscheiden(&aktion, None);
     crate::entscheidung_festhalten(tm, &vorlage.task_id, &aktion, &d, goose, rel)?;
     Ok((d.effect == Effect::Allow, d.reason))
 }

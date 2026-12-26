@@ -976,10 +976,17 @@ modellprofil = C:\Users\ich\AppData\Local\proxy\profile.toml
 broker = E:\ProxySandbox\bin\proxy-sandbox-broker.exe
 broker_konfig = E:\ProxySandbox\bin\broker.conf
 pruefling = E:\ProxySandbox\pruefling\pruefling.exe
+arbeitsordner = E:\Projekte
 ```
 
-Wahlfrei: `von = <Name>` für Freigaben (sonst der Benutzername), `diagnose = aus|technik|inhalte` für die Spur. Das
-Modellprofil braucht die Rollen `planer` und `coder`.
+`arbeitsordner` (empfohlen, Schritt 6) ist der Ordner, in dem Ihre Projekte liegen. Mit ihm darf das Modell im ganzen
+Projekt schreiben, und Projekte an anderen Orten starten nicht. Ohne ihn schreibt es nur in `app`, `src` und `tests`. Vom
+Proxy selbst darf nichts darin liegen. Immer gesperrt bleiben `.git` und Dateien, die außerhalb der Sandbox etwas starten
+können, etwa `Makefile`, `CMakeLists.txt`, `*.bat` oder `.vscode`; solche Änderungen tragen Sie selbst ein. Die ganze
+Liste steht in `src/startwirkung.rs`.
+
+Wahlfrei: `von = <Name>` für Freigaben (sonst der Benutzername), `diagnose = aus|technik|inhalte` für die Messung
+(Vorgabe `technik`: Zeiten und Namen, keine Texte). Das Modellprofil braucht die Rollen `planer` und `coder`.
 
 ```text
 proxy-goose projekt neu --ordner E:\Projekte\rechner     einmal je Projekt
@@ -994,6 +1001,32 @@ Prüfplan, Schritte und Bericht. Pläne nimmt nur `ja` mit den vier angezeigten 
 derselbe Befehl setzt fort. Das Gespräch steht auf der Fehlerausgabe, der Bericht auf der Standardausgabe. Exit-Code:
 0 fertig und geprüft, 3 Bericht mit anderem Ergebnis, 1 Fehler. Auftrag, Pläne, Regeln und Bericht liegen neben dem
 Event Store unter `auftraege/<Auftrag>/`, nie im Projekt.
+
+**Einsicht.** Jeder Bericht endet damit, auch nach einem Abbruch oder Fehlschlag:
+
+```text
+## Einsicht
+
+Laufzeit 14 min 20 s
+
+- Modell: 11 min 2 s (77 %)
+- Bauen und Testen: 2 min 10 s (15 %)
+- Werkzeuge: 14 s (2 %)
+- Proxy selbst: 54 s (6 %)
+
+Dazu Warten auf Ihre Antwort: 3 min 5 s. Übrige Pausen: 0 s.
+
+Abgelehnt: 2 Aufrufe
+
+- write in src/netz, 2-mal. Regel: Datei mit Startwirkung
+
+Langsamster Schritt: Modellaufruf 14 in Schritt 2 von 3, 2 min 10 s
+
+Ausführlicher Bericht: C:\Users\ich\AppData\Local\proxy\ereignisse\auftraege\rechner-1\diagnose\1\rechner-1\bericht.html
+```
+
+Der Abschnitt nennt nur Zeiten, Anzahlen, Werkzeuge, Ordner und feste Regeltexte, nie Code oder Ihren Auftrag. Fehlen
+Messdaten, steht der Grund da. Tests: `tests/einsicht.rs`, `arbeitsordner.rs`, `ungeprueft.rs`.
 
 ## Memory mit Nachweis (AP 4.J-b, ADR-027)
 

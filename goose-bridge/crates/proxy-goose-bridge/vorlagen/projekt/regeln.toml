@@ -1,10 +1,11 @@
-# Regeln für Aufträge in einem eigenen C-Projekt (AP 4, Schritt 5, ADR-036). `@PROJEKT@` setzt
-# `proxy-goose auftrag` je Auftrag ein.
+# Regeln für Aufträge in einem eigenen C-Projekt (AP 4, Schritt 5 und 6, ADR-036, ADR-037). Die
+# Pfade setzt `proxy-goose auftrag` je Auftrag ein.
 #
-# Lesen im ganzen Projekt außer `.git` (dort können Zugangsdaten stehen), schreiben nur in den
-# drei Ordnern mit Quelltext. Was der Prüfplan nicht baut (Bauskripte, `.git/hooks`, Einstellungen
-# der Entwicklungsumgebung), kann das Modell damit nicht ändern. Ohne Regel gilt `deny`: kein Netz,
-# keine Befehle (`shell` ist fest gesperrt), kein Gedächtnis.
+# Lesen im ganzen Projekt außer `.git` (dort können Zugangsdaten stehen). Schreiben im ganzen Projekt,
+# wenn es im eingestellten Arbeitsordner liegt, sonst nur in den drei Ordnern mit Quelltext. Dateien
+# mit Startwirkung (Bauskripte, Git-Hooks, Einstellungen der Entwicklungsumgebung) und jedes `.git`
+# in jeder Tiefe sperrt der Proxy zusätzlich fest, das kann keine Regel hier aufheben. Ohne Regel gilt
+# `deny`: kein Netz, keine Befehle (`shell` ist fest gesperrt), kein Gedächtnis.
 version = 1
 
 [[rule]]
@@ -28,7 +29,7 @@ paths = [
 id = "quelltext-schreiben"
 effect = "allow"
 categories = ["write"]
-paths = ['@PROJEKT@/app', '@PROJEKT@/src', '@PROJEKT@/tests']
+paths = [@SCHREIBEN@]
 task_states = ["RUNNING"]
 
 [[rule]]

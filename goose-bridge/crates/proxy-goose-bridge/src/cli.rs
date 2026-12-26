@@ -33,7 +33,8 @@
 //! proxy-goose plan freigeben --db <datei> --task <id> --sha256 <hash> [--von <name>]
 //! proxy-goose plan ablehnen --db <datei> --task <id> --sha256 <hash> [--von <name>]
 //! proxy-goose aufgabe anlegen --db <datei> --task <id> --titel <text> --auftrag-datei <datei>
-//!                             [--projektordner <ordner>] [--von <name>]
+//!                             [--projektordner <ordner> [--arbeitsbereich <ordner>]]
+//!                             [--von <name>]
 //! proxy-goose aufgabe zeigen --db <datei> --task <id>
 //! proxy-goose aufgabe freigeben --db <datei> --task <id> --sha256 <hash> --ohne-pruefplan
 //!                               --von <name>
@@ -188,7 +189,8 @@ usage:
   proxy-goose plan freigeben --db <file> --task <id> --sha256 <hash> [--von <name>]
   proxy-goose plan ablehnen --db <file> --task <id> --sha256 <hash> [--von <name>]
   proxy-goose aufgabe anlegen --db <file> --task <id> --titel <text> --auftrag-datei <file>
-                              [--projektordner <dir>] [--von <name>]
+                              [--projektordner <dir> [--arbeitsbereich <dir>]]
+                              [--von <name>]
   proxy-goose aufgabe zeigen --db <file> --task <id>
   proxy-goose aufgabe freigeben --db <file> --task <id> --sha256 <hash of the assignment>
                                 --ohne-pruefplan --von <name>

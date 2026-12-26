@@ -1074,6 +1074,24 @@ fn werkzeuge(aus: &mut String, a: &Auswertung) {
         }
         aus.push_str("</table></div>");
     }
+    if !a.ablehnungen.is_empty() {
+        aus.push_str(
+            "<h3>Ablehnungen</h3><div class=\"breit\"><table><tr><th>Werkzeug<th>Ordner im Projekt\
+             <th>Regel<th class=\"z\">Anzahl<th>Belege</tr>",
+        );
+        for x in &a.ablehnungen {
+            let _ = write!(
+                aus,
+                "<tr><td>{}<td>{}<td>{}<td class=\"z\">{}<td>{}</tr>",
+                sicher(&x.werkzeug),
+                sicher(x.ordner.as_deref().unwrap_or("-")),
+                sicher(&x.regel),
+                ganz(x.belege.len() as u64),
+                belege(&x.belege)
+            );
+        }
+        aus.push_str("</table></div>");
+    }
     let auftraege: Vec<&Vorgang> = a
         .vorgaenge
         .iter()
@@ -1445,17 +1463,19 @@ fn zeit(aus: &mut String, a: &Auswertung) {
          <tr><td>Laufzeit der Befehle<td class=\"z\">≈ {}<td>ein Befehl oder Zug lief\
          <tr><td>Pausen<td class=\"z\">≈ {}<td>zwischen den Befehlen\
          <tr><td>Warten auf Freigaben<td class=\"z\">≈ {}<td>in den Pausen war eine Freigabe offen\
-         </table></div>",
+         <tr><td>Warten auf eine Antwort<td class=\"z\">≈ {}<td>in den Pausen war eine Freigabe oder \
+         eine Rückfrage des geführten Ablaufs offen</table></div>",
         dauer(z.gesamt_us),
         dauer(z.aktiv_us),
         dauer(z.pause_us),
-        dauer(z.freigabe_us)
+        dauer(z.freigabe_us),
+        dauer(z.antwort_us)
     );
     aus.push_str(
         "<h3>Aufteilung der Laufzeit</h3><p class=\"leise\">Die Wanduhr zählt jeden Augenblick \
          einmal. Die Summe zählt gleichzeitige Schritte einzeln und kann größer sein.</p>\
          <div class=\"breit\"><table><tr><th>Art<th class=\"z\">Wanduhr<th class=\"z\">Anteil\
-         <th class=\"z\">Summe</tr>",
+         <th class=\"z\">Summe<th>In der Kurzfassung</tr>",
     );
     for x in IM_BALKEN {
         let Some(t) = z.arten.get(&x) else { continue };
@@ -1464,14 +1484,25 @@ fn zeit(aus: &mut String, a: &Auswertung) {
         }
         let _ = write!(
             aus,
-            "<tr><td>{}<td class=\"z\">{}<td class=\"z\">{} %<td class=\"z\">{}</tr>",
+            "<tr><td>{}<td class=\"z\">{}<td class=\"z\">{} %<td class=\"z\">{}<td>{}</tr>",
             x.name(),
             dauer(t.wanduhr_us),
             zahl(anteil(t.wanduhr_us, z.aktiv_us)),
-            dauer(t.summe_us)
+            dauer(t.summe_us),
+            x.gruppe().name()
         );
     }
     aus.push_str("</table></div>");
+    if let Some(l) = &a.langsamster {
+        let _ = write!(
+            aus,
+            "<p>Langsamster einzelner Schritt: {}{}, {} <code class=\"b\">{}</code></p>",
+            l.art.name(),
+            l.nummer.map(|n| format!(" {n}")).unwrap_or_default(),
+            dauer(l.dauer_us),
+            sicher(&l.beleg)
+        );
+    }
     // Eigenzeit je Modul, die zehn größten
     let mut je: BTreeMap<&str, u64> = BTreeMap::new();
     for m in &a.module {
@@ -1642,7 +1673,7 @@ pub(crate) fn bericht(a: &Auswertung, mit_inhalten: bool) -> String {
     let aktiv = vereinigen(
         a.vorgaenge
             .iter()
-            .filter(|v| v.schritt != "freigabe")
+            .filter(|v| !v.wartet_auf_menschen())
             .filter_map(Vorgang::zeitraum)
             .chain(a.prozesse.iter().map(|p| (p.beginn_us, p.ende_us)))
             .collect(),

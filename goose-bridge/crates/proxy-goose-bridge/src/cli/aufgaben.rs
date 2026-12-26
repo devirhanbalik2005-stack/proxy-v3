@@ -34,8 +34,9 @@ fn sha_pflicht<'a>(o: &[(&str, &'a str)]) -> Result<&'a str, String> {
     Ok(sha)
 }
 
-/// `aufgabe anlegen --db --task --titel --auftrag-datei [--projektordner] [--von]`. Mit
-/// `--projektordner` (Schritt 5) hält die Aufgabe ihr Projekt und dessen Dateien von jetzt fest.
+/// `aufgabe anlegen --db --task --titel --auftrag-datei [--projektordner [--arbeitsbereich]] [--von]`.
+/// Mit `--projektordner` (Schritt 5) hält die Aufgabe ihr Projekt und dessen Dateien von jetzt fest,
+/// mit `--arbeitsbereich` (Schritt 6) auch den Arbeitsordner, in dem es liegen muss.
 pub(super) fn aufgabe_anlegen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
     let o = optionen(
         args,
@@ -45,6 +46,7 @@ pub(super) fn aufgabe_anlegen(args: &[String], out: &mut dyn Write) -> Result<i3
             "titel",
             "auftrag-datei",
             "projektordner",
+            "arbeitsbereich",
             "von",
         ],
     )?;
@@ -54,9 +56,13 @@ pub(super) fn aufgabe_anlegen(args: &[String], out: &mut dyn Write) -> Result<i3
     let von = mensch(wert(&o, "von"))?;
     let roh = datei_lesen(noetig(&o, "auftrag-datei")?, MAX_AUFTRAG, "auftrag-datei")?;
     let text = arbeitsplan::text_lesen(&roh, MAX_AUFTRAG, "--auftrag-datei")?;
-    let projekt = wert(&o, "projektordner")
+    let mut projekt = wert(&o, "projektordner")
         .map(|p| crate::projekt::Projekt::oeffnen(Path::new(p)))
         .transpose()?;
+    if let Some(a) = wert(&o, "arbeitsbereich") {
+        let p = projekt.ok_or("--arbeitsbereich braucht --projektordner.")?;
+        projekt = Some(p.im_arbeitsordner(Path::new(a))?);
+    }
     let mut ablage = ablage_oeffnen(&db)?;
     let tm = ablage.tm();
     let task = arbeitsplan::anlegen_im_projekt(tm, task_id, titel, &text, &von, projekt.as_ref())?;
