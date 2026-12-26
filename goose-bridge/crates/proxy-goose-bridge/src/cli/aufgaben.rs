@@ -34,18 +34,32 @@ fn sha_pflicht<'a>(o: &[(&str, &'a str)]) -> Result<&'a str, String> {
     Ok(sha)
 }
 
-/// `aufgabe anlegen --db --task --titel --auftrag-datei [--von]`
+/// `aufgabe anlegen --db --task --titel --auftrag-datei [--projektordner] [--von]`. Mit
+/// `--projektordner` (Schritt 5) hält die Aufgabe ihr Projekt und dessen Dateien von jetzt fest.
 pub(super) fn aufgabe_anlegen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
-    let o = optionen(args, &["db", "task", "titel", "auftrag-datei", "von"])?;
+    let o = optionen(
+        args,
+        &[
+            "db",
+            "task",
+            "titel",
+            "auftrag-datei",
+            "projektordner",
+            "von",
+        ],
+    )?;
     let db = vorhandene_db(&o)?;
     let task_id = noetig(&o, "task")?;
     let titel = noetig(&o, "titel")?;
     let von = mensch(wert(&o, "von"))?;
     let roh = datei_lesen(noetig(&o, "auftrag-datei")?, MAX_AUFTRAG, "auftrag-datei")?;
     let text = arbeitsplan::text_lesen(&roh, MAX_AUFTRAG, "--auftrag-datei")?;
+    let projekt = wert(&o, "projektordner")
+        .map(|p| crate::projekt::Projekt::oeffnen(Path::new(p)))
+        .transpose()?;
     let mut ablage = ablage_oeffnen(&db)?;
     let tm = ablage.tm();
-    let task = arbeitsplan::anlegen(tm, task_id, titel, &text, &von)?;
+    let task = arbeitsplan::anlegen_im_projekt(tm, task_id, titel, &text, &von, projekt.as_ref())?;
     let a = arbeitsplan::auftrag(tm, task_id)?.ok_or("assignment not recorded")?;
     ausgeben(
         out,
@@ -128,6 +142,26 @@ pub(super) fn aufgabe_beenden(args: &[String], out: &mut dyn Write) -> Result<i3
             "task_id": task_id,
             "auftrag_sha256": start.assignment_sha256,
             "approval_id": start.approval_id,
+            "zustand": task.state.as_str(),
+            "von": von,
+            "grund": grund,
+        }),
+    )?;
+    Ok(0)
+}
+
+/// `aufgabe abbrechen --db --task --von --grund` (Schritt 5): [`arbeitsplan::abbrechen`].
+pub(super) fn aufgabe_abbrechen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let o = optionen(args, &["db", "task", "von", "grund"])?;
+    let db = vorhandene_db(&o)?;
+    let von = von_pflicht(&o)?;
+    let grund = arbeitsplan::text_lesen(noetig(&o, "grund")?, MAX_GRUND, "--grund")?;
+    let mut ablage = ablage_oeffnen(&db)?;
+    let task = arbeitsplan::abbrechen(ablage.tm(), noetig(&o, "task")?, &von, &grund)?;
+    ausgeben(
+        out,
+        &json!({
+            "task_id": task.id,
             "zustand": task.state.as_str(),
             "von": von,
             "grund": grund,

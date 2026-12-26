@@ -686,8 +686,9 @@ fn text(
 }
 
 /// Zeichen, die einen Menschen bei der Freigabe täuschen können oder die Anzeige verändern:
-/// Steuerzeichen, Bidi-Steuerung, Null-Breite, Zeilen- und Absatztrenner.
-fn verboten(c: char) -> bool {
+/// Steuerzeichen, Bidi-Steuerung, Null-Breite, Zeilen- und Absatztrenner. Auch für die Anzeige von
+/// Texten, die kein Plan sind (`proxy-goose auftrag`, Schritt 5).
+pub fn verboten(c: char) -> bool {
     c.is_control()
         || matches!(c,
             '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}'

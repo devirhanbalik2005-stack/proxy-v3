@@ -1,0 +1,734 @@
+//! AP 4, Schritt 5 (Plan `ap4/AP4_SCHRITT5_PLAN.md`, ADR-036): lesbarer Bericht zu einem Auftrag.
+//!
+//! [`erstellen`] liest nur, und nur den Event Store: Was dort nicht steht, behauptet der Bericht
+//! nicht. Das Ergebnis ist genau eines von vieren ([`Ergebnis`]). „Fertig und geprüft“ gibt es nur,
+//! wenn der Kern den Auftrag mit Nachweis abgeschlossen hat **und** jede vom Modell geänderte Datei
+//! in einem Rezept des Prüfplans übersetzt wurde; auch Änderungen aus verworfenen Plänen zählen.
+//!
+//! Der Bericht nennt immer, was nicht geprüft ist, zum Beispiel Tests, die das Modell selbst
+//! geschrieben hat. Texte des Modells (Ziel und Schritte des Arbeitsplans, Ausgaben gebauter
+//! Programme) stehen gekennzeichnet und gesäubert da ([`saeubern`]): Sie können weder das Terminal
+//! steuern noch wie eine Zeile des Berichts aussehen.
+
+use std::collections::BTreeSet;
+
+use proxy_sandbox::prueflauf::{self, Kettenlauf};
+use proxy_sandbox::pruefplan::Abdeckung;
+use proxy_tasks::{
+    CheckStatus, Principal, Task, TaskManager, TaskState, CHECK_PLAN_EVIDENCE,
+    CHECK_PLAN_SUBJECT_PREFIX, WORK_PLAN_PRESENTED, WORK_PLAN_SUBJECT_PREFIX,
+};
+use serde_json::Value;
+
+use crate::projekt::{self, zeige, REZEPT_PROGRAMM, REZEPT_TESTS};
+
+/// Höchstens so viele Zeilen aus der Ausgabe eines gescheiterten Laufs.
+const MAX_AUSGABE_ZEILEN: usize = 8;
+/// Höchstens so viele Zeichen je Zeile fremden Textes.
+const MAX_ZEILE: usize = 200;
+/// Vor jeder Zeile fremden Textes.
+pub const FREMD: &str = "  | ";
+
+/// Wie der Auftrag steht.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Ergebnis {
+    FertigUndGeprueft,
+    NichtGeprueft,
+    Gescheitert,
+    Unterbrochen,
+}
+
+impl Ergebnis {
+    pub fn als_str(self) -> &'static str {
+        match self {
+            Ergebnis::FertigUndGeprueft => "fertig und geprüft",
+            Ergebnis::NichtGeprueft => "nicht geprüft",
+            Ergebnis::Gescheitert => "gescheitert",
+            Ergebnis::Unterbrochen => "unterbrochen",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Bericht {
+    pub task_id: String,
+    pub titel: String,
+    /// Projektordner, wenn der Auftrag zu einem Projekt gehört.
+    pub ordner: Option<String>,
+    pub von: String,
+    pub beginn_ms: i64,
+    pub ergebnis: Ergebnis,
+    /// Warum dieses Ergebnis (ganze Sätze).
+    pub warum: Vec<String>,
+    /// Ausgabe des gescheiterten Laufs, Zeilen fremden Textes.
+    pub ausgabe: Vec<String>,
+    /// Vom Modell geänderte Dateien; `true`: Es gab sie vorher nicht.
+    pub geaendert: Vec<(String, bool)>,
+    pub geprueft: Vec<String>,
+    pub nicht_geprueft: Vec<String>,
+    /// Entscheidungen des Menschen, älteste zuerst.
+    pub entscheidungen: Vec<(i64, String)>,
+    pub aufwand: String,
+    pub befehl: Option<String>,
+    /// Ziel und Schritte des Arbeitsplans; `true`: Das Modell hat ihn geschrieben.
+    pub arbeitsplan: Option<(bool, Vec<String>)>,
+}
+
+fn fehler(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+
+/// Zeichen, die die Anzeige steuern oder täuschen, werden zu `?`, Umbrüche und Tabulatoren zu
+/// Leerzeichen.
+fn sichtbar(c: char) -> char {
+    match c {
+        '\n' | '\t' => ' ',
+        c if proxy_plan::verbotenes_zeichen(c) => '?',
+        c => c,
+    }
+}
+
+/// Fremder Text für eine Zeile: Steuerzeichen ersetzt, nach [`MAX_ZEILE`] Zeichen gekürzt.
+pub fn saeubern(t: &str) -> String {
+    let mut zeichen = t.trim_end().chars();
+    let mut aus: String = zeichen.by_ref().take(MAX_ZEILE).map(sichtbar).collect();
+    if zeichen.next().is_some() {
+        aus.push_str(" …");
+    }
+    aus
+}
+
+/// Fremder Text vollständig: Steuerzeichen ersetzt, lange Zeilen umgebrochen, nie gekürzt (was ein
+/// Mensch freigibt, muss er ganz sehen).
+pub fn fremde_zeilen(t: &str) -> Vec<String> {
+    let mut aus = Vec::new();
+    for z in t.lines() {
+        let zeichen: Vec<char> = z.trim_end().chars().map(sichtbar).collect();
+        if zeichen.is_empty() {
+            aus.push(String::new());
+        }
+        aus.extend(zeichen.chunks(MAX_ZEILE).map(String::from_iter));
+    }
+    aus
+}
+
+/// Datum und Uhrzeit des Rechners zu einem Zeitpunkt (`26.12.2026`, `14:32`).
+pub fn ortszeit(ms: i64) -> Result<(String, String), String> {
+    // SQLite kennt die Zeitzone des Rechners; die Standardbibliothek nicht
+    rusqlite::Connection::open_in_memory()
+        .and_then(|c| {
+            c.query_row(
+                "SELECT strftime('%d.%m.%Y', ?1, 'unixepoch', 'localtime'),
+                        strftime('%H:%M', ?1, 'unixepoch', 'localtime')",
+                [ms.div_euclid(1000)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+        })
+        .map_err(fehler)
+}
+
+/// Uhrzeit, mit Datum, wenn es ein anderer Tag ist als `heute_ms`.
+fn uhr(ms: i64, heute_ms: i64) -> Result<String, String> {
+    let (tag, zeit) = ortszeit(ms)?;
+    Ok(if tag == ortszeit(heute_ms)?.0 {
+        format!("{zeit} Uhr")
+    } else {
+        format!("{tag}, {zeit} Uhr")
+    })
+}
+
+fn mehrzahl(n: u64, eins: &str, viele: &str) -> String {
+    if n == 1 {
+        format!("1 {eins}")
+    } else {
+        format!("{n} {viele}")
+    }
+}
+
+/// Letztes Ereignis `kind` von `task` mit Payload.
+fn letztes(
+    tm: &TaskManager,
+    task: &str,
+    kind: &str,
+    passt: impl Fn(&Value) -> bool,
+) -> Result<Option<(i64, Value)>, String> {
+    for e in tm.store().task_events(task).map_err(fehler)?.iter().rev() {
+        if e.kind == kind {
+            let p = e.payload_value().map_err(fehler)?;
+            if passt(&p) {
+                return Ok(Some((e.ts_ms, p)));
+            }
+        }
+    }
+    Ok(None)
+}
+
+/// Ende eines Prüflaufs (letztes Ereignis seines Task).
+fn ende(tm: &TaskManager, task: &str) -> Result<i64, String> {
+    tm.store()
+        .task_events(task)
+        .map_err(fehler)?
+        .last()
+        .map(|e| e.ts_ms)
+        .ok_or_else(|| format!("{task}: no events"))
+}
+
+/// Zahl der Testprogramme aus der Ausgabe von `alle.c` (letzte passende Zeile).
+fn testprogramme(ausgabe: &str) -> Option<u64> {
+    ausgabe.lines().rev().find_map(|z| {
+        z.strip_prefix("test programs passed: ")?
+            .trim()
+            .parse()
+            .ok()
+    })
+}
+
+/// Ein Prüflauf in einem Satz.
+fn lauf_satz(tm: &TaskManager, l: &Kettenlauf, heute_ms: i64) -> Result<String, String> {
+    let zeit = uhr(ende(tm, &l.task.id)?, heute_ms)?;
+    let bestanden = l.task.state == TaskState::Completed;
+    let gescheitert = l.task.state == TaskState::Failed;
+    let test = prueflauf::letzter_testlauf(tm, &l.task.id);
+    Ok(match (l.rezept.as_str(), bestanden) {
+        (REZEPT_PROGRAMM, true) => {
+            format!("Programm gebaut, ohne Fehler und Warnungen des Compilers ({zeit})")
+        }
+        (REZEPT_TESTS, true) => {
+            let n = test.and_then(|t| testprogramme(&t.ausgabe));
+            match n {
+                Some(1) => format!("Ein Testprogramm gebaut und ausgeführt, bestanden ({zeit})"),
+                Some(n) => {
+                    format!("{n} Testprogramme gebaut und ausgeführt, alle bestanden ({zeit})")
+                }
+                None => format!("Testprogramme gebaut und ausgeführt, alle bestanden ({zeit})"),
+            }
+        }
+        (r, true) => format!("Rezept {r} bestanden ({zeit})"),
+        (r, false) if gescheitert && test.is_some() => {
+            format!("Rezept {r}: gebaut, aber ein Test ist gescheitert ({zeit})")
+        }
+        (r, false) if gescheitert => format!("Rezept {r}: Bau gescheitert ({zeit})"),
+        (r, false) => format!("Rezept {r}: Lauf nicht beendet ({zeit})"),
+    })
+}
+
+/// Ausgabe eines gescheiterten Laufs: die Meldungen des Tests, sonst die Fehler des Compilers.
+fn fehlerausgabe(tm: &TaskManager, l: &Kettenlauf) -> Vec<String> {
+    let test = prueflauf::letzter_testlauf(tm, &l.task.id);
+    let zeilen: Vec<String> = match &test {
+        Some(t) => fremde_zeilen(&t.ausgabe),
+        None => {
+            let alle = fremde_zeilen(&prueflauf::letzte_ausgabe(tm, &l.task.id));
+            let fehler: Vec<String> = alle
+                .iter()
+                .filter(|z| z.contains("error") || z.contains("undefined reference"))
+                .cloned()
+                .collect();
+            if fehler.is_empty() {
+                alle
+            } else {
+                fehler
+            }
+        }
+    };
+    let zeilen: Vec<String> = zeilen.into_iter().filter(|z| !z.is_empty()).collect();
+    if test.is_some() {
+        // bei einem Test steht das Ende der Ausgabe für den Fehler
+        let ab = zeilen.len().saturating_sub(MAX_AUSGABE_ZEILEN);
+        zeilen[ab..].to_vec()
+    } else {
+        zeilen.into_iter().take(MAX_AUSGABE_ZEILEN).collect()
+    }
+}
+
+/// Der Schritt, an dem die Aufgabe ohne Nachweis stehen blieb: sein Task, und ob ein Lauf
+/// gescheitert ist.
+fn blockade(tm: &TaskManager, schritte: &[Task]) -> Result<Option<(Task, bool, String)>, String> {
+    let mut letzte: Option<(i64, Task, bool, String)> = None;
+    for t in schritte
+        .iter()
+        .filter(|t| matches!(t.state, TaskState::NotVerified | TaskState::Failed))
+    {
+        let Some((ts, p)) = letztes(tm, &t.id, "task.transition", |p| {
+            p["to"].as_str() == Some(t.state.as_str())
+        })?
+        else {
+            continue;
+        };
+        let gescheitert = t.state == TaskState::Failed
+            || p["input"]["evidence"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .any(|b| b["status"] == serde_json::json!(CheckStatus::Failed));
+        if letzte.as_ref().is_none_or(|(l, ..)| ts >= *l) {
+            let grund = p["input"]["reason"].as_str().unwrap_or_default();
+            letzte = Some((ts, t.clone(), gescheitert, saeubern(grund)));
+        }
+    }
+    Ok(letzte.map(|(_, t, g, grund)| (t, g, grund)))
+}
+
+/// Entscheidungen von Menschen über Pläne dieser Aufgabe.
+fn entscheidungen(tm: &TaskManager, wf: &str) -> Result<Vec<(i64, String)>, String> {
+    let mut gegenstand: std::collections::BTreeMap<i64, String> = Default::default();
+    let mut versionen: std::collections::BTreeMap<String, u64> = Default::default();
+    let mut aus = Vec::new();
+    for e in tm.store().task_events(wf).map_err(fehler)? {
+        let kind = e.kind.as_str();
+        if !(kind.starts_with("approval.") || kind == WORK_PLAN_PRESENTED) {
+            continue;
+        }
+        let p = e.payload_value().map_err(fehler)?;
+        if kind == WORK_PLAN_PRESENTED {
+            if let Some(sha) = p["sha256"].as_str() {
+                versionen.insert(sha.to_owned(), p["plan"]["version"].as_u64().unwrap_or(1));
+            }
+            continue;
+        }
+        let Some(id) = p["approval_id"].as_i64() else {
+            continue;
+        };
+        let was = match kind {
+            "approval.requested" => {
+                let s = p["subject"].as_str().unwrap_or_default();
+                let name = if let Some(sha) = s.strip_prefix(WORK_PLAN_SUBJECT_PREFIX) {
+                    format!(
+                        "Arbeitsplan, Version {}",
+                        versionen.get(sha).copied().unwrap_or(1)
+                    )
+                } else if s.starts_with(CHECK_PLAN_SUBJECT_PREFIX) {
+                    "Prüfplan".to_owned()
+                } else {
+                    saeubern(s)
+                };
+                gegenstand.insert(id, name);
+                continue;
+            }
+            "approval.decided" if p["granted"] == true => "zugestimmt",
+            "approval.decided" => "abgelehnt",
+            "approval.cancelled" => "zurückgezogen",
+            _ => continue,
+        };
+        // Rücknahmen des Systems (etwa nach einer Planänderung) sind keine Entscheidung
+        let Ok(Principal::User(wer)) = serde_json::from_value::<Principal>(p["by"].clone()) else {
+            continue;
+        };
+        let name = gegenstand.get(&id).map_or("Freigabe", String::as_str);
+        aus.push((e.ts_ms, format!("{name}: {was} von {}", saeubern(&wer))));
+    }
+    Ok(aus)
+}
+
+/// Bericht zur Aufgabe `wf` (ohne Eltern-Task), nur lesen.
+pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
+    let task = tm.get(wf).map_err(fehler)?;
+    if task.parent_id.is_some() {
+        return Err(format!(
+            "{wf} ist ein Teil eines anderen Auftrags; einen Bericht gibt es nur für den ganzen \
+             Auftrag."
+        ));
+    }
+    let k = crate::kennzahlen::kennzahlen(tm, wf)?;
+    let beginn_ms = k["erstes_ereignis_ms"].as_i64().unwrap_or_default();
+    let ende_ms = k["letztes_ereignis_ms"].as_i64().unwrap_or(beginn_ms);
+    let lage = projekt::ausgangslage(tm, wf)?;
+    let auftrag = crate::arbeitsplan::auftrag(tm, wf)?;
+    let wp = tm.work_plan(wf).map_err(fehler)?;
+    let schritt_tasks = crate::arbeitsplan::schritt_tasks(tm, wf)?;
+    let schritte: Vec<Task> = schritt_tasks.values().cloned().collect();
+    let (erledigt, gesamt) = wp.as_ref().map_or((0, 0), |w| {
+        let fertig = w
+            .plan
+            .schritte
+            .iter()
+            .filter(|s| {
+                schritt_tasks
+                    .get(&s.id)
+                    .is_some_and(|t| t.state.is_successful())
+            })
+            .count();
+        (fertig, w.plan.schritte.len())
+    });
+
+    // Geändert: über alle Schritte, auch die verworfener Pläne (die Dateien liegen noch da)
+    let mut dateien = crate::aenderungen::geaenderte(tm, wf)?;
+    for t in &schritte {
+        dateien.extend(crate::aenderungen::geaenderte(tm, &t.id)?);
+    }
+    let vorher = lage.as_ref().and_then(|l| l.dateien.as_ref());
+    let geaendert: Vec<(String, bool)> = dateien
+        .iter()
+        .map(|d| (saeubern(d), vorher.is_some_and(|v| !v.contains(d))))
+        .collect();
+
+    // Was kein Rezept des letzten Prüfplans übersetzt
+    let plan = match tm.check_plan(wf).map_err(fehler)? {
+        Some(_) => Some(prueflauf::vorgelegter_plan(tm, wf)?.0),
+        None => None,
+    };
+    let ungedeckt: Vec<String> = dateien
+        .iter()
+        .filter(|d| {
+            let beste = plan
+                .iter()
+                .flat_map(|p| &p.rezepte)
+                .map(|r| r.abdeckung(d, cfg!(windows)))
+                .max();
+            beste != Some(Abdeckung::Uebersetzt)
+        })
+        .map(|d| saeubern(d))
+        .collect();
+
+    // Prüfläufe: beim Abschluss die Nachweise, sonst je Rezept der letzte ganze Lauf
+    let laeufe: Vec<Kettenlauf> = prueflauf::kettenlaeufe(tm, wf)?
+        .into_iter()
+        .filter(|l| !l.einzeln())
+        .collect();
+    let fertig = task.state.is_successful();
+    let gezeigt: Vec<&Kettenlauf> = if fertig {
+        let belege = crate::ablauf::abschluss(tm, wf)?
+            .map(|a| a.belege)
+            .unwrap_or_default();
+        belege
+            .iter()
+            .filter(|b| b.check == CHECK_PLAN_EVIDENCE && b.status == CheckStatus::Passed)
+            .filter_map(|b| {
+                let id = b.reference.split_once(':').map_or("", |(id, _)| id);
+                laeufe.iter().find(|l| l.task.id == id)
+            })
+            .collect()
+    } else {
+        let mut namen = BTreeSet::new();
+        let mut letzte: Vec<&Kettenlauf> = laeufe
+            .iter()
+            .rev()
+            .filter(|l| namen.insert(l.rezept.as_str()))
+            .collect();
+        letzte.reverse();
+        letzte
+    };
+    let mut geprueft = Vec::new();
+    for l in &gezeigt {
+        geprueft.push(lauf_satz(tm, l, beginn_ms)?);
+    }
+
+    // Ergebnis
+    let blockade = blockade(tm, &schritte)?;
+    let mut warum = Vec::new();
+    let mut ausgabe = Vec::new();
+    let ergebnis = match task.state {
+        s if s.is_successful() && ungedeckt.is_empty() => Ergebnis::FertigUndGeprueft,
+        s if s.is_successful() => {
+            warum.push(
+                "Bau und Tests sind bestanden, aber sie decken nicht alle geänderten Dateien ab."
+                    .to_owned(),
+            );
+            Ergebnis::NichtGeprueft
+        }
+        TaskState::Blocked
+        | TaskState::NotVerified
+        | TaskState::Failed
+        | TaskState::NeedsReview => {
+            let (gescheitert, grund) = match &blockade {
+                Some((_, g, grund)) => (*g, grund.clone()),
+                None => (task.state == TaskState::Failed, String::new()),
+            };
+            // Ein Schritt kann ohne Nachweis enden, weil das Modell nach einem gescheiterten Lauf
+            // nichts mehr tut: Auch das ist gescheitert, nicht bloß ungeprüft
+            let gescheitert =
+                gescheitert || gezeigt.iter().any(|l| l.task.state == TaskState::Failed);
+            if gescheitert {
+                warum.push(
+                    "Bau oder Tests sind zuletzt gescheitert, und das Modell hat es nicht \
+                     behoben."
+                        .to_owned(),
+                );
+                if let Some(l) = laeufe
+                    .iter()
+                    .rev()
+                    .find(|l| l.task.state == TaskState::Failed)
+                {
+                    ausgabe = fehlerausgabe(tm, l);
+                }
+            } else {
+                warum.push("Ein Schritt endete ohne bestandenen Prüflauf.".to_owned());
+            }
+            if !grund.is_empty() {
+                warum.push(format!("Eintrag im Protokoll: {grund}"));
+            }
+            if gescheitert {
+                Ergebnis::Gescheitert
+            } else {
+                Ergebnis::NichtGeprueft
+            }
+        }
+        TaskState::Cancelled => {
+            let grund = letztes(tm, wf, "task.transition", |p| p["to"] == "CANCELLED")?
+                .and_then(|(_, p)| p["input"]["reason"].as_str().map(saeubern))
+                .unwrap_or_default();
+            warum.push(format!("Der Auftrag wurde abgebrochen. Grund: {grund}"));
+            Ergebnis::Unterbrochen
+        }
+        s => {
+            warum.push(match s {
+                TaskState::AwaitingApproval => {
+                    "Der Auftrag wartet auf Ihre Entscheidung.".to_owned()
+                }
+                TaskState::Ready | TaskState::Running | TaskState::Validating => {
+                    format!("Von {gesamt} Schritten sind {erledigt} fertig.")
+                }
+                TaskState::RecoveryRequired => {
+                    "Ein Prüflauf in der Sandbox wurde nicht beendet.".to_owned()
+                }
+                _ => "Es gibt noch keinen Arbeitsplan, dem Sie zugestimmt haben.".to_owned(),
+            });
+            Ergebnis::Unterbrochen
+        }
+    };
+
+    // Nicht geprüft
+    let mut nicht_geprueft = Vec::new();
+    if !ungedeckt.is_empty() {
+        nicht_geprueft.push(format!(
+            "Kein Rezept des Prüfplans übersetzt diese geänderten Dateien: {}.",
+            ungedeckt.join(", ")
+        ));
+    }
+    if !fertig && !dateien.is_empty() {
+        nicht_geprueft.push(
+            "Der jetzige Stand der Dateien: Nach dem letzten Prüflauf kann das Modell weiter \
+             geändert haben."
+                .to_owned(),
+        );
+    }
+    let test_vom_modell: Vec<String> = dateien
+        .iter()
+        .filter(|d| d.starts_with("tests/"))
+        .map(|d| saeubern(d))
+        .collect();
+    if !test_vom_modell.is_empty() {
+        nicht_geprueft.push(format!(
+            "Diese Testdateien hat das Modell selbst geschrieben oder geändert, bitte ansehen: {}.",
+            test_vom_modell.join(", ")
+        ));
+    } else if !dateien.is_empty() {
+        nicht_geprueft.push(
+            "Das Modell hat keinen Test ergänzt. Die vorhandenen Tests kennen neue Funktionen \
+             nicht."
+                .to_owned(),
+        );
+    }
+    nicht_geprueft.push(
+        "Ob der Auftrag inhaltlich erfüllt ist: Der Prüflauf sagt nur, was ein Test abfragt."
+            .to_owned(),
+    );
+    for t in &schritte {
+        for e in tm.store().task_events(&t.id).map_err(fehler)? {
+            if e.kind != crate::ablauf::EREIGNIS_ABWEICHUNG {
+                continue;
+            }
+            let p = e.payload_value().map_err(fehler)?;
+            let namen: Vec<String> = p["dateien"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(saeubern)
+                .collect();
+            nicht_geprueft.push(format!(
+                "Schritt {} hat auch Dateien geändert, die im Arbeitsplan nicht bei ihm stehen: {}.",
+                saeubern(p["schritt"].as_str().unwrap_or("?")),
+                namen.join(", ")
+            ));
+        }
+    }
+
+    let aufrufe = k["modellaufrufe"]["gesamt"].as_u64().unwrap_or_default();
+    let modell_min = k["modellaufrufe"]["modellzeit_ms"]
+        .as_u64()
+        .unwrap_or_default()
+        / 60_000;
+    let ziehungen = k["prueflaeufe"]["gezogen"].as_u64().unwrap_or_default();
+    let minuten = u64::try_from((ende_ms - beginn_ms) / 60_000).unwrap_or_default();
+    let aufwand = format!(
+        "{erledigt} von {} fertig, {}, {}, {} vom Auftrag bis zum letzten Eintrag, davon {} \
+         Rechenzeit des Modells",
+        mehrzahl(gesamt as u64, "Schritt", "Schritten"),
+        mehrzahl(aufrufe, "Modellaufruf", "Modellaufrufe"),
+        mehrzahl(ziehungen, "Prüflauf", "Prüfläufe"),
+        mehrzahl(minuten, "Minute", "Minuten"),
+        mehrzahl(modell_min, "Minute", "Minuten"),
+    );
+
+    let arbeitsplan = match &wp {
+        None => None,
+        Some(w) => {
+            let vom_menschen = letztes(tm, wf, crate::planung::EREIGNIS_EINREICHUNG, |p| {
+                p["sha256"].as_str() == Some(w.sha256.as_str())
+            })?
+            .is_some_and(|(_, p)| p["quelle"] == "mensch");
+            let mut z = vec![format!("Ziel: {}", saeubern(&w.plan.ziel))];
+            for (i, s) in w.plan.schritte.iter().enumerate() {
+                let stand = match schritt_tasks.get(&s.id).map(|t| t.state) {
+                    Some(s) if s.is_successful() => "fertig",
+                    Some(TaskState::NotVerified | TaskState::Failed) => "ohne Nachweis beendet",
+                    Some(TaskState::Cancelled) => "abgebrochen",
+                    Some(_) => "begonnen",
+                    None => "offen",
+                };
+                z.push(format!("{}. {} ({stand})", i + 1, saeubern(&s.titel)));
+            }
+            Some((!vom_menschen, z))
+        }
+    };
+
+    let befehl = lage.as_ref().and_then(|l| {
+        let mut alle = l.dateien.clone()?;
+        alle.extend(dateien.iter().cloned());
+        projekt::gcc_befehl(&l.projekt.name, &alle)
+    });
+
+    Ok(Bericht {
+        task_id: wf.to_owned(),
+        titel: saeubern(&task.title),
+        ordner: lage.map(|l| zeige(&l.projekt.ordner)),
+        von: saeubern(&auftrag.map(|a| a.von).unwrap_or_default()),
+        beginn_ms,
+        ergebnis,
+        warum,
+        ausgabe,
+        geaendert,
+        geprueft,
+        nicht_geprueft,
+        entscheidungen: entscheidungen(tm, wf)?,
+        aufwand,
+        befehl: befehl.map(|b| saeubern_befehl(&b)),
+        arbeitsplan,
+    })
+}
+
+/// Der Befehl darf länger sein als eine Zeile fremden Textes, aber keine Steuerzeichen enthalten.
+fn saeubern_befehl(b: &str) -> String {
+    b.chars()
+        .map(|c| {
+            if proxy_plan::verbotenes_zeichen(c) {
+                '?'
+            } else {
+                c
+            }
+        })
+        .collect()
+}
+
+impl Bericht {
+    /// Text für Fenster und Datei (Markdown, auch ohne Darstellung lesbar).
+    pub fn text(&self) -> Result<String, String> {
+        let (tag, zeit) = ortszeit(self.beginn_ms)?;
+        let mut t = format!(
+            "# Bericht: {}\n\nErgebnis: {}\n",
+            self.titel,
+            self.ergebnis.als_str()
+        );
+        for w in &self.warum {
+            t.push_str(&format!("{w}\n"));
+        }
+        if !self.ausgabe.is_empty() {
+            t.push_str("\nAusgabe von Compiler oder Test:\n");
+            for z in &self.ausgabe {
+                t.push_str(&format!("{FREMD}{z}\n"));
+            }
+        }
+        let mut liste = |titel: &str, zeilen: Vec<String>, leer: &str| {
+            t.push_str(&format!("\n## {titel}\n\n"));
+            if zeilen.is_empty() {
+                t.push_str(&format!("{leer}\n"));
+            }
+            for z in zeilen {
+                t.push_str(&format!("- {z}\n"));
+            }
+        };
+        liste(
+            "Geändert",
+            self.geaendert
+                .iter()
+                .map(|(d, neu)| format!("{d}{}", if *neu { " (neu)" } else { "" }))
+                .collect(),
+            "Das Modell hat keine Datei geändert.",
+        );
+        liste("Geprüft", self.geprueft.clone(), "Es gab keinen Prüflauf.");
+        liste("Nicht geprüft", self.nicht_geprueft.clone(), "");
+        let mut frei = Vec::new();
+        for (ms, was) in &self.entscheidungen {
+            frei.push(format!("{}: {was}", uhr(*ms, self.beginn_ms)?));
+        }
+        liste("Ihre Entscheidungen", frei, "Keine.");
+        t.push_str(&format!("\n## Aufwand\n\n{}\n", self.aufwand));
+        if let Some(b) = &self.befehl {
+            t.push_str(&format!(
+                "\n## Selbst bauen\n\nIm Projektordner{}:\n\n    {b}\n",
+                self.ordner
+                    .as_ref()
+                    .map(|o| format!(" {o}"))
+                    .unwrap_or_default()
+            ));
+        }
+        if let Some((modell, zeilen)) = &self.arbeitsplan {
+            t.push_str(if *modell {
+                "\n## Arbeitsplan\n\nDiesen Text hat das Modell geschrieben, er ist nicht geprüft:\n\n"
+            } else {
+                "\n## Arbeitsplan\n\nDieser Plan kommt nicht vom Modell:\n\n"
+            });
+            for z in zeilen {
+                t.push_str(&format!("{FREMD}{z}\n"));
+            }
+        }
+        t.push_str(&format!(
+            "\nAuftrag {} vom {tag}, {zeit} Uhr, erteilt von {}. Grundlage ist allein das Protokoll \
+             des Proxy.\n",
+            self.task_id, self.von
+        ));
+        Ok(t)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fremder_text_steuert_nichts() {
+        assert_eq!(
+            saeubern("a\u{1b}[2Jb\u{202e}c\r\n"),
+            "a?[2Jb?c",
+            "Escape-Folge und Schreibrichtung"
+        );
+        assert_eq!(saeubern("a\tb\nc"), "a b c");
+        let lang = saeubern(&"ä".repeat(MAX_ZEILE + 5));
+        assert_eq!(lang.chars().count(), MAX_ZEILE + 2);
+        assert_eq!(fremde_zeilen("x\r\ny"), ["x", "y"]);
+        // was ein Mensch freigibt, wird umgebrochen und nie gekürzt
+        let lang = "ä".repeat(2 * MAX_ZEILE + 5) + "\u{1b}Z";
+        let z = fremde_zeilen(&format!("{lang}\n\nx"));
+        assert_eq!(z.len(), 5);
+        assert_eq!(z[..3].concat(), lang.replace('\u{1b}', "?"));
+    }
+
+    #[test]
+    fn ortszeit_ist_lesbar() {
+        let (tag, zeit) = ortszeit(1_798_290_000_000).expect("zeit");
+        assert_eq!((tag.len(), zeit.len()), (10, 5));
+        assert!(tag.ends_with(".12.2026"), "{tag}");
+        assert_eq!(uhr(0, 0).expect("uhr").len(), "00:00 Uhr".len());
+        assert!(uhr(0, 1_798_290_000_000).expect("uhr").contains(".1970,"));
+    }
+
+    #[test]
+    fn zahl_der_testprogramme() {
+        assert_eq!(
+            testprogramme("test programs passed: 9\nx\ntest programs passed: 3\n"),
+            Some(3)
+        );
+        assert_eq!(testprogramme("alles gut\n"), None);
+    }
+}

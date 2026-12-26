@@ -96,6 +96,19 @@ pub fn anlegen(
     auftrag: &str,
     von: &str,
 ) -> Result<Task, String> {
+    anlegen_im_projekt(tm, task_id, titel, auftrag, von, None)
+}
+
+/// Wie [`anlegen`]; `projekt` (Schritt 5): in derselben Transaktion der Projektordner und der
+/// Ausgangsstand seiner Dateien ([`crate::projekt::EREIGNIS_PROJEKT`]).
+pub fn anlegen_im_projekt(
+    tm: &mut TaskManager,
+    task_id: &str,
+    titel: &str,
+    auftrag: &str,
+    von: &str,
+    projekt: Option<&crate::projekt::Projekt>,
+) -> Result<Task, String> {
     if task_id == crate::gedaechtnis::SYSTEM_TASK {
         return Err(format!(
             "--task {task_id:?} is reserved for the project knowledge of the proxy"
@@ -122,12 +135,71 @@ pub fn anlegen(
         "zeichen": auftrag.chars().count(),
         "von": von,
     });
+    let projekt = projekt.map(|p| p.als_ereignis()).transpose()?;
     tm.atomic(|t| {
         let task = t.create(task_id, titel, &Principal::User(von.to_owned()))?;
         t.record_goose(task_id, EREIGNIS_AUFTRAG, payload, &Principal::System)?;
+        if let Some(p) = projekt {
+            t.record_goose(
+                task_id,
+                crate::projekt::EREIGNIS_PROJEKT,
+                p,
+                &Principal::System,
+            )?;
+        }
         Ok(task)
     })
     .map_err(fehler)
+}
+
+/// Der Mensch `von` gibt die Aufgabe auf (Schritt 5): offene und erteilte Freigaben zurückgezogen,
+/// offene Schritt-Tasks und die Aufgabe selbst nach `CANCELLED`. Dateien im Arbeitsordner bleiben,
+/// wie sie sind. Prüf-Tasks bleiben unberührt: Einen offenen schließt nur `broker recover`.
+pub fn abbrechen(tm: &mut TaskManager, wf: &str, von: &str, grund: &str) -> Result<Task, String> {
+    if let Some(g) = proxy_plan::text_fehler(grund, MAX_GRUND, true) {
+        return Err(format!("--grund: {g}"));
+    }
+    let task = tm.get(wf).map_err(fehler)?;
+    if let Some(eltern) = &task.parent_id {
+        return Err(format!(
+            "task {wf} is a child task of {eltern}: only a top-level task can be cancelled"
+        ));
+    }
+    if task.state.is_final() {
+        return Err(format!("task {wf} is already {}", task.state.as_str()));
+    }
+    let mensch = Principal::User(von.to_owned());
+    // Zuerst die Freigaben: danach keine Ziehung mehr, auch nach einem Absturz an dieser Stelle
+    for p in ereignisse(tm, wf, "approval.requested")? {
+        let Some(id) = p["approval_id"].as_i64() else {
+            continue;
+        };
+        let a = tm.approval(id).map_err(fehler)?;
+        if matches!(a.status, ApprovalStatus::Pending | ApprovalStatus::Granted) {
+            tm.cancel_approval(id, &mensch).map_err(fehler)?;
+        }
+    }
+    let offene: Vec<String> = schritt_tasks(tm, wf)?
+        .into_values()
+        .filter(|t| !t.state.is_final())
+        .map(|t| t.id)
+        .collect();
+    let ein = |reason: String| TransitionInput {
+        reason,
+        ..Default::default()
+    };
+    tm.atomic(|t| {
+        for id in &offene {
+            t.transition(
+                id,
+                TaskState::Cancelled,
+                ein(format!("workflow {wf} cancelled by {von}")),
+                &mensch,
+            )?;
+        }
+        t.transition(wf, TaskState::Cancelled, ein(grund.to_owned()), &mensch)
+    })
+    .map_err(|e| format!("task {wf} not cancelled: {e}"))
 }
 
 /// Der Auftrag von `task_id` (das letzte [`EREIGNIS_AUFTRAG`]), Hash nachgerechnet.

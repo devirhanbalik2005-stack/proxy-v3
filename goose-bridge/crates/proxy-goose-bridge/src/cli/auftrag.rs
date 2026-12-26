@@ -1,0 +1,1168 @@
+//! AP 4, Schritt 5 (Plan `ap4/AP4_SCHRITT5_PLAN.md`, ADR-036): `proxy-goose projekt neu`, `auftrag`
+//! und `bericht`, der Weg für Menschen, die nicht Befehl für Befehl arbeiten wollen.
+//!
+//! `auftrag` ist **keine zweite Logik**: Es ruft die vorhandenen Befehle mit denselben Argumenten
+//! auf, die ein Mensch tippen würde ([`Fuehrung::rufen`]), und entscheidet allein nach dem Stand im
+//! Event Store, welcher als nächster kommt ([`Fuehrung::ablaufen`]). Deshalb setzt derselbe Befehl
+//! nach jedem Abbruch an der richtigen Stelle fort. Alle Prüfungen (Freigaben, Prüfplan, Stop-Gate)
+//! liegen dort, wo sie immer lagen.
+//!
+//! **Zustimmen.** Der Mensch sieht den ganzen Plan und tippt `ja` und die ersten
+//! [`CODE_ZEICHEN`] Zeichen seines SHA-256. Der Code zeigt, dass die Antwort zu diesem Plan gehört;
+//! er ersetzt den Hash nicht: An `arbeitsplan freigeben` und `plan freigeben` geht immer der ganze
+//! SHA-256 des gezeigten Plans. Jede andere Eingabe entscheidet nichts, auch keine Eingabe. Für
+//! Eingriffe am Broker (`broker einrichten`, `broker recover`) bleibt es bei 16 Zeichen und dem
+//! eigenen Befehl; `auftrag` nennt ihn nur.
+//!
+//! Das Gespräch steht auf der Fehlerausgabe, der Bericht auf der Standardausgabe und als Datei neben
+//! dem Event Store. Texte des Modells sind gesäubert und mit `| ` gekennzeichnet
+//! ([`crate::bericht::saeubern`]), damit sie keine Frage des Proxy vortäuschen.
+
+use std::io::{BufRead, Write};
+use std::path::{Path, PathBuf};
+
+use proxy_sandbox::prueflauf::{freigabe_lesen, Fehlerart};
+use proxy_sandbox::pruefplan::{PlanZiel, Pruefplan};
+use serde_json::{json, Value};
+
+use super::{
+    begrenzt_lesen, lesend, mensch, noetig, optionen, profile_lesen, wert, BrokerQuelle, Optionen,
+};
+use crate::arbeitsplan::{self, MAX_AUFTRAG, MAX_GRUND};
+use crate::bericht::{self, fremde_zeilen, ortszeit, saeubern, Ergebnis, FREMD};
+use crate::einstellungen::{self, Diagnose, Einstellungen};
+use crate::projekt::{self, zeige, Projekt, ORDNER};
+use crate::zug::MODELLFEHLER;
+
+/// So viele Zeichen des SHA-256 tippt der Mensch hinter `ja`.
+pub const CODE_ZEICHEN: usize = 4;
+/// So oft fragt der Ablauf nach, bevor er ohne Entscheidung anhält.
+const VERSUCHE: usize = 3;
+/// Rolle der Planung in der Profildatei.
+const ROLLE_PLANER: &str = "planer";
+/// Rolle für den Plan mit einem Schritt.
+const ROLLE_CODER: &str = "coder";
+/// Längster Titel aus der ersten Zeile des Auftrags.
+const MAX_TITEL: usize = 80;
+/// Höchstens so viele Zeilen einer Antwort des Modells.
+const MAX_ANTWORT_ZEILEN: usize = 12;
+/// Exit-Code, wenn der Auftrag nicht fertig und geprüft endete.
+pub const NICHT_FERTIG: i32 = 3;
+
+pub(super) const AUFTRAG: &[&str] = &["projekt", "einstellungen", "auftrag-datei", "von"];
+
+/// `projekt neu --ordner <Ordner>`
+pub(super) fn projekt_neu(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let o = optionen(args, &["ordner"])?;
+    let (p, a) = projekt::anlegen(Path::new(noetig(&o, "ordner")?))?;
+    let mut t = format!("Projekt {} in {}\n", p.name, zeige(&p.ordner));
+    for n in &a.neu {
+        t.push_str(&format!("  neu: {n}\n"));
+    }
+    for n in &a.vorhanden {
+        t.push_str(&format!("  schon da, unverändert: {n}\n"));
+    }
+    if a.eigener_quelltext {
+        t.push_str("Das Projekt hat schon eigenen Quelltext, deshalb kam kein Beispiel dazu.\n");
+    }
+    for m in p.maengel()? {
+        t.push_str(&format!("Hinweis: {m}\n"));
+    }
+    t.push_str(&format!(
+        "Weiter mit: proxy-goose auftrag --projekt {}\n",
+        in_anfuehrung(&zeige(&p.ordner))
+    ));
+    write!(out, "{t}").map_err(|e| e.to_string())?;
+    Ok(0)
+}
+
+/// `bericht (--db <Datei> | --einstellungen <Datei>) (--projekt <Ordner> | --task <id>)`: nur lesen.
+pub(super) fn bericht(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+    let o = optionen(args, &["db", "einstellungen", "projekt", "task"])?;
+    let db = match (wert(&o, "db"), wert(&o, "einstellungen")) {
+        (Some(_), Some(_)) => return Err("--db oder --einstellungen, nicht beides.".into()),
+        (Some(db), None) => PathBuf::from(db),
+        (None, e) => einstellungen::lesen(e.map(Path::new))?.event_store,
+    };
+    if !db.is_file() {
+        return Err(format!("Den Event Store {} gibt es nicht.", zeige(&db)));
+    }
+    let tm = lesend(&db)?;
+    let wf = match (wert(&o, "task"), wert(&o, "projekt")) {
+        (Some(t), None) => t.to_owned(),
+        (None, Some(p)) => {
+            let p = Projekt::oeffnen(Path::new(p))?;
+            projekt::auftraege(&tm, &p.ordner)?
+                .pop()
+                .map(|t| t.id)
+                .ok_or_else(|| format!("Zu {} gibt es noch keinen Auftrag.", zeige(&p.ordner)))?
+        }
+        _ => return Err("--projekt oder --task ist nötig, nicht beides.".into()),
+    };
+    let text = bericht::erstellen(&tm, &wf)?.text()?;
+    write!(out, "{text}").map_err(|e| e.to_string())?;
+    Ok(0)
+}
+
+/// Einstellungen aus den Optionen von `auftrag` (auch für die Umgebung vor dem Start).
+pub(super) fn einstellungen_aus(o: &Optionen<'_>) -> Result<Einstellungen, String> {
+    einstellungen::lesen(wert(o, "einstellungen").map(Path::new))
+}
+
+/// `auftrag --projekt <Ordner> [--einstellungen <Datei>] [--auftrag-datei <Datei>] [--von <Name>]`
+pub(super) fn auftrag(
+    args: &[String],
+    eingabe: Option<&mut dyn BufRead>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    quelle: &dyn BrokerQuelle,
+) -> Result<i32, String> {
+    let o = optionen(args, AUFTRAG)?;
+    let eingabe = eingabe.ok_or("Dieser Befehl braucht einen Menschen an der Eingabe.")?;
+    let e = einstellungen_aus(&o)?;
+    let projekt = Projekt::oeffnen(Path::new(noetig(&o, "projekt")?))?;
+    if !ORDNER.iter().any(|o| projekt.ordner.join(o).is_dir()) {
+        return Err(format!(
+            "In {ordner} gibt es keinen der Ordner app, src und tests. Legen Sie zuerst die \
+             Vorlage an:\n  proxy-goose projekt neu --ordner {pfad}",
+            ordner = zeige(&projekt.ordner),
+            pfad = in_anfuehrung(&zeige(&projekt.ordner)),
+        ));
+    }
+    let von = mensch(wert(&o, "von").or(e.von.as_deref()))?;
+    let mut f = Fuehrung {
+        e,
+        projekt,
+        von,
+        eingabe,
+        out,
+        err,
+        quelle,
+    };
+    f.vorpruefung()?;
+    let wf = match f.offener_auftrag()? {
+        Offen::Keiner => f.neuer_auftrag(wert(&o, "auftrag-datei"))?,
+        Offen::Weiter(wf) => {
+            if wert(&o, "auftrag-datei").is_some() {
+                f.sagen("Die Datei aus --auftrag-datei bleibt ungelesen: Zuerst kommt der offene Auftrag.")?;
+            }
+            wf
+        }
+        Offen::Abgebrochen(wf) => return f.berichten(&wf),
+        Offen::Bleibt => return Ok(NICHT_FERTIG),
+    };
+    match f.ablaufen(&wf) {
+        Ok(()) => f.berichten(&wf),
+        Err(g) => {
+            f.sagen(&format!("\nAngehalten: {g}"))?;
+            f.berichten(&wf)?;
+            Ok(1)
+        }
+    }
+}
+
+/// Wert für eine Befehlszeile, die der Mensch kopiert.
+fn in_anfuehrung(w: &str) -> String {
+    format!("\"{w}\"")
+}
+
+/// Offener Auftrag im Projekt und was der Mensch damit tun will.
+enum Offen {
+    Keiner,
+    Weiter(String),
+    Abgebrochen(String),
+    Bleibt,
+}
+
+/// Entscheidung über einen Plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Antwort {
+    Ja,
+    Nein,
+    /// Keine Entscheidung: `pause`, keine passende Eingabe oder Ende der Eingabe.
+    Pause,
+}
+
+struct Fuehrung<'a> {
+    e: Einstellungen,
+    projekt: Projekt,
+    von: String,
+    eingabe: &'a mut dyn BufRead,
+    out: &'a mut dyn Write,
+    err: &'a mut dyn Write,
+    quelle: &'a dyn BrokerQuelle,
+}
+
+/// Gescheiterter Aufruf eines vorhandenen Befehls.
+struct Fehlschlag {
+    text: String,
+    /// Ausgabe des Befehls, falls er eine hatte.
+    ausgabe: Value,
+}
+
+impl From<Fehlschlag> for String {
+    fn from(f: Fehlschlag) -> String {
+        f.text
+    }
+}
+
+impl Fuehrung<'_> {
+    // --- Gespräch ---------------------------------------------------------------------------
+
+    fn sagen(&mut self, text: &str) -> Result<(), String> {
+        writeln!(self.err, "{text}")
+            .and_then(|()| self.err.flush())
+            .map_err(|e| e.to_string())
+    }
+
+    fn fremd_sagen(&mut self, zeilen: &[String]) -> Result<(), String> {
+        for z in zeilen {
+            self.sagen(&format!("{FREMD}{z}"))?;
+        }
+        Ok(())
+    }
+
+    /// Eine Zeile vom Menschen, ohne Umbruch; `None`: Ende der Eingabe.
+    fn zeile(&mut self) -> Result<Option<String>, String> {
+        write!(self.err, "> ")
+            .and_then(|()| self.err.flush())
+            .map_err(|e| e.to_string())?;
+        let mut z = String::new();
+        let n = self
+            .eingabe
+            .read_line(&mut z)
+            .map_err(|e| format!("Die Eingabe ist nicht lesbar: {e}"))?;
+        Ok((n > 0).then(|| z.trim_end_matches(['\n', '\r']).to_owned()))
+    }
+
+    /// Fragt nach genau einem der Worte (Wort, Bedeutung). Alles andere entscheidet nichts und wird
+    /// höchstens [`VERSUCHE`]-mal gefragt; dann, und am Ende der Eingabe, `None`.
+    fn waehlen(&mut self, worte: &[(&str, &str)]) -> Result<Option<usize>, String> {
+        let breite = worte
+            .iter()
+            .map(|(w, _)| w.chars().count())
+            .max()
+            .unwrap_or(0);
+        for versuch in 1..=VERSUCHE {
+            self.sagen("Bitte tippen:")?;
+            for (w, was) in worte {
+                self.sagen(&format!("  {w:breite$}   {was}"))?;
+            }
+            let Some(z) = self.zeile()? else {
+                self.sagen("Ende der Eingabe. Es ist nichts entschieden.")?;
+                return Ok(None);
+            };
+            if let Some(i) = worte.iter().position(|(w, _)| *w == z.trim()) {
+                return Ok(Some(i));
+            }
+            self.sagen(if versuch < VERSUCHE {
+                "Das war keine dieser Eingaben. Es ist nichts entschieden.\n"
+            } else {
+                "Das war keine dieser Eingaben. Es ist nichts entschieden, der Ablauf hält an."
+            })?;
+        }
+        Ok(None)
+    }
+
+    /// Zustimmung zum Plan mit dem SHA-256 `sha` (siehe Modul).
+    fn zustimmen(&mut self, sha: &str) -> Result<Antwort, String> {
+        let code = sha
+            .get(..CODE_ZEICHEN)
+            .filter(|_| sha.len() == 64)
+            .ok_or("Der Plan hat keinen lesbaren SHA-256.")?;
+        let ja = format!("ja {code}");
+        Ok(
+            match self.waehlen(&[
+                (&ja, "zustimmen"),
+                ("nein", "ablehnen"),
+                ("pause", "später entscheiden"),
+            ])? {
+                Some(0) => Antwort::Ja,
+                Some(1) => Antwort::Nein,
+                _ => Antwort::Pause,
+            },
+        )
+    }
+
+    /// Eine Zeile Begründung; leer am Ende der Eingabe. Nicht erlaubte Zeichen fallen weg.
+    fn grund(&mut self, frage: &str) -> Result<String, String> {
+        self.sagen(frage)?;
+        let z = self.zeile()?.unwrap_or_default();
+        Ok(z.trim()
+            .chars()
+            .filter(|c| !proxy_plan::verbotenes_zeichen(*c))
+            .take(MAX_GRUND)
+            .collect())
+    }
+
+    // --- Vorhandene Befehle -----------------------------------------------------------------
+
+    /// Ruft einen Befehl von `proxy-goose` auf wie von der Befehlszeile und liest seine Ausgabe.
+    fn rufen(&self, befehl: &[&str], optionen: &[(&str, &str)]) -> Result<Value, Fehlschlag> {
+        let mut args: Vec<String> = befehl.iter().map(|w| (*w).to_owned()).collect();
+        for (name, wert) in optionen {
+            args.push(format!("--{name}"));
+            args.push((*wert).to_owned());
+        }
+        let (mut aus, mut fehler) = (Vec::new(), Vec::new());
+        let code = super::ausfuehren(
+            &args,
+            None,
+            &mut aus,
+            &mut fehler,
+            self.quelle,
+            crate::ablauf::Schrittoptionen::default(),
+        );
+        let v = serde_json::from_slice(&aus).unwrap_or(Value::Null);
+        if code == 0 {
+            return Ok(v);
+        }
+        let text = String::from_utf8_lossy(&fehler);
+        let text = text.trim();
+        Err(Fehlschlag {
+            text: match text.strip_prefix("error: ").unwrap_or(text) {
+                "" => format!("proxy-goose {} endete mit {code}", befehl.join(" ")),
+                t => fremde_zeilen(t).join("\n"),
+            },
+            ausgabe: v,
+        })
+    }
+
+    fn db(&self) -> String {
+        zeige(&self.e.event_store)
+    }
+
+    /// Ordner des Auftrags neben dem Event Store, außerhalb des Projekts.
+    fn verzeichnis(&self, wf: &str) -> Result<PathBuf, String> {
+        let oben = self
+            .e
+            .event_store
+            .parent()
+            .ok_or("event_store hat keinen Ordner.")?;
+        Ok(oben.join("auftraege").join(wf))
+    }
+
+    /// Schreibt eine Datei in den Ordner des Auftrags; nur für den eigenen Benutzer (unter Windows
+    /// erbt sie die Rechte vom Ordner des Event Store).
+    fn ablegen(&self, wf: &str, name: &str, inhalt: &str) -> Result<String, String> {
+        let ordner = self.verzeichnis(wf)?;
+        let mut b = std::fs::DirBuilder::new();
+        b.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut b, 0o700);
+        let ziel = ordner.join(name);
+        let mut o = std::fs::OpenOptions::new();
+        o.write(true).create(true).truncate(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut o, 0o600);
+        b.create(&ordner)
+            .and_then(|()| o.open(&ziel))
+            .and_then(|mut f| f.write_all(inhalt.as_bytes()))
+            .map_err(|e| format!("{}: {e}", zeige(&ziel)))?;
+        Ok(zeige(&ziel))
+    }
+
+    /// Stand des Auftrags aus dem Event Store (wie `aufgabe zeigen`).
+    fn stand(&self, wf: &str) -> Result<Value, String> {
+        arbeitsplan::uebersicht(&lesend(&self.e.event_store)?, wf)
+    }
+
+    /// Regeln und Prüfplan entstehen bei jedem Aufruf neu aus der Vorlage des Programms: Was im
+    /// Ordner des Auftrags liegt, ist nur eine Kopie zum Nachlesen.
+    fn regeln(&self, wf: &str) -> Result<String, String> {
+        self.ablegen(wf, "regeln.toml", &projekt::regeln(&self.projekt))
+    }
+
+    /// `--spur`, wenn die Einstellungen sie verlangen.
+    fn spur<'b>(&self, ordner: &'b str) -> Vec<(&'static str, &'b str)> {
+        match self.e.diagnose {
+            Diagnose::Aus => Vec::new(),
+            Diagnose::Technik => vec![("spur", ordner)],
+            Diagnose::Inhalte => vec![("spur", ordner), ("spur-inhalte", "ja")],
+        }
+    }
+
+    // --- Vor dem Auftrag --------------------------------------------------------------------
+
+    /// Event Store, Modellserver und Sandbox: alles, was fehlt, bevor der Mensch etwas tippt.
+    fn vorpruefung(&mut self) -> Result<(), String> {
+        let db = self.db();
+        if !self.e.event_store.is_file() {
+            return Err(format!(
+                "Den Event Store {db} gibt es noch nicht. Legen Sie ihn einmal an:\n  proxy-goose \
+                 store anlegen --db {}",
+                in_anfuehrung(&db)
+            ));
+        }
+        let oben = self
+            .e
+            .event_store
+            .parent()
+            .ok_or("event_store hat keinen Ordner.")?;
+        self.projekt.getrennt_von(oben)?;
+        for m in self.projekt.maengel()? {
+            self.sagen(&format!("Hinweis: {m}"))?;
+        }
+
+        let profil_datei = zeige(&self.e.modellprofil);
+        let p = profile_lesen(&profil_datei)?;
+        for rolle in [ROLLE_PLANER, ROLLE_CODER] {
+            if !p.routing().rollen.contains_key(rolle) {
+                return Err(format!(
+                    "Das Modellprofil {profil_datei} kennt die Rolle {rolle} nicht (Abschnitt \
+                     routing)."
+                ));
+            }
+        }
+        let mut namen: Vec<&str> = p
+            .optionen()
+            .into_iter()
+            .filter_map(|s| p.ziel(s).map(|(name, _)| name))
+            .collect();
+        namen.sort_unstable();
+        namen.dedup();
+        for name in namen {
+            let Err(f) = self.rufen(
+                &["profil", "pruefen"],
+                &[("profile", &profil_datei), ("profil", name)],
+            ) else {
+                continue;
+            };
+            let mut t = String::from("Der Modellserver ist nicht bereit.");
+            for s in f.ausgabe["laufende_server"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                if s["ok"] == false {
+                    t.push_str(&format!(
+                        "\n  {}: {}",
+                        saeubern(s["server"].as_str().unwrap_or("?")),
+                        saeubern(s["fehler"].as_str().unwrap_or("?"))
+                    ));
+                }
+            }
+            if f.ausgabe.is_null() {
+                t.push_str(&format!("\n  {}", f.text));
+            }
+            return Err(format!(
+                "{t}\nStarten Sie ihn und rufen Sie den Befehl noch einmal auf. Den Startbefehl \
+                 zeigt:\n  proxy-goose profil befehl --profile {} --profil {name}",
+                in_anfuehrung(&profil_datei)
+            ));
+        }
+
+        let (exe, konfig) = (zeige(&self.e.broker), zeige(&self.e.broker_konfig));
+        let v = self
+            .rufen(
+                &["broker", "zeigen"],
+                &[("db", &db), ("broker", &exe), ("broker-konfig", &konfig)],
+            )
+            .map_err(|f| format!("Die Sandbox ist nicht bereit: {}", f.text))?;
+        let befehl = |name: &str| {
+            format!(
+                "  proxy-goose broker {name} --db {} --von {} --grund \"...\" --broker {} \
+                 --broker-konfig {}",
+                in_anfuehrung(&db),
+                in_anfuehrung(&self.von),
+                in_anfuehrung(&exe),
+                in_anfuehrung(&konfig)
+            )
+        };
+        match v["lage"].as_str() {
+            Some("bereit") => self.sagen("Modellserver und Sandbox sind bereit."),
+            Some("recovery") => Err(format!(
+                "In der Sandbox hängt noch ein Prüflauf aus einem früheren Aufruf. Schließen Sie \
+                 ihn ab, danach geht es mit demselben Befehl weiter:\n{}",
+                befehl("recover")
+            )),
+            Some("ohne_journal") => Err(format!(
+                "Die Sandbox ist für diesen Event Store noch nicht eingerichtet. Das geschieht \
+                 einmal:\n{}",
+                befehl("einrichten")
+            )),
+            _ => Err(format!(
+                "Protokoll der Sandbox und Event Store passen nicht zusammen ({}). Der Ablauf \
+                 hält an; bitte nichts löschen.",
+                saeubern(v["grund"].as_str().unwrap_or("ohne Angabe"))
+            )),
+        }
+    }
+
+    /// Gibt es im Projekt einen offenen Auftrag, entscheidet der Mensch, was damit geschieht.
+    fn offener_auftrag(&mut self) -> Result<Offen, String> {
+        let (wf, b) = {
+            let tm = lesend(&self.e.event_store)?;
+            let offen = projekt::auftraege(&tm, &self.projekt.ordner)?
+                .into_iter()
+                .rfind(|t| !t.state.is_final());
+            let Some(t) = offen else {
+                return Ok(Offen::Keiner);
+            };
+            let b = bericht::erstellen(&tm, &t.id)?;
+            (t.id, b)
+        };
+        let (tag, zeit) = ortszeit(b.beginn_ms)?;
+        self.sagen(&format!(
+            "\nIn diesem Projekt gibt es einen offenen Auftrag: {wf} vom {tag}, {zeit} Uhr."
+        ))?;
+        self.fremd_sagen(std::slice::from_ref(&b.titel))?;
+        for w in &b.warum {
+            self.sagen(w)?;
+        }
+        let wahl = self.waehlen(&[
+            ("weiter", "diesen Auftrag fortsetzen"),
+            (
+                "abbrechen",
+                "diesen Auftrag aufgeben, die Dateien bleiben, wie sie sind",
+            ),
+            ("pause", "nichts tun"),
+        ])?;
+        Ok(match wahl {
+            Some(0) => Offen::Weiter(wf),
+            Some(1) => {
+                self.aufgeben(&wf)?;
+                Offen::Abgebrochen(wf)
+            }
+            _ => Offen::Bleibt,
+        })
+    }
+
+    fn aufgeben(&mut self, wf: &str) -> Result<(), String> {
+        self.rufen(
+            &["aufgabe", "abbrechen"],
+            &[
+                ("db", &self.db()),
+                ("task", wf),
+                ("von", &self.von),
+                ("grund", "im geführten Ablauf aufgegeben"),
+            ],
+        )?;
+        self.sagen(&format!("Der Auftrag {wf} ist abgebrochen."))
+    }
+
+    /// Text des Auftrags aus der Datei oder getippt, dann `aufgabe anlegen`.
+    fn neuer_auftrag(&mut self, datei: Option<&str>) -> Result<String, String> {
+        let roh = match datei {
+            Some(d) => begrenzt_lesen(Path::new(d), MAX_AUFTRAG)?,
+            None => {
+                self.sagen(
+                    "\nBeschreiben Sie den Auftrag. Er darf mehrere Zeilen haben. Zum Schluss eine \
+                     Zeile nur mit ENDE.",
+                )?;
+                let mut t = String::new();
+                loop {
+                    let Some(z) = self.zeile()? else {
+                        return Err(
+                            "Die Eingabe endete vor der Zeile ENDE. Es ist nichts angelegt.".into(),
+                        );
+                    };
+                    if z.trim() == "ENDE" {
+                        break t;
+                    }
+                    if t.len() + z.len() > 4 * MAX_AUFTRAG {
+                        return Err("Der Auftrag ist zu lang. Es ist nichts angelegt.".into());
+                    }
+                    t.push_str(&z);
+                    t.push('\n');
+                }
+            }
+        };
+        if roh.trim().is_empty() {
+            return Err("Der Auftrag ist leer. Es ist nichts angelegt.".into());
+        }
+        let text = arbeitsplan::text_lesen(&roh, MAX_AUFTRAG, "Auftrag")?;
+        if datei.is_some() {
+            self.sagen("\nAuftrag aus der Datei:")?;
+            let zeilen: Vec<String> = text.lines().map(str::to_owned).collect();
+            self.fremd_sagen(&zeilen)?;
+        }
+        let erste = text.lines().find(|z| !z.trim().is_empty()).unwrap_or("");
+        let erste = erste.trim().replace('\t', " ");
+        let mut titel: String = erste.chars().take(MAX_TITEL).collect();
+        if titel.len() < erste.len() {
+            titel.push('…');
+        }
+
+        let wf = {
+            let tm = lesend(&self.e.event_store)?;
+            let vergeben: std::collections::BTreeSet<String> = tm
+                .list()
+                .map_err(|e| e.to_string())?
+                .into_iter()
+                .map(|t| t.id)
+                .collect();
+            (1..)
+                .map(|n| format!("{}-{n}", self.projekt.name))
+                .find(|id| !vergeben.contains(id))
+                .ok_or("Keine freie Kennung für den Auftrag.")?
+        };
+        let ablage = self.ablegen(&wf, "auftrag.txt", &text)?;
+        self.rufen(
+            &["aufgabe", "anlegen"],
+            &[
+                ("db", &self.db()),
+                ("task", &wf),
+                ("titel", &titel),
+                ("auftrag-datei", &ablage),
+                ("projektordner", &zeige(&self.projekt.ordner)),
+                ("von", &self.von),
+            ],
+        )?;
+        self.sagen(&format!("Auftrag {wf} angelegt."))?;
+        Ok(wf)
+    }
+
+    // --- Ablauf -----------------------------------------------------------------------------
+
+    /// Führt den Auftrag von seinem jetzigen Stand aus weiter, bis er abgeschlossen ist oder der
+    /// Mensch anhält.
+    fn ablaufen(&mut self, wf: &str) -> Result<(), String> {
+        loop {
+            let u = self.stand(wf)?;
+            let zustand = u["zustand"].as_str().unwrap_or_default();
+            let freigabe = u["arbeitsplan"]["freigabe"]["status"]
+                .as_str()
+                .unwrap_or_default();
+            let weiter = match (zustand, freigabe) {
+                ("COMPLETED" | "COMPLETED_WITH_WARNINGS" | "CANCELLED" | "FAILED", _) => false,
+                ("CREATED" | "ANALYZING" | "PLANNING", _) => self.planen(wf, &u)?,
+                ("AWAITING_APPROVAL", "PENDING") => self.arbeitsplan_entscheiden(wf)?,
+                // ein früherer Aufruf endete zwischen Entscheidung und Rückführung: nachholen
+                ("AWAITING_APPROVAL", "DENIED") => self.nachholen(wf, &u, "ablehnen")?,
+                ("AWAITING_APPROVAL", "CANCELLED") => self.nachholen(wf, &u, "zurueckziehen")?,
+                ("READY" | "RUNNING", "CANCELLED") => {
+                    self.neu_planen(wf, "Eine Planänderung wurde unterbrochen.")?;
+                    true
+                }
+                ("AWAITING_APPROVAL" | "READY" | "RUNNING", "GRANTED") => {
+                    self.pruefplan(wf)? && self.schritt(wf, &u)?
+                }
+                ("BLOCKED", _) => self.blockiert(wf)?,
+                _ => {
+                    return Err(format!(
+                    "Für den Zustand {zustand} gibt es keinen geführten Weg. Einzelheiten zeigt \
+                         proxy-goose aufgabe zeigen --db {} --task {wf}",
+                    in_anfuehrung(&self.db())
+                ))
+                }
+            };
+            if !weiter {
+                return Ok(());
+            }
+        }
+    }
+
+    fn nachholen(&mut self, wf: &str, u: &Value, befehl: &str) -> Result<bool, String> {
+        let sha = u["arbeitsplan"]["sha256"].as_str().unwrap_or_default();
+        self.rufen(
+            &["arbeitsplan", befehl],
+            &[
+                ("db", &self.db()),
+                ("task", wf),
+                ("sha256", sha),
+                ("von", &self.von),
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// Sitzung der Planung: die verknüpfte oder eine neue (`starten`).
+    fn planer_sitzung(&self, wf: &str) -> Result<String, String> {
+        let db = self.db();
+        let alle = self.rufen(&["sitzungen"], &[("db", &db)])?;
+        let vorhanden = alle
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["task_id"] == wf && s["rolle"] == ROLLE_PLANER && s["aktiv"] == true);
+        let s = match vorhanden {
+            Some(s) => s.clone(),
+            None => self.rufen(
+                &["starten"],
+                &[
+                    ("db", &db),
+                    ("task", wf),
+                    ("rolle", ROLLE_PLANER),
+                    ("arbeitsordner", &zeige(&self.projekt.ordner)),
+                    ("projekt", &self.projekt.name),
+                ],
+            )?,
+        };
+        s["session_id"]
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| "Die Sitzung der Planung hat keine Kennung.".into())
+    }
+
+    /// Das Modell plant; reicht es keinen gültigen Plan ein, legt der Proxy einen mit einem Schritt
+    /// vor. Beide gelten erst mit der Zustimmung des Menschen. Bei einem Fehler des Modellservers
+    /// entscheidet der Mensch, wie es weitergeht (`false`: anhalten).
+    fn planen(&mut self, wf: &str, u: &Value) -> Result<bool, String> {
+        let anlass = &u["planaenderung"];
+        if anlass["quelle"] == "modell" {
+            self.sagen("\nDas Modell verlangt einen neuen Arbeitsplan. Seine Begründung:")?;
+            self.fremd_sagen(&fremde_zeilen(anlass["grund"].as_str().unwrap_or_default()))?;
+        }
+        self.sagen("\nDas Modell plant. Das kann einige Minuten dauern.")?;
+        let sitzung = self.planer_sitzung(wf)?;
+        let regeln = self.regeln(wf)?;
+        let (db, ordner, profil) = (
+            self.db(),
+            zeige(&self.projekt.ordner),
+            zeige(&self.e.modellprofil),
+        );
+        let spur = zeige(&self.verzeichnis(wf)?.join("spur"));
+        let mut o = vec![
+            ("db", db.as_str()),
+            ("task", wf),
+            ("session", &sitzung),
+            ("arbeitsordner", &ordner),
+            ("regeln", &regeln),
+            ("profile", &profil),
+        ];
+        o.extend(self.spur(&spur));
+        let v = self.rufen(&["planen"], &o)?;
+        if v["zustand"] == "AWAITING_APPROVAL" {
+            return Ok(true);
+        }
+        if self.modellfehler(&v)? {
+            let i = self.waehlen(&[
+                ("weiter", "das Modell noch einmal planen lassen"),
+                ("einfach", "einen Plan mit einem einzigen Schritt nehmen"),
+                ("pause", "anhalten, der Auftrag bleibt offen"),
+            ])?;
+            match i {
+                Some(0) => return Ok(true),
+                Some(1) => {}
+                _ => return Ok(false),
+            }
+        }
+        self.sagen(
+            "Das Modell hat keinen gültigen Plan eingereicht. Der Proxy schlägt stattdessen einen \
+             Plan mit einem einzigen Schritt vor.",
+        )?;
+        let (plan, nr) = self.ein_schritt(wf)?;
+        let datei = self.ablegen(wf, &format!("arbeitsplan-{nr}.json"), &plan)?;
+        self.rufen(
+            &["arbeitsplan", "vorlegen"],
+            &[
+                ("db", &db),
+                ("task", wf),
+                ("datei", &datei),
+                ("profile", &profil),
+                ("von", &self.von),
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// Plan mit einem neuen Schritt für den ganzen Auftrag; erledigte Schritte einer früheren Version
+    /// bleiben davor stehen, wie es `arbeitsplan vorlegen` verlangt. Dazu die Nummer der Version.
+    fn ein_schritt(&self, wf: &str) -> Result<(String, u32), String> {
+        let tm = lesend(&self.e.event_store)?;
+        let alt = tm.work_plan(wf).map_err(|e| e.to_string())?;
+        let stand = arbeitsplan::vorstand(&tm, wf)?;
+        let mut schritte = Vec::new();
+        let mut vergeben: std::collections::BTreeSet<String> = stand.keys().cloned().collect();
+        for s in alt.iter().flat_map(|w| &w.plan.schritte) {
+            vergeben.insert(s.id.clone());
+            if s.erledigt.is_some() || stand.get(&s.id) == Some(&proxy_plan::Belegung::Erledigt) {
+                schritte.push(s.inhalt());
+            }
+        }
+        let id = (1..)
+            .map(|n| format!("s{n}"))
+            .find(|id| !vergeben.contains(id))
+            .ok_or("Keine freie Kennung für den Schritt.")?;
+        schritte.push(json!({
+            "id": id,
+            "titel": "Auftrag umsetzen",
+            "beschreibung": "Setze den ganzen Auftrag um, mit einem Testprogramm in tests für das \
+                             neue Verhalten.",
+            "abhaengig_von": [],
+            "dateien": [],
+            "kriterien": [],
+            "rolle": ROLLE_CODER,
+        }));
+        let plan = json!({
+            "format": 1,
+            "task": wf,
+            "ziel": "Den Auftrag vollständig umsetzen.",
+            "schritte": schritte,
+        });
+        let text = serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?;
+        Ok((text, alt.map_or(1, |w| w.version + 1)))
+    }
+
+    /// Zeigt den vorgelegten Arbeitsplan und fragt. `true`: Es ist entschieden.
+    fn arbeitsplan_entscheiden(&mut self, wf: &str) -> Result<bool, String> {
+        let db = self.db();
+        let v = self.rufen(&["arbeitsplan", "zeigen"], &[("db", &db), ("task", wf)])?;
+        let sha = v["sha256"].as_str().unwrap_or_default().to_owned();
+        let p = &v["plan"];
+        let text = |w: &Value| w.as_str().unwrap_or_default().to_owned();
+        self.sagen(&format!(
+            "\nArbeitsplan, Version {} (Zeilen mit | sind Text aus dem Plan):",
+            v["version"]
+        ))?;
+        let mut z = fremde_zeilen(&format!("Ziel: {}", text(&p["ziel"])));
+        for (i, s) in p["schritte"].as_array().into_iter().flatten().enumerate() {
+            let liste = |feld: &str| {
+                s[feld]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .map(text)
+                    .collect::<Vec<_>>()
+            };
+            z.extend(fremde_zeilen(&format!("{}. {}", i + 1, text(&s["titel"]))));
+            for b in fremde_zeilen(&text(&s["beschreibung"])) {
+                z.push(format!("   {b}"));
+            }
+            let dateien = liste("dateien");
+            if !dateien.is_empty() {
+                let d = format!("   Dateien: {}", dateien.join(", "));
+                z.extend(fremde_zeilen(&d));
+            }
+            for k in liste("kriterien") {
+                z.extend(fremde_zeilen(&format!("   Fertig, wenn: {k}")));
+            }
+        }
+        self.fremd_sagen(&z)?;
+        if let Some(l) = v["unterschied"].as_array() {
+            self.sagen("Geändert gegenüber der vorigen Version:")?;
+            let l: Vec<String> = l.iter().flat_map(|w| fremde_zeilen(&text(w))).collect();
+            self.fremd_sagen(&l)?;
+        }
+        let k = v["parallel"].as_u64().unwrap_or(1);
+        if k > 1 {
+            self.sagen(&format!(
+                "Bis zu {k} Schritte laufen gleichzeitig, jeder in einer eigenen Kopie."
+            ))?;
+        }
+        let ganz = serde_json::to_string_pretty(p).map_err(|e| e.to_string())?;
+        let datei = self.ablegen(wf, &format!("arbeitsplan-{}.json", v["version"]), &ganz)?;
+        self.sagen(&format!("Der Plan als Datei, mit allen Angaben: {datei}"))?;
+        self.sagen(&format!("SHA-256: {sha}"))?;
+        let entscheiden = [
+            ("db", db.as_str()),
+            ("task", wf),
+            ("sha256", &sha),
+            ("von", &self.von.clone()),
+        ];
+        match self.zustimmen(&sha)? {
+            Antwort::Pause => Ok(false),
+            Antwort::Ja => {
+                self.rufen(&["arbeitsplan", "freigeben"], &entscheiden)?;
+                self.sagen("Sie haben dem Arbeitsplan zugestimmt.")?;
+                Ok(true)
+            }
+            Antwort::Nein => {
+                let grund = self.grund(
+                    "Was soll anders werden? Eine Zeile, das Modell bekommt sie für den neuen Plan.",
+                )?;
+                let mut o = entscheiden.to_vec();
+                if !grund.is_empty() {
+                    o.push(("grund", &grund));
+                }
+                self.rufen(&["arbeitsplan", "ablehnen"], &o)?;
+                self.sagen("Sie haben den Arbeitsplan abgelehnt.")?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// Sorgt für einen freigegebenen, noch nutzbaren Prüfplan, der nach dem Arbeitsplan vorgelegt
+    /// wurde (die Zahl der Läufe folgt aus dessen Schritten). `false`: nicht zugestimmt.
+    fn pruefplan(&mut self, wf: &str) -> Result<bool, String> {
+        {
+            let tm = lesend(&self.e.event_store)?;
+            let arbeitsplan = tm
+                .work_plan(wf)
+                .map_err(|e| e.to_string())?
+                .map_or(0, |w| w.approval_id);
+            match freigabe_lesen(&tm, wf) {
+                Ok(f)
+                    if f.approval_id > arbeitsplan
+                        && Path::new(&f.plan.arbeitsordner) == self.projekt.ordner =>
+                {
+                    return Ok(true)
+                }
+                Err(e) if e.art == Fehlerart::Stoerung => return Err(e.text),
+                _ => {}
+            }
+        }
+        let vorlage = serde_json::to_string_pretty(&projekt::pruefplan(&self.projekt))
+            .map_err(|e| e.to_string())?;
+        let vorlage = self.ablegen(wf, "pruefplan.json", &vorlage)?;
+        let db = self.db();
+        let v = self.rufen(
+            &["plan", "vorlegen"],
+            &[
+                ("db", &db),
+                ("task", wf),
+                ("vorlage", &vorlage),
+                ("broker", &zeige(&self.e.broker)),
+                ("broker-konfig", &zeige(&self.e.broker_konfig)),
+            ],
+        )?;
+        let sha = v["sha256"].as_str().unwrap_or_default().to_owned();
+        let plan = Pruefplan::aus_json(v["kanonisch"].as_str().unwrap_or_default())?;
+        if plan.sha256().as_str() != sha {
+            return Err("Der vorgelegte Prüfplan passt nicht zu seinem Hash.".into());
+        }
+        let text = pruefplan_text(&plan)?;
+        self.sagen(&text)?;
+        let entscheiden = [
+            ("db", db.as_str()),
+            ("task", wf),
+            ("sha256", &sha),
+            ("von", &self.von.clone()),
+        ];
+        match self.zustimmen(&sha)? {
+            Antwort::Pause => Ok(false),
+            Antwort::Ja => {
+                self.rufen(&["plan", "freigeben"], &entscheiden)?;
+                self.sagen("Sie haben dem Prüfplan zugestimmt.")?;
+                Ok(true)
+            }
+            Antwort::Nein => {
+                self.rufen(&["plan", "ablehnen"], &entscheiden)?;
+                self.sagen(
+                    "Sie haben den Prüfplan abgelehnt. Ohne Prüfplan läuft kein Schritt; der Auftrag \
+                     bleibt offen.",
+                )?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Ein Aufruf von `schritt`. `true`: Der Ablauf geht weiter.
+    fn schritt(&mut self, wf: &str, u: &Value) -> Result<bool, String> {
+        let plan = &u["arbeitsplan"];
+        let gesamt = plan["fortschritt"]["gesamt"].as_u64().unwrap_or_default();
+        let vorher = plan["fortschritt"]["erledigt"].as_u64().unwrap_or_default();
+        let id = &plan["naechster"]["schritt"];
+        let aktuell = plan["schritte"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .find(|s| s["id"] == *id);
+        if let Some(s) = aktuell {
+            self.sagen(&format!(
+                "\nSchritt {} von {gesamt} läuft: {}. Das kann mehrere Minuten dauern.",
+                s["nummer"],
+                saeubern(s["titel"].as_str().unwrap_or_default())
+            ))?;
+        }
+        let regeln = self.regeln(wf)?;
+        let (db, ordner, profil) = (
+            self.db(),
+            zeige(&self.projekt.ordner),
+            zeige(&self.e.modellprofil),
+        );
+        let (exe, konfig, pruefling) = (
+            zeige(&self.e.broker),
+            zeige(&self.e.broker_konfig),
+            zeige(&self.e.pruefling),
+        );
+        let spur = zeige(&self.verzeichnis(wf)?.join("spur"));
+        let mut o = vec![
+            ("db", db.as_str()),
+            ("task", wf),
+            ("arbeitsordner", &ordner),
+            ("regeln", &regeln),
+            ("profile", &profil),
+            ("projekt", &self.projekt.name),
+            ("broker", &exe),
+            ("broker-konfig", &konfig),
+            ("pruefling", &pruefling),
+        ];
+        o.extend(self.spur(&spur));
+        let r = self.rufen(&["schritt"], &o);
+        let neu = self.stand(wf)?;
+        let nachher = neu["arbeitsplan"]["fortschritt"]["erledigt"]
+            .as_u64()
+            .unwrap_or_default();
+        let v = match r {
+            Ok(v) => v,
+            // eine Runde mit mehreren Strängen meldet Fehler und Ergebnis zugleich
+            Err(f) if f.ausgabe.is_null() => return Err(f.text),
+            Err(f) => f.ausgabe,
+        };
+        if nachher > vorher {
+            let (_, zeit) = ortszeit(lesend(&self.e.event_store)?.store().now_ms())?;
+            self.sagen(&format!(
+                "{nachher} von {gesamt} Schritten fertig, Bau und Tests bestanden ({zeit} Uhr)."
+            ))?;
+            return Ok(true);
+        }
+        if !matches!(neu["zustand"].as_str(), Some("READY" | "RUNNING")) {
+            return Ok(true);
+        }
+
+        // Der Zug endete, ohne dass der Schritt fertig ist (Grenze, Störung)
+        self.sagen("Der Schritt ist noch nicht fertig.")?;
+        for r in v["runde"].as_array().into_iter().flatten() {
+            if let Some(g) = r["fehler"].as_str() {
+                self.sagen(&format!("Fehler: {}", saeubern(g)))?;
+            }
+            self.modellfehler(&r["schritt"])?;
+        }
+        self.modellfehler(&v["schritt"])?;
+        let antwort = v["schritt"]["antworten"]
+            .as_array()
+            .and_then(|a| a.last())
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        if !antwort.trim().is_empty() {
+            self.sagen("Das Modell schrieb zuletzt:")?;
+            let mut z = fremde_zeilen(antwort);
+            if z.len() > MAX_ANTWORT_ZEILEN {
+                z.truncate(MAX_ANTWORT_ZEILEN);
+                z.push("…".to_owned());
+            }
+            self.fremd_sagen(&z)?;
+        }
+        match self.waehlen(&[
+            ("weiter", "am selben Schritt weiterarbeiten lassen"),
+            ("neu", "neuen Arbeitsplan verlangen"),
+            ("pause", "anhalten, der Auftrag bleibt offen"),
+        ])? {
+            Some(0) => Ok(true),
+            Some(1) => {
+                self.neu_planen(wf, "Der Schritt wurde nicht fertig.")?;
+                Ok(true)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// Nennt die Fehler des Modellservers in einem Zug (Feld `notizen`). `true`: Es gab einen.
+    fn modellfehler(&mut self, zug: &Value) -> Result<bool, String> {
+        let fehler: Vec<String> = zug["notizen"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|n| n.as_str()?.strip_prefix(MODELLFEHLER))
+            .flat_map(fremde_zeilen)
+            .filter(|z| !z.is_empty())
+            .collect();
+        if fehler.is_empty() {
+            return Ok(false);
+        }
+        self.sagen("Der Modellserver meldete einen Fehler:")?;
+        self.fremd_sagen(&fehler)?;
+        Ok(true)
+    }
+
+    /// Ein Schritt endete ohne Nachweis: Der Mensch entscheidet, wie es weitergeht.
+    fn blockiert(&mut self, wf: &str) -> Result<bool, String> {
+        let b = bericht::erstellen(&lesend(&self.e.event_store)?, wf)?;
+        self.sagen("\nDer Auftrag kommt so nicht weiter.")?;
+        for w in &b.warum {
+            self.sagen(w)?;
+        }
+        self.fremd_sagen(&b.ausgabe)?;
+        match self.waehlen(&[
+            ("neu", "neuen Arbeitsplan verlangen"),
+            (
+                "abbrechen",
+                "diesen Auftrag aufgeben, die Dateien bleiben, wie sie sind",
+            ),
+            ("pause", "anhalten, der Auftrag bleibt offen"),
+        ])? {
+            Some(0) => {
+                self.neu_planen(wf, "Der Schritt endete ohne bestandenen Prüflauf.")?;
+                Ok(true)
+            }
+            Some(1) => {
+                self.aufgeben(wf)?;
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
+    /// `arbeitsplan neu` mit der Begründung des Menschen; ohne eine gilt `sonst`.
+    fn neu_planen(&mut self, wf: &str, sonst: &str) -> Result<(), String> {
+        let grund = self
+            .grund("Was soll der neue Plan anders machen? Eine Zeile, das Modell bekommt sie.")?;
+        let grund = if grund.is_empty() { sonst } else { &grund };
+        self.rufen(
+            &["arbeitsplan", "neu"],
+            &[
+                ("db", &self.db()),
+                ("task", wf),
+                ("von", &self.von),
+                ("grund", grund),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Bericht im Fenster und als Datei neben dem Event Store; Exit-Code nach dem Ergebnis.
+    fn berichten(&mut self, wf: &str) -> Result<i32, String> {
+        let (text, ergebnis, offen) = {
+            let tm = lesend(&self.e.event_store)?;
+            let b = bericht::erstellen(&tm, wf)?;
+            let offen = !tm.get(wf).map_err(|e| e.to_string())?.state.is_final();
+            (b.text()?, b.ergebnis, offen)
+        };
+        let datei = self.ablegen(wf, "bericht.md", &text)?;
+        self.sagen("")?;
+        write!(self.out, "{text}")
+            .and_then(|()| self.out.flush())
+            .map_err(|e| e.to_string())?;
+        self.sagen(&format!("\nDer Bericht liegt auch hier: {datei}"))?;
+        if offen {
+            self.sagen("Der Auftrag bleibt offen. Derselbe Befehl setzt ihn fort.")?;
+        }
+        Ok(if ergebnis == Ergebnis::FertigUndGeprueft {
+            0
+        } else {
+            NICHT_FERTIG
+        })
+    }
+}
+
+/// Der Prüfplan in Worten: alles, was der Mensch damit erlaubt.
+fn pruefplan_text(p: &Pruefplan) -> Result<String, String> {
+    let (tag, zeit) = ortszeit(p.gueltig_bis_ms)?;
+    let mut t = format!(
+        "\nPrüfplan für {} (vom Proxy, nicht vom Modell):\n  Höchstens {} Prüfläufe in der Sandbox, \
+         gültig bis {tag}, {zeit} Uhr.",
+        p.arbeitsordner, p.max_laeufe
+    );
+    for r in &p.rezepte {
+        let ziel = match &r.ziel {
+            PlanZiel::Programm(n) => n.as_str(),
+            PlanZiel::Objekte(_) => "Objektdateien",
+        };
+        t.push_str(&format!(
+            "\n  Rezept {}: baut {ziel} aus {}",
+            r.name,
+            r.quellen.join(", ")
+        ));
+        if let Some(tp) = &r.testprogramme {
+            t.push_str(&format!(
+                " und jeder Datei {}, auch neuen vom Modell",
+                tp.muster.join(", ")
+            ));
+        }
+        if let Some(test) = &r.test {
+            t.push_str(&format!(
+                ",\n    und FÜHRT {ziel} IN DER SANDBOX AUS (höchstens {} Sekunden)",
+                test.wandzeit_s
+            ));
+        }
+        t.push_str(&format!(
+            ".\n    Optionen: {} {}",
+            r.optionen.join(" "),
+            r.link_optionen.join(" ")
+        ));
+    }
+    t.push_str(&format!("\nSHA-256: {}", p.sha256().as_str()));
+    Ok(t)
+}

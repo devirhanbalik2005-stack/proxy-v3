@@ -2,6 +2,10 @@
 //! anzeigen und abmelden.
 //!
 //! ```text
+//! proxy-goose projekt neu --ordner <ordner>
+//! proxy-goose auftrag --projekt <ordner> [--einstellungen <datei>] [--auftrag-datei <datei>]
+//!                     [--von <name>]
+//! proxy-goose bericht (--projekt <ordner> | --task <id>) [--einstellungen <datei> | --db <datei>]
 //! proxy-goose starten --db <datei> --task <id> --rolle <name> --arbeitsordner <ordner>
 //!                     [--projekt <name>] [--kontext <tokens>]
 //! proxy-goose sitzungen --db <datei>
@@ -29,11 +33,12 @@
 //! proxy-goose plan freigeben --db <datei> --task <id> --sha256 <hash> [--von <name>]
 //! proxy-goose plan ablehnen --db <datei> --task <id> --sha256 <hash> [--von <name>]
 //! proxy-goose aufgabe anlegen --db <datei> --task <id> --titel <text> --auftrag-datei <datei>
-//!                             [--von <name>]
+//!                             [--projektordner <ordner>] [--von <name>]
 //! proxy-goose aufgabe zeigen --db <datei> --task <id>
 //! proxy-goose aufgabe freigeben --db <datei> --task <id> --sha256 <hash> --ohne-pruefplan
 //!                               --von <name>
 //! proxy-goose aufgabe beenden --db <datei> --task <id> --von <name> --grund <text>
+//! proxy-goose aufgabe abbrechen --db <datei> --task <id> --von <name> --grund <text>
 //! proxy-goose kennzahlen --db <datei> --task <id>
 //! proxy-goose arbeitsplan zeigen --db <datei> --task <id>
 //! proxy-goose arbeitsplan vorlegen --db <datei> --task <id> --datei <datei> --profile <datei>
@@ -104,7 +109,13 @@
 //! ([`crate::spur`], Ordner außerhalb des Arbeitsordners, je Aufruf eine neue Datei). Sie enthält
 //! keine Texte; `--spur-inhalte ja` legt Texte getrennt ab. Auswerten: `proxy diagnose auswerten`.
 //!
-//! Exit-Codes: 0 in Ordnung, 1 Fehler, 4 Event Store oder Verknüpfung inkonsistent.
+//! AP 4, Schritt 5 (ADR-036, Modul [`auftrag`]): `projekt neu` legt die Vorlage eines eigenen
+//! C-Projekts an, `auftrag` führt einen Auftrag darin von der Beschreibung bis zum Bericht und ruft
+//! dafür die Befehle oben auf, `bericht` liest nur. `aufgabe abbrechen` gibt eine offene Aufgabe auf
+//! ([`crate::arbeitsplan::abbrechen`]).
+//!
+//! Exit-Codes: 0 in Ordnung, 1 Fehler, 3 `auftrag` endete nicht fertig und geprüft, 4 Event Store
+//! oder Verknüpfung inkonsistent.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -126,6 +137,7 @@ use proxy_tasks::{ApprovalStatus, Principal, TaskManager};
 use serde_json::{json, Value};
 
 mod aufgaben;
+pub mod auftrag;
 mod broker;
 mod wissen;
 
@@ -141,6 +153,11 @@ use crate::Bridge;
 
 pub const USAGE: &str = "\
 usage:
+  proxy-goose projekt neu --ordner <dir>
+  proxy-goose auftrag --projekt <dir> [--einstellungen <file>] [--auftrag-datei <file>]
+                      [--von <name>]
+                      (guided: assignment, work plan, check plan, steps, report)
+  proxy-goose bericht (--projekt <dir> | --task <id>) [--einstellungen <file> | --db <file>]
   proxy-goose starten --db <file> --task <id> --rolle <name> --arbeitsordner <dir>
                       [--projekt <name>] [--kontext <tokens>]
   proxy-goose sitzungen --db <file>
@@ -171,12 +188,13 @@ usage:
   proxy-goose plan freigeben --db <file> --task <id> --sha256 <hash> [--von <name>]
   proxy-goose plan ablehnen --db <file> --task <id> --sha256 <hash> [--von <name>]
   proxy-goose aufgabe anlegen --db <file> --task <id> --titel <text> --auftrag-datei <file>
-                              [--von <name>]
+                              [--projektordner <dir>] [--von <name>]
   proxy-goose aufgabe zeigen --db <file> --task <id>
   proxy-goose aufgabe freigeben --db <file> --task <id> --sha256 <hash of the assignment>
                                 --ohne-pruefplan --von <name>
                                 (runs without any check; the task can only end NOT_VERIFIED)
   proxy-goose aufgabe beenden --db <file> --task <id> --von <name> --grund <text>
+  proxy-goose aufgabe abbrechen --db <file> --task <id> --von <name> --grund <text>
   proxy-goose kennzahlen --db <file> --task <id>
   proxy-goose arbeitsplan zeigen --db <file> --task <id>
   proxy-goose arbeitsplan vorlegen --db <file> --task <id> --datei <file> --profile <file>
@@ -202,7 +220,8 @@ usage:
   proxy-goose wissen zurueckziehen --db <file> --id <id> --von <name> [--grund <text>]
   proxy-goose --version | --help
 
-exit codes: 0 ok, 1 error, 4 store or links inconsistent
+exit codes: 0 ok, 1 error, 3 auftrag ended without a finished and checked result,
+            4 store or links inconsistent
 ";
 
 type Optionen<'a> = Vec<(&'a str, &'a str)>;
@@ -365,6 +384,15 @@ pub fn umgebung_fuer(args: &[String]) -> Result<Option<Umgebung>, String> {
             Ok(Some(Umgebung {
                 goose_wurzel: umgebung::goose_wurzel(Path::new(noetig(&o, "db")?))?,
                 kontext_tokens: kontext(&o)?,
+            }))
+        }
+        // Schritt 5: der geführte Befehl plant und führt Schritte im selben Prozess aus
+        Some("auftrag") => {
+            let e = auftrag::einstellungen_aus(&optionen(&args[1..], auftrag::AUFTRAG)?)?;
+            let p = profile_lesen(&e.modellprofil.to_string_lossy())?;
+            Ok(Some(Umgebung {
+                goose_wurzel: umgebung::goose_wurzel(&e.event_store)?,
+                kontext_tokens: kleinster_kontext(&p)?,
             }))
         }
         Some(befehl @ ("zug" | "planen" | "schritt")) => {
@@ -537,6 +565,10 @@ fn ausfuehren(
         ["aufgabe", "zeigen", ..] => aufgaben::aufgabe_zeigen(&args[2..], out),
         ["aufgabe", "freigeben", ..] => aufgaben::aufgabe_freigeben(&args[2..], out),
         ["aufgabe", "beenden", ..] => aufgaben::aufgabe_beenden(&args[2..], out),
+        ["aufgabe", "abbrechen", ..] => aufgaben::aufgabe_abbrechen(&args[2..], out),
+        ["projekt", "neu", ..] => auftrag::projekt_neu(&args[2..], out),
+        ["auftrag", ..] => auftrag::auftrag(&args[1..], eingabe, out, err, broker),
+        ["bericht", ..] => auftrag::bericht(&args[1..], out),
         ["kennzahlen", ..] => aufgaben::kennzahlen(&args[1..], out),
         ["arbeitsplan", "zeigen", ..] => aufgaben::arbeitsplan_zeigen(&args[2..], out),
         ["arbeitsplan", "vorlegen", ..] => aufgaben::arbeitsplan_vorlegen(&args[2..], out),

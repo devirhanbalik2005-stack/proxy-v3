@@ -179,6 +179,15 @@ Workflow (`src/ablauf.rs`) oder durch einen Menschen (`src/cli/wissen.rs`). Es
 gibt keine eigene Tabelle und keine Änderung an `proxy-store`, `proxy-tasks`
 oder `proxy-policy`.
 
+## Geführter Auftrag (Schritt 5, ADR-036)
+
+`proxy-goose auftrag` (`src/cli/auftrag.rs` der Goose-Bridge) führt einen Menschen durch einen Auftrag: Er zeigt,
+fragt und ruft die vorhandenen Befehle über dieselbe Verteilung auf wie die Befehlszeile. Er hat keine eigene
+Logik für Pläne, Freigaben oder Läufe und keinen eigenen Zustand; den nächsten Schritt liest er aus dem Event
+Store. `src/projekt.rs` enthält Vorlage, Prüfplan und Regeln eines C-Projekts, `src/einstellungen.rs` die Pfade des
+Benutzers, `src/bericht.rs` den Bericht (nur lesend). Neue Ereignisart `goose.projekt` am Auftrag: Ordner, Name und
+die Dateien zu Beginn. Kern, Event Store und Richtlinie bleiben unverändert.
+
 ## proxy-diagnostics (AP 4.L, ADR-032)
 
 Beobachtet Aufgaben und macht sie nachträglich untersuchbar. Kein zweiter Task Manager: Zustände,

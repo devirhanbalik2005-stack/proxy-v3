@@ -31,7 +31,8 @@ pub use auswahl::{
 };
 pub use format::{schritt_task_id, Erledigt, Plan, Schritt};
 pub use pruefung::{
-    fortschreiben, lesen, pfad_fehler, pruefen, text_fehler, Belegung, Fehler, Fehlerliste,
+    fortschreiben, lesen, pfad_fehler, pruefen, text_fehler, verboten as verbotenes_zeichen,
+    Belegung, Fehler, Fehlerliste,
 };
 pub use unterschied::{unterschied, Aenderung};
 

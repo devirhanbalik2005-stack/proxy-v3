@@ -965,6 +965,36 @@ Tests: `tests/messbefehle.rs`, `tests/ohne_pruefplan.rs` (Testbroker, Skript-Ser
 `tests/steuerung.rs`, `tests/e2e_messbefehle.rs` (echter Broker, nur Windows-CI, `MB-01` bis `MB-06`).
 Den Messablauf K2 beschreibt `docs/MESSBASIS.md`; sein Trockenlauf steht in `tests/e2e_k2_block.rs`.
 
+## Auftrag in einem eigenen C-Projekt (Schritt 5, ADR-036)
+
+Einmalig: Event Store und Broker einrichten (voriger Abschnitt) und die Pfade in eine Datei schreiben, unter Windows
+`%LOCALAPPDATA%\proxy\einstellungen.conf`, sonst `~/.config/proxy/einstellungen.conf` (oder `--einstellungen <Datei>`):
+
+```text
+event_store = C:\Users\ich\AppData\Local\proxy\ereignisse\events.db
+modellprofil = C:\Users\ich\AppData\Local\proxy\profile.toml
+broker = E:\ProxySandbox\bin\proxy-sandbox-broker.exe
+broker_konfig = E:\ProxySandbox\bin\broker.conf
+pruefling = E:\ProxySandbox\pruefling\pruefling.exe
+```
+
+Wahlfrei: `von = <Name>` für Freigaben (sonst der Benutzername), `diagnose = aus|technik|inhalte` für die Spur. Das
+Modellprofil braucht die Rollen `planer` und `coder`.
+
+```text
+proxy-goose projekt neu --ordner E:\Projekte\rechner     einmal je Projekt
+proxy-goose auftrag --projekt E:\Projekte\rechner        neuer oder offener Auftrag
+proxy-goose auftrag --projekt … --auftrag-datei a.txt    Auftrag aus einer Textdatei
+proxy-goose bericht --projekt E:\Projekte\rechner        letzter Bericht, nur lesen
+proxy-goose aufgabe abbrechen --db … --task … --von … --grund …
+```
+
+`auftrag` prüft zuerst Modellserver und Broker und nennt sonst den Befehl, der hilft. Danach folgen Auftrag, Arbeitsplan,
+Prüfplan, Schritte und Bericht. Pläne nimmt nur `ja` mit den vier angezeigten Zeichen an. Beenden geht jederzeit;
+derselbe Befehl setzt fort. Das Gespräch steht auf der Fehlerausgabe, der Bericht auf der Standardausgabe. Exit-Code:
+0 fertig und geprüft, 3 Bericht mit anderem Ergebnis, 1 Fehler. Auftrag, Pläne, Regeln und Bericht liegen neben dem
+Event Store unter `auftraege/<Auftrag>/`, nie im Projekt.
+
 ## Memory mit Nachweis (AP 4.J-b, ADR-027)
 
 Was in einem Arbeitsordner geprüft wurde, steht späteren Aufgaben dort zur Verfügung. Das Modell

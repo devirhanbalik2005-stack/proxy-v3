@@ -1,5 +1,6 @@
 //! AP 4.J-a, J-V4: Der „Mensch“ von `proxy-goose broker recover`: liest die Frage auf der
-//! Fehlerausgabe und tippt eine Zeile auf der Standardeingabe (`cli::run_mit_eingabe`).
+//! Fehlerausgabe und tippt eine Zeile auf der Standardeingabe (`cli::run_mit_eingabe`); für
+//! `proxy-goose auftrag` je Frage eine.
 
 use std::io::{BufRead, Read, Write};
 use std::sync::{Arc, Mutex};
@@ -26,8 +27,8 @@ impl Write for Geteilt {
     }
 }
 
-/// Standardeingabe: eine Zeile, die `antwort` aus der bisherigen Fehlerausgabe bildet (`None`:
-/// Ende der Eingabe ohne Zeile).
+/// Standardeingabe: je Frage eine Zeile, die `antwort` aus der bisherigen Fehlerausgabe bildet
+/// (`None`: Ende der Eingabe ohne Zeile).
 pub struct Mensch<F: FnMut(&str) -> Option<String>> {
     err: Geteilt,
     antwort: F,
@@ -50,6 +51,14 @@ impl<F: FnMut(&str) -> Option<String>> Read for Mensch<F> {
 
 impl<F: FnMut(&str) -> Option<String>> BufRead for Mensch<F> {
     fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        // Schritt 5: ist eine Zeile gelesen, tippt der Mensch die nächste; das Ende der Eingabe bleibt
+        if self
+            .zeile
+            .as_ref()
+            .is_some_and(|z| !z.is_empty() && self.pos >= z.len())
+        {
+            (self.zeile, self.pos) = (None, 0);
+        }
         if self.zeile.is_none() {
             let gelesen = self.err.text();
             self.zeile = Some(match (self.antwort)(&gelesen) {

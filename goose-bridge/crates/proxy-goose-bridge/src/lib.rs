@@ -87,6 +87,10 @@
 //!
 //! AP 4, Schritt 4 (ADR-035): `tree` von Goose zeigt nichts aus einem gesperrten Ordner ([`baum`]).
 //!
+//! AP 4, Schritt 5 (ADR-036): eigene C-Projekte ([`projekt`]), Einstellungsdatei
+//! ([`einstellungen`]), Bericht ([`bericht`]) und der geführte Befehl `proxy-goose auftrag`, der die
+//! vorhandenen Befehle der Reihe nach aufruft ([`cli`]).
+//!
 //! Die Bridge startet keine Prozesse und enthält kein `unsafe` (G-4).
 
 pub mod abbildung;
@@ -95,7 +99,9 @@ pub mod aenderungen;
 pub mod arbeitsplan;
 pub mod artefakte;
 mod baum;
+pub mod bericht;
 pub mod cli;
+pub mod einstellungen;
 pub mod gedaechtnis;
 pub mod grundanweisung;
 pub mod hinweis;
@@ -110,6 +116,7 @@ pub mod ohne_pruefplan;
 pub mod originale;
 pub mod planaenderung;
 pub mod planung;
+pub mod projekt;
 pub mod pruefung;
 pub mod spur;
 pub mod steuerung;

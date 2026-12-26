@@ -834,7 +834,14 @@
 - Paket 1, MA-03: Prüfplan Version 5 mit `testprogramme`; Werkzeug `build` mit dem Feld `test` für ein einzelnes
   Testprogramm; Warnung zu geänderten Quellen, die der Plan nur liest.
 
+- Schritt 5 (ADR-036, freigegeben am 26.12.2026, 13:51): Ablauf für eigene C-Projekte. `proxy-goose projekt neu` legt
+  ein Projekt an, `proxy-goose auftrag` führt mit einem Befehl vom Auftrag bis zum Bericht, `proxy-goose bericht` zeigt
+  ihn erneut. Zustimmung mit `ja` und vier angezeigten Zeichen. Dazu `aufgabe abbrechen`, `aufgabe anlegen
+  --projektordner` und eine Einstellungsdatei für die Pfade.
+
 ### Sicherheit
+- Schritt 5: In eigenen Projekten schreibt das Modell nur in `app`, `src` und `tests`; `.git` ist auch zum Lesen
+  gesperrt (AF-1 bis AF-3).
 - `tree` von Goose zeigt keine Namen mehr aus einem gesperrten Unterordner (AE-10, ADR-035, freigegeben am
   25.12.2026, 20:29): Der Inspector prüft vorher jeden Eintrag, den das Werkzeug zeigen würde, und lehnt sonst ab.
   Das Modell bekommt den Rat, einen anderen Unterordner zu nehmen.
@@ -893,7 +900,11 @@
   is locked“, ADR-035). Sie fragt häufiger, und wer lange schreibt, lässt ihr eine kurze Lücke. Die Grenze von
   10 s bleibt.
 
+- Ein Fehler des Modellservers, mit dem Goose einen Zug beendet, steht jetzt in den `notizen` der Ausgabe
+  (`model error: …`). Vorher endete der Zug ohne Angabe eines Grundes.
+
 ### CI
+- Neuer Schritt „Auftrag E2E“ im Job `gcc-einzelschritte` (Schritt 5).
 - Neuer Fall G-09 im Job `gcc-einzelschritte`: was eine Quelle mit einem absoluten `#include` lesen kann (AE-11).
 - Windows First (ADR-034): vier Prüfstufen. Der neue Job `stufe` wählt sie nach den Dateien, die sich seit dem
   letzten bestandenen Lauf geändert haben (`.github/ci/`); alles auf drei Systemen startet man von Hand mit

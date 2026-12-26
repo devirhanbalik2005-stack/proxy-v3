@@ -124,6 +124,22 @@ Eintrags im Event Store. Das gilt auch, wenn der gesperrte Ordner in
 `.gitignore` steht. Wer im Projekt etwas sperrt, legt es am besten in einen
 eigenen Ordner neben den Quellen: `tree` auf `src` bleibt dann möglich.
 
+## Regeln für eigene C-Projekte (Schritt 5, ADR-036)
+
+`proxy-goose auftrag` nutzt eine feste Regeldatei aus dem Programm
+(`goose-bridge/crates/proxy-goose-bridge/vorlagen/projekt/regeln.toml`) und legt
+sie je Auftrag außerhalb des Projekts ab:
+
+- Lesen im ganzen Projekt, außer in `.git`.
+- Schreiben nur in `app`, `src` und `tests` und nur, während ein Schritt läuft;
+  nie in ein `.git` direkt darin.
+- Werkzeuge: Lesewerkzeuge, `write`, `edit`, `tree`, der Prüflauf, einen
+  Arbeitsplan einreichen (nur beim Planen), einen neuen Plan verlangen (nur im
+  Schritt). Alles andere ist ohne Regel verboten.
+
+`.git/hooks`, `Makefile`, `.vscode` und andere Dateien, die außerhalb der Sandbox
+etwas starten können, kann das Modell damit nicht ändern.
+
 ## Werkzeuge je Phase (AP 4.I, I-V4)
 
 Die Goose-Bridge sperrt nach dem Zustand des Task, **vor** jeder Regel

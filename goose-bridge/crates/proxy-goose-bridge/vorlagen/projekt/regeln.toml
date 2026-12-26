@@ -1,0 +1,75 @@
+# Regeln für Aufträge in einem eigenen C-Projekt (AP 4, Schritt 5, ADR-036). `@PROJEKT@` setzt
+# `proxy-goose auftrag` je Auftrag ein.
+#
+# Lesen im ganzen Projekt außer `.git` (dort können Zugangsdaten stehen), schreiben nur in den
+# drei Ordnern mit Quelltext. Was der Prüfplan nicht baut (Bauskripte, `.git/hooks`, Einstellungen
+# der Entwicklungsumgebung), kann das Modell damit nicht ändern. Ohne Regel gilt `deny`: kein Netz,
+# keine Befehle (`shell` ist fest gesperrt), kein Gedächtnis.
+version = 1
+
+[[rule]]
+id = "projekt-lesen"
+effect = "allow"
+categories = ["read"]
+paths = ['@PROJEKT@']
+
+[[rule]]
+id = "git-gesperrt"
+effect = "deny"
+categories = ["read", "write"]
+paths = [
+    '@PROJEKT@/.git',
+    '@PROJEKT@/app/.git',
+    '@PROJEKT@/src/.git',
+    '@PROJEKT@/tests/.git',
+]
+
+[[rule]]
+id = "quelltext-schreiben"
+effect = "allow"
+categories = ["write"]
+paths = ['@PROJEKT@/app', '@PROJEKT@/src', '@PROJEKT@/tests']
+task_states = ["RUNNING"]
+
+[[rule]]
+id = "dateiwerkzeuge"
+effect = "allow"
+categories = ["mcp"]
+tools = ["write", "edit", "tree"]
+
+[[rule]]
+id = "pruefen"
+effect = "allow"
+categories = ["mcp"]
+tools = ["proxy_verify__build"]
+
+[[rule]]
+id = "plan-einreichen"
+effect = "allow"
+categories = ["mcp"]
+tools = ["proxy_plan__submit_plan"]
+task_states = ["PLANNING"]
+
+[[rule]]
+id = "neuen-plan-verlangen"
+effect = "allow"
+categories = ["mcp"]
+tools = ["proxy_plan__request_replan"]
+task_states = ["RUNNING"]
+
+[[rule]]
+id = "lesewerkzeuge"
+effect = "allow"
+categories = ["mcp"]
+tools = [
+    "proxy_index__read",
+    "proxy_index__search",
+    "proxy_index__symbols",
+    "proxy_index__includes",
+    "proxy_index__callers",
+    "proxy_index__artifact",
+    "proxy_knowledge__find_function",
+    "proxy_knowledge__describe",
+    "proxy_knowledge__contract",
+    "proxy_knowledge__check_usage",
+]

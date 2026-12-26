@@ -2207,6 +2207,9 @@ nicht anders angegeben.
 - **Entscheidung (Einbinden im Bau, AE-11):** Vorerst nur ein Test. G-09 bindet mit dem echten Broker und GCC 15.2
   Dateien mit absolutem Pfad ein: aus dem Benutzerprofil und aus fremden Ordnern auf den Laufwerken (erwartet:
   nicht lesbar) und aus Windows (erwartet: lesbar). Danach wird über die Grenze entschieden.
+- **Entscheidung (AE-11, 26.12.2026, Karte „Abnehmen, Grenze annehmen“):** G-09 bestand in der Windows-CI (Lauf
+  51842741986): Benutzerprofil und fremde Ordner „Permission denied“, Dateien von Windows lesbar. Dass der Bau
+  lesen kann, was Windows jedem Container zeigt, ist eine angenommene Grenze.
 - **Grenzen:** `tree` wird auch abgelehnt, wenn der gesperrte Ordner in `.gitignore` steht. Nicht gelesen werden
   Muster mit `!` in der Git-Konfiguration des Benutzers (`core.excludesFile`). Die Prüfung gilt für den
   Zeitpunkt des Aufrufs. `analyze` von Goose liefe ebenso durch Unterordner; keine Proxy-Sitzung bietet es an,
@@ -2218,3 +2221,48 @@ nicht anders angegeben.
   25, 45 und 60 ms je Schreibvorgang der Platte. `baum::tests`, darunter `wie_das_echte_werkzeug` (1.000
   zufällige Ordner gegen das echte `tree`); `inspector.rs`: `tree_zeigt_nichts_gesperrtes`; `ausweichen.rs`;
   `hinweis.rs`. Neun Gegenproben, alle erkannt. G-09 läuft nur in der Windows-CI.
+
+## ADR-036: Geführter Auftrag in eigenen C-Projekten
+
+- **Status:** Plan `ap4/AP4_SCHRITT5_PLAN.md` freigegeben am 26.12.2026, 13:51 (Karte „Freigeben, Zusage mit ja und
+  4 Zeichen“).
+- **Kontext:** Ein Auftrag brauchte mindestens acht Befehle mit vielen Pfaden, und Prüfpläne gab es nur für `clib`.
+  Die Regeln der Messung erlauben das Schreiben im ganzen Arbeitsordner; in einem echten Projekt gehört dazu
+  `.git/hooks`, dessen Skripte beim nächsten `git commit` ohne Sandbox laufen.
+- **Entscheidung (ein Befehl, keine zweite Logik):** `proxy-goose auftrag` ruft die vorhandenen Befehle der Reihe
+  nach auf (`cli::ausfuehren` mit derselben Argumentliste). Was als Nächstes kommt, liest er bei jedem Schritt neu
+  aus dem Event Store. Deshalb setzt derselbe Befehl nach jedem Ende fort, auch nach einem harten, und merkt sich
+  selbst nichts.
+- **Entscheidung (Zustimmung, Weg A):** Nur `ja` mit den vier angezeigten Zeichen des Hashes stimmt zu, genau so
+  geschrieben. Freigegeben wird mit dem vollen SHA-256 des gezeigten Plans. Nach drei falschen Eingaben oder am Ende
+  der Eingabe hält der Ablauf an, ohne etwas zu entscheiden. Der Plan steht vorher vollständig da, lange Zeilen
+  umgebrochen, nie gekürzt. Eingriffe am Broker behalten 16 Zeichen.
+- **Entscheidung (Projekt):** `proxy-goose projekt neu` legt `app`, `src` und `tests` mit einem kleinen Beispiel an und
+  überschreibt nie. Prüfplan (Version 5) und Regeln kommen aus dem Programm, nicht aus dem Projekt: Das Modell kann
+  sie nicht ändern. Rezept `programm` baut `app` und `src`; Rezept `tests` baut jede Datei `tests/test_*.c`, auch neue,
+  und führt sie in der Sandbox aus. Ohne Testprogramm scheitert die Prüfung.
+- **Entscheidung (Regeln):** Lesen im Projekt, schreiben nur in `app`, `src` und `tests`. `.git` ist auch zum Lesen
+  gesperrt, weil in `.git/config` Zugangsdaten stehen können; das ist strenger als der Plan. Gesperrt ist auch ein
+  `.git` direkt in den drei Ordnern: Ein zweites Repository könnte sonst eigene Befehle mitbringen.
+- **Entscheidung (Einstellungsdatei):** Zeilen `name = wert` wie in der Konfiguration des Brokers, keine neue
+  Abhängigkeit. Die Datei bestimmt, welches Programm als Broker startet, und wird deshalb wie die Regeln nur gelesen,
+  wenn allein der eigene Benutzer sie ändern kann. Projekt und Ordner des Event Store dürfen nicht ineinander liegen.
+- **Entscheidung (Bericht):** nur aus dem Event Store, ohne Modell, mit genau einem von vier Ergebnissen. „Fertig und
+  geprüft“ verlangt den abgeschlossenen Auftrag und dass ein Rezept jede geänderte Datei übersetzt. Text des Modells
+  steht getrennt, jede Zeile mit `|` markiert, Steuerzeichen ersetzt.
+- **Entscheidung (Aufgeben):** neuer Befehl `aufgabe abbrechen`. Bisher ließ sich ein offener Auftrag nicht beenden,
+  ohne ihn fertigzustellen. Er zieht offene Freigaben zurück und bricht offene Schritte ab; Dateien bleiben.
+- **Entscheidung (Fehler des Modellservers):** Goose beendet einen Zug dann mit einer Nachricht, die bisher nirgends
+  erschien. Sie steht jetzt im Feld `notizen` (`model error: …`). `auftrag` zeigt sie und fragt; einen Plan mit nur einem
+  Schritt schlägt der Proxy von sich aus nur vor, wenn das Modell geantwortet, aber keinen gültigen Plan eingereicht hat.
+- **Verworfen:** ein bloßes `ja` (eine eingefügte Zeile könnte zustimmen); eine Einstellungsdatei in TOML (neue
+  Abhängigkeit der Anbindung); der Bericht als Text des Modells.
+- **Grenzen:** ein Programm je Projekt, höchstens 32 Quelldateien je Rezept, keine Unterordner in `src`, keine fremden
+  Bibliotheken. Die Richtlinie kennt nur Pfade, keine Namen in beliebiger Tiefe: Ein `.git` tiefer als eine Ebene unter
+  `app`, `src` oder `tests` verhindert sie nicht; der Bericht nennt solche Dateien als nicht geprüft (AF-3). Den
+  Modellserver startet weiter der Mensch.
+- **Nicht geändert:** Broker, Sandbox, Code der Richtlinie, vorhandene Regeldateien, Bindung der Freigaben an den
+  Hash, Goose und seine Patches, Abhängigkeiten, Aufgabenpaket, Messungen. Kein Test entfernt oder abgeschwächt.
+- **Nachweis:** `tests/auftrag.rs` (15 Abläufe mit Testbroker und Skript-Server), neun Gegenproben, alle erkannt; Einheitentests in `projekt.rs`,
+  `einstellungen.rs`, `bericht.rs`; `tests/e2e_auftrag.rs` mit echtem Broker und GCC 15.2 nur in der Windows-CI
+  (AUFTRAG-00 bis AUFTRAG-ENDE). Mit echtem Modell prüft es erst die Praxisprobe.

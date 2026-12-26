@@ -669,6 +669,9 @@ pub(crate) struct Rohzug {
 pub(crate) const FRIST_ABGELAUFEN: &str = "the time limit (--frist-s) ended this turn; the task \
      stays RUNNING and the next turn continues in the same session";
 
+/// Schritt 5: So beginnt die Notiz, mit der ein Zug einen Fehler des Modellservers nennt.
+pub(crate) const MODELLFEHLER: &str = "model error: ";
+
 /// AP 4.K-e, E-V4: Alle ursprünglichen Nachrichten, die eine Verdichtung in dieser Sitzung überstehen
 /// müssen, belegen zusammen höchstens ein Viertel des Kontexts. Sonst beginnt der Zug nicht: keine
 /// Anfrage an das Arbeitsmodell, kein Zustandswechsel, nie eine stille Kürzung. Die Ablehnung steht
@@ -979,8 +982,12 @@ async fn goose_zug_ausfuehren<F: FsCheck + Send + Sync + 'static>(
                     if let (Some(datei), None) = (&mitschrift, &mitschrift_fehler) {
                         mitschrift_fehler = datei.schreiben(&angaben.session_id, &m).err();
                     }
-                    if m.error_kind() == Some(MessageErrorKind::ResourceExhausted) {
-                        grenze = true;
+                    match m.error() {
+                        Some(e) if e.kind == MessageErrorKind::ResourceExhausted => grenze = true,
+                        // Schritt 5: Goose beendet den Zug mit dieser Nachricht; sie ist kein Text
+                        // des Modells und stünde sonst nirgends
+                        Some(e) => notizen.push(format!("{MODELLFEHLER}{}", e.message)),
+                        None => {}
                     }
                     for c in &m.content {
                         if let MessageContent::SystemNotification(n) = c {
