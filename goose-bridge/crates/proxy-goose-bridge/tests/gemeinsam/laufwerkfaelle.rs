@@ -462,7 +462,7 @@ pub fn lesen_ausserhalb<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserver, all
     for teil in [
         format!("Folder {}, 2 entries", mit_strich(&q)),
         "c/\nhinweis.txt\n".to_owned(),
-        "1|Zeile eins".to_owned(),
+        "1→Zeile eins".to_owned(),
         format!("{}:1", mit_strich(&c.join("alt.c"))),
     ] {
         assert!(t.contains(&teil), "{teil:?} fehlt in: {t}");
@@ -625,7 +625,7 @@ pub fn andere_laufwerke<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserver, all
     // jedes Ziel, dazu `edit` und der Umweg über `subst`
     assert_eq!(abgelehnt, ziele.len() + 2);
     let t = gesehen(s, ab);
-    assert!(t.contains("1|von drüben"), "{t}");
+    assert!(t.contains("1→von drüben"), "{t}");
     assert!(!t.contains("rollen = "), "{t}");
     let satz = "Files there can be read but not changed.";
     assert!(t.contains(satz), "{satz:?} fehlt in: {t}");

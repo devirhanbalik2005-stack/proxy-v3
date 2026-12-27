@@ -15,7 +15,8 @@
 //!    ([`proxy_index::naechste`]). Gelesen wird wie mit `proxy_index__read`: erst die Entscheidung
 //!    der Richtlinie (Aktion `read`, Werkzeug [`NAME`], im Event Store), dann ohne Links und mit
 //!    denselben Grenzen. Ist das Lesen nicht erlaubt oder nicht möglich, gibt es keine Hilfe. Sie
-//!    ändert keine Datei und wiederholt keinen Aufruf.
+//!    ändert keine Datei und wiederholt keinen Aufruf. Sind alter und neuer Text gleich, genügt ein
+//!    fester Hinweis ohne Lesen ([`Fehlschlag::GleicherText`], ADR-039).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
@@ -53,10 +54,29 @@ const ANGELEGT: &str = "Created ";
 const ERSETZT: &str = "Wrote ";
 /// Anfang der Antwort von Goose auf ein `edit` ohne Treffer (`developer/edit.rs`).
 const OHNE_TREFFER: &str = "No match found for the specified text.";
+/// Anfang der Antwort von Goose auf ein `edit`, dessen neuer Text der alte ist (`developer/edit.rs`).
+const GLEICHER_TEXT: &str = "No change made:";
 
-/// Ein `edit` ohne Treffer.
+/// Hinweis nach [`Fehlschlag::GleicherText`] (V-02, ADR-039). Er liest keine Datei und behauptet
+/// nicht, was richtig ist: Das weiß nur das Modell.
+const HINWEIS_GLEICH: &str = "The edit changed nothing, because before and after are the same \
+text. The file is as it was. If it already has the text you want, go on with the next step; do not \
+repeat this edit. If you want a change, call edit again with the old text in before and the changed \
+text in after.";
+
+/// Warum ein `edit` nichts geändert hat.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Fehlschlag {
+    /// Der gesuchte Text steht nicht in der Datei.
+    OhneTreffer,
+    /// Alter und neuer Text sind gleich (Messung K2b: 33 von 349 Aufrufen).
+    GleicherText,
+}
+
+/// Ein `edit`, das nichts geändert hat.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Ersetzung {
+    pub art: Fehlschlag,
     pub aufruf: String,
     pub pfad: String,
     pub vorher: String,
@@ -294,9 +314,9 @@ pub(crate) fn anzahl(tm: &TaskManager, task_id: &str) -> Result<usize, String> {
         .count())
 }
 
-/// Die Aufrufe von `edit` der letzten Assistenten-Nachricht, die ohne Treffer endeten und noch
-/// keine Hilfe bekamen.
-pub fn ohne_treffer(nachrichten: &[Message]) -> Vec<Ersetzung> {
+/// Die Aufrufe von `edit` der letzten Assistenten-Nachricht, die nichts änderten ([`Fehlschlag`])
+/// und noch keine Hilfe bekamen.
+pub fn ohne_wirkung(nachrichten: &[Message]) -> Vec<Ersetzung> {
     let Some(start) = nachrichten
         .iter()
         .rposition(|m| effective_role(m) == EffectiveRole::Assistant)
@@ -310,7 +330,7 @@ pub fn ohne_treffer(nachrichten: &[Message]) -> Vec<Ersetzung> {
     {
         return Vec::new();
     }
-    let gescheitert: Vec<&str> = danach
+    let gescheitert: HashMap<&str, Fehlschlag> = danach
         .iter()
         .filter(|m| m.is_agent_visible())
         .flat_map(|m| &m.content)
@@ -318,27 +338,37 @@ pub fn ohne_treffer(nachrichten: &[Message]) -> Vec<Ersetzung> {
             MessageContent::ToolResponse(a) => Some(a),
             _ => None,
         })
-        .filter(|a| {
-            a.tool_result.as_ref().is_ok_and(|r| {
-                r.is_error == Some(true)
-                    && r.content.iter().any(|b| {
-                        b.as_text()
-                            .is_some_and(|t| t.text.starts_with(OHNE_TREFFER))
-                    })
-            })
+        .filter_map(|a| {
+            let r = a
+                .tool_result
+                .as_ref()
+                .ok()
+                .filter(|r| r.is_error == Some(true))?;
+            let art = r.content.iter().find_map(|b| {
+                let t = &b.as_text()?.text;
+                if t.starts_with(OHNE_TREFFER) {
+                    Some(Fehlschlag::OhneTreffer)
+                } else if t.starts_with(GLEICHER_TEXT) {
+                    Some(Fehlschlag::GleicherText)
+                } else {
+                    None
+                }
+            })?;
+            Some((a.id.as_str(), art))
         })
-        .map(|a| a.id.as_str())
         .collect();
     nachrichten[start]
         .content
         .iter()
         .filter_map(|c| match c {
-            MessageContent::ToolRequest(r) if gescheitert.contains(&r.id.as_str()) => {
+            MessageContent::ToolRequest(r) => {
+                let art = *gescheitert.get(r.id.as_str())?;
                 let call = r.tool_call.as_ref().ok()?;
                 if schreibwerkzeug(&call.name) != Some("edit") {
                     return None;
                 }
                 Some(Ersetzung {
+                    art,
                     aufruf: r.id.clone(),
                     pfad: text_arg(call, "path")?,
                     vorher: text_arg(call, "before")?,
@@ -362,12 +392,15 @@ impl<F: FsCheck> AenderungsOperation<F> {
     }
 }
 
-/// Hilfe zu einer Ersetzung; `Ok(None)`: Lesen nicht erlaubt oder nicht möglich.
+/// Hilfe zu einer Ersetzung ohne Wirkung; `Ok(None)`: Lesen nicht erlaubt oder nicht möglich.
 fn hilfe<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     session_id: &str,
     e: &Ersetzung,
 ) -> Result<Option<String>, String> {
+    if e.art == Fehlschlag::GleicherText {
+        return Ok(Some(HINWEIS_GLEICH.to_owned()));
+    }
     let Some(sitzung) = bridge.innen.sitzung(session_id) else {
         return Ok(None);
     };
@@ -419,7 +452,7 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect>
             return not_applicable();
         }
         let aufrufe = erfolgreiche(conversation.messages());
-        let liste = ohne_treffer(seit_auftrag);
+        let liste = ohne_wirkung(seit_auftrag);
         if aufrufe.is_empty() && liste.is_empty() {
             return not_applicable();
         }

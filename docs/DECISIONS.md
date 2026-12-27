@@ -2371,3 +2371,26 @@ nicht anders angegeben.
   `crates/proxy-tasks/tests/write_access.rs`, `crates/proxy-policy/tests/drives.rs`; `tests/e2e_auftrag.rs` (AUFTRAG-09 bis
   -12) mit echtem Broker und zweitem Laufwerk nur in der Windows-CI. 30 Gegenproben, alle erkannt (eine erst nach einem
   schärferen Test). Mit echtem Modell prüft es erst die Praxisprobe.
+
+## ADR-039: Trennzeichen der Zeilenanzeige, Hinweis bei gleichem Text
+
+- **Status:** V-01 und V-02 aus der Open-Source-Analyse (Projektdatei `ap4/oss-analyse/OPEN_SOURCE_ANALYSE.md`).
+  Umsetzung freigegeben am 27.12.2026 (Karte „Beide umsetzen“). Vor Praxisprobe und K3.
+- **Kontext:** ADR-030 entfernte das Leerzeichen nach dem Strich der Anzeige `12|Text`. Beginnt eine Zeile der Datei
+  selbst mit einem Strich (jede Markdown-Tabelle), steht dort `12||`. In K2b (Blöcke 1 und 2) kopierte das Modell in 15
+  von 36 Ersetzungen ohne Treffer beide Striche. In weiteren 33 von 349 Aufrufen waren alter und neuer Text gleich.
+- **Entscheidung (V-01, Anzeige):** `read` und `artifact` zeigen `12→Text`, weiter ohne Leerzeichen. Von 127.771 Zeilen
+  aus zwei Arbeitskopien und diesem Repository beginnt keine mit `→`, 1.397 mit `|`.
+- **Entscheidung (V-01, Hinweis):** Stehen Nummer oder Trenner (neu oder alt) im gesuchten Text, sagt die Hilfe aus
+  ADR-030 genau das. Sie behauptet es nur, wenn der Text ohne diese Zeichen ab einem Zeilenanfang in der Datei steht und
+  mit ihnen nicht. Den alten Trenner kennt sie, weil fortgesetzte Gespräche ihn noch enthalten.
+- **Entscheidung (V-02):** Nach einem `edit` mit gleichem altem und neuem Text folgt ein fester Hinweis nur für das Modell.
+  Dafür wird keine Datei gelesen.
+- **Verworfen:** Tabulator (unsichtbar wie das Leerzeichen aus K2), Doppelpunkt (`::` in C++), das überzählige Zeichen
+  selbst entfernen und ersetzen (dann änderte der Proxy eine Stelle, die das Modell nicht genannt hat, ADR-030).
+- **Nicht geändert:** Richtlinie, Stop-Gate, Broker, Sandbox, Goose und seine Patches, Abhängigkeiten, Aufgabenpaket,
+  Regeln und Pläne der Messungen. Grenzen wie bisher: drei Hilfen je Nachricht, Ende nach fünf gleichen Fehlern (MA-07).
+  Kein Test entfernt; Testerwartungen mit dem alten Trenner sind angepasst.
+- **Nachweis:** `naechste::tests`, `tests/zug.rs` (ganzer Zug mit dem echten `edit` von Goose). Die 36 gespeicherten Fälle
+  aus K2b nachgestellt: 15 von 15 erkannt, bei den übrigen 21 keine Meldung. Das belegt den Hinweis. Ob das Modell mit
+  der neuen Anzeige seltener danebengreift, zeigen erst Praxisprobe und K3.

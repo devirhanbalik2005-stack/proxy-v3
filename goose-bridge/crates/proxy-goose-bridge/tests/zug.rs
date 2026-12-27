@@ -938,7 +938,7 @@ fn hilfe_nach_edit_ohne_treffer() {
     assert!(
         t.contains("[proxy edit] The edit of src/a.c changed nothing")
             && t.contains("It is line 2, but with one space too many at the start of the lines.")
-            && t.contains("\\n2|int a(void){return 1;}\\n"),
+            && t.contains("\\n2→int a(void){return 1;}\\n"),
         "{t}"
     );
     // nach dem erfolgreichen Aufruf keine zweite Hilfe
@@ -958,6 +958,58 @@ fn hilfe_nach_edit_ohne_treffer() {
         "nur der Aufruf, der traf: {geaendert:?}"
     );
     assert_eq!(geaendert[0]["werkzeug"], "edit");
+}
+
+/// V-01 und V-02 (ADR-039) im ganzen Zug mit dem echten `edit` von Goose: Erst sind alter und neuer
+/// Text gleich, dann ist der alte Trenner der Anzeige mitkopiert. Beides bekommt den passenden
+/// Hinweis; der erste liest keine Datei und zählt nicht als Änderung.
+#[test]
+fn hilfe_nach_gleichem_text_und_mitkopierter_anzeige() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let zeile = "int a(void){return 1;}";
+    let server = rt.block_on(Skriptserver::starten(skript(
+        ALIAS,
+        vec![
+            editaufruf("src/a.c", zeile, zeile),
+            editaufruf("src/a.c", &format!("2|{zeile}"), "int a(void){return 5;}"),
+            editaufruf("src/a.c", zeile, "int a(void){return 5;}"),
+            text("Done."),
+        ],
+    )));
+    let a = Zugaufbau::neu(server.port, true);
+    schreibwerkzeuge_erlauben(&a);
+    a.plan_freigeben("t1", &a.proj);
+    let (code, out, err) = a.zug_mit_broker("t1", &a.session, &pfad(&a.proj));
+    assert_eq!(code, 0, "{err}\n{out}");
+    assert_eq!(json_von(&out)["zustand"], "COMPLETED", "{out}");
+    let anfragen = chat_anfragen(&server);
+    assert_eq!(anfragen.len(), 4);
+    let t = benutzertext(&anfragen[1]);
+    assert!(
+        t.contains("[proxy edit] The edit changed nothing, because before and after are the same"),
+        "{t}"
+    );
+    assert!(!t.contains("line display"), "{t}");
+    let t = benutzertext(&anfragen[2]);
+    assert_eq!(t.matches("[proxy edit]").count(), 2, "{t}");
+    assert!(
+        t.contains("characters of the line display")
+            && t.contains("Without them, the text is at line 2."),
+        "{t}"
+    );
+    assert_eq!(
+        benutzertext(&anfragen[3]).matches("[proxy edit]").count(),
+        2
+    );
+    let gelesen = a
+        .ereignisse("policy.decision")
+        .into_iter()
+        .filter(|p| p["action"]["tool"] == proxy_goose_bridge::aenderungen::NAME)
+        .count();
+    assert_eq!(gelesen, 1, "nur die Suche nach der Stelle liest");
+    let geaendert = a.ereignisse(proxy_goose_bridge::aenderungen::EREIGNIS_GEAENDERT);
+    assert_eq!(geaendert.len(), 1, "{geaendert:?}");
 }
 
 /// AD-13: Darf eine Datei geschrieben, aber nicht gelesen werden, lehnt der Proxy `edit` ab. Sonst

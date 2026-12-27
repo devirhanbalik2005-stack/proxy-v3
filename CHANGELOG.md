@@ -907,6 +907,9 @@
   endet mit `NOT_VERIFIED` nach drei Aufrufen von `build` ohne Änderung an einem gescheiterten Stand oder nach zwei
   Ablehnungen ohne verbleibenden Lauf (MA-02). Vorlage `core` in Version 5 und beide Vorlagen mit den
   Warnschaltern des Projekts, neue Plan-Hashes (MA-03).
+- V-01, V-02 (ADR-039): Zeilenanzeige `12→Text` statt `12|Text`, weil Zeilen einer Markdown-Tabelle selbst mit `|`
+  beginnen. Die Hilfe nach einem `edit` ohne Treffer nennt mitkopierte Zeichen der Anzeige. Neuer Hinweis, wenn alter
+  und neuer Text gleich sind.
 
 ### Behoben
 - Event Store: Eine Verbindung wartet nicht mehr vergeblich, während eine andere ohne Pause schreibt („database

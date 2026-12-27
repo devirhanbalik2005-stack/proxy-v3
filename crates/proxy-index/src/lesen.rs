@@ -136,13 +136,21 @@ impl Seite {
     }
 }
 
-/// Eine gezeigte Zeile: Nummer, `|` und **unmittelbar** danach der Text der Zeile.
+/// Zeichen zwischen Nummer und Text einer gezeigten Zeile (V-01, ADR-039).
 ///
-/// AP 4.K-d, V1: Bis zur Messung K2 stand nach dem Strich ein Leerzeichen. Das Modell übernahm es
+/// Bis dahin war es [`TRENNER_ALT`]. Zeilen einer Markdown-Tabelle beginnen selbst damit; das Modell
+/// hielt dann beide Striche für Text der Datei (Messung K2b: 15 von 36 Ersetzungen ohne Treffer).
+pub const TRENNER: char = '\u{2192}';
+/// Trenner der Anzeige vor ADR-039; steht noch in Gesprächen, die fortgesetzt werden.
+pub const TRENNER_ALT: char = '|';
+
+/// Eine gezeigte Zeile: Nummer, [`TRENNER`] und **unmittelbar** danach der Text der Zeile.
+///
+/// AP 4.K-d, V1: Bis zur Messung K2 stand nach dem Trenner ein Leerzeichen. Das Modell übernahm es
 /// in den Suchtext von `edit`, und die Stelle wurde nicht gefunden (62 von 122 gescheiterten
-/// Ersetzungen). Was nach dem Strich steht, ist deshalb genau der Text der Datei.
+/// Ersetzungen). Was nach dem Trenner steht, ist deshalb genau der Text der Datei.
 pub fn zeile(nummer: usize, breite: usize, text: &str) -> String {
-    format!("{nummer:>breite$}|{text}\n")
+    format!("{nummer:>breite$}{TRENNER}{text}\n")
 }
 
 /// `read`: höchstens `max_zeilen` (≤ [`MAX_ZEILEN`]) Zeilen ab `ab_zeile` (ab 1), und nur so

@@ -812,6 +812,8 @@ höchstens zweimal um einen echten Aufruf; der Text wird nie ausgeführt.
 `aenderungen::AenderungsOperation` hält jeden erfolgreichen Schreibaufruf als
 `goose.datei_geaendert` fest und zeigt dem Modell nach einem `edit` ohne Treffer die
 nächstliegenden Zeilen, gelesen über dieselbe Richtlinie wie `proxy_index__read`.
+Sie sagt auch, wenn Nummer oder Trenner der Zeilenanzeige (`12→Text`) mitkopiert sind. Sind alter und
+neuer Text gleich, folgt ein fester Hinweis ohne Lesen (ADR-039).
 `edit` selbst braucht die Erlaubnis zum Schreiben und zum Lesen der Datei (AD-13).
 
 Seit Paket 1 (ADR-033) nennt das Gate auch geänderte Quellen, die der Prüfplan nur
