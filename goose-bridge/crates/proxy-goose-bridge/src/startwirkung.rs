@@ -19,15 +19,22 @@
 //! Stelle der Anbindung, die die Regeln fragt**: So gilt die Sperre bei jedem Zugriff (Werkzeugaufruf,
 //! Lesewerkzeuge, Einträge von `tree`, Übernahme aus einer Arbeitskopie), nicht nur beim Start.
 //!
+//! Mit `zugriff = laufwerk` (Schritt 6b, ADR-038) kommen die Bereiche von [`crate::bereiche`] dazu:
+//! Lesen geht dann auch außerhalb des Projekts, und statt der Punkte 2 bis 4 entscheidet der Mensch
+//! über den einzelnen Ordner oder die einzelne Datei ([`Effect::RequireApproval`]).
+//!
 //! Für andere Tasks (Messungen, einzelne Befehle ohne Projekt) ändert sich nichts.
 
 use std::io::Read;
 use std::path::Path;
+use std::sync::Arc;
 
 use proxy_policy::fs::FsCheck;
 use proxy_policy::path::{canonicalize, CanonPath, PathFlavor};
 use proxy_policy::{Action, Category, Decision, Effect, Engine};
-use proxy_tasks::TaskManager;
+use proxy_tasks::{TaskManager, TaskState};
+
+use crate::bereiche::{self, Urteil, Zugriff};
 
 /// Lesen oder Schreiben in den Daten einer Versionsverwaltung.
 pub const GRUND_VERSIONSVERWALTUNG: &str =
@@ -255,6 +262,9 @@ pub(crate) enum Schutz {
     /// Eigenes Projekt in diesem Ordner. `None`: Der Task oder sein Projekt ist nicht lesbar, dann
     /// ist Schreiben ganz gesperrt.
     Projekt(Option<CanonPath>),
+    /// Eigenes Projekt mit Zugriff auf die Laufwerke ([`crate::bereiche`]). `None`: Die Angaben sind
+    /// nicht lesbar, dann ist auch Lesen gesperrt.
+    Laufwerk(Option<Arc<Zugriff>>),
 }
 
 /// Der [`Schutz`] von `task`: Ein eigenes Projekt steht als Ereignis an ihm oder an einem seiner
@@ -267,12 +277,15 @@ pub(crate) fn schutz(tm: &TaskManager, task: &str) -> Schutz {
         match crate::projekt::ausgangslage(tm, &id) {
             Ok(None) => {}
             Ok(Some(a)) => {
-                return Schutz::Projekt(
-                    a.projekt
-                        .ordner
-                        .to_str()
-                        .and_then(|o| canonicalize(o, PathFlavor::native()).ok()),
-                )
+                let ordner = &a.projekt.ordner;
+                return match Zugriff::lesen(tm, &id, ordner) {
+                    Ok(None) => Schutz::Projekt(
+                        ordner
+                            .to_str()
+                            .and_then(|o| canonicalize(o, PathFlavor::native()).ok()),
+                    ),
+                    z => Schutz::Laufwerk(z.ok().flatten().map(Arc::new)),
+                };
             }
             Err(_) => return Schutz::Projekt(None),
         }
@@ -294,9 +307,9 @@ pub(crate) fn entscheiden<F: FsCheck>(
     physisch: Option<&str>,
 ) -> Decision {
     let d = engine.evaluate(aktion);
-    let Schutz::Projekt(ordner) = schutz else {
+    if *schutz == Schutz::Keiner {
         return d;
-    };
+    }
     if d.effect == Effect::Deny
         && !(d.matched_rules.is_empty() && d.reason.starts_with("no rule allows"))
     {
@@ -305,18 +318,48 @@ pub(crate) fn entscheiden<F: FsCheck>(
     let Some(pfad) = aktion.path.as_deref() else {
         return d;
     };
-    match sperre(
-        pfad,
-        physisch,
-        engine.policy().flavor(),
-        aktion.category,
-        ordner.as_ref(),
-    ) {
-        None => d,
-        Some(grund) => Decision {
-            effect: Effect::Deny,
-            matched_rules: Vec::new(),
-            reason: grund.to_owned(),
+    let statt = |effect, grund: &str| Decision {
+        effect,
+        matched_rules: Vec::new(),
+        reason: grund.to_owned(),
+    };
+    match schutz {
+        Schutz::Keiner => d,
+        Schutz::Projekt(ordner) => sperre(
+            pfad,
+            physisch,
+            engine.policy().flavor(),
+            aktion.category,
+            ordner.as_ref(),
+        )
+        .map_or(d, |g| statt(Effect::Deny, g)),
+        Schutz::Laufwerk(None) => statt(Effect::Deny, bereiche::GRUND_FREMD),
+        Schutz::Laufwerk(Some(z)) => match z.pruefen(pfad, physisch, aktion.category) {
+            Urteil::Frei => d,
+            Urteil::Gesperrt(g) => statt(Effect::Deny, g),
+            // Wer gerade nichts ändern darf (Planen), fragt auch nicht danach
+            Urteil::Fragen(_)
+                if aktion.task_state.as_deref() != Some(TaskState::Running.as_str()) =>
+            {
+                statt(Effect::Deny, &d.reason)
+            }
+            // In einer Arbeitskopie laufen mehrere Züge zugleich: Dort wartet keiner auf eine Antwort
+            Urteil::Fragen(w) if physisch.is_some() => statt(
+                Effect::Deny,
+                if w.folder {
+                    GRUND_AUSSERHALB
+                } else {
+                    GRUND_STARTWIRKUNG
+                },
+            ),
+            Urteil::Fragen(w) => statt(
+                Effect::RequireApproval,
+                if w.folder {
+                    bereiche::GRUND_FRAGE_ORDNER
+                } else {
+                    bereiche::GRUND_FRAGE_DATEI
+                },
+            ),
         },
     }
 }
@@ -374,7 +417,7 @@ pub fn name_gesperrt(pfad: &CanonPath, nur_lesen: bool) -> Option<&'static str> 
 /// unsichtbare Zeichen (macOS überging sie), ohne Punkte und Leerzeichen am Ende (Windows) und ohne
 /// Groß- und Kleinschreibung. Der Umweg über Großbuchstaben faltet auch Zeichen, die nur groß gleich
 /// sind (`ſ` und `s`). `GIT~1` ist der Kurzname von `.git` auf NTFS, auch von Linux aus (WSL).
-fn schluessel(teil: &str) -> String {
+pub(crate) fn schluessel(teil: &str) -> String {
     let name = teil
         .split(':')
         .next()
@@ -392,7 +435,7 @@ fn schluessel(teil: &str) -> String {
 }
 
 /// Gibt es unter `p` eine Datei, die ein Programm als Skript startet? Was nicht lesbar ist, zählt.
-fn vorhandenes_skript(p: &Path) -> bool {
+pub(crate) fn vorhandenes_skript(p: &Path) -> bool {
     let md = match std::fs::symlink_metadata(p) {
         Ok(md) => md,
         Err(e) => return e.kind() != std::io::ErrorKind::NotFound,

@@ -14,6 +14,11 @@
 //! Eingriffe am Broker (`broker einrichten`, `broker recover`) bleibt es bei 16 Zeichen und dem
 //! eigenen Befehl; `auftrag` nennt ihn nur.
 //!
+//! **Außerhalb des Projekts** (Schritt 6b, ADR-038, nur mit `zugriff = laufwerk`): Will das Modell dort
+//! oder in einer Datei mit Startwirkung schreiben, endet sein Zug, und `auftrag` fragt mit vollem Pfad
+//! und demselben `ja` und Code ([`Fuehrung::zugriff_entscheiden`]). Danach geht derselbe Schritt weiter.
+//! Pausiert der Mensch, bleibt die Frage offen und kommt beim nächsten Aufruf wieder.
+//!
 //! Das Gespräch steht auf der Fehlerausgabe, der Bericht auf der Standardausgabe und als Datei neben
 //! dem Event Store. Texte des Modells sind gesäubert und mit `| ` gekennzeichnet
 //! ([`crate::bericht::saeubern`]), damit sie keine Frage des Proxy vortäuschen.
@@ -24,13 +29,14 @@ use std::time::Instant;
 
 use proxy_sandbox::prueflauf::{freigabe_lesen, Fehlerart};
 use proxy_sandbox::pruefplan::{PlanZiel, Pruefplan};
-use proxy_tasks::Principal;
+use proxy_tasks::{ApprovalStatus, Principal, WriteAccessRequest, MAX_WRITE_ACCESS_REQUESTS};
 use serde_json::{json, Value};
 
 use super::{
     begrenzt_lesen, lesend, mensch, noetig, optionen, profile_lesen, wert, BrokerQuelle, Optionen,
 };
 use crate::arbeitsplan::{self, MAX_AUFTRAG, MAX_GRUND};
+use crate::bereiche::{self, Bereiche};
 use crate::bericht::{self, fremde_zeilen, ortszeit, saeubern, Ergebnis, FREMD};
 use crate::einsicht;
 use crate::einstellungen::{self, Diagnose, Einstellungen};
@@ -133,10 +139,15 @@ pub(super) fn auftrag(
     let eingabe = eingabe.ok_or("Dieser Befehl braucht einen Menschen an der Eingabe.")?;
     let e = einstellungen_aus(&o)?;
     let mut projekt = Projekt::oeffnen(Path::new(noetig(&o, "projekt")?))?;
+    let datei = einstellungen::ort(wert(&o, "einstellungen").map(Path::new))?;
     if let Some(a) = &e.arbeitsordner {
         projekt = projekt.im_arbeitsordner(a)?;
-        let datei = einstellungen::ort(wert(&o, "einstellungen").map(Path::new))?;
         eigene_dateien_draussen(projekt.arbeitsbereich.as_deref().unwrap_or(a), &e, &datei)?;
+    }
+    let bereiche = super::zugriff::ermitteln(&e, &datei)?;
+    if let Some(b) = &bereiche {
+        b.projekt_frei(&projekt.ordner)?;
+        projekt.laufwerk = true;
     }
     if !ORDNER.iter().any(|o| projekt.ordner.join(o).is_dir()) {
         return Err(format!(
@@ -150,6 +161,7 @@ pub(super) fn auftrag(
     let mut f = Fuehrung {
         e,
         projekt,
+        bereiche,
         von,
         eingabe,
         out,
@@ -191,7 +203,7 @@ fn eigene_dateien_draussen(a: &Path, e: &Einstellungen, datei: &Path) -> Result<
         ("die Konfiguration des Brokers", &e.broker_konfig),
         ("der Prüfling", &e.pruefling),
     ] {
-        let echt = echter_pfad(p);
+        let echt = projekt::echter_pfad(p);
         if echt.starts_with(a) {
             return Err(format!(
                 "Im Arbeitsordner {} liegt {was} ({}). Nehmen Sie als Arbeitsordner einen eigenen \
@@ -202,16 +214,6 @@ fn eigene_dateien_draussen(a: &Path, e: &Einstellungen, datei: &Path) -> Result<
         }
     }
     Ok(())
-}
-
-/// `p` ohne Links und Kurznamen, soweit es den Weg gibt; der Rest bleibt, wie er ist.
-fn echter_pfad(p: &Path) -> PathBuf {
-    for oben in p.ancestors() {
-        if let (Ok(o), Ok(rest)) = (projekt::echter_ordner(oben), p.strip_prefix(oben)) {
-            return o.join(rest);
-        }
-    }
-    p.to_path_buf()
 }
 
 /// Ordner des Auftrags `wf` neben dem Event Store.
@@ -247,6 +249,8 @@ enum Antwort {
 struct Fuehrung<'a> {
     e: Einstellungen,
     projekt: Projekt,
+    /// Bestimmt beim Start; `None`: Das Modell bleibt im Projekt.
+    bereiche: Option<Bereiche>,
     von: String,
     eingabe: &'a mut dyn BufRead,
     out: &'a mut dyn Write,
@@ -468,13 +472,26 @@ impl Fuehrung<'_> {
     /// Regeln und Prüfplan entstehen bei jedem Aufruf neu aus der Vorlage des Programms: Was im
     /// Ordner des Auftrags liegt, ist nur eine Kopie zum Nachlesen. Im ganzen Projekt schreibt das
     /// Modell nur, wenn der Auftrag mit einem Arbeitsordner angelegt wurde und jetzt noch einer
-    /// eingestellt ist.
+    /// eingestellt ist. Für den Zugriff auf die Laufwerke gilt dasselbe; die Bereiche von heute und die
+    /// Zustimmungen zu diesem Auftrag kommen dazu.
     fn regeln(&self, wf: &str) -> Result<String, String> {
+        let damals = self.auftragsprojekt(wf)?;
         let mut p = self.projekt.clone();
-        p.arbeitsbereich = p
-            .arbeitsbereich
-            .and(self.auftragsprojekt(wf)?.arbeitsbereich);
-        self.ablegen(wf, "regeln.toml", &projekt::regeln(&p))
+        p.arbeitsbereich = p.arbeitsbereich.and(damals.arbeitsbereich);
+        if !damals.laufwerk {
+            return self.ablegen(wf, "regeln.toml", &projekt::regeln(&p));
+        }
+        let bereiche = self.bereiche.as_ref();
+        let freigaben = {
+            let mut ablage = super::aufgaben::ablage_oeffnen(&self.e.event_store)?;
+            bereiche::festhalten(ablage.tm(), wf, bereiche)?;
+            bereiche::freigegeben(ablage.tm(), wf)?
+        };
+        let text = match bereiche {
+            Some(b) => projekt::regeln_mit(&p, b, &freigaben),
+            None => projekt::regeln(&p),
+        };
+        self.ablegen(wf, "regeln.toml", &text)
     }
 
     /// Das Projekt, wie es beim Anlegen des Auftrags festgehalten wurde.
@@ -595,7 +612,21 @@ impl Fuehrung<'_> {
                             .to_owned()
                     }
                 };
-                self.sagen(&wo)
+                self.sagen(&wo)?;
+                let Some(b) = &self.bereiche else {
+                    return Ok(());
+                };
+                let mut draussen = format!(
+                    "Außerhalb des Projekts darf es auf {} lesen und fragt Sie, bevor es dort etwas \
+                     ändert.",
+                    b.nach_rueckfrage()
+                );
+                let weitere = b.nur_lesen();
+                if !weitere.is_empty() {
+                    draussen.push_str(&format!(" Auf {} darf es nur lesen.", weitere.join(", ")));
+                }
+                draussen.push_str(" Die ganze Liste zeigt proxy-goose bereiche.");
+                self.sagen(&draussen)
             }
             Some("recovery") => Err(format!(
                 "In der Sandbox hängt noch ein Prüflauf aus einem früheren Aufruf. Schließen Sie \
@@ -741,6 +772,9 @@ impl Fuehrung<'_> {
         if let Some(b) = &bereich {
             o.push(("arbeitsbereich", b));
         }
+        if self.projekt.laufwerk {
+            o.push(("zugriff", projekt::ZUGRIFF_LAUFWERK));
+        }
         self.rufen(&["aufgabe", "anlegen"], &o)?;
         self.sagen(&format!("Auftrag {wf} angelegt."))?;
         Ok(wf)
@@ -769,7 +803,9 @@ impl Fuehrung<'_> {
                     true
                 }
                 ("AWAITING_APPROVAL" | "READY" | "RUNNING", "GRANTED") => {
-                    self.pruefplan(wf)? && self.schritt(wf, &u)?
+                    self.zugriff_entscheiden(wf, &u)?
+                        && self.pruefplan(wf)?
+                        && self.schritt(wf, &u)?
                 }
                 ("BLOCKED", _) => self.blockiert(wf)?,
                 _ => {
@@ -1011,6 +1047,53 @@ impl Fuehrung<'_> {
         }
     }
 
+    /// Fragt den Menschen nach jedem Ordner und jeder Datei, die das Modell ändern wollte und über die
+    /// noch niemand entschieden hat. `false`: Eine Frage bleibt offen, der Ablauf hält an.
+    fn zugriff_entscheiden(&mut self, wf: &str, u: &Value) -> Result<bool, String> {
+        loop {
+            let alle = lesend(&self.e.event_store)?
+                .write_access(wf)
+                .map_err(|e| e.to_string())?;
+            let Some((i, r)) = alle
+                .iter()
+                .enumerate()
+                .find(|(_, r)| r.status == ApprovalStatus::Pending)
+            else {
+                return Ok(true);
+            };
+            self.sagen(&rueckfrage_text(wf, r, i + 1, u))?;
+            let db = self.db();
+            let entscheiden = [
+                ("db", db.as_str()),
+                ("task", wf),
+                ("sha256", &r.sha256),
+                ("von", &self.von.clone()),
+            ];
+            match self.zustimmen(wf, "zugriff", &r.sha256)? {
+                Antwort::Pause => return Ok(false),
+                Antwort::Ja => {
+                    self.rufen(&["zugriff", "freigeben"], &entscheiden)?;
+                    self.sagen("Sie haben zugestimmt.")?;
+                }
+                Antwort::Nein => {
+                    self.rufen(&["zugriff", "ablehnen"], &entscheiden)?;
+                    self.sagen(
+                        "Sie haben abgelehnt. Das Modell arbeitet ohne diese Änderung weiter.",
+                    )?;
+                }
+            }
+        }
+    }
+
+    /// Der Auftrag wartet auf eine Entscheidung über einen Ordner oder eine Datei.
+    fn wartet_auf_zugriff(&self, wf: &str) -> Result<bool, String> {
+        Ok(lesend(&self.e.event_store)?
+            .write_access(wf)
+            .map_err(|e| e.to_string())?
+            .iter()
+            .any(|r| r.status == ApprovalStatus::Pending))
+    }
+
     /// Sorgt für einen freigegebenen, noch nutzbaren Prüfplan, der nach dem Arbeitsplan vorgelegt
     /// wurde (die Zahl der Läufe folgt aus dessen Schritten). `false`: nicht zugestimmt.
     fn pruefplan(&mut self, wf: &str) -> Result<bool, String> {
@@ -1137,6 +1220,10 @@ impl Fuehrung<'_> {
             return Ok(true);
         }
         if !matches!(neu["zustand"].as_str(), Some("READY" | "RUNNING")) {
+            return Ok(true);
+        }
+
+        if self.wartet_auf_zugriff(wf)? {
             return Ok(true);
         }
 
@@ -1289,6 +1376,44 @@ impl Fuehrung<'_> {
             NICHT_FERTIG
         })
     }
+}
+
+/// Die Rückfrage `nr` zu einem Ordner oder einer Datei: was genau erlaubt würde, ohne ein Wort des
+/// Modells. Die Pfade sind so weit geprüft, dass sie nichts anderes vortäuschen
+/// ([`bereiche::GRUND_ANZEIGE`]).
+fn rueckfrage_text(wf: &str, r: &WriteAccessRequest, nr: usize, u: &Value) -> String {
+    let schritt = u["arbeitsplan"]["schritte"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|s| {
+            s["id"]
+                .as_str()
+                .is_some_and(|id| proxy_plan::schritt_task_id(wf, id) == r.occasion.step)
+        })
+        .map(|s| format!(", Schritt {}", s["nummer"]))
+        .unwrap_or_default();
+    let (was, wo, umfang) = if r.access.folder {
+        (
+            "in einem Ordner außerhalb des Projekts schreiben",
+            format!("\n  Ordner:  {}", r.access.path),
+            "für diesen Ordner mit allen Unterordnern",
+        )
+    } else {
+        (
+            "eine Datei schreiben, nach der der Proxy einzeln fragt (Skript, Baudatei oder direkt auf \
+             dem Laufwerk)",
+            String::new(),
+            "nur für diese eine Datei",
+        )
+    };
+    format!(
+        "\nRückfrage {nr} von höchstens {MAX_WRITE_ACCESS_REQUESTS} (vom Proxy, nicht vom Modell):\n\
+         Das Modell möchte {was}.\n  Auftrag: {wf}{schritt}\n  Datei:   {}{wo}\n\
+         Ihr Ja gilt {umfang}, nur zum Schreiben und nur in diesem Auftrag. Eine Kopie der alten \
+         Fassung legt der Proxy nicht an.\nSHA-256: {}",
+        r.occasion.file, r.sha256
+    )
 }
 
 /// Der Prüfplan in Worten: alles, was der Mensch damit erlaubt.

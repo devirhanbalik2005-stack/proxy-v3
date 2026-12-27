@@ -393,6 +393,16 @@ fn lesepfad(name: &str) -> Option<bool> {
     }
 }
 
+/// Liest dieses Werkzeug mit Zugriff auf die Laufwerke (ADR-038) auch außerhalb des Projekts? Dann
+/// gilt statt des Pfads aus [`planen`] der von [`crate::Innen::aussen`].
+pub(crate) fn liest_aussen(name: &str) -> bool {
+    use crate::lesewerkzeuge as l;
+    matches!(
+        name,
+        l::LESEN_VOLL | l::SUCHEN_VOLL | l::SYMBOLE_VOLL | l::AUFRUFER_VOLL
+    )
+}
+
 /// Bildet einen Werkzeugaufruf auf Aktionen ab.
 pub fn planen(
     name: &str,

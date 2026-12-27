@@ -195,6 +195,22 @@ einer `proxy_diagnostics::auswertung::Auswertung`; aus demselben Objekt entsteht
 `auftraege/<Auftrag>/diagnose/<Nr.>/`. Neue Ereignisarten: `goose.rueckfrage`, `goose.textaufruf`,
 `goose.wiederholter_fehler`.
 
+Schritt 6b (ADR-038) ergänzt `src/bereiche.rs`: Es bestimmt beim Start das eigene Laufwerk und die gesperrten Ordner,
+hält sie als `goose.bereiche` am Auftrag fest und urteilt über jeden Zugriff. Gefragt wird es nur von
+`startwirkung::entscheiden`. Die Zustimmung des Menschen liegt im Kern (`proxy-tasks::write_access`, Ereignis
+`schreibzugriff.angefragt`, Gegenstand `schreibzugriff:<sha256>`). Der Ablauf bleibt der des Auftrags:
+
+```
+Modell ruft write ──► Inspector: Regeln, dann Bereiche ──► erlaubt / abgelehnt
+                                     │ der Mensch entscheidet
+                                     ▼
+            Anfrage im Event Store, Aufruf abgelehnt, Zug endet (Schritt bleibt RUNNING)
+                                     ▼
+       proxy-goose auftrag fragt ──► ja: Regel in regeln.toml ──► derselbe Schritt, nächster Zug
+```
+
+Neue Ereignisarten sind außerdem `goose.rueckfragen_grenze` und das Feld `zugriff` an `goose.projekt`.
+
 ## proxy-diagnostics (AP 4.L, ADR-032)
 
 Beobachtet Aufgaben und macht sie nachträglich untersuchbar. Kein zweiter Task Manager: Zustände,

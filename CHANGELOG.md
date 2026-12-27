@@ -841,10 +841,15 @@
 - Schritt 6 (ADR-037, freigegeben am 26.12.2026, 16:44): Mit der Einstellung `arbeitsordner` schreibt das Modell im ganzen
   Projekt; Projekte außerhalb starten nicht. Jeder Bericht endet mit „Einsicht“ (Zeiten, Ablehnungen, langsamster
   Schritt, Verweis auf den ausführlichen Bericht). Die Messung ist bei Aufträgen an, ohne Texte.
+- Schritt 6b (ADR-038, beauftragt am 26.12.2026, 18:01): Mit `zugriff = laufwerk` liest das Modell auf allen lokalen
+  Laufwerken und ändert auf dem Laufwerk des Proxy nach einer Rückfrage je Ordner. Neu: `proxy-goose bereiche`, `zugriff
+  zeigen|freigeben|ablehnen`, die Einstellungen `zugriff` und `gesperrt`, der Abschnitt „Außerhalb des Projekts“ im Bericht.
 - Schritt 6, MA-07 und MA-08: Als Text geschriebene Werkzeugaufrufe und gleiche Fehler stehen im Event Store und halten
   sichtbar an; der Bericht nennt jede ungeprüfte Datei.
 
 ### Sicherheit
+- Schritt 6b: Der Proxy selbst, Windows, installierte Programme, `AppData` und Zugangsdaten sind auch zum Lesen gesperrt, auf
+  jedem Laufwerk und gegen jede Zustimmung (AH-1 bis AH-13).
 - Schritt 6: feste Sperre in eigenen Projekten, in jeder Tiefe und durch keine Regel aufzuheben: `.git`, Dateien mit
   Startwirkung, vorhandene Skripte, alles außerhalb des Projekts (AG-1 bis AG-14). Schließt AF-3 und den Weg über ein
   Git-Repository ohne den Namen `.git`.

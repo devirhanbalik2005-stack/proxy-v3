@@ -817,7 +817,7 @@ jobs:
           foreach ($k in @('MB-01 ok', 'MB-02 ok', 'MB-03 ok', 'MB-04 ok', 'MB-05 ok', 'MB-06 ok', 'MB-ENDE ok')) {
             if (-not ($aus | Select-String $k)) { throw "KK-3.3: $k fehlt" }
           }
-      - name: Auftrag E2E (Schritt 5 und 6, projekt neu, auftrag, bericht, Einsicht, Arbeitsordner; Skript-Server statt Modell)
+      - name: Auftrag E2E (Schritt 5, 6 und 6b, projekt neu, auftrag, bericht, Einsicht, Arbeitsordner, Laufwerke; Skript-Server statt Modell)
         working-directory: goose-bridge
         env:
           RUST_MIN_STACK: "8388608"
@@ -826,8 +826,8 @@ jobs:
           New-Item -ItemType Directory -Force $env:PSB_AUF_ARBEIT | Out-Null
           cargo test -p proxy-goose-bridge --test e2e_auftrag --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($k in @('AUFTRAG-00 ok', 'AUFTRAG-01 ok', 'AUFTRAG-02 ok', 'AUFTRAG-03 ok', 'AUFTRAG-04 ok', 'AUFTRAG-05 ok', 'AUFTRAG-06 ok', 'AUFTRAG-07 ok', 'AUFTRAG-08 ok', 'AUFTRAG-ENDE ok')) {
-            if (-not ($aus | Select-String $k)) { throw "Schritt 5 und 6: $k fehlt" }
+          foreach ($k in @('AUFTRAG-00 ok', 'AUFTRAG-01 ok', 'AUFTRAG-02 ok', 'AUFTRAG-03 ok', 'AUFTRAG-04 ok', 'AUFTRAG-05 ok', 'AUFTRAG-06 ok', 'AUFTRAG-07 ok', 'AUFTRAG-08 ok', 'AUFTRAG-09 ok', 'AUFTRAG-10 ok', 'AUFTRAG-11 ok', 'AUFTRAG-12 ok', 'AUFTRAG-ENDE ok')) {
+            if (-not ($aus | Select-String $k)) { throw "Schritt 5, 6 und 6b: $k fehlt" }
           }
       - uses: actions/download-artifact@v7
         with:

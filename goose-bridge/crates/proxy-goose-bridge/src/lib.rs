@@ -102,6 +102,7 @@ pub mod aenderungen;
 pub mod arbeitsplan;
 pub mod artefakte;
 mod baum;
+pub mod bereiche;
 pub mod bericht;
 pub mod cli;
 pub mod einsicht;
@@ -204,6 +205,27 @@ impl<F: FsCheck> Innen<F> {
             .as_ref()
             .and_then(|t| self.schutz.read().ok()?.get(t).cloned())
             .unwrap_or(startwirkung::Schutz::Projekt(None))
+    }
+
+    /// Bereiche und Freigaben von `task`, wenn sein Auftrag auf die Laufwerke zugreift (ADR-038).
+    pub(crate) fn zugriff(&self, task: &str) -> Option<Arc<bereiche::Zugriff>> {
+        match self.schutz.read().ok()?.get(task)? {
+            startwirkung::Schutz::Laufwerk(z) => z.clone(),
+            _ => None,
+        }
+    }
+
+    /// Ein vollständiger Pfad `roh` außerhalb des Projekts, für die Lesewerkzeuge einer Sitzung mit
+    /// Zugriff auf die Laufwerke; `None`: Er gehört zum Projekt, oder die Sitzung bleibt darin. Ob
+    /// Lesen dort erlaubt ist, entscheiden wie immer die Regeln und die Sperre.
+    pub(crate) fn aussen(
+        &self,
+        sitzung: &Sitzung,
+        roh: &str,
+    ) -> Option<(proxy_index::Arbeitsordner, proxy_index::ModellPfad)> {
+        self.zugriff(&sitzung.task_id)
+            .filter(|z| self.strangpfade(sitzung).is_none() && z.aussen(roh))?;
+        proxy_index::Arbeitsordner::absolut(roh).ok()
     }
 
     /// Entscheidung über `aktion`: die Regeln und die Sperre für eigene Projekte. `physisch`: Pfad

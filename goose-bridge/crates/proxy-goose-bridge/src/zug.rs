@@ -893,7 +893,11 @@ async fn goose_zug_ausfuehren<F: FsCheck + Send + Sync + 'static>(
                 build,
                 erweiterungen,
             );
-            let text = grundanweisung::text(teile.art, &angebot);
+            let mut text = grundanweisung::text(teile.art, &angebot);
+            if bridge.innen.zugriff(&angaben.task_id).is_some() {
+                text.push_str("\n\n");
+                text.push_str(grundanweisung::AUSSEN);
+            }
             protokoll(
                 grundanweisung::EREIGNIS_WERKZEUGE,
                 angebot.ereignis(&angaben.session_id, teile.art, &text),

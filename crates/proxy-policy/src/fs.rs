@@ -96,6 +96,32 @@ pub fn is_link(md: &std::fs::Metadata) -> bool {
     md.file_type().is_symlink()
 }
 
+/// Roots of the local drives of this computer (`C:\`, `E:\`), in the order of their letters.
+///
+/// A drive counts if Windows calls it fixed, removable, optical or a RAM disk **and** its root
+/// leads to itself: a letter that stands for a folder (`subst`) or a network share does not. A
+/// drive without a medium is left out. Other systems have no drives: the list is empty.
+pub fn local_drives() -> Vec<String> {
+    #[cfg(windows)]
+    {
+        win::drive_letters()
+            .map(|l| format!("{l}:\\"))
+            .filter(|root| win::local(root) && leads_to_itself(root))
+            .collect()
+    }
+    #[cfg(not(windows))]
+    Vec::new()
+}
+
+/// The root of a drive is no other name of a folder or share.
+#[cfg(windows)]
+fn leads_to_itself(root: &str) -> bool {
+    std::fs::canonicalize(root)
+        .ok()
+        .and_then(|p| p.to_str().map(|p| p == format!(r"\\?\{root}")))
+        .unwrap_or(false)
+}
+
 /// Opens an existing regular file for reading, without following a link at the last
 /// component, and only if the file has exactly one hard link (AP 4.F, read-only tools).
 ///
@@ -196,8 +222,8 @@ fn hard_links(_path: &str, _md: &std::fs::Metadata) -> io::Result<u64> {
 }
 
 /// One of the two places with `unsafe` code in the workspace (ADR-006; the other is
-/// `proxy-sandbox/src/win.rs`): one call of `GetFileInformationByHandle` on a handle owned by
-/// `std::fs::File`.
+/// `proxy-sandbox/src/win.rs`): `GetFileInformationByHandle` on a handle owned by
+/// `std::fs::File`, and which drives there are.
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod win {
@@ -206,8 +232,32 @@ mod win {
     use std::os::windows::io::AsRawHandle;
 
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION, FILE_FLAG_OPEN_REPARSE_POINT,
+        GetDriveTypeW, GetFileInformationByHandle, GetLogicalDrives, BY_HANDLE_FILE_INFORMATION,
+        FILE_FLAG_OPEN_REPARSE_POINT,
     };
+
+    /// Letters of all drives, local or not.
+    pub fn drive_letters() -> impl Iterator<Item = char> {
+        // SAFETY: no arguments; 0 (no drives) also stands for an error
+        let mask = unsafe { GetLogicalDrives() };
+        ('A'..='Z')
+            .enumerate()
+            .filter(move |(i, _)| mask & (1 << i) != 0)
+            .map(|(_, l)| l)
+    }
+
+    /// The drive with this root (`E:\`) belongs to this computer. Asks Windows only, so a share that
+    /// does not answer costs no time.
+    pub fn local(root: &str) -> bool {
+        const REMOVABLE: u32 = 2;
+        const FIXED: u32 = 3;
+        const CDROM: u32 = 5;
+        const RAMDISK: u32 = 6;
+        let wide: Vec<u16> = root.encode_utf16().chain([0]).collect();
+        // SAFETY: `wide` is a zero-terminated UTF-16 string that outlives the call
+        let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
+        matches!(kind, REMOVABLE | FIXED | CDROM | RAMDISK)
+    }
 
     pub fn hard_links(path: &str) -> io::Result<u64> {
         // Access 0: query metadata only, no read or write access needed.

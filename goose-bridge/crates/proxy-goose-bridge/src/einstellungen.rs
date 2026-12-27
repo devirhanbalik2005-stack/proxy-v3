@@ -3,7 +3,7 @@
 //!
 //! Format wie die Konfiguration des Brokers: je Zeile `name = wert`, Kommentare mit `#`. Ein Wert
 //! darf in Anführungszeichen stehen (so kopiert der Windows-Explorer Pfade). Unbekannte und doppelte
-//! Namen sind Fehler. Die Datei bestimmt, welches Programm als Broker startet; deshalb liest sie
+//! Namen sind Fehler, nur `gesperrt` darf mehrmals vorkommen. Die Datei bestimmt, welches Programm als Broker startet; deshalb liest sie
 //! `proxy_sandbox::ablage::geschuetzt_lesen` (kein Link, nur für den eigenen Benutzer beschreibbar).
 
 use std::collections::BTreeMap;
@@ -33,6 +33,17 @@ pub enum Diagnose {
     Inhalte,
 }
 
+/// Wo das Modell in einem Auftrag lesen und schreiben darf (Schritt 6b, ADR-038).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Zugriffsart {
+    /// Nur im Projekt.
+    #[default]
+    Projekt,
+    /// Lesen auf den lokalen Laufwerken, Ändern außerhalb des Projekts nach Rückfrage
+    /// ([`crate::bereiche`]).
+    Laufwerk,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Einstellungen {
     pub event_store: PathBuf,
@@ -45,6 +56,9 @@ pub struct Einstellungen {
     /// Projekt darin, und das Modell darf dann im ganzen Projekt schreiben. Ohne Angabe schreibt es
     /// nur in `app`, `src` und `tests`.
     pub arbeitsordner: Option<PathBuf>,
+    pub zugriff: Zugriffsart,
+    /// Ordner, die auch mit [`Zugriffsart::Laufwerk`] ganz gesperrt bleiben.
+    pub gesperrt: Vec<PathBuf>,
     /// Name für Freigaben; ohne Angabe der Benutzername.
     pub von: Option<String>,
     pub diagnose: Diagnose,
@@ -103,6 +117,18 @@ pub fn lesen(angegeben: Option<&Path>) -> Result<Einstellungen, String> {
     aus_text(&text).map_err(|e| format!("Einstellungsdatei {}: {e}", pfad.display()))
 }
 
+fn voller_pfad(name: &str, wert: &str) -> Result<PathBuf, String> {
+    let p = PathBuf::from(wert);
+    if p.is_absolute() {
+        Ok(p)
+    } else {
+        Err(format!(
+            "{name}: Der Pfad muss vollständig sein ({}).",
+            p.display()
+        ))
+    }
+}
+
 /// Liest den Inhalt der Datei; meldet alle fehlenden Angaben auf einmal.
 pub fn aus_text(text: &str) -> Result<Einstellungen, String> {
     const PFADE: [&str; 5] = [
@@ -113,6 +139,7 @@ pub fn aus_text(text: &str) -> Result<Einstellungen, String> {
         "pruefling",
     ];
     let mut werte: BTreeMap<&str, &str> = BTreeMap::new();
+    let mut gesperrt = Vec::new();
     let text = text.strip_prefix('\u{FEFF}').unwrap_or(text);
     for (i, zeile) in text.lines().enumerate() {
         let zeile = zeile.trim();
@@ -124,7 +151,12 @@ pub fn aus_text(text: &str) -> Result<Einstellungen, String> {
             .split_once('=')
             .map(|(n, w)| (n.trim(), w.trim()))
             .ok_or_else(|| format!("Zeile {nr}: erwartet wird name = wert."))?;
-        if !PFADE.contains(&name) && !matches!(name, "arbeitsordner" | "von" | "diagnose") {
+        if !PFADE.contains(&name)
+            && !matches!(
+                name,
+                "arbeitsordner" | "zugriff" | "gesperrt" | "von" | "diagnose"
+            )
+        {
             return Err(format!("Zeile {nr}: {name:?} ist unbekannt."));
         }
         let wert = wert
@@ -133,6 +165,10 @@ pub fn aus_text(text: &str) -> Result<Einstellungen, String> {
             .unwrap_or(wert);
         if wert.is_empty() {
             return Err(format!("Zeile {nr}: {name} hat keinen Wert."));
+        }
+        if name == "gesperrt" {
+            gesperrt.push(voller_pfad(name, wert)?);
+            continue;
         }
         if werte.insert(name, wert).is_some() {
             return Err(format!("Zeile {nr}: {name} steht zweimal da."));
@@ -145,17 +181,23 @@ pub fn aus_text(text: &str) -> Result<Einstellungen, String> {
     if !fehlt.is_empty() {
         return Err(format!("Es fehlt: {}.", fehlt.join(", ")));
     }
-    let pfad = |name: &str| -> Result<PathBuf, String> {
-        let p = PathBuf::from(werte.get(name).copied().unwrap_or_default());
-        if p.is_absolute() {
-            Ok(p)
-        } else {
-            Err(format!(
-                "{name}: Der Pfad muss vollständig sein ({}).",
-                p.display()
-            ))
-        }
+    let pfad = |name: &str| voller_pfad(name, werte.get(name).copied().unwrap_or_default());
+    let zugriff = match werte.get("zugriff").copied() {
+        None | Some("projekt") => Zugriffsart::Projekt,
+        Some("laufwerk") => Zugriffsart::Laufwerk,
+        Some(x) => return Err(format!("zugriff = {x}: möglich sind projekt und laufwerk.")),
     };
+    match zugriff {
+        Zugriffsart::Projekt if !gesperrt.is_empty() => return Err(
+            "gesperrt wirkt nur zusammen mit zugriff = laufwerk. Ohne das liest und schreibt das \
+                 Modell nur im Projekt."
+                .into(),
+        ),
+        Zugriffsart::Laufwerk if !werte.contains_key("arbeitsordner") => {
+            return Err("zugriff = laufwerk braucht die Angabe arbeitsordner.".into())
+        }
+        _ => {}
+    }
     Ok(Einstellungen {
         event_store: pfad("event_store")?,
         modellprofil: pfad("modellprofil")?,
@@ -166,6 +208,8 @@ pub fn aus_text(text: &str) -> Result<Einstellungen, String> {
             .contains_key("arbeitsordner")
             .then(|| pfad("arbeitsordner"))
             .transpose()?,
+        zugriff,
+        gesperrt,
         von: werte.get("von").map(|v| (*v).to_owned()),
         diagnose_offen: !werte.contains_key("diagnose"),
         diagnose: match werte.get("diagnose").copied() {
@@ -268,6 +312,55 @@ mod tests {
         );
         let g = aus_text(&text("arbeitsordner =\n")).expect_err("leer");
         assert!(g.contains("arbeitsordner hat keinen Wert"), "{g}");
+    }
+
+    /// Schritt 6b: Der Zugriff auf die Laufwerke gilt nur, wenn ihn die Datei nennt, und nie ohne
+    /// Arbeitsordner. Eine Sperre, die nichts bewirkte, ist ein Fehler.
+    #[test]
+    fn zugriff_und_gesperrte_ordner() {
+        let w = wurzel();
+        assert_eq!(
+            aus_text(&text("")).expect("gueltig").zugriff,
+            Zugriffsart::Projekt
+        );
+        let a = format!("arbeitsordner = {w}/projekte\n");
+        let e = aus_text(&text(&format!(
+            "{a}zugriff = laufwerk\ngesperrt = \"{w}/meine briefe\"\ngesperrt = {w}/fotos\n"
+        )))
+        .expect("gueltig");
+        assert_eq!(e.zugriff, Zugriffsart::Laufwerk);
+        assert_eq!(
+            e.gesperrt,
+            [
+                PathBuf::from(format!("{w}/meine briefe")),
+                PathBuf::from(format!("{w}/fotos"))
+            ]
+        );
+        for (zusatz, meldung) in [
+            (
+                "zugriff = laufwerk\n".to_owned(),
+                "braucht die Angabe arbeitsordner",
+            ),
+            (
+                format!("{a}zugriff = alles\n"),
+                "möglich sind projekt und laufwerk",
+            ),
+            (
+                format!("{a}gesperrt = {w}/fotos\n"),
+                "nur zusammen mit zugriff = laufwerk",
+            ),
+            (
+                format!("{a}zugriff = laufwerk\ngesperrt = fotos\n"),
+                "gesperrt: Der Pfad muss vollständig sein",
+            ),
+            (
+                format!("{a}zugriff = laufwerk\ngesperrt =\n"),
+                "gesperrt hat keinen Wert",
+            ),
+        ] {
+            let g = aus_text(&text(&zusatz)).expect_err(&zusatz);
+            assert!(g.contains(meldung), "{g}");
+        }
     }
 
     /// Ohne Datei zeigt die Meldung, wohin sie gehört und was darin steht.

@@ -23,12 +23,17 @@ use proxy_sandbox::pruefplan::{
     arbeitsordner_gueltig, Beigabe, PlanSprache, PlanVorlage, PlanZiel, Rezept, Testprogramme,
     Testschritt, PLAN_VERSION_TESTPROGRAMME,
 };
-use proxy_tasks::{Task, TaskManager};
+use proxy_tasks::{Task, TaskManager, WriteAccess};
 use serde_json::{json, Value};
 
+use crate::bereiche::{Bereiche, REGEL_GESPERRT};
+
 /// Projekt eines Auftrags und Ausgangsstand (`ordner`, `name`, `dateien` oder `null`,
-/// `arbeitsbereich` oder `null`), einmal beim Anlegen der Aufgabe.
+/// `arbeitsbereich` oder `null`, `zugriff` nur mit Zugriff auf die Laufwerke), einmal beim Anlegen der
+/// Aufgabe.
 pub const EREIGNIS_PROJEKT: &str = "goose.projekt";
+/// Wert von `zugriff` in [`EREIGNIS_PROJEKT`], in den Einstellungen und an der Befehlszeile.
+pub const ZUGRIFF_LAUFWERK: &str = "laufwerk";
 
 /// Ordner mit Quelltext; ohne Arbeitsordner darf das Modell nur hier schreiben.
 pub const ORDNER: [&str; 3] = ["app", "src", "tests"];
@@ -95,6 +100,10 @@ pub struct Projekt {
     /// Der eingestellte Arbeitsordner, in dem das Projekt liegt (absolut, ohne Links). `None`: Es ist
     /// keiner eingestellt, das Modell schreibt nur in [`ORDNER`].
     pub arbeitsbereich: Option<PathBuf>,
+    /// Der Auftrag entstand mit `zugriff = laufwerk` ([`crate::bereiche`]): Das Modell darf auch
+    /// außerhalb des Projekts lesen und nach Rückfrage ändern. Wie `arbeitsbereich` wächst das nicht
+    /// nachträglich.
+    pub laufwerk: bool,
 }
 
 /// Was [`anlegen`] getan hat (Namen relativ zum Projekt).
@@ -154,6 +163,21 @@ pub(crate) fn echter_ordner(p: &Path) -> Result<PathBuf, String> {
     Ok(PathBuf::from(t.strip_prefix(r"\\?\").unwrap_or(t)))
 }
 
+/// `p` ohne Links und Kurznamen, soweit es den Pfad schon gibt; der Rest bleibt, wie er geschrieben
+/// ist.
+pub(crate) fn echter_pfad(p: &Path) -> PathBuf {
+    let Ok(c) = std::fs::canonicalize(p) else {
+        return match (p.parent(), p.file_name()) {
+            (Some(oben), Some(name)) => echter_pfad(oben).join(name),
+            _ => p.to_path_buf(),
+        };
+    };
+    match c.to_str().and_then(|t| t.strip_prefix(r"\\?\")) {
+        Some(t) => PathBuf::from(t),
+        None => c,
+    }
+}
+
 impl Projekt {
     /// Öffnet einen vorhandenen Projektordner. Abgelehnt werden Pfade, die Richtlinie oder Prüfplan
     /// nicht annehmen (Netzlaufwerke, `'` im Namen).
@@ -172,6 +196,7 @@ impl Projekt {
             name: name_aus(&echt)?,
             ordner: echt,
             arbeitsbereich: None,
+            laufwerk: false,
         })
     }
 
@@ -291,12 +316,16 @@ impl Projekt {
 impl Projekt {
     /// Inhalt von [`EREIGNIS_PROJEKT`] mit den Dateien von jetzt.
     pub(crate) fn als_ereignis(&self) -> Result<Value, String> {
-        Ok(json!({
+        let mut v = json!({
             "ordner": zeige(&self.ordner),
             "name": self.name,
             "dateien": self.dateien()?,
             "arbeitsbereich": self.arbeitsbereich.as_deref().map(zeige),
-        }))
+        });
+        if self.laufwerk {
+            v["zugriff"] = json!(ZUGRIFF_LAUFWERK);
+        }
+        Ok(v)
     }
 }
 
@@ -328,6 +357,7 @@ pub fn ausgangslage(tm: &TaskManager, wf: &str) -> Result<Option<Ausgangslage>, 
             ordner: PathBuf::from(ordner),
             name: name.to_owned(),
             arbeitsbereich: p["arbeitsbereich"].as_str().map(PathBuf::from),
+            laufwerk: p["zugriff"] == ZUGRIFF_LAUFWERK,
         },
         dateien: p["dateien"].as_array().map(|l| {
             l.iter()
@@ -457,6 +487,39 @@ pub fn regeln(p: &Projekt) -> String {
             &format!("{}{MAIN_SEPARATOR}", zeige(&p.ordner)),
         )
         .replace("@PROJEKT@", &zeige(&p.ordner))
+}
+
+/// Wie [`regeln`], für einen Auftrag mit Zugriff auf die Laufwerke (Schritt 6b, ADR-038): Lesen auf
+/// ihnen, die gesperrten Ordner, und je Zustimmung des Menschen eine Regel zum Schreiben. Allein
+/// genügen diese Regeln nicht: [`crate::startwirkung`] prüft jeden Zugriff noch einmal selbst.
+pub fn regeln_mit(p: &Projekt, bereiche: &Bereiche, freigaben: &[WriteAccess]) -> String {
+    // Ein Pfad als Text in TOML: die Maskierung ist dieselbe wie in JSON
+    let pfade = |l: &[String]| {
+        l.iter()
+            .map(|p| format!("    {}", json!(p)))
+            .collect::<Vec<_>>()
+            .join(",\n")
+    };
+    let gesperrt: Vec<String> = bereiche.gesperrte().into_iter().map(|(p, _)| p).collect();
+    let mut t = format!(
+        "{}\n# Zugriff auf die Laufwerke (Schritt 6b, ADR-038).\n\n\
+         [[rule]]\nid = \"laufwerke-lesen\"\neffect = \"allow\"\ncategories = [\"read\"]\npaths = \
+         [\n{}\n]\n\n\
+         [[rule]]\nid = \"{REGEL_GESPERRT}\"\neffect = \"deny\"\ncategories = [\"read\", \
+         \"write\"]\npaths = [\n{}\n]\n",
+        regeln(p),
+        pfade(&bereiche.lesbar()),
+        pfade(&gesperrt),
+    );
+    for (i, f) in freigaben.iter().enumerate() {
+        t.push_str(&format!(
+            "\n[[rule]]\nid = \"freigabe-{}\"\neffect = \"allow\"\ncategories = [\"write\"]\npaths = \
+             [\n{}\n]\ntask_states = [\"RUNNING\"]\n",
+            i + 1,
+            pfade(std::slice::from_ref(&f.path)),
+        ));
+    }
+    t
 }
 
 /// Vorlage des Prüfplans für `p`; Läufe, Ablaufzeit und Broker setzt `plan vorlegen` ein.

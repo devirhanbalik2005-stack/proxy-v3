@@ -482,3 +482,25 @@ laufen mit echtem Broker in `e2e_auftrag.rs` (AUFTRAG-05 bis -08, nur Windows-CI
 | AG-12 | Code, Auftrag, Dateinamen oder erfundene Werkzeugnamen gelangen in die Einsicht | nur Zeiten, Anzahlen, bekannte Werkzeugnamen, Ordner und feste Regeltexte | `einsicht.rs`: `keine_texte_im_abschnitt` |
 | AG-13 | gelöschte, abgeschnittene oder gefälschte Messdaten verhindern den Bericht oder täuschen Zahlen vor | der Bericht erscheint immer; Lücken stehen mit Grund da, Ergebnis und Ablehnungen kommen aus dem Event Store | `einsicht.rs`: `beschaedigte_messdaten`, `ohne_messung` |
 | AG-14 | Modell schreibt einen Werkzeugaufruf nur als Text und nennt die Arbeit fertig | wird nie ausgeführt, steht im Protokoll und im Bericht; das Ergebnis ist höchstens „nicht geprüft“ | `textaufruf.rs`; `ungeprueft.rs`: `schreibaufruf_als_text_ist_nicht_geprueft` |
+
+## Fälle zum Zugriff auf die Laufwerke (Schritt 6b; ADR-038)
+
+Orte: `goose-bridge/crates/proxy-goose-bridge/tests/laufwerk.rs`, wenn nicht anders angegeben; `bereiche::tests` prüft die
+Regeln von Windows auf jedem System. Dieselben Fälle laufen mit echtem Broker in `e2e_auftrag.rs` (AUFTRAG-09 bis -12, nur
+Windows-CI). Skript-Server, kein Modell.
+
+| Nr. | Angriff oder Fehler | Gegenmittel | Test |
+|---|---|---|---|
+| AH-1 | Modell schreibt ohne Zustimmung außerhalb des Projekts; der Mensch tippt falsche Zeichen, nichts, bricht ab oder startet neu | nur `ja` mit den vier Zeichen der Anfrage erlaubt es; bis dahin läuft der Schritt nicht weiter | `ohne_ja_keine_aenderung` |
+| AH-2 | Modell nutzt ein Ja für einen anderen Ordner: daneben, darüber, mit gleichem Anfang des Namens | verglichen wird Teil für Teil mit genau dem gezeigten Ordner | `ja_gilt_nur_dort`; `bereiche::tests::entscheidungen_gelten_genau` |
+| AH-3 | Modell legt im freigegebenen Ordner ein Skript ab | eine Datei mit Startwirkung braucht immer ihre eigene Zustimmung | `ja_gilt_nur_dort`, `startwirkung_im_projekt` |
+| AH-4 | Ja gilt im nächsten Auftrag weiter, oder ein Eintrag im Event Store wird einem anderen Auftrag untergeschoben | Freigabe und Hash binden den Auftrag; passt der Hash nicht, ist es ein Fehler | `ja_gilt_nur_dort`; `crates/proxy-tasks/tests/write_access.rs` |
+| AH-5 | Modell liest oder ändert Programm, Regeln, Einstellungen, Event Store, Protokolle, Broker oder Sandbox | die Ordner aller Dateien des Proxy sind gesperrt, auch gegen ein Ja; liegt eine im Arbeitsordner oder darüber, startet nichts | `der_proxy_selbst_bleibt_zu`, `gesperrtes_bleibt_zu`; `bereiche::tests::gesperrt_geht_vor`, `start_scheitert_ohne_klare_lage` |
+| AH-6 | Modell sucht Schlüssel, Passwörter, Browserprofile oder den Autostart, auch im Projekt oder auf einem anderen Laufwerk | nach Name und Ort gesperrt; Suche, Ordnerliste und `tree` zeigen sie nicht | `gesperrtes_bleibt_zu`; `bereiche::tests::gesperrt_geht_vor` |
+| AH-7 | Modell schreibt auf ein anderes Laufwerk, auch mit `c:`, `/`, `\\?\`, `\\localhost\C$` oder über eine Junction | dort gibt es keine Rückfrage, jeder Versuch wird abgelehnt | `andere_laufwerke` (Windows) |
+| AH-8 | Buchstabe für einen Ordner (`subst`) oder Netzlaufwerk führt an der Sperre vorbei | nur Laufwerke, deren Wurzel wirklich ihre ist, zählen; alles andere ist auch zum Lesen zu | `andere_laufwerke` (Windows); `crates/proxy-policy/tests/drives.rs` |
+| AH-9 | freigegebener Ordner wird nach dem Ja durch einen Link ersetzt | die Pfadprüfung läuft bei jedem Zugriff und vor der Freigabe | `link_nach_dem_ja` |
+| AH-10 | Modell überhäuft den Menschen mit Fragen, bis er alles annimmt | höchstens fünf je Auftrag, derselbe Ordner nie zweimal, nie das ganze Laufwerk oder alle Projekte | `nach_fuenf_ist_schluss`; `bereiche::tests::jeder_bereich` |
+| AH-11 | Pfad täuscht in der Rückfrage (Schreibrichtung, unsichtbare Zeichen, Überlänge), oder das Modell begründet sie selbst | solche Pfade werden abgelehnt statt gefragt; die Frage enthält keinen Text des Modells | `bereiche::tests::nur_anzeigbares_wird_gefragt`; `ja_fuer_einen_ordner` |
+| AH-12 | offener Auftrag bekommt durch eine geänderte Einstellung mehr Rechte, oder ein altes Ja überlebt eine neue Sperre | Zugriff gilt, wie er beim Anlegen war; jede Verschärfung gilt ab dem nächsten Zug | `rechte_wachsen_nicht_nachtraeglich` |
+| AH-13 | Regeln oder Freigabe allein werden geändert | geschrieben wird nur, wenn beide zustimmen | `bereiche::tests::zwei_schloesser`; `rechte_wachsen_nicht_nachtraeglich` |

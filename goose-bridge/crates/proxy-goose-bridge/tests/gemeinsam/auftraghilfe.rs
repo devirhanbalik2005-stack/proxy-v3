@@ -224,7 +224,17 @@ impl<Q: BrokerQuelle> Werkstatt<Q> {
         quelle: Q,
         pfade: impl FnOnce(&Path) -> [PathBuf; 3],
     ) -> Werkstatt<Q> {
-        let ordner = tempfile::tempdir().expect("tempdir");
+        Self::mit_broker_in(&std::env::temp_dir(), port, quelle, pfade)
+    }
+
+    /// Wie [`Werkstatt::mit_broker`], in einem neuen Ordner unter `basis`.
+    pub fn mit_broker_in(
+        basis: &Path,
+        port: u16,
+        quelle: Q,
+        pfade: impl FnOnce(&Path) -> [PathBuf; 3],
+    ) -> Werkstatt<Q> {
+        let ordner = tempfile::tempdir_in(basis).expect("tempdir");
         let wurzel = real(ordner.path());
         let proj = wurzel.join("rechner");
         let verwaltung = wurzel.join("verwaltung");

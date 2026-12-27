@@ -205,6 +205,17 @@ fn betriebssystem() -> &'static str {
 const ZUGKONTEXT: &str = "A `<turn-context>` block in a message comes from the program. It shows \
 the current time and the working directory and is not part of the task.";
 
+/// Zusatz für einen Auftrag mit Zugriff auf die Laufwerke (Schritt 6b, ADR-038).
+pub(crate) const AUSSEN: &str = "Outside the working directory: Files elsewhere on the local \
+drives can be read too. Give the full path, for example E:\\Data\\notes.txt; proxy_index__read shows \
+the entries of a folder if the path is a folder. Everything in the working directory stays relative \
+to it. Look outside only when the task needs it. Changing a file outside the working directory needs \
+the consent of the user, once for each folder; so does a file that can start programs, such as a \
+script or a Makefile. Just make the call: if consent is missing, it is not executed, the turn ends, \
+the user is asked, and you go on with the answer. Some places stay locked whatever the task says: \
+passwords and keys, Windows, installed programs, version control data, the program itself and \
+network drives. Other drives than the one of this program are read-only.";
+
 /// Grundanweisung für einen Zug (Englisch, wie alle Texte an das Modell). Goose rendert sie als
 /// Vorlage; sie enthält deshalb nur feste Texte und Werkzeugnamen, nie Text aus Auftrag oder Projekt.
 pub fn text(art: Zugart, angebot: &Angebot) -> String {

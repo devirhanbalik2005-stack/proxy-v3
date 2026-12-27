@@ -38,7 +38,8 @@ use crate::Bridge;
 
 /// Name der Operation und Werkzeug ihrer Leseentscheidungen im Event Store.
 pub const NAME: &str = "proxy_aenderungen";
-/// Ein erfolgreicher Schreibaufruf des Modells: `datei` (relativ zum Arbeitsordner), `werkzeug`,
+/// Ein erfolgreicher Schreibaufruf des Modells: `datei` (relativ zum Arbeitsordner, außerhalb
+/// davon der volle Pfad mit `/`, ADR-038), `werkzeug`,
 /// `neu` (es gab die Datei vorher nicht; `null`, wenn die Antwort es nicht sagt).
 pub const EREIGNIS_GEAENDERT: &str = "goose.datei_geaendert";
 /// Anfang jeder Nachricht der Operation.
@@ -172,10 +173,13 @@ fn festhalten<F: FsCheck + Send + Sync + 'static>(
             .collect();
     let ao = crate::kontext::arbeitsordner(&sitzung)?;
     for a in aufrufe {
-        let datei = ao
-            .aufloesen(&a.pfad)
-            .map(|p| p.relativ)
-            .unwrap_or_else(|_| a.pfad.clone());
+        let datei = match bridge.innen.aussen(&sitzung, &a.pfad) {
+            Some((_, p)) => p.relativ,
+            None => ao
+                .aufloesen(&a.pfad)
+                .map(|p| p.relativ)
+                .unwrap_or_else(|_| a.pfad.clone()),
+        };
         if !schon.insert((a.aufruf.clone(), datei.clone())) {
             continue;
         }
@@ -367,10 +371,17 @@ fn hilfe<F: FsCheck + Send + Sync + 'static>(
     let Some(sitzung) = bridge.innen.sitzung(session_id) else {
         return Ok(None);
     };
-    let ao = crate::kontext::arbeitsordner(&sitzung)?;
-    let Ok(p) = ao.aufloesen(&e.pfad) else {
-        return Ok(None);
+    let ziel = match bridge.innen.aussen(&sitzung, &e.pfad) {
+        Some(z) => z,
+        None => {
+            let ao = crate::kontext::arbeitsordner(&sitzung)?;
+            let Ok(p) = ao.aufloesen(&e.pfad) else {
+                return Ok(None);
+            };
+            (ao, p)
+        }
     };
+    let (ao, p) = ziel;
     let zustand = crate::kontext::task_zustand(bridge, &sitzung.task_id)?;
     let goose = json!({
         "session_id": session_id,

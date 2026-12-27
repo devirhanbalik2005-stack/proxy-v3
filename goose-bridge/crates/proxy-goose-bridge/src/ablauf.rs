@@ -672,7 +672,11 @@ fn abweichung<F: FsCheck + Send + Sync + 'static>(
     let windows = matches!(PathFlavor::native(), PathFlavor::Windows);
     let mut aus = BTreeSet::new();
     for p in crate::kontext::geschriebene_pfade(bridge, task_id)? {
-        let rel = ao.aufloesen(&p).map(|m| m.relativ).unwrap_or(p);
+        // Außerhalb des Projekts (ADR-038) zählt der volle Pfad
+        let rel = match Path::new(&p).starts_with(logisch) {
+            true => ao.aufloesen(&p).map(|m| m.relativ).unwrap_or(p),
+            false => p,
+        };
         let erwartet = s.dateien.iter().any(|d| {
             if windows {
                 d.eq_ignore_ascii_case(&rel)
@@ -1172,7 +1176,7 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         .map(|b| b.als_json(&session_id));
     // J-V3: Nachricht mit Hinweis aus dem Befund
     let rezepte = mit_tm(bridge, |tm| rezeptnamen(tm, wf))?;
-    let text = nachricht_mit(
+    let mut text = nachricht_mit(
         wf,
         &task_id,
         &plan_schicht,
@@ -1181,6 +1185,11 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         befund.as_ref(),
         neu_planen_moeglich(bridge, &sitzung),
     );
+    // ADR-038: was der Mensch über Ordner außerhalb des Projekts entschieden hat
+    if let Some(h) = mit_tm(bridge, |tm| crate::bereiche::hinweis(tm, wf))? {
+        text.push_str("\n\n");
+        text.push_str(&h);
+    }
     crate::spur::auftrag("ablauf", &auftrag, &text);
     zangaben.auftrag = text.clone();
     let (nummer, gesamt) = (plan_schicht.nummer, plan_schicht.gesamt);

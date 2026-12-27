@@ -12,11 +12,14 @@
 //!   workflow task and its step tasks through draws (guards V, S, Z and AB, ADR-024).
 //! * AP 4.K-a: a human may start a task without a check plan ([`unchecked`]); such a task never
 //!   completes without an approved check plan that passed (ADR-028).
+//! * AP 4, step 6b: a human may let the model write to one folder or file outside the project, for
+//!   one task ([`write_access`], ADR-038).
 
 pub mod check_plan;
 mod state;
 pub mod unchecked;
 pub mod work_plan;
+pub mod write_access;
 
 use std::collections::BTreeMap;
 
@@ -35,6 +38,10 @@ pub use unchecked::{UncheckedStart, UNCHECKED_SUBJECT_PREFIX};
 pub use work_plan::{
     PlanDraw, WorkPlan, PLAN_DRAWN, STEP_EVIDENCE, WORK_PLAN_EVIDENCE, WORK_PLAN_PRESENTED,
     WORK_PLAN_SUBJECT_PREFIX,
+};
+pub use write_access::{
+    write_access_sha256, Occasion, WriteAccess, WriteAccessRequest, MAX_WRITE_ACCESS_PATH,
+    MAX_WRITE_ACCESS_REQUESTS, WRITE_ACCESS_REQUESTED, WRITE_ACCESS_SUBJECT_PREFIX,
 };
 
 /// Projection schema of this component (see [`Store::migrate_component`]).
@@ -560,6 +567,13 @@ impl TaskTx<'_, '_> {
             work_plan::ordinary_ready(self.tx.sql(), &task, &a.subject)?;
             // AP 4.K-a (F-K3)
             unchecked::ready(self.tx.sql(), &task, &a.subject)?;
+            // AP 4, step 6b: it lets a task write somewhere, it starts none
+            if write_access::is_write_access_subject(&a.subject) {
+                return Err(TaskError::GuardFailed {
+                    to,
+                    reason: format!("approval {aid} only grants write access"),
+                });
+            }
             if a.status != ApprovalStatus::Granted {
                 return Err(TaskError::ApprovalState {
                     id: aid,
@@ -616,6 +630,12 @@ impl TaskTx<'_, '_> {
                 to: self.get(task_id)?.state,
                 reason: "a start without a check plan is requested with request_unchecked_start"
                     .into(),
+            });
+        }
+        if write_access::is_write_access_subject(subject) {
+            return Err(TaskError::GuardFailed {
+                to: self.get(task_id)?.state,
+                reason: "write access is requested with request_write_access".into(),
             });
         }
         self.insert_approval_request(task_id, subject, by)
@@ -714,6 +734,13 @@ impl TaskTx<'_, '_> {
             return Err(TaskError::GuardFailed {
                 to: TaskState::Ready,
                 reason: format!("approval {approval_id} starts a task without a check plan"),
+            });
+        }
+        // AP 4, step 6b: it stays granted for the whole task
+        if write_access::is_write_access_subject(&a.subject) {
+            return Err(TaskError::GuardFailed {
+                to: TaskState::Ready,
+                reason: format!("approval {approval_id} grants write access"),
             });
         }
         if a.status != ApprovalStatus::Granted {

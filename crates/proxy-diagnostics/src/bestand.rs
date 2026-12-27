@@ -362,8 +362,8 @@ fn name(t: &str) -> Wert {
 /// Warum die Richtlinie abgelehnt hat, in festen Worten: der Name der Regel oder die Art der Sperre.
 /// Der Wortlaut des Grundes kann Pfade enthalten und kommt deshalb nicht vor.
 pub fn ablehnungsgrund(grund: &str) -> String {
-    // Sperren eigener Projekte (`goose-bridge`, `startwirkung.rs`): Der Name sagt schon alles
-    const IM_PROJEKT: [(&str, &str); 4] = [
+    // Sperren eigener Projekte (`goose-bridge`, `startwirkung.rs` und `bereiche.rs`): Der Name sagt schon alles
+    const EIGENE: [(&str, &str); 10] = [
         (
             "version control data is locked",
             "geschützte Versionsverwaltung",
@@ -374,6 +374,15 @@ pub fn ablehnungsgrund(grund: &str) -> String {
             "writing only inside the project",
             "Schreiben nur im Projekt",
         ),
+        ("passwords, keys and browser", "Zugangsdaten"),
+        ("this area is locked", "gesperrter Ordner"),
+        ("files are changed only on the drive", "hier nur Lesen"),
+        (
+            "this place is not on a local drive",
+            "kein lokales Laufwerk",
+        ),
+        ("this path cannot be shown", "Pfad nicht sicher anzeigbar"),
+        ("the user declined writing", "von Ihnen abgelehnt"),
     ];
     const SPERREN: [(&str, &str); 9] = [
         ("path goes through a link", "Link im Pfad"),
@@ -399,11 +408,14 @@ pub fn ablehnungsgrund(grund: &str) -> String {
         return "keine Regel erlaubt es".to_owned();
     }
     if let Some(rest) = grund.strip_prefix("invariant: ") {
-        if let Some((_, w)) = IM_PROJEKT.iter().find(|(m, _)| rest.starts_with(m)) {
+        if let Some((_, w)) = EIGENE.iter().find(|(m, _)| rest.starts_with(m)) {
             return (*w).to_owned();
         }
         let was = SPERREN.iter().find(|(muster, _)| rest.contains(muster));
         return format!("feste Sperre: {}", was.map_or("Richtlinie", |(_, w)| w));
+    }
+    if grund.starts_with("approval needed: ") {
+        return "Ihre Zustimmung fehlte noch".to_owned();
     }
     if grund.starts_with("path") || grund.contains("not allowed") {
         return "unzulässiger Pfad".to_owned();

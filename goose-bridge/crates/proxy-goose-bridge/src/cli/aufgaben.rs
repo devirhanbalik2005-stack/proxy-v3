@@ -36,7 +36,8 @@ fn sha_pflicht<'a>(o: &[(&str, &'a str)]) -> Result<&'a str, String> {
 
 /// `aufgabe anlegen --db --task --titel --auftrag-datei [--projektordner [--arbeitsbereich]] [--von]`.
 /// Mit `--projektordner` (Schritt 5) hält die Aufgabe ihr Projekt und dessen Dateien von jetzt fest,
-/// mit `--arbeitsbereich` (Schritt 6) auch den Arbeitsordner, in dem es liegen muss.
+/// mit `--arbeitsbereich` (Schritt 6) auch den Arbeitsordner, in dem es liegen muss, mit `--zugriff
+/// laufwerk` (Schritt 6b) auch den Zugriff auf die Laufwerke.
 pub(super) fn aufgabe_anlegen(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
     let o = optionen(
         args,
@@ -47,6 +48,7 @@ pub(super) fn aufgabe_anlegen(args: &[String], out: &mut dyn Write) -> Result<i3
             "auftrag-datei",
             "projektordner",
             "arbeitsbereich",
+            "zugriff",
             "von",
         ],
     )?;
@@ -62,6 +64,16 @@ pub(super) fn aufgabe_anlegen(args: &[String], out: &mut dyn Write) -> Result<i3
     if let Some(a) = wert(&o, "arbeitsbereich") {
         let p = projekt.ok_or("--arbeitsbereich braucht --projektordner.")?;
         projekt = Some(p.im_arbeitsordner(Path::new(a))?);
+    }
+    match (wert(&o, "zugriff"), &mut projekt) {
+        (None, _) => {}
+        (Some(crate::projekt::ZUGRIFF_LAUFWERK), Some(p)) if p.arbeitsbereich.is_some() => {
+            p.laufwerk = true;
+        }
+        (Some(crate::projekt::ZUGRIFF_LAUFWERK), _) => {
+            return Err("--zugriff laufwerk braucht --arbeitsbereich.".into())
+        }
+        (Some(z), _) => return Err(format!("--zugriff {z}: möglich ist nur laufwerk.")),
     }
     let mut ablage = ablage_oeffnen(&db)?;
     let tm = ablage.tm();

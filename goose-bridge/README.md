@@ -985,6 +985,29 @@ Proxy selbst darf nichts darin liegen. Immer gesperrt bleiben `.git` und Dateien
 können, etwa `Makefile`, `CMakeLists.txt`, `*.bat` oder `.vscode`; solche Änderungen tragen Sie selbst ein. Die ganze
 Liste steht in `src/startwirkung.rs`.
 
+**Zugriff auf die Laufwerke** (Schritt 6b, ADR-038). Zwei weitere Zeilen, die zweite beliebig oft:
+
+```text
+zugriff = laufwerk
+gesperrt = E:\Steuer
+```
+
+Damit liest das Modell auf allen lokalen Laufwerken. Ändern darf es außerhalb des Projekts nur auf dem Laufwerk, auf dem
+`proxy-goose.exe` liegt, und erst nach Ihrem Ja:
+
+```text
+Rückfrage 1 von höchstens 5 (vom Proxy, nicht vom Modell):
+Das Modell möchte in einem Ordner außerhalb des Projekts schreiben.
+  Auftrag: rechner-1, Schritt 2
+  Datei:   E:\Berichte\2026\rechner.md
+  Ordner:  E:\Berichte\2026
+```
+
+Ein Ja gilt für diesen Ordner mit Unterordnern und nur in diesem Auftrag. Eine Datei, die etwas starten kann (Skript,
+`Makefile`), fragt der Proxy einzeln an, auch im Projekt. Der Proxy selbst, Windows, Programme, `AppData` und Zugangsdaten
+bleiben immer gesperrt, auch zum Lesen. Der Proxy braucht dafür einen eigenen Ordner neben dem Arbeitsordner, auf demselben
+Laufwerk. `proxy-goose bereiche` zeigt, was auf Ihrem Rechner gilt. Tests: `tests/laufwerk.rs`.
+
 Wahlfrei: `von = <Name>` für Freigaben (sonst der Benutzername), `diagnose = aus|technik|inhalte` für die Messung
 (Vorgabe `technik`: Zeiten und Namen, keine Texte). Das Modellprofil braucht die Rollen `planer` und `coder`.
 
@@ -994,6 +1017,7 @@ proxy-goose auftrag --projekt E:\Projekte\rechner        neuer oder offener Auft
 proxy-goose auftrag --projekt … --auftrag-datei a.txt    Auftrag aus einer Textdatei
 proxy-goose bericht --projekt E:\Projekte\rechner        letzter Bericht, nur lesen
 proxy-goose aufgabe abbrechen --db … --task … --von … --grund …
+proxy-goose bereiche                                     was das Modell lesen und ändern darf
 ```
 
 `auftrag` prüft zuerst Modellserver und Broker und nennt sonst den Befehl, der hilft. Danach folgen Auftrag, Arbeitsplan,

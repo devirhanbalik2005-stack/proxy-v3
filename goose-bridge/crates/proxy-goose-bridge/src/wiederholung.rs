@@ -15,6 +15,9 @@
 //! etwas anderes ergeben. Für Prüfläufe gelten weiter die Regeln von MA-02 ([`crate::ohne_lauf`]),
 //! deren Antworten keine Werkzeugfehler sind.
 //!
+//! Wartet eine Datei auf die Zustimmung des Menschen (Schritt 6b, ADR-038), endet der Zug sofort: Ohne
+//! seine Antwort käme das Modell nicht weiter oder suchte einen Umweg.
+//!
 //! Beides steht als [`EREIGNIS_WIEDERHOLT`] im Event Store des Task. Die Operation führt nichts aus,
 //! erlaubt nichts und wiederholt keinen Aufruf. Im Zug steht sie an der Stelle von
 //! [`hinweis::HinweisOperation`], unter deren Namen, und spielt in allen anderen Fällen deren
@@ -47,6 +50,10 @@ pub const ENDE_BEI: usize = 5;
 /// Ein gleicher Aufruf scheiterte wieder gleich: `werkzeug`, `pfad` (falls er einen nennt), `zahl`,
 /// `fehler` (erste Zeile, gekürzt), `ende` (der Zug endet jetzt).
 pub const EREIGNIS_WIEDERHOLT: &str = "goose.wiederholter_fehler";
+/// Notiz an den Benutzer, wenn der Zug auf seine Zustimmung wartet.
+const WARTET: &str =
+    "Proxy: the model wants to change a file that needs your consent. The turn ends; \
+nothing was changed there and the task stays open.";
 /// Höchstens so viele Zeichen von Pfad und Fehler stehen im Ereignis.
 const MAX_ZEICHEN: usize = 200;
 
@@ -253,22 +260,29 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect>
         if last_effective_role(nachrichten)? != EffectiveRole::Tool {
             return not_applicable();
         }
+        let abgelehnt: BTreeSet<String> = hinweis::nicht_ausgefuehrt(nachrichten)
+            .iter()
+            .filter(|n| !n.nicht_angeboten)
+            .map(|n| n.id.to_owned())
+            .collect();
+        let gruende = tokio::task::spawn_blocking({
+            let (bridge, id) = (self.bridge.clone(), session.id.clone());
+            move || hinweis::gruende(&bridge, &id, &abgelehnt)
+        })
+        .await?
+        // Ohne Event Store bleibt es bei der Antwort von Goose; gesperrt ist schon
+        .unwrap_or_default();
+        if gruende.iter().any(|g| g.freigabe) {
+            return yielded_with([emit.message(notiz(WARTET.to_owned())).into()]);
+        }
         let Some(w) = wiederholung(nachrichten).filter(|w| w.zahl >= HINWEIS_AB) else {
-            let mut hinweise = hinweis::hinweise(nachrichten);
-            let abgelehnt: BTreeSet<String> = hinweis::nicht_ausgefuehrt(nachrichten)
-                .iter()
-                .filter(|n| !n.nicht_angeboten)
-                .map(|n| n.id.to_owned())
-                .collect();
-            hinweise.extend(
-                tokio::task::spawn_blocking({
-                    let (bridge, id) = (self.bridge.clone(), session.id.clone());
-                    move || hinweis::sperrhinweise(&bridge, &id, &abgelehnt)
-                })
-                .await?
-                // Ohne Event Store bleibt es bei der Antwort von Goose; gesperrt ist schon
-                .unwrap_or_default(),
-            );
+            let innen = &self.bridge.innen;
+            let volle_pfade = !cfg!(windows)
+                && innen
+                    .sitzung(&session.id)
+                    .is_some_and(|s| innen.zugriff(&s.task_id).is_some());
+            let mut hinweise = hinweis::hinweise_mit(nachrichten, volle_pfade);
+            hinweise.extend(hinweis::sperrhinweise(&gruende));
             return hinweis::einspielen(&hinweise, emit);
         };
         // Der Event Store blockiert: eigener Thread

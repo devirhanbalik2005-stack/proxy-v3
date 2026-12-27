@@ -158,6 +158,27 @@ einer Arbeitskopie. Für Aufgaben ohne eigenes Projekt gelten nur die Regeln.
 
 Braucht ein Projekt eine neue Zeile im `Makefile`, trägt der Mensch sie ein.
 
+### Zugriff auf die Laufwerke (Schritt 6b, ADR-038)
+
+Mit `zugriff = laufwerk` in der Einstellungsdatei gilt statt der Sperre außerhalb des Projekts
+(`goose-bridge/crates/proxy-goose-bridge/src/bereiche.rs`):
+
+| Bereich | Lesen | Ändern |
+|---|---|---|
+| Projekt des Auftrags | ja | ja; eine Datei mit Startwirkung nach Rückfrage |
+| übriges Laufwerk, auf dem der Proxy liegt | ja | nach Rückfrage, je Ordner einmal |
+| andere lokale Laufwerke | ja | nein |
+| der Proxy selbst, Windows, Programme, `AppData`, Zugangsdaten, `.git`, Ordner aus `gesperrt` | nein | nein |
+| alles andere, etwa Netzlaufwerke | nein | nein |
+
+Die unterste passende Zeile gilt: Gesperrtes geht immer vor und wird nie angefragt. `proxy-goose bereiche` zeigt die
+Tabelle mit den Ordnern dieses Rechners. Unter Linux und macOS steht der Arbeitsordner an der Stelle des Laufwerks.
+
+Die Regeln des Auftrags (`regeln.toml`) bekommen dafür `laufwerke-lesen`, `bereich-gesperrt` und je Zustimmung
+`freigabe-<n>`. Eine Zustimmung gilt für einen Ordner samt Unterordnern oder eine Datei, nur zum Schreiben und nur in
+diesem Auftrag. Neue Gründe im Protokoll: `approval needed: …` (der Mensch entscheidet) und `invariant: …` für jede
+Zeile der Tabelle mit „nein“.
+
 ## Werkzeuge je Phase (AP 4.I, I-V4)
 
 Die Goose-Bridge sperrt nach dem Zustand des Task, **vor** jeder Regel

@@ -75,6 +75,8 @@ nicht anders angegeben.
   `LocalFree`; Feature `Win32_Security_Authorization` von `windows-sys`). Nur lesende Aufrufe, eine
   sichere Schnittstelle (`win::sicherheit`), jeder Block mit `SAFETY`; die Regel steht in
   `ablage::regel` (ADR-017). Weiterhin genau zwei Dateien mit `unsafe`.
+- **Nachtrag (Schritt 6b, ADR-038):** `fs::win` fragt zusätzlich die Laufwerke ab (`GetLogicalDrives`,
+  `GetDriveTypeW`), nur lesend, sichere Schnittstelle `fs::local_drives`. Weiterhin dieselben zwei Dateien.
 
 ## ADR-007: Toolchain fest auf Rust 1.95.0
 
@@ -2321,3 +2323,51 @@ nicht anders angegeben.
   `startwirkung::tests`, `projekt::tests`, `einsicht::tests`; `crates/proxy-diagnostics/tests/kurzfassung.rs`;
   `tests/e2e_auftrag.rs` (AUFTRAG-05 bis -08) mit echtem Broker nur in der Windows-CI. 21 Gegenproben, alle erkannt
   (eine erst nach einem schärferen Test). Mit echtem Modell prüft es erst die Praxisprobe.
+
+## ADR-038: Zugriff auf die Laufwerke mit einer Rückfrage je Ordner
+
+- **Status:** Teil B, beauftragt am 26.12.2026, 18:01 („dann würde ich jetzt direkt auch Teil B einbauen“). Grundlage ist
+  das Konzept „Projektzugriff und Einsicht“ vom selben Tag.
+- **Kontext:** Mit Teil A (ADR-037) arbeitet das Modell im ganzen Projekt, sieht aber nichts daneben. Der Nutzer will, dass
+  der Proxy auf seinem eigenen Laufwerk Dateien ändern und auf den anderen nur lesen darf, sein Laufwerk selbst erkennt und
+  sich selbst nie ändert.
+- **Entscheidung (Bereiche):** Die Einstellung `zugriff = laufwerk` (sie braucht `arbeitsordner`) schaltet es ein; ohne sie
+  bleibt alles wie nach ADR-037. Im Projekt ist Lesen und Ändern frei, auf dem übrigen Laufwerk des Proxy Lesen frei und
+  Ändern nach Rückfrage, auf anderen lokalen Laufwerken nur Lesen. Alles andere ist gesperrt, auch Netzlaufwerke und
+  Buchstaben, die für einen Ordner stehen (`subst`). Die Tabelle steht in `src/bereiche.rs`.
+- **Entscheidung (eigenes Laufwerk):** Es ist das der laufenden Programmdatei, bestimmt bei jedem Start. Kein Buchstabe
+  steht im Code oder in einer Einstellung. Liegt der Arbeitsordner auf einem anderen, startet nichts. Linux und macOS haben
+  keine Laufwerke; dort steht der Arbeitsordner an dieser Stelle.
+- **Entscheidung (Sperren):** Gesperrt sind zum Lesen und Schreiben: der Proxy selbst (die Ordner aller Dateien aus den
+  Einstellungen, des Programms und jeder Pfad aus der Konfiguration des Brokers), Windows und installierte Programme auf
+  jedem Laufwerk, `AppData` jedes Benutzers, Zugangsdaten nach Name und Ort, `.git` und die Ordner aus der Einstellung
+  `gesperrt`. Gesperrtes wird nie angefragt, und keine Zustimmung hebt es auf. Läge eine Datei des Proxy im Arbeitsordner
+  oder in einem Ordner darüber, ließe sich ihr Ordner nicht sperren; dann startet nichts.
+- **Entscheidung (Rückfrage):** Neue Art der Freigabe im Kern (`proxy-tasks::write_access`), gebunden an Auftrag, Aktion
+  und genau einen Ordner oder eine Datei. Sie gilt für den Ordner samt Unterordnern. Einzeln gefragt wird bei Dateien, die
+  etwas starten können (auch im Projekt), und bei Dateien direkt auf dem Laufwerk oder im Arbeitsordner, denn ein Ja für
+  deren Ordner wäre eines für alles. Der Aufruf des Modells wird abgelehnt, der Zug endet, der Mensch antwortet, derselbe
+  Schritt läuft weiter. Höchstens fünf Rückfragen je Auftrag. Nur `ja` mit den vier Zeichen stimmt zu, `nein` lehnt für
+  diesen Auftrag ab, alles andere entscheidet nichts.
+- **Entscheidung (zwei Schlösser):** Ein Ja wirkt als eigene Regel in `regeln.toml` und als Freigabe im Event Store. Fehlt
+  eines, wird nicht geschrieben. Geprüft wird bei jedem Zugriff an der einen Stelle aus ADR-037
+  (`startwirkung::entscheiden`), nach der Pfadprüfung von `proxy-policy`: Links, zweite Verweise, Kurznamen, Netzpfade und
+  andere Schreibweisen scheitern also, bevor es eine Frage geben kann.
+- **Entscheidung (Lesen):** `proxy_index__read`, `search`, `symbols` und `callers` nehmen vollständige Pfade an und zeigen
+  außerhalb des Projekts vollständige Pfade. `read` zeigt bei einem Ordner dessen Einträge; gesperrte sind nur gezählt.
+- **Entscheidung (Rechte wachsen nicht):** Ein Auftrag, der ohne `zugriff = laufwerk` begann, bekommt den Zugriff nicht
+  nachträglich. Fällt die Einstellung weg oder kommt ein Ordner unter `gesperrt` dazu, gilt das ab dem nächsten Zug, auch
+  gegen ein früheres Ja.
+- **Verworfen:** „immer erlauben“ über einen Auftrag hinaus; eine Begründung des Modells in der Rückfrage (sie könnte
+  täuschen); Rückfragen in parallelen Strängen (dort gilt weiter nur das Projekt); Ändern auf anderen Laufwerken mit
+  Rückfrage.
+- **Grenzen:** Die Listen für Zugangsdaten und Startwirkung kennen nur bekannte Namen; dafür gibt es `gesperrt`. Eigene
+  Dokumente außerhalb der Sperren kann das Modell lesen, und es läuft lokal: Ihr Inhalt verlässt den Rechner nicht. Löschen
+  und Umbenennen kann das Modell weiter nicht. Eine Kopie der alten Fassung legt der Proxy außerhalb des Projekts nicht an;
+  die Rückfrage sagt es. Der Bericht nennt jede geänderte Datei außerhalb.
+- **Nicht geändert:** Broker, Sandbox, Regelprüfung in `proxy-policy`, Goose und seine Patches, Abhängigkeiten, Regeln und
+  Pläne der Messungen, Aufgabenpaket. Kein vorhandener Test geändert; `e2e_auftrag.rs` ist nur ergänzt.
+- **Nachweis:** `bereiche::tests` (die Regeln von Windows, auf jedem System), `tests/laufwerk.rs`,
+  `crates/proxy-tasks/tests/write_access.rs`, `crates/proxy-policy/tests/drives.rs`; `tests/e2e_auftrag.rs` (AUFTRAG-09 bis
+  -12) mit echtem Broker und zweitem Laufwerk nur in der Windows-CI. 30 Gegenproben, alle erkannt (eine erst nach einem
+  schärferen Test). Mit echtem Modell prüft es erst die Praxisprobe.

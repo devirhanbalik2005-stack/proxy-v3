@@ -43,7 +43,7 @@ use crate::abbildung::{ordnerhinweis, pfadhinweis, werkzeugregel};
 use crate::startwirkung::{
     GRUND_AUSSERHALB, GRUND_SKRIPT, GRUND_STARTWIRKUNG, GRUND_VERSIONSVERWALTUNG,
 };
-use crate::Bridge;
+use crate::{bereiche, Bridge};
 
 /// Name der Operation.
 pub const NAME: &str = "proxy_hinweise";
@@ -127,6 +127,12 @@ pub(crate) fn nicht_ausgefuehrt(nachrichten: &[Message]) -> Vec<Nichtausgefuehrt
 /// Hinweise zu den abgelehnten Aufrufen seit der letzten Assistenten-Nachricht. Zum Pfad gibt es
 /// keinen, wenn das Werkzeug gar nicht angeboten war (MA-01): ein anderer Pfad hülfe nicht.
 pub fn hinweise(nachrichten: &[Message]) -> Vec<String> {
+    hinweise_mit(nachrichten, false)
+}
+
+/// Wie [`hinweise`]. Darf das Modell volle Pfade nennen, die mit einem Schrägstrich beginnen
+/// (`volle_pfade`, [`crate::bereiche`] unter Linux und macOS), dann lag es daran nicht.
+pub(crate) fn hinweise_mit(nachrichten: &[Message], volle_pfade: bool) -> Vec<String> {
     let mut ergebnis: Vec<String> = Vec::new();
     for n in nicht_ausgefuehrt(nachrichten) {
         let call = n.aufruf;
@@ -136,6 +142,7 @@ pub fn hinweise(nachrichten: &[Message]) -> Vec<String> {
                 (!n.nicht_angeboten)
                     .then(|| {
                         pfadhinweis(&call.name, call.arguments.as_ref())
+                            .filter(|_| !volle_pfade)
                             .or_else(|| ordnerhinweis(&call.name).map(str::to_owned))
                     })
                     .flatten()
@@ -164,18 +171,41 @@ fn sperrhinweis(grund: &str) -> Option<&'static str> {
              answer what the user has to change there."
         }
         GRUND_AUSSERHALB => "Write only inside the project folder.",
+        bereiche::GRUND_ZUGANGSDATEN => {
+            "Files with passwords and keys are locked everywhere, also for reading. Go on without \
+             them."
+        }
+        bereiche::GRUND_NUR_LESEN => {
+            "Files there can be read but not changed. Write inside the project folder."
+        }
+        bereiche::GRUND_FREMD => {
+            "Only the local drives of this computer can be read, with the full path. Go on without \
+             this place."
+        }
+        bereiche::GRUND_ANZEIGE => {
+            "This path is too long or has characters that cannot be shown to the user. Use a \
+             simple name."
+        }
+        bereiche::GRUND_ABGELEHNT => {
+            "The user declined writing there for this task. Do not try it again. Go on without it \
+             and say in your final answer what is missing."
+        }
+        g if g == bereiche::GRUND_BEREICH || g.ends_with(bereiche::REGEL_GESPERRT) => {
+            "This folder is locked, also for reading: it belongs to the proxy, to Windows, to \
+             installed programs, or the user locked it. Go on without it."
+        }
         _ => return None,
     })
 }
 
-/// Hinweise zu Aufrufen der letzten Assistenten-Nachricht, die die Sperre für eigene Projekte
-/// abgelehnt hat; der Grund steht in der festgehaltenen Entscheidung. Außerhalb eigener Projekte
+/// Gründe, aus denen die Aufrufe `aufrufe` der letzten Assistenten-Nachricht in einem eigenen Projekt
+/// nicht erlaubt waren, wie sie im Event Store stehen; der Effekt dazu. Außerhalb eigener Projekte
 /// leer.
-pub(crate) fn sperrhinweise<F: FsCheck + Send + Sync + 'static>(
+pub(crate) fn gruende<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     session_id: &str,
     aufrufe: &BTreeSet<String>,
-) -> Result<Vec<String>, String> {
+) -> Result<Vec<Grund>, String> {
     let Some(sitzung) = bridge
         .innen
         .sitzung(session_id)
@@ -183,7 +213,7 @@ pub(crate) fn sperrhinweise<F: FsCheck + Send + Sync + 'static>(
     else {
         return Ok(Vec::new());
     };
-    let mut aus: Vec<String> = Vec::new();
+    let mut aus = Vec::new();
     for (_, p) in crate::kontext::ereignisse(bridge, &sitzung.task_id, "policy.decision")? {
         let g = &p["goose"];
         if g["session_id"] != session_id
@@ -193,13 +223,33 @@ pub(crate) fn sperrhinweise<F: FsCheck + Send + Sync + 'static>(
         {
             continue;
         }
-        if let Some(h) = p["decision"]["reason"].as_str().and_then(sperrhinweis) {
-            if !aus.iter().any(|a| a == h) {
-                aus.push(h.to_owned());
-            }
+        let d = &p["decision"];
+        if let Some(text) = d["reason"].as_str().filter(|_| d["effect"] != "allow") {
+            aus.push(Grund {
+                text: text.to_owned(),
+                freigabe: d["effect"] == "require_approval",
+            });
         }
     }
     Ok(aus)
+}
+
+/// Warum ein Aufruf nicht erlaubt war.
+pub(crate) struct Grund {
+    pub(crate) text: String,
+    /// Der Mensch entscheidet darüber ([`crate::bereiche`]).
+    pub(crate) freigabe: bool,
+}
+
+/// Hinweise zu `gruende`, jeder einmal.
+pub(crate) fn sperrhinweise(gruende: &[Grund]) -> Vec<String> {
+    let mut aus: Vec<String> = Vec::new();
+    for h in gruende.iter().filter_map(|g| sperrhinweis(&g.text)) {
+        if !aus.iter().any(|a| a == h) {
+            aus.push(h.to_owned());
+        }
+    }
+    aus
 }
 
 /// Spielt `hinweise` als eine Nachricht nur für das Modell ein; ohne Hinweise geschieht nichts.

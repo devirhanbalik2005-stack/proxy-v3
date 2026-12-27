@@ -13,13 +13,15 @@
 //! steuern noch wie eine Zeile des Berichts aussehen.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use proxy_sandbox::prueflauf::{self, Kettenlauf};
 use proxy_sandbox::pruefplan::Abdeckung;
+use proxy_tasks::write_access::WRITE_ACCESS_REQUESTED;
 use proxy_tasks::{
-    CheckStatus, Principal, Task, TaskManager, TaskState, CHECK_PLAN_EVIDENCE,
-    CHECK_PLAN_SUBJECT_PREFIX, WORK_PLAN_PRESENTED, WORK_PLAN_SUBJECT_PREFIX,
+    ApprovalStatus, CheckStatus, Principal, Task, TaskManager, TaskState, CHECK_PLAN_EVIDENCE,
+    CHECK_PLAN_SUBJECT_PREFIX, MAX_WRITE_ACCESS_REQUESTS, WORK_PLAN_PRESENTED,
+    WORK_PLAN_SUBJECT_PREFIX, WRITE_ACCESS_SUBJECT_PREFIX,
 };
 use serde_json::Value;
 
@@ -29,6 +31,8 @@ use crate::projekt::{self, zeige, ORDNER, REZEPT_PROGRAMM, REZEPT_TESTS};
 const MAX_AUSGABE_ZEILEN: usize = 8;
 /// Höchstens so viele Zeichen je Zeile fremden Textes.
 const MAX_ZEILE: usize = 200;
+/// Höchstens so viele Orte außerhalb des Projekts nennt der Bericht einzeln.
+const MAX_ORTE: usize = 20;
 /// Vor jeder Zeile fremden Textes.
 pub const FREMD: &str = "  | ";
 
@@ -67,6 +71,9 @@ pub struct Bericht {
     pub ausgabe: Vec<String>,
     /// Vom Modell geänderte Dateien; `true`: Es gab sie vorher nicht.
     pub geaendert: Vec<(String, bool)>,
+    /// Was der Auftrag außerhalb seines Projekts tat (Schritt 6b, ADR-038); `None`: Er durfte es nicht
+    /// verlassen.
+    pub aussen: Option<Vec<String>>,
     pub geprueft: Vec<String>,
     pub nicht_geprueft: Vec<String>,
     /// Entscheidungen des Menschen, älteste zuerst.
@@ -282,6 +289,16 @@ pub(crate) fn offenes_ende(tm: &TaskManager, task: &str) -> Result<OffenesEnde, 
                     namen.join(", ")
                 ));
             }
+            crate::bereiche::EREIGNIS_GRENZE => {
+                let satz = format!(
+                    "Das Modell wollte eine weitere Datei ändern, die Ihre Zustimmung braucht. In \
+                     diesem Auftrag hat der Proxy aber schon {MAX_WRITE_ACCESS_REQUESTS}-mal gefragt. \
+                     Deshalb hielt er den Schritt an."
+                );
+                if !aus.saetze.contains(&satz) {
+                    aus.saetze.push(satz);
+                }
+            }
             crate::wiederholung::EREIGNIS_WIEDERHOLT => {
                 let p = e.payload_value().map_err(fehler)?;
                 if p["ende"] == true {
@@ -306,6 +323,71 @@ fn im_projekt(ordner: Option<&Path>, pfad: &str) -> String {
         .and_then(|o| Path::new(pfad).strip_prefix(zeige(o)).ok())
         .map(|p| p.to_string_lossy().replace('\\', "/"))
         .unwrap_or_else(|| pfad.to_owned())
+}
+
+/// Was der Auftrag `wf` außerhalb seines Projekts las und wie oft er fragte. Gelesene Orte sind Dateien
+/// oder Ordner, wie das Modell sie nannte; was darunter liegt, steht nicht einzeln da.
+fn aussen(
+    tm: &TaskManager,
+    wf: &str,
+    tasks: &[&str],
+    ordner: &Path,
+) -> Result<Vec<String>, String> {
+    let mut gelesen: BTreeSet<PathBuf> = BTreeSet::new();
+    for t in tasks {
+        for e in tm.store().task_events(t).map_err(fehler)? {
+            if e.kind != "policy.decision" {
+                continue;
+            }
+            let p = e.payload_value().map_err(fehler)?;
+            let a = &p["action"];
+            if a["category"] != "read" || p["decision"]["effect"] != "allow" {
+                continue;
+            }
+            if let Some(pfad) = a["path"].as_str().map(PathBuf::from) {
+                if !pfad.starts_with(ordner) {
+                    gelesen.insert(pfad);
+                }
+            }
+        }
+    }
+    let orte: Vec<String> = gelesen
+        .iter()
+        .filter(|p| !p.ancestors().skip(1).any(|o| gelesen.contains(o)))
+        .map(|p| saeubern(&zeige(p)))
+        .collect();
+    let mut aus = vec![match orte.len() {
+        0 => "Gelesen: nichts.".to_owned(),
+        n if n <= MAX_ORTE => format!("Gelesen: {}.", orte.join(", ")),
+        n => format!(
+            "Gelesen: {} und {} weitere Orte.",
+            orte[..MAX_ORTE].join(", "),
+            n - MAX_ORTE
+        ),
+    }];
+    let anfragen = tm.write_access(wf).map_err(fehler)?;
+    let offen = anfragen
+        .iter()
+        .filter(|r| r.status == ApprovalStatus::Pending)
+        .count();
+    let mut fragen = format!(
+        "Rückfragen: {} von höchstens {MAX_WRITE_ACCESS_REQUESTS}",
+        anfragen.len()
+    );
+    if offen > 0 {
+        fragen.push_str(&format!(", davon {offen} ohne Antwort"));
+    }
+    aus.push(format!("{fragen}."));
+    Ok(aus)
+}
+
+/// Eine Anfrage zum Schreiben in Worten.
+fn anfrage_name(pfad: &str, ordner: bool) -> String {
+    format!(
+        "Schreiben in {} {}",
+        if ordner { "Ordner" } else { "Datei" },
+        saeubern(pfad)
+    )
 }
 
 /// Der Schritt, an dem die Aufgabe ohne Nachweis stehen blieb: sein Task, und ob ein Lauf
@@ -340,13 +422,23 @@ fn blockade(tm: &TaskManager, schritte: &[Task]) -> Result<Option<(Task, bool, S
 fn entscheidungen(tm: &TaskManager, wf: &str) -> Result<Vec<(i64, String)>, String> {
     let mut gegenstand: BTreeMap<i64, String> = BTreeMap::new();
     let mut versionen: BTreeMap<String, u64> = BTreeMap::new();
+    let mut zugriffe: BTreeMap<String, String> = BTreeMap::new();
     let mut aus = Vec::new();
     for e in tm.store().task_events(wf).map_err(fehler)? {
         let kind = e.kind.as_str();
-        if !(kind.starts_with("approval.") || kind == WORK_PLAN_PRESENTED) {
+        if !(kind.starts_with("approval.")
+            || kind == WORK_PLAN_PRESENTED
+            || kind == WRITE_ACCESS_REQUESTED)
+        {
             continue;
         }
         let p = e.payload_value().map_err(fehler)?;
+        if kind == WRITE_ACCESS_REQUESTED {
+            if let (Some(sha), Some(pfad)) = (p["sha256"].as_str(), p["path"].as_str()) {
+                zugriffe.insert(sha.to_owned(), anfrage_name(pfad, p["folder"] == true));
+            }
+            continue;
+        }
         if kind == WORK_PLAN_PRESENTED {
             if let Some(sha) = p["sha256"].as_str() {
                 versionen.insert(sha.to_owned(), p["plan"]["version"].as_u64().unwrap_or(1));
@@ -366,6 +458,11 @@ fn entscheidungen(tm: &TaskManager, wf: &str) -> Result<Vec<(i64, String)>, Stri
                     )
                 } else if s.starts_with(CHECK_PLAN_SUBJECT_PREFIX) {
                     "Prüfplan".to_owned()
+                } else if let Some(z) = s
+                    .strip_prefix(WRITE_ACCESS_SUBJECT_PREFIX)
+                    .and_then(|sha| zugriffe.get(sha))
+                {
+                    z.clone()
                 } else {
                     saeubern(s)
                 };
@@ -576,6 +673,14 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
                 }
                 _ => "Es gibt noch keinen Arbeitsplan, dem Sie zugestimmt haben.".to_owned(),
             });
+            for r in tm.write_access(wf).map_err(fehler)? {
+                if r.status == ApprovalStatus::Pending {
+                    warum.push(format!(
+                        "Der Auftrag wartet auf Ihre Antwort: {}.",
+                        anfrage_name(&r.access.path, r.access.folder)
+                    ));
+                }
+            }
             Ergebnis::Unterbrochen
         }
     };
@@ -721,6 +826,11 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
         projekt::gcc_befehl(&l.projekt.name, &alle)
     });
 
+    let aussen = match &lage {
+        Some(l) if l.projekt.laufwerk => Some(aussen(tm, wf, &alle_tasks, &l.projekt.ordner)?),
+        _ => None,
+    };
+
     Ok(Bericht {
         task_id: wf.to_owned(),
         titel: saeubern(&task.title),
@@ -731,6 +841,7 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
         warum,
         ausgabe,
         geaendert,
+        aussen,
         geprueft,
         nicht_geprueft,
         entscheidungen: entscheidungen(tm, wf)?,
@@ -788,6 +899,9 @@ impl Bericht {
                 .collect(),
             "Das Modell hat keine Datei geändert.",
         );
+        if let Some(a) = &self.aussen {
+            liste("Außerhalb des Projekts", a.clone(), "");
+        }
         liste("Geprüft", self.geprueft.clone(), "Es gab keinen Prüflauf.");
         liste("Nicht geprüft", self.nicht_geprueft.clone(), "");
         let mut frei = Vec::new();

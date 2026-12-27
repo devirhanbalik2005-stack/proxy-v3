@@ -357,3 +357,15 @@ Ereignissen neu auf und vergleicht.
 | `goose.zug` | Beginn und Ende eines Zuges von Goose am Task (AP 4.J-a, J-V1): `phase` `beginn` (`session_id`, `zugart` `ausfuehrung`, `plan` oder `schritt`, `stufe`, seit AP 4.K-e `nachricht` = ID, `art`, `sha256` und `zeichen` der Nachricht an das Modell, nie ihr Text; bevor das Modell handeln kann) oder `ende` (`session_id`, `zugart`, `ausgang` `gate_pass`, `gate_fail`, `ohne_gate`, `grenze`, `fehler`, `planaenderung` oder `abgebrochen`, `tor` = letzte Entscheidung des Stop-Gate im Zug oder `null`; ab J-V2 auch `dateien` = je geschriebene Datei Pfad und SHA-256 oder `fehlt`, `verweigert`, `keine_datei`, dazu `dateistand` und `weitere_dateien`; ab AP 4.K-a `frist: true`, wenn `--frist-s` den Zug beendet hat, dann `ausgang` `abgebrochen`). Ein Beginn ohne folgendes Ende derselben Sitzung heißt: der Zug wurde unterbrochen. Kein Zustandswechsel |
 | `goose.wiederaufnahme` | Befund vor der Fortsetzung einer Sitzung (AP 4.J-a, J-V2), nur wenn es etwas zu melden gibt: `session_id`, `unterbrochen`, `zug_beginn` (Seq), `ausgang` des letzten Zuges, `offene_aufrufe` (Werkzeug, Pfad aus der Entscheidung der Richtlinie, `entscheidung` `erlaubt`, `abgelehnt` oder `keine`), `dateien` (Pfad, Zustand; ohne verbotene Dateien), `abweichungen` gegen das Ende des letzten regulär beendeten Zuges (Pfad, `vorher`, `jetzt`, `herkunft` `unterbrochener_zug` oder `aussen`), `tor`. Nie Inhalte oder Argumente. Kein Zustandswechsel |
 | `goose.wissen` | Memory-Eintrag oder Rückzug am System-Task `projektwissen` (AP 4.J-b, ADR-027): `art` `eintrag` (`nr`, Eintrags-Hash `sha256`, `eintrag` mit Titel, SHA-256 und Zeichen des Textes, Nachweis, Dateien mit SHA-256, Arbeitsordner, Projekt; `freigabe` bei einem Menschen) oder `rueckzug` (Eintrag, Name, Grund); nie der Text. Ein Systemeintrag entsteht in derselben Transaktion wie der Abschluss des Workflow, der eines Menschen in der, die seine Freigabe verbraucht |
+
+## Schreiben außerhalb des Projekts (Schritt 6b, ADR-038)
+
+Code: `crates/proxy-tasks/src/write_access.rs`. Gegenstand `schreibzugriff:<sha256>`; der Hash bindet Auftrag, Aktion
+`write`, Art (Ordner oder Datei) und Pfad.
+
+1. Nur das System fragt an (`request_write_access`), nur an einem Auftrag der obersten Ebene, höchstens fünfmal. Für
+   denselben Ordner entsteht keine zweite Anfrage. `request_approval` mit diesem Gegenstand ist gesperrt.
+2. Ein Mensch entscheidet wie bei jeder Freigabe (`decide`). Sie führt nie nach `READY` und wird nicht verbraucht: Sie gilt
+   bis zum Ende des Auftrags.
+3. Zustände ändern sich dadurch nicht. Der Schritt bleibt `RUNNING`, bis der Mensch geantwortet hat und der nächste Zug
+   läuft.

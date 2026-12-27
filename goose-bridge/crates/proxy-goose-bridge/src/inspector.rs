@@ -8,6 +8,9 @@
 //!   `policy.decision` im Event Store steht. Alles andere ist `Deny`.
 //! - `require_approval` der Policy wird `Deny`: Freigaben laufen über den
 //!   Proxy (proxy-tasks), nicht über eine Rückfrage in Goose.
+//! - Verlangt eine Datei die Zustimmung des Menschen (Schritt 6b, ADR-038, [`crate::bereiche`]), legt
+//!   der Inspector die Anfrage am Auftrag an und lehnt den Aufruf ab. Der Zug endet danach
+//!   ([`crate::wiederholung`]).
 //! - `Allow` hebt die Entscheidung anderer Goose-Inspectors nicht auf; sie
 //!   können nur strenger entscheiden.
 //! - AP 4.I-b, I-V11 (S-A): In einer Strang-Sitzung (Arbeitskopie, [`crate::strang`])
@@ -30,7 +33,7 @@ use proxy_policy::{decision_payload, Action, Category, Decision, Effect};
 use proxy_tasks::Principal;
 use serde_json::{json, Map, Value};
 
-use crate::abbildung::{ist_tree, planen, schreibt, Plan, Sitzung};
+use crate::abbildung::{ist_tree, liest_aussen, planen, schreibt, Plan, Sitzung};
 use crate::baum::{Befund, MAX_EINTRAEGE};
 use crate::Innen;
 
@@ -106,13 +109,21 @@ impl<F: FsCheck + Send + Sync + 'static> PolicyInspector<F> {
                 return self.gesperrt(None, name, &format!("Task nicht lesbar: {e}"), goose(name));
             }
         };
-        let aktionen = match planen(name, argumente, &sitzung, Some(zustand)) {
+        let mut aktionen = match planen(name, argumente, &sitzung, Some(zustand)) {
             Plan::Aktionen(aktionen) => aktionen,
             Plan::Gesperrt(grund) => {
                 drop(ablage);
                 return self.gesperrt(Some(&sitzung), name, &grund, goose(name));
             }
         };
+        if liest_aussen(name) {
+            let roh = argumente.and_then(|a| a.get("path")?.as_str());
+            if let Some((_, p)) = roh.and_then(|r| self.innen.aussen(&sitzung, r)) {
+                for a in aktionen.iter_mut().filter(|a| a.category == Category::Read) {
+                    a.path = Some(p.absolut.clone());
+                }
+            }
+        }
         let aktionen = match self.innen.aktionen_abbilden(&sitzung, aktionen) {
             Ok(a) => a,
             Err(grund) => {
@@ -148,6 +159,15 @@ impl<F: FsCheck + Send + Sync + 'static> PolicyInspector<F> {
                 goose(name),
             ) {
                 return nein;
+            }
+        } else if gesamt == Effect::RequireApproval {
+            // Erst wenn sonst nichts gegen den Aufruf spricht, lohnt sich die Frage an den Menschen
+            if let Some(z) = self.innen.zugriff(&sitzung.task_id) {
+                for (aktion, _) in &aktionen {
+                    if let Err(e) = z.anfragen(ablage.tm(), aktion, &goose(name)) {
+                        gruende.push(e);
+                    }
+                }
             }
         }
         let grund = gruende.join("; ");

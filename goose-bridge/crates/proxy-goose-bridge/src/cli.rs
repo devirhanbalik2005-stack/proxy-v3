@@ -6,6 +6,10 @@
 //! proxy-goose auftrag --projekt <ordner> [--einstellungen <datei>] [--auftrag-datei <datei>]
 //!                     [--von <name>]
 //! proxy-goose bericht (--projekt <ordner> | --task <id>) [--einstellungen <datei> | --db <datei>]
+//! proxy-goose bereiche [--einstellungen <datei>]
+//! proxy-goose zugriff zeigen --db <datei> --task <id>
+//! proxy-goose zugriff freigeben --db <datei> --task <id> --sha256 <hash> [--von <name>]
+//! proxy-goose zugriff ablehnen --db <datei> --task <id> --sha256 <hash> [--von <name>]
 //! proxy-goose starten --db <datei> --task <id> --rolle <name> --arbeitsordner <ordner>
 //!                     [--projekt <name>] [--kontext <tokens>]
 //! proxy-goose sitzungen --db <datei>
@@ -33,7 +37,8 @@
 //! proxy-goose plan freigeben --db <datei> --task <id> --sha256 <hash> [--von <name>]
 //! proxy-goose plan ablehnen --db <datei> --task <id> --sha256 <hash> [--von <name>]
 //! proxy-goose aufgabe anlegen --db <datei> --task <id> --titel <text> --auftrag-datei <datei>
-//!                             [--projektordner <ordner> [--arbeitsbereich <ordner>]]
+//!                             [--projektordner <ordner> [--arbeitsbereich <ordner>
+//!                             [--zugriff laufwerk]]]
 //!                             [--von <name>]
 //! proxy-goose aufgabe zeigen --db <datei> --task <id>
 //! proxy-goose aufgabe freigeben --db <datei> --task <id> --sha256 <hash> --ohne-pruefplan
@@ -115,6 +120,11 @@
 //! dafür die Befehle oben auf, `bericht` liest nur. `aufgabe abbrechen` gibt eine offene Aufgabe auf
 //! ([`crate::arbeitsplan::abbrechen`]).
 //!
+//! AP 4, Schritt 6b (ADR-038, Modul [`zugriff`]): `bereiche` zeigt, was das Modell mit den jetzigen
+//! Einstellungen lesen und ändern darf. `zugriff freigeben` und `zugriff ablehnen` tragen die
+//! Entscheidung eines Menschen über einen Ordner oder eine Datei außerhalb des Projekts ein; `auftrag`
+//! ruft sie nach seiner Rückfrage auf.
+//!
 //! Exit-Codes: 0 in Ordnung, 1 Fehler, 3 `auftrag` endete nicht fertig und geprüft, 4 Event Store
 //! oder Verknüpfung inkonsistent.
 
@@ -141,6 +151,7 @@ mod aufgaben;
 pub mod auftrag;
 mod broker;
 mod wissen;
+mod zugriff;
 
 use crate::abbildung::Sitzung;
 use crate::arbeitsplan::Art;
@@ -159,6 +170,10 @@ usage:
                       [--von <name>]
                       (guided: assignment, work plan, check plan, steps, report)
   proxy-goose bericht (--projekt <dir> | --task <id>) [--einstellungen <file> | --db <file>]
+  proxy-goose bereiche [--einstellungen <file>]
+  proxy-goose zugriff zeigen --db <file> --task <id>
+  proxy-goose zugriff freigeben --db <file> --task <id> --sha256 <hash> [--von <name>]
+  proxy-goose zugriff ablehnen --db <file> --task <id> --sha256 <hash> [--von <name>]
   proxy-goose starten --db <file> --task <id> --rolle <name> --arbeitsordner <dir>
                       [--projekt <name>] [--kontext <tokens>]
   proxy-goose sitzungen --db <file>
@@ -189,7 +204,8 @@ usage:
   proxy-goose plan freigeben --db <file> --task <id> --sha256 <hash> [--von <name>]
   proxy-goose plan ablehnen --db <file> --task <id> --sha256 <hash> [--von <name>]
   proxy-goose aufgabe anlegen --db <file> --task <id> --titel <text> --auftrag-datei <file>
-                              [--projektordner <dir> [--arbeitsbereich <dir>]]
+                              [--projektordner <dir> [--arbeitsbereich <dir>
+                              [--zugriff laufwerk]]]
                               [--von <name>]
   proxy-goose aufgabe zeigen --db <file> --task <id>
   proxy-goose aufgabe freigeben --db <file> --task <id> --sha256 <hash of the assignment>
@@ -571,6 +587,10 @@ fn ausfuehren(
         ["projekt", "neu", ..] => auftrag::projekt_neu(&args[2..], out),
         ["auftrag", ..] => auftrag::auftrag(&args[1..], eingabe, out, err, broker),
         ["bericht", ..] => auftrag::bericht(&args[1..], out),
+        ["bereiche", ..] => zugriff::bereiche(&args[1..], out),
+        ["zugriff", "zeigen", ..] => zugriff::zeigen(&args[2..], out),
+        ["zugriff", "freigeben", ..] => zugriff::entscheiden(&args[2..], true, out),
+        ["zugriff", "ablehnen", ..] => zugriff::entscheiden(&args[2..], false, out),
         ["kennzahlen", ..] => aufgaben::kennzahlen(&args[1..], out),
         ["arbeitsplan", "zeigen", ..] => aufgaben::arbeitsplan_zeigen(&args[2..], out),
         ["arbeitsplan", "vorlegen", ..] => aufgaben::arbeitsplan_vorlegen(&args[2..], out),

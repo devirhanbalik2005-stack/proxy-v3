@@ -23,6 +23,16 @@
 //! - AUFTRAG-08 kein Start außerhalb des Arbeitsordners, auch nicht über eine Junction, mit dem
 //!   Proxy im Arbeitsordner oder beim Fortsetzen.
 //!
+//! Schritt 6b (Teil B, ADR-038): Arbeitsordner auf dem Laufwerk des Testprogramms, `zugriff =
+//! laufwerk`. Die Verwaltung bleibt, wo sie ist.
+//!
+//! - AUFTRAG-09 ein Ja gilt für einen Ordner; falsche Zeichen, leere Eingabe, Unterbrechung, Neustart
+//!   und Nein ändern nichts.
+//! - AUFTRAG-10 ein Ja gilt nicht nebenan, nicht für Skripte und nicht im nächsten Auftrag; nach fünf
+//!   Rückfragen ist Schluss.
+//! - AUFTRAG-11 Broker, Sandbox, Verwaltung, Zugangsdaten und `.git` bleiben zu, auch zum Lesen.
+//! - AUFTRAG-12 Lesen außerhalb des Projekts und auf dem anderen Laufwerk; Schreiben dorthin nie.
+//!
 //! Läuft NUR in der Windows-CI (Job `gcc-einzelschritte`) mit dem Wegwerf-AppContainer-Profil:
 //!
 //! ```text
@@ -50,6 +60,10 @@ mod broker_start;
 
 #[path = "gemeinsam/einsichtpruefung.rs"]
 mod einsichtpruefung;
+
+#[path = "gemeinsam/laufwerkfaelle.rs"]
+#[allow(dead_code)] // `werkstatt` ist für den Testbroker
+mod laufwerkfaelle;
 
 #[path = "gemeinsam/schreibfaelle.rs"]
 mod schreibfaelle;
@@ -89,7 +103,8 @@ fn auftrag_e2e_mit_echtem_broker() {
     let quelle = LauncherQuelle {
         erhoeht_erlaubt_ci: u.erhoeht,
     };
-    let mut w = Werkstatt::mit_broker(server.port, quelle, |_| [u.exe, u.konfig, pruefling]);
+    let programme = [u.exe, u.konfig, pruefling];
+    let mut w = Werkstatt::mit_broker(server.port, quelle, |_| programme.clone());
 
     // AUFTRAG-00
     w.einrichten();
@@ -255,6 +270,33 @@ fn auftrag_e2e_mit_echtem_broker() {
     schreibfaelle::ausserhalb(&mut w, &alle);
     schreibfaelle::fortsetzen(&w, &server, &alle);
     println!("AUFTRAG-08 ok: außerhalb des Arbeitsordners startet nichts");
+
+    // AUFTRAG-09
+    let (_ordner, alle) = laufwerkfaelle::auf_das_laufwerk(&mut w);
+    let bericht = laufwerkfaelle::ja_fuer_einen_ordner(&w, &server, &alle);
+    nachrechnen(&bericht);
+    laufwerkfaelle::ohne_ja_keine_aenderung(&w, &server, &alle);
+    println!("AUFTRAG-09 ok: geschrieben nur nach dem Ja des Menschen:");
+    println!("{bericht}");
+
+    // AUFTRAG-10
+    laufwerkfaelle::ja_gilt_nur_dort(&w, &server, &alle);
+    laufwerkfaelle::startwirkung_im_projekt(&w, &server);
+    laufwerkfaelle::nach_fuenf_ist_schluss(&w, &server, &alle);
+    println!("AUFTRAG-10 ok: ein Ja gilt nur für seinen Ordner und Auftrag");
+
+    // AUFTRAG-11
+    let mut zu = programme.to_vec();
+    zu.push(PathBuf::from(&w.einstellungen));
+    zu.push(PathBuf::from(&w.einstellungen).with_file_name("profile.toml"));
+    let bericht = laufwerkfaelle::gesperrtes_bleibt_zu(&w, &server, &alle, &zu);
+    nachrechnen(&bericht);
+    println!("AUFTRAG-11 ok: der Proxy selbst und Zugangsdaten bleiben zu");
+
+    // AUFTRAG-12
+    laufwerkfaelle::lesen_ausserhalb(&w, &server, &alle);
+    laufwerkfaelle::andere_laufwerke(&w, &server, &alle);
+    println!("AUFTRAG-12 ok: anderes Laufwerk nur gelesen");
 
     let (code, _, err) = rufen(&["pruefen", "--db", &pfad(&w.db)]);
     assert_eq!(code, 0, "{err}");

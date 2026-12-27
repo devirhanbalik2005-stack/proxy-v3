@@ -6,6 +6,9 @@
 //! Abgelehnt werden `..`, Pfade außerhalb und alles, was [`proxy_policy::path::canonicalize`]
 //! ablehnt (Gerätepfade, UNC, Datenströme, reservierte Namen, 8.3-Namen, Punkt oder Leerzeichen am
 //! Ende). Die Prüfung ist lexikalisch; Links prüft [`Arbeitsordner::ohne_links`] am Dateisystem.
+//!
+//! Darf eine Sitzung auch außerhalb lesen (Schritt 6b, ADR-038), löst [`Arbeitsordner::absolut`] den
+//! vollständigen Pfad auf. Ob er erlaubt ist, entscheidet wie immer die Richtlinie.
 
 use proxy_policy::path::{canonicalize, CanonPath, PathFlavor};
 
@@ -58,12 +61,15 @@ pub(crate) fn anzeige(relativ: &str) -> String {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Arbeitsordner {
     wurzel: CanonPath,
+    /// Pfade darin heißen vollständig statt relativ ([`Arbeitsordner::absolut`]).
+    vollstaendig: bool,
 }
 
 /// Ein aufgelöster Pfad des Modells.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ModellPfad {
-    /// Relativ zum Arbeitsordner, Trenner `/`; leer für den Arbeitsordner selbst.
+    /// Relativ zum Arbeitsordner, Trenner `/`; leer für den Arbeitsordner selbst. Außerhalb
+    /// ([`Arbeitsordner::absolut`]) der vollständige Pfad, auch mit `/`.
     pub relativ: String,
     /// Absolut in der Schreibweise des Systems (für Richtlinie und Dateisystem).
     pub absolut: String,
@@ -87,7 +93,31 @@ impl Arbeitsordner {
             pfad: pfad.to_owned(),
             grund: e.to_string(),
         })?;
-        Ok(Arbeitsordner { wurzel })
+        Ok(Arbeitsordner {
+            wurzel,
+            vollstaendig: false,
+        })
+    }
+
+    /// Löst einen vollständigen Pfad dieses Systems auf. Der Ordner dazu ist das Laufwerk (`E:\`) oder
+    /// `/`; alles darin heißt mit vollem Pfad, damit das Modell den Namen weiterverwenden kann.
+    pub fn absolut(roh: &str) -> Result<(Self, ModellPfad), IndexFehler> {
+        Self::absolut_mit(roh, PathFlavor::native())
+    }
+
+    fn absolut_mit(roh: &str, schreibweise: PathFlavor) -> Result<(Self, ModellPfad), IndexFehler> {
+        let fehler = |e: proxy_policy::path::PathError| IndexFehler::Pfad {
+            pfad: roh.to_owned(),
+            grund: e.to_string(),
+        };
+        let ziel = canonicalize(roh.trim(), schreibweise).map_err(fehler)?;
+        let oben = ziel.prefixes().into_iter().next().unwrap_or_default();
+        let ordner = Arbeitsordner {
+            wurzel: canonicalize(&oben, schreibweise).map_err(fehler)?,
+            vollstaendig: true,
+        };
+        let p = ordner.pfad_aus(ziel.components().to_vec(), None);
+        Ok((ordner, p))
     }
 
     /// Der Ordner existiert, ist ein Ordner und selbst kein Link.
@@ -127,7 +157,11 @@ impl Arbeitsordner {
             absolut.push_str(k);
         }
         ModellPfad {
-            relativ: komponenten.join("/"),
+            relativ: if self.vollstaendig {
+                absolut.replace(self.trenner(), "/")
+            } else {
+                komponenten.join("/")
+            },
             absolut,
             komponenten,
             hinweis,
@@ -272,7 +306,7 @@ impl Arbeitsordner {
                         ks.push(n);
                         IndexFehler::Schreibweise {
                             pfad: p.relativ.clone(),
-                            echt: ks.join("/"),
+                            echt: self.pfad_aus(ks, None).relativ,
                         }
                     }
                     None => IndexFehler::Fehlt {
@@ -298,6 +332,58 @@ impl Arbeitsordner {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Schritt 6b: Pfade außerhalb heißen vollständig und bleiben so verwendbar; Umwege, Netzpfade
+    /// und relative Pfade nimmt die Auflösung nicht an.
+    #[test]
+    fn vollstaendige_pfade() {
+        for (art, roh, wurzel, absolut, anzeige) in [
+            (
+                PathFlavor::Windows,
+                r"d:/Daten\a.c",
+                r"D:\",
+                r"D:\Daten\a.c",
+                "D:/Daten/a.c",
+            ),
+            (PathFlavor::Windows, r"D:\", r"D:\", r"D:\", "D:/"),
+            (
+                PathFlavor::Posix,
+                "/daten//a.c",
+                "/",
+                "/daten/a.c",
+                "/daten/a.c",
+            ),
+        ] {
+            let (ao, p) = Arbeitsordner::absolut_mit(roh, art).expect(roh);
+            assert_eq!(ao.wurzel(), wurzel, "{roh}");
+            assert_eq!((p.absolut.as_str(), p.relativ.as_str()), (absolut, anzeige));
+            let kind = ao.kind(&p, "b.h");
+            assert!(kind.relativ.ends_with("/b.h") && !kind.relativ.contains('\\'));
+            let (_, wieder) = Arbeitsordner::absolut_mit(&kind.relativ, art).expect("wieder");
+            assert_eq!(wieder.absolut, kind.absolut, "{roh}");
+        }
+        for roh in [
+            r"\\server\freigabe\a.c",
+            r"\\?\D:\a.c",
+            r"D:a.c",
+            r"D:\x\..\a.c",
+            r"D:\PROGRA~1\a.c",
+            r"D:\a.c:strom",
+            r"daten\a.c",
+            "",
+        ] {
+            assert!(
+                Arbeitsordner::absolut_mit(roh, PathFlavor::Windows).is_err(),
+                "{roh}"
+            );
+        }
+        for roh in ["daten/a.c", "/daten/../a.c"] {
+            assert!(
+                Arbeitsordner::absolut_mit(roh, PathFlavor::Posix).is_err(),
+                "{roh}"
+            );
+        }
+    }
 
     fn posix() -> Arbeitsordner {
         Arbeitsordner::mit_schreibweise("/proj/clib", PathFlavor::Posix).expect("ordner")
