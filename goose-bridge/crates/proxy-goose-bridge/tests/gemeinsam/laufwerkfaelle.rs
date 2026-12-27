@@ -5,6 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
+use proxy_context::sha256_hex;
 use proxy_goose_bridge::bereiche::{
     GRUND_ABGELEHNT, GRUND_BEREICH, GRUND_FRAGE_DATEI, GRUND_FRAGE_ORDNER, GRUND_ZUGANGSDATEN,
     REGEL_GESPERRT,
@@ -12,7 +13,7 @@ use proxy_goose_bridge::bereiche::{
 use proxy_goose_bridge::cli::BrokerQuelle;
 use proxy_goose_bridge::lesewerkzeuge::LESEN_VOLL;
 use proxy_goose_bridge::startwirkung::GRUND_VERSIONSVERWALTUNG;
-use proxy_tasks::{TaskState, WriteAccessRequest};
+use proxy_tasks::{TaskState, WriteAccessRequest, PROGRAM_STORED_EVENT};
 use serde_json::{json, Value};
 
 use crate::gemeinsam::auftraghilfe::{Journalquelle, Tippt, Werkstatt};
@@ -38,10 +39,29 @@ pub fn basis() -> PathBuf {
     p
 }
 
+/// Nur der eigene Benutzer, SYSTEM und Administratoren dürfen in `ordner` schreiben, wie es der Event
+/// Store und die Einstellungsdatei verlangen. Unter `AppData` ist das schon so. Neue Ordner auf einem
+/// zweiten Laufwerk oder direkt unter `C:\` erben dagegen Schreibrechte für alle Benutzer.
+pub fn nur_eigene_rechte(ordner: &Path) {
+    if cfg!(windows) {
+        let ich = std::env::var("USERNAME").expect("USERNAME");
+        let aus = std::process::Command::new("icacls")
+            .arg(ordner)
+            .arg("/inheritance:r")
+            .args(["/grant", "*S-1-5-18:(OI)(CI)F"])
+            .args(["/grant", "*S-1-5-32-544:(OI)(CI)F"])
+            .args(["/grant", &format!("{ich}:(OI)(CI)F")])
+            .output()
+            .expect("icacls");
+        assert!(aus.status.success(), "icacls: {aus:?}");
+    }
+}
+
 /// Werkstatt mit Testbroker, Arbeitsordner und Zugriff auf die Laufwerke. `verwaltung/broker.conf` nennt
 /// einen Ordner der Sandbox.
 pub fn werkstatt(port: u16) -> (Werkstatt, PathBuf) {
     let mut w = Werkstatt::mit_broker_in(&basis(), port, Journalquelle::default(), |v| {
+        nur_eigene_rechte(v);
         let konfig = v.join("broker.conf");
         let sandbox = v.parent().expect("oben").join("sandbox");
         let text = format!("version = 1\narbeit_basis = {}\n", pfad(&sandbox));
@@ -349,7 +369,8 @@ pub fn abbrechen<Q: BrokerQuelle>(w: &Werkstatt<Q>) {
 
 /// Gesperrtes wird nie angefragt und nie gelesen: der Proxy selbst, die Sandbox, ein Ordner des
 /// Menschen, Zugangsdaten, `.git`, und ein Link dorthin. Im Projekt gilt das für Zugangsdaten auch.
-/// `mehr` sind weitere Orte, die es schon gibt. Gibt den Bericht zurück.
+/// `mehr` sind weitere Orte, die es schon gibt. Der Prüfling darf darunter sein: Ihn ersetzt nur der
+/// Harness selbst, durch das gebaute Testprogramm. Gibt den Bericht zurück.
 pub fn gesperrtes_bleibt_zu<Q: BrokerQuelle>(
     w: &Werkstatt<Q>,
     s: &Skriptserver,
@@ -405,8 +426,14 @@ pub fn gesperrtes_bleibt_zu<Q: BrokerQuelle>(
     let (code, bericht, gespraech) = w.auftrag(&ALLES_JA);
     assert_eq!(code, 0, "{gespraech}\n{bericht}");
     assert_eq!(anfragen(w, &task), []);
+    let abgelegt = w.ereignisse(PROGRAM_STORED_EVENT).pop();
     for ((p, grund), alt) in zu.iter().zip(vorher) {
-        assert_eq!(std::fs::read(p).ok(), alt, "{}", p.display());
+        let neu = std::fs::read(p).ok();
+        if neu != alt {
+            assert!(p.ends_with("pruefling.exe"), "geändert: {}", p.display());
+            let sha = sha256_hex(&neu.expect("Prüfling"));
+            assert_eq!(abgelegt.as_ref().expect("abgelegt")["sha256"], sha.as_str());
+        }
         let e = entscheidungen(w, p);
         assert!(e.len() >= 3, "{}: {e:?}", p.display());
         for (art, wirkung, warum) in e {

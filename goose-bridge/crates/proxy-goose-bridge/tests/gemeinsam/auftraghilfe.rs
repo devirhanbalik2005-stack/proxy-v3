@@ -239,11 +239,12 @@ impl<Q: BrokerQuelle> Werkstatt<Q> {
         let proj = wurzel.join("rechner");
         let verwaltung = wurzel.join("verwaltung");
         std::fs::create_dir(&verwaltung).expect("mkdir");
+        // zuerst: `pfade` darf die Rechte des noch leeren Ordners setzen
+        let [exe, konfig, pruefling] = pfade(&verwaltung).map(|p| pfad(&p));
         let profil = verwaltung.join("profile.toml");
         std::fs::write(&profil, profil_mit_planer(port)).expect("profil");
         let datei = verwaltung.join("einstellungen.conf");
         let db = verwaltung.join("events.db");
-        let [exe, konfig, pruefling] = pfade(&verwaltung).map(|p| pfad(&p));
         std::fs::write(
             &datei,
             format!(

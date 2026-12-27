@@ -59,7 +59,15 @@ fn ja_gilt_nur_dort() {
 fn gesperrtes_bleibt_zu() {
     let _n = nacheinander();
     let (_rt, s, w, alle) = aufbau();
-    laufwerkfaelle::gesperrtes_bleibt_zu(&w, &s, &alle, &[]);
+    // Unter Linux und macOS zählt nur der Arbeitsordner: Dort liest das Modell diese Pfade im Projekt
+    let namen: &[&str] = if cfg!(windows) {
+        &["pruefling.exe", "broker.conf", "profile.toml"]
+    } else {
+        &[]
+    };
+    let v = w.wurzel.join("verwaltung");
+    let zu: Vec<_> = namen.iter().map(|n| v.join(n)).collect();
+    laufwerkfaelle::gesperrtes_bleibt_zu(&w, &s, &alle, &zu);
 }
 
 /// Dasselbe für den Proxy selbst. Er liegt hier neben dem Arbeitsordner, unter Windows also auf einem
@@ -364,6 +372,7 @@ fn programm_erkennt_sein_laufwerk() {
         let o = real(ordner.path());
         let v = o.join("Proxy");
         std::fs::create_dir_all(&v).expect("mkdir");
+        laufwerkfaelle::nur_eigene_rechte(&v);
         std::fs::create_dir_all(o.join("Projekte")).expect("mkdir");
         let programm = v.join("proxy-goose.exe");
         std::fs::copy(env!("CARGO_BIN_EXE_proxy-goose"), &programm).expect("copy");
