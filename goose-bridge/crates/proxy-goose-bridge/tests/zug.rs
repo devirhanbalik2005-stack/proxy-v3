@@ -1131,3 +1131,83 @@ fn werkzeugaufruf_als_text_wird_nicht_ausgefuehrt() {
         );
     }
 }
+
+/// ADR-042: Formprüfung im ganzen Zug mit den echten Werkzeugen von Goose. Der erste Aufruf ist einer
+/// aus der Messung K2b, der `library.json` zerstörte (dort erst nach einem Prüflauf bemerkt); der
+/// zweite lässt in C eine Klammer weg. Beide Hinweise stehen schon in der nächsten Anfrage, die
+/// Dateien bleiben, wie das Modell sie schrieb, und jedes Lesen hat seine Entscheidung.
+#[test]
+fn formfehler_vor_dem_naechsten_schritt() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let d: Value = serde_json::from_str(include_str!("daten/json_k2b.json")).expect("json");
+    let basis = d["basis"].as_str().expect("basis");
+    let (alt, neu) = (
+        d["faelle"][0]["alt"].as_str().expect("alt"),
+        d["faelle"][0]["neu"].as_str().expect("neu"),
+    );
+    let zeile = "int a(void){return 1;}";
+    let kaputt = "int a(void){return 5;";
+    let schreibaufruf = |pfad: &str, inhalt: &str| Chat {
+        werkzeug: Some((
+            "write".to_owned(),
+            json!({ "path": pfad, "content": inhalt }),
+        )),
+        ..Chat::default()
+    };
+    let server = rt.block_on(Skriptserver::starten(skript(
+        ALIAS,
+        vec![
+            editaufruf("library.json", alt, neu),
+            editaufruf("src/a.c", zeile, kaputt),
+            editaufruf("src/a.c", kaputt, "int a(void){return 5;}"),
+            schreibaufruf("geheim/y.json", "{ merkwort"),
+            schreibaufruf("daten.json", "{\"a\": 1}\n"),
+            text("Done."),
+            text("Done."),
+        ],
+    )));
+    let a = Zugaufbau::neu(server.port, true);
+    schreibwerkzeuge_erlauben(&a);
+    schreiben(&a.proj, "library.json", basis);
+    schreiben(&a.proj, "geheim/x.txt", "x\n");
+    a.plan_freigeben("t1", &a.proj);
+    let (_, out, err) = a.zug_mit_broker("t1", &a.session, &pfad(&a.proj));
+    let anfragen = chat_anfragen(&server);
+    assert!(anfragen.len() >= 6, "{err}\n{out}");
+    let t = benutzertext(&anfragen[1]);
+    assert!(
+        t.contains(
+            "[proxy edit] library.json is not valid JSON after this change: line 447, column 53: \
+             expected"
+        ) && t.contains("\\n447→"),
+        "{t}"
+    );
+    let t = benutzertext(&anfragen[2]);
+    assert!(
+        t.contains(
+            "[proxy edit] src/a.c has an unclosed bracket after this change: the '{' at line 2, \
+             column 12 is never closed"
+        ),
+        "{t}"
+    );
+    // Danach nichts mehr: C ist heil, `geheim` nicht lesbar, das letzte JSON gültig
+    let t = benutzertext(&anfragen[5]);
+    assert_eq!(t.matches("[proxy edit]").count(), 2, "{t}");
+    assert_eq!(
+        std::fs::read_to_string(a.proj.join("library.json")).expect("library.json"),
+        basis.replacen(alt, neu, 1),
+        "die Prüfung ändert nichts"
+    );
+    let gelesen: Vec<Value> = a
+        .ereignisse("policy.decision")
+        .into_iter()
+        .filter(|p| p["action"]["tool"] == proxy_goose_bridge::aenderungen::FORM)
+        .collect();
+    assert_eq!(gelesen.len(), 5, "{gelesen:?}");
+    assert!(gelesen.iter().all(|p| p["action"]["category"] == "read"));
+    // Eine Ablehnung hier darf nicht heißen, dass der Schreibaufruf abgelehnt war
+    assert!(gelesen
+        .iter()
+        .all(|p| p["goose"]["tool_request_id"].is_null() && p["goose"]["nach_aufruf"].is_string()));
+}
