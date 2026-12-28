@@ -154,6 +154,7 @@ pub(crate) fn filtern<F: FsCheck + Send + Sync + 'static>(
     zustand: &str,
     registry: bool,
     build: Result<(), String>,
+    start: Result<(), String>,
     mut erweiterungen: Vec<ExtensionConfig>,
 ) -> (Vec<ExtensionConfig>, Angebot) {
     let mut angebot = Angebot::default();
@@ -161,10 +162,16 @@ pub(crate) fn filtern<F: FsCheck + Send + Sync + 'static>(
         if name == lesen::WISSEN && werkzeug != lesen::MEMORY && !registry {
             return Some("no clib registry is configured".to_owned());
         }
-        if voll == crate::pruefung::WERKZEUG_VOLL {
-            if let Err(g) = &build {
+        for (werkzeug, moeglich) in [
+            (crate::pruefung::WERKZEUG_VOLL, &build),
+            (crate::start::WERKZEUG_VOLL, &start),
+        ] {
+            if let (true, Err(g)) = (voll == werkzeug, moeglich) {
                 return Some(g.clone());
             }
+        }
+        if voll == crate::dateien::LOESCHEN_VOLL && bridge.strangpfade(sitzung).is_some() {
+            return Some(crate::dateien::GRUND_ARBEITSKOPIE.to_owned());
         }
         bridge.werkzeug_aussichtslos(sitzung, zustand, voll)
     };
@@ -224,6 +231,7 @@ pub fn text(art: Zugart, angebot: &Angebot) -> String {
 
 fn text_fuer(art: Zugart, angebot: &Angebot, system: &str) -> String {
     let build = angebot.hat(crate::pruefung::WERKZEUG_VOLL);
+    let start = build && angebot.hat(crate::start::WERKZEUG_VOLL);
     let plan = matches!(art, Zugart::Plan);
     let mut t = String::new();
     if plan {
@@ -255,13 +263,20 @@ fn text_fuer(art: Zugart, angebot: &Angebot, system: &str) -> String {
             "Nothing can be compiled or tested in this session. Check your changes by reading the \
              changed files once more."
         });
+        if start {
+            t.push_str(
+                " Only `proxy_verify__start` runs the program of the project, with the arguments and \
+                 the input text that you choose.",
+            );
+        }
     }
     t.push_str("\n\n# How you work\n\n");
     let schritte: Vec<&str> = if plan {
         let mut s = vec![
             "Read the task, then the code it touches and the files next to it.",
-            "Make as few steps as possible. Split the work only where the first part can be \
-             checked without the second.",
+            "Make as few steps as possible, at most four. Split the work only where the first part \
+             can be checked without the second. Every step changes files; reading, analysing and \
+             testing belong to the step that makes the change.",
             "Name for each step the files you expect to change and criteria that can be checked.",
         ];
         if angebot.hat(crate::planung::WERKZEUG_VOLL) {
@@ -284,6 +299,13 @@ fn text_fuer(art: Zugart, angebot: &Angebot, system: &str) -> String {
                  first error it names and build again. Do not build again before a file has \
                  changed.",
             );
+            if start {
+                s.push(
+                    "If the change affects what the program does, start it with \
+                     `proxy_verify__start`: once as the task describes it, once with wrong input. \
+                     Compare output and exit code with the task and fix what differs.",
+                );
+            }
             s.push("When the build has passed and the task is done, finish.");
         } else {
             s.push("When the task is done, finish.");
@@ -322,7 +344,7 @@ fn text_fuer(art: Zugart, angebot: &Angebot, system: &str) -> String {
 }
 
 /// Was ein Werkzeug tut, als Satz hinter seinem Namen.
-const SAETZE: [(&str, &str); 18] = [
+const SAETZE: [(&str, &str); 20] = [
     ("tree", "lists the files and directories below a path."),
     (
         "edit",
@@ -330,6 +352,11 @@ const SAETZE: [(&str, &str); 18] = [
          first.",
     ),
     ("write", "creates a file or replaces its whole content."),
+    (
+        crate::dateien::LOESCHEN_VOLL,
+        "deletes a file that you created in this task. Never empty a file to get rid of it, delete \
+         it.",
+    ),
     ("read_image", "shows an image file."),
     (lesen::LESEN_VOLL, "reads a file or some of its lines."),
     (lesen::SUCHEN_VOLL, "finds text in files."),
@@ -370,6 +397,10 @@ const SAETZE: [(&str, &str); 18] = [
         crate::pruefung::WERKZEUG_VOLL,
         "compiles and tests the current files with the approved check plan. Call it before you \
          finish the task.",
+    ),
+    (
+        crate::start::WERKZEUG_VOLL,
+        "starts the program in app/ once in the sandbox and shows its output and exit code.",
     ),
     (
         crate::planung::WERKZEUG_VOLL,

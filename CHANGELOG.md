@@ -846,6 +846,9 @@
   zeigen|freigeben|ablehnen`, die Einstellungen `zugriff` und `gesperrt`, der Abschnitt „Außerhalb des Projekts“ im Bericht.
 - Schritt 6, MA-07 und MA-08: Als Text geschriebene Werkzeugaufrufe und gleiche Fehler stehen im Event Store und halten
   sichtbar an; der Bericht nennt jede ungeprüfte Datei.
+- ADR-041 (freigegeben am 28.12.2026, 18:48): Das Modell kann das Programm eines eigenen Projekts in der Sandbox starten
+  (`proxy_verify__start`, mit Argumenten und Eingabetext) und Dateien löschen, die es im selben Auftrag selbst angelegt hat
+  (`proxy_files__delete`, mit Kopie). Beides steht im Bericht. Das Modell erfährt den Aufbau des Projekts.
 
 ### Sicherheit
 - Schritt 6b: Der Proxy selbst, Windows, installierte Programme, `AppData` und Zugangsdaten sind auch zum Lesen gesperrt, auf
@@ -910,6 +913,10 @@
 - V-01, V-02 (ADR-039): Zeilenanzeige `12→Text` statt `12|Text`, weil Zeilen einer Markdown-Tabelle selbst mit `|`
   beginnen. Die Hilfe nach einem `edit` ohne Treffer nennt mitkopierte Zeichen der Anzeige. Neuer Hinweis, wenn alter
   und neuer Text gleich sind.
+- `proxy-goose auftrag` (ADR-041): Jeder Auftrag beginnt als ein Schritt; das Modell teilt erst auf, wenn der nicht fertig
+  wird. Arbeitsplan und Prüfplan stehen in einer Frage, `ja` genügt. Rückfragen außerhalb des Projekts verlangen weiter den
+  Code. Kennungen und erledigte Schritte eines Plans setzt der Proxy selbst ein; ein Plan ohne offenen Schritt wird nicht
+  vorgelegt. Das Rezept der Tests liest auch `app`, darum laufen die Tests auch nach einer Änderung nur dort.
 
 ### Behoben
 - Event Store: Eine Verbindung wartet nicht mehr vergeblich, während eine andere ohne Pause schreibt („database
@@ -925,6 +932,9 @@
 
 - Ein Fehler des Modellservers, mit dem Goose einen Zug beendet, steht jetzt in den `notizen` der Ausgabe
   (`model error: …`). Vorher endete der Zug ohne Angabe eines Grundes.
+
+- Leere Quellen und gleiche Dateinamen in `app` und `src` meldet `build` vor dem Lauf mit Datei und Ausweg, ohne einen
+  Lauf zu verbrauchen (ADR-041). Vorher kam nur, dass sich die Dateien nicht zusammenstellen ließen.
 
 ### CI
 - Format und Clippy der Anbindung laufen als eigener Job `bridge-lint` neben den Tests; die Tests übersetzen mit

@@ -86,6 +86,15 @@ const VORLAGE: [(&str, &str); 5] = [
         include_str!("../vorlagen/projekt/test_beispiel.c"),
     ),
 ];
+/// Aufbau eines eigenen Projekts für das Modell, in jeder Nachricht zum Planen und zu einem Schritt
+/// (ADR-041). In der Praxisprobe legte es ein zweites Hauptprogramm in `src` an, weil ihm das niemand
+/// gesagt hatte.
+pub(crate) const AUFBAU: &str = "Project layout: app/ holds the main program, the only file with \
+main() outside tests/. If it exists, change it instead of adding another one. src/ holds all other \
+code (.c and .h), for the program and for the tests. Each tests/test_*.c is a test program with its \
+own main() that returns 0 when it passes. Only .c files directly in these three directories are \
+built. No file name may occur in both app/ and src/, and no .c or .h file may be empty.";
+
 const HUELLE: &str = include_str!("../vorlagen/projekt/huelle.h");
 const ALLE: &str = include_str!("../vorlagen/projekt/alle.c");
 const REGELN: &str = include_str!("../vorlagen/projekt/regeln.toml");
@@ -554,8 +563,12 @@ pub fn pruefplan(p: &Projekt) -> PlanVorlage {
                     "src/*.h",
                     "tests/*.c",
                     "tests/*.h",
+                    // für `proxy_verify__start` (ADR-041)
+                    "app/*.c",
+                    "app/*.h",
                     "huelle.h",
                     "alle.c",
+                    crate::start::BEIGABE,
                 ]),
                 quellen: s(&["src/*.c", "alle.c"]),
                 optionen: test_optionen,
@@ -563,13 +576,17 @@ pub fn pruefplan(p: &Projekt) -> PlanVorlage {
                 ziel: PlanZiel::Programm("tests.exe".to_owned()),
                 abbildung: Vec::new(),
                 einzeldateien: Vec::new(),
-                beigaben: [("huelle.h", HUELLE), ("alle.c", ALLE)]
-                    .into_iter()
-                    .map(|(name, inhalt)| Beigabe {
-                        name: name.to_owned(),
-                        inhalt: inhalt.to_owned(),
-                    })
-                    .collect(),
+                beigaben: [
+                    ("huelle.h", HUELLE),
+                    ("alle.c", ALLE),
+                    (crate::start::BEIGABE, crate::start::START_H),
+                ]
+                .into_iter()
+                .map(|(name, inhalt)| Beigabe {
+                    name: name.to_owned(),
+                    inhalt: inhalt.to_owned(),
+                })
+                .collect(),
                 testprogramme: Some(Testprogramme {
                     muster: s(&["tests/test_*.c"]),
                     huelle: "huelle.h".to_owned(),

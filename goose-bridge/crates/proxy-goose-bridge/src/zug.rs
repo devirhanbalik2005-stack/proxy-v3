@@ -618,6 +618,7 @@ pub fn erweiterungen_mit_frist(build_frist: Option<u64>) -> Vec<ExtensionConfig>
             available_tools: DEVELOPER_WERKZEUGE.map(str::to_owned).to_vec(),
         },
         crate::pruefung::erweiterung_mit_frist(build_frist),
+        crate::dateien::erweiterung(),
         crate::lesewerkzeuge::erweiterung_index(),
         crate::lesewerkzeuge::erweiterung_wissen(),
     ]
@@ -826,6 +827,7 @@ async fn goose_zug_ausfuehren<F: FsCheck + Send + Sync + 'static>(
         ),
         || bridge.lesewerkzeuge_fuer(angaben.registry.as_deref(), server.kontext, &eigene),
     )?;
+    let _dateien = bridge.dateiwerkzeuge_fuer(&eigene);
     // IK-1c (H-V4, H-V7, H-V8): Budget, Registry und S1 der Schichten zu Zugbeginn und nach einer
     // Verdichtung; ein zu kleiner Kontext ist ein Fehler, bevor der Zug beginnt
     // H-V8 (D-H8): Zusammenfassungen nur mit S1 im Profil
@@ -885,12 +887,16 @@ async fn goose_zug_ausfuehren<F: FsCheck + Send + Sync + 'static>(
             let build = bridge
                 .mit_ablage(|a| crate::pruefung::build_moeglich(a.tm(), &angaben.task_id))
                 .unwrap_or_else(|| Err("event store not available".to_owned()));
+            let start = bridge
+                .mit_ablage(|a| crate::start::moeglich(a.tm(), &angaben.task_id))
+                .unwrap_or_else(|| Err("event store not available".to_owned()));
             let (e, angebot) = grundanweisung::filtern(
                 bridge,
                 sitzung,
                 task_zustand.as_str(),
                 lesen.registry().is_some(),
                 build,
+                start,
                 erweiterungen,
             );
             let mut text = grundanweisung::text(teile.art, &angebot);

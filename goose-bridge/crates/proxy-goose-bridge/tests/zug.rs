@@ -82,6 +82,7 @@ fn zug_baut_und_schliesst_den_task_ab() {
         a.werkzeuge_bestand(),
         [
             "edit",
+            proxy_goose_bridge::dateien::LOESCHEN_VOLL,
             "proxy_index__artifact",
             "proxy_index__callers",
             "proxy_index__includes",
@@ -93,6 +94,7 @@ fn zug_baut_und_schliesst_den_task_ab() {
             "proxy_knowledge__describe",
             "proxy_knowledge__find_function",
             WERKZEUG_VOLL,
+            proxy_goose_bridge::start::WERKZEUG_VOLL,
             "read_image",
             "tree",
             "write",

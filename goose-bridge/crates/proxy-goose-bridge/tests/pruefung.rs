@@ -10,6 +10,7 @@ use gemeinsam::pruefaufbau::{
 };
 use gemeinsam::{anfrage, erlaubt, pruefen};
 use proxy_goose_bridge::pruefung::{self, KeinBroker, ERWEITERUNG, WERKZEUG, WERKZEUG_VOLL};
+use proxy_goose_bridge::start;
 use proxy_policy::fs::FakeFs;
 use proxy_sandbox::prueflauf::Fristen;
 use proxy_sandbox::pruefplan::dateistand;
@@ -27,8 +28,9 @@ async fn pass_mit_nachweis_und_abschluss() {
 
     // Werkzeugliste wie für Goose
     let werkzeuge = c.list_all_tools().await.expect("tools");
-    assert_eq!(werkzeuge.len(), 1);
+    assert_eq!(werkzeuge.len(), 2);
     assert_eq!(werkzeuge[0].name, WERKZEUG);
+    assert_eq!(werkzeuge[1].name, start::WERKZEUG);
     assert_eq!(
         werkzeuge[0].input_schema["properties"]["recipe"]["type"],
         "string"
@@ -283,9 +285,13 @@ fn erweiterung_fuer_goose() {
             ..
         } => {
             assert_eq!(name, ERWEITERUNG);
-            assert_eq!(available_tools, vec![s(WERKZEUG)]);
+            assert_eq!(available_tools, vec![s(WERKZEUG), s(start::WERKZEUG)]);
         }
         andere => panic!("Builtin erwartet: {andere:?}"),
     }
     assert_eq!(WERKZEUG_VOLL, format!("{ERWEITERUNG}__{WERKZEUG}"));
+    assert_eq!(
+        start::WERKZEUG_VOLL,
+        format!("{ERWEITERUNG}__{}", start::WERKZEUG)
+    );
 }

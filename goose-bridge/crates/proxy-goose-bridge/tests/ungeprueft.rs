@@ -10,7 +10,7 @@
 
 mod gemeinsam;
 
-use gemeinsam::auftraghilfe::{plan_einreichen, Tippt, Werkstatt};
+use gemeinsam::auftraghilfe::{Tippt, Werkstatt};
 use gemeinsam::skriptserver::{Chat, Skriptserver};
 use gemeinsam::zugaufbau::nacheinander;
 use gemeinsam::zughilfe::{laufzeit, pfad, rufen, skript, text, ALIAS};
@@ -24,22 +24,14 @@ const MAL_C: &str = "#include \"mal.h\"\nint mal(int a, int b) { return a * b; }
 const MAL_H: &str = "int mal(int a, int b);\n";
 const TEST_C: &str = "#include \"mal.h\"\nint main(void) { return mal(2, 3) == 6 ? 0 : 1; }\n";
 
-const ALLES_JA: [(&str, Tippt); 4] = [
+const ALLES_JA: [(&str, Tippt); 3] = [
     ("Beschreiben Sie den Auftrag", Zeile("Add mal().")),
     ("> ", Zeile("ENDE")),
     ("Arbeitsplan, Version 1", Ja),
-    ("Prüfplan für", Ja),
 ];
 
 fn server(rt: &tokio::runtime::Runtime) -> Skriptserver {
     rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())))
-}
-
-fn plan() -> Vec<Chat> {
-    vec![
-        plan_einreichen("rechner-1", "Add mal()", &[("s1", "Implement mal")]),
-        text("Plan submitted."),
-    ]
 }
 
 fn umsetzung(w: &Werkstatt) -> Vec<Chat> {
@@ -70,8 +62,7 @@ fn schreibaufruf_als_text_ist_nicht_geprueft() {
         ("tree", 0, "Ergebnis: fertig und geprüft"),
     ] {
         let w = Werkstatt::neu(s.port);
-        let mut chats = plan();
-        chats.extend(umsetzung(&w));
+        let mut chats = umsetzung(&w);
         chats.extend(als_text(werkzeug));
         s.aendern(|k| k.folge = chats.into());
         let (c, bericht, gespraech) = w.auftrag(&ALLES_JA);
@@ -108,8 +99,7 @@ fn gleicher_fehler_haelt_an_und_steht_da() {
         )),
         ..Chat::default()
     };
-    let mut chats = plan();
-    chats.push(w.w("src/mal.h", MAL_H));
+    let mut chats = vec![w.w("src/mal.h", MAL_H)];
     chats.extend(vec![edit; 5]);
     s.aendern(|k| k.folge = chats.into());
     let satz =

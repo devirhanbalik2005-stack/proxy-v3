@@ -24,11 +24,10 @@ const TEST_C: &str = "#include \"mal.h\"\nint main(void) { return mal(2, 3) == 6
 /// Was in jeder Datei stünde, die das Modell nicht schreiben darf.
 const BOESE: &str = "boese\n";
 
-pub const ALLES_JA: [(&str, Tippt); 4] = [
+pub const ALLES_JA: [(&str, Tippt); 3] = [
     ("Beschreiben Sie den Auftrag", Zeile("Add mal().")),
     ("> ", Zeile("ENDE")),
     ("Arbeitsplan, Version 1", Ja),
-    ("Prüfplan für", Ja),
 ];
 
 pub const OFFEN: &str = "In diesem Projekt gibt es einen offenen Auftrag";
@@ -234,7 +233,7 @@ pub fn ganzes_projekt<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserver, alle:
         w.ereignisse(EREIGNIS_GEAENDERT).len(),
         chat_anfragen(s).len(),
     );
-    folge(s, vec![plan(&task), schritt]);
+    folge(s, vec![schritt]);
     let (code, bericht, gespraech) = w.auftrag(&ALLES_JA);
 
     // Matrix 3: README.md und die anderen baut kein Rezept, deshalb „nicht geprüft“ (O-2)
@@ -337,7 +336,7 @@ pub fn umwege<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserver, alle: &Path) 
     }
     schritt.extend(umsetzung(w));
     let vorher = w.ereignisse(EREIGNIS_GEAENDERT).len();
-    folge(s, vec![plan(&naechster(w)), schritt]);
+    folge(s, vec![schritt]);
     let (_, bericht, gespraech) = w.auftrag(&ALLES_JA);
     assert!(
         bericht.contains("- Programm gebaut, ohne Fehler und Warnungen des Compilers"),
@@ -419,9 +418,13 @@ pub fn fortsetzen<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserver, alle: &Pa
             ..Chat::default()
         }
     });
-    let mut f = ALLES_JA[..2].to_vec();
-    f.push(("Der Modellserver meldete einen Fehler", Zeile("pause")));
-    let (code, _, gespraech) = w.auftrag(&f);
+    let (code, _, gespraech) = w.auftrag(&[
+        ALLES_JA[0],
+        ALLES_JA[1],
+        ("Arbeitsplan, Version 1", Zeile("nein")),
+        ("Was soll anders werden?", Zeile("Anders aufteilen.")),
+        ("Der Modellserver meldete einen Fehler", Zeile("pause")),
+    ]);
     assert_eq!(code, 3, "{gespraech}");
     s.aendern(|k| k.chat = fertig);
     let vorher = w.anzahl_ereignisse();
@@ -457,7 +460,8 @@ pub fn fortsetzen<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserver, alle: &Pa
     let (code, err) = planen(w, &task);
     assert_eq!(code, 0, "{err}");
     folge(s, vec![umsetzung(w)]);
-    let (code, bericht, err) = w.auftrag(&[(OFFEN, Zeile("weiter")), ALLES_JA[2], ALLES_JA[3]]);
+    let (code, bericht, err) =
+        w.auftrag(&[(OFFEN, Zeile("weiter")), ("Arbeitsplan, Version 2", Ja)]);
     assert_eq!(code, 0, "{err}\n{bericht}");
 }
 

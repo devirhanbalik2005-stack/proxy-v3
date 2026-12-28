@@ -35,12 +35,22 @@ const TEST_ROT: &str = "/* TEST_ROT */\nint main(void) { return 1; }\n";
 const NICHT_WEITER: &str = "Der Auftrag kommt so nicht weiter.";
 const OFFEN: &str = "In diesem Projekt gibt es einen offenen Auftrag";
 
-const ALLES_JA: [(&str, Tippt); 4] = [
+const ALLES_JA: [(&str, Tippt); 3] = [
     ("Beschreiben Sie den Auftrag", Zeile("Add mal().")),
     ("> ", Zeile("ENDE")),
     ("Arbeitsplan, Version 1", Ja),
-    ("Prüfplan für", Ja),
 ];
+
+/// Drehbuch, in dem das Modell plant: Der Mensch lehnt den ersten Plan ab und sagt zum neuen `dann`.
+fn vom_modell_geplant(dann: Tippt) -> Vec<(&'static str, Tippt)> {
+    vec![
+        ALLES_JA[0],
+        ALLES_JA[1],
+        ("Arbeitsplan, Version 1", Zeile("nein")),
+        ("Was soll anders werden?", Zeile("Anders.")),
+        ("Arbeitsplan, Version 2", dann),
+    ]
+}
 
 fn mit_antwort(marke: &'static str, wort: &'static str) -> Vec<(&'static str, Tippt)> {
     let mut f = ALLES_JA.to_vec();
@@ -87,8 +97,7 @@ fn fertiger_auftrag() {
     let rt = laufzeit();
     let s = server(&rt);
     let w = Werkstatt::neu(s.port);
-    let mut chats = plan(1);
-    chats.push(w.w("src/netz/Makefile", "all:\n"));
+    let mut chats = vec![w.w("src/netz/Makefile", "all:\n")];
     chats.push(w.w("src/netz/start.bat", "echo\n"));
     chats.push(w.w("Makefile", "all:\n"));
     chats.push(Chat {
@@ -111,13 +120,13 @@ fn fertiger_auftrag() {
     ] {
         assert!(e.contains(z), "{z:?} fehlt in: {e}");
     }
-    // Der siebte Modellaufruf: zwei in der Planung, vier abgelehnte
+    // Der fünfte Modellaufruf, nach vier abgelehnten
     let langsamster = zeile(e, "Langsamster Schritt: ");
     assert!(
-        langsamster.starts_with("Modellaufruf 7 in Schritt 1 von 1, "),
+        langsamster.starts_with("Modellaufruf 5 in Schritt 1 von 1, "),
         "{langsamster}"
     );
-    assert_eq!(t["langsamster"]["nummer"], 7);
+    assert_eq!(t["langsamster"]["nummer"], 5);
     let (ordner, _) = trace(e);
     assert_eq!(
         ordner,
@@ -128,7 +137,7 @@ fn fertiger_auftrag() {
     let beleg = t["langsamster"]["beleg"].as_str().expect("beleg");
     for teil in [
         "<td>src/netz<td>Datei mit Startwirkung<td class=\"z\">2",
-        "Langsamster einzelner Schritt: Modellantwort 7, ",
+        "Langsamster einzelner Schritt: Modellantwort 5, ",
         &format!("<code class=\"b\">{beleg}</code></p>"),
     ] {
         assert!(html.contains(teil), "{teil:?} fehlt");
@@ -144,9 +153,7 @@ fn nach_jedem_ausgang() {
     let s = server(&rt);
     let w = Werkstatt::neu(s.port);
     // gescheitert und angehalten
-    let mut chats = plan(1);
-    chats.push(w.w("tests/test_mal.c", TEST_ROT));
-    folge(&s, chats);
+    folge(&s, vec![w.w("tests/test_mal.c", TEST_ROT)]);
     let (code, bericht, _) = w.auftrag(&mit_antwort(NICHT_WEITER, "pause"));
     assert_eq!(code, 3);
     assert!(bericht.contains("Ergebnis: gescheitert"), "{bericht}");
@@ -171,8 +178,7 @@ fn nach_jedem_ausgang() {
 
     // ungeprüft: eine Datei, die kein Rezept übersetzt
     std::fs::remove_file(w.proj.join("tests/test_mal.c")).expect("remove");
-    let mut chats = plan(2);
-    chats.push(w.w("src/tief/mehr.c", "int mehr(void) { return 1; }\n"));
+    let mut chats = vec![w.w("src/tief/mehr.c", "int mehr(void) { return 1; }\n")];
     chats.extend(umsetzung(&w));
     folge(&s, chats);
     let (code, bericht, _) = w.auftrag(&ALLES_JA);
@@ -182,9 +188,7 @@ fn nach_jedem_ausgang() {
 
     // angehalten, bevor ein Schritt lief
     folge(&s, plan(3));
-    let mut f = ALLES_JA[..2].to_vec();
-    f.push(("Arbeitsplan, Version 1", Zeile("pause")));
-    let (code, bericht, _) = w.auftrag(&f);
+    let (code, bericht, _) = w.auftrag(&vom_modell_geplant(Zeile("pause")));
     assert_eq!(code, 3);
     nachrechnen(&bericht);
     assert!(
@@ -201,9 +205,7 @@ fn warten_auf_antwort() {
     let rt = laufzeit();
     let s = server(&rt);
     let w = Werkstatt::neu(s.port);
-    let mut chats = plan(1);
-    chats.extend(plan(1));
-    folge(&s, chats);
+    folge(&s, plan(1));
     let args = [
         "auftrag",
         "--projekt",
@@ -293,10 +295,9 @@ fn gleichzeitige_schritte_und_unterbrechung() {
         k.je = vec![je("s1", Vec::new()), je("s2", Vec::new())];
         k.chat = ausfall;
     });
-    let (code, bericht, gespraech) = w.auftrag(&mit_antwort(
-        "Der Modellserver meldete einen Fehler",
-        "pause",
-    ));
+    let mut f = vom_modell_geplant(Ja);
+    f.push(("Der Modellserver meldete einen Fehler", Zeile("pause")));
+    let (code, bericht, gespraech) = w.auftrag(&f);
     assert_eq!(code, 3, "{gespraech}");
     nachrechnen(&bericht);
 
@@ -344,7 +345,7 @@ fn beschaedigte_messdaten() {
     let mut chats = plan(1);
     chats.extend(umsetzung(&w));
     folge(&s, chats);
-    let (code, bericht, _) = w.auftrag(&ALLES_JA);
+    let (code, bericht, _) = w.auftrag(&vom_modell_geplant(Ja));
     assert_eq!(code, 0);
     let spur = w.auftragsordner("rechner-1").join("spur");
     let mut dateien: Vec<(PathBuf, String)> = alle_texte(&spur);
@@ -434,9 +435,7 @@ fn ohne_messung() {
     let w = Werkstatt::neu(s.port);
     let alt = std::fs::read_to_string(&w.einstellungen).expect("einstellungen");
     std::fs::write(&w.einstellungen, format!("{alt}diagnose = aus\n")).expect("einstellungen");
-    let mut chats = plan(1);
-    chats.extend(umsetzung(&w));
-    folge(&s, chats);
+    folge(&s, umsetzung(&w));
     std::fs::create_dir_all(w.auftragsordner("rechner-1")).expect("mkdir");
     std::fs::write(w.auftragsordner("rechner-1").join("diagnose"), "x").expect("Datei");
     let (code, bericht, _) = w.auftrag(&ALLES_JA);
@@ -474,7 +473,8 @@ fn keine_texte_im_abschnitt() {
     ];
     chats.push(text("Antwortwort"));
     folge(&s, chats);
-    let mut f = mit_antwort(NICHT_WEITER, "pause");
+    let mut f = vom_modell_geplant(Ja);
+    f.push((NICHT_WEITER, Zeile("pause")));
     f[0].1 = Zeile("Auftragswort");
     let (code, bericht, _) = w.auftrag(&f);
     assert_eq!(code, 3, "{bericht}");

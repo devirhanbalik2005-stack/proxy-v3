@@ -7,17 +7,22 @@
 //! nach jedem Abbruch an der richtigen Stelle fort. Alle Prüfungen (Freigaben, Prüfplan, Stop-Gate)
 //! liegen dort, wo sie immer lagen.
 //!
-//! **Zustimmen.** Der Mensch sieht den ganzen Plan und tippt `ja` und die ersten
-//! [`CODE_ZEICHEN`] Zeichen seines SHA-256. Der Code zeigt, dass die Antwort zu diesem Plan gehört;
-//! er ersetzt den Hash nicht: An `arbeitsplan freigeben` und `plan freigeben` geht immer der ganze
-//! SHA-256 des gezeigten Plans. Jede andere Eingabe entscheidet nichts, auch keine Eingabe. Für
-//! Eingriffe am Broker (`broker einrichten`, `broker recover`) bleibt es bei 16 Zeichen und dem
-//! eigenen Befehl; `auftrag` nennt ihn nur.
+//! **Ein Schritt zuerst** (ADR-041): Jeder Auftrag beginnt mit einem Plan aus einem einzigen Schritt,
+//! den der Proxy vorlegt ([`Fuehrung::planen`]). Erst wenn der nicht fertig wird oder der Mensch ihn
+//! ablehnt, plant das Modell, was noch offen ist ([`crate::planform`]).
+//!
+//! **Zustimmen.** Arbeitsplan und Prüfplan stehen in einer Frage, und `ja` genügt (ADR-041). Es gilt für
+//! genau die gezeigten Pläne: An `arbeitsplan freigeben` und `plan freigeben` geht immer der ganze
+//! SHA-256, den der Mensch gerade gesehen hat; beide Befehle vergleichen ihn mit dem Event Store. Ein
+//! `ja`, das schon getippt war, bevor die Frage dastand, zählt nicht ([`BEDENKZEIT`]). `ja` mit den
+//! ersten [`CODE_ZEICHEN`] Zeichen eines der beiden SHA-256 gilt weiter. Jede andere Eingabe entscheidet
+//! nichts, auch keine Eingabe. Für Eingriffe am Broker (`broker einrichten`, `broker recover`) bleibt es
+//! bei 16 Zeichen und dem eigenen Befehl; `auftrag` nennt ihn nur.
 //!
 //! **Außerhalb des Projekts** (Schritt 6b, ADR-038, nur mit `zugriff = laufwerk`): Will das Modell dort
 //! oder in einer Datei mit Startwirkung schreiben, endet sein Zug, und `auftrag` fragt mit vollem Pfad
-//! und demselben `ja` und Code ([`Fuehrung::zugriff_entscheiden`]). Danach geht derselbe Schritt weiter.
-//! Pausiert der Mensch, bleibt die Frage offen und kommt beim nächsten Aufruf wieder.
+//! und verlangt `ja` mit dem Code ([`Fuehrung::zugriff_entscheiden`]). Danach geht derselbe Schritt
+//! weiter. Pausiert der Mensch, bleibt die Frage offen und kommt beim nächsten Aufruf wieder.
 //!
 //! Das Gespräch steht auf der Fehlerausgabe, der Bericht auf der Standardausgabe und als Datei neben
 //! dem Event Store. Texte des Modells sind gesäubert und mit `| ` gekennzeichnet
@@ -25,7 +30,7 @@
 
 use std::io::{BufRead, Write};
 use std::path::{Path, PathBuf};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use proxy_sandbox::prueflauf::{freigabe_lesen, Fehlerart};
 use proxy_sandbox::pruefplan::{PlanZiel, Pruefplan};
@@ -43,8 +48,10 @@ use crate::einstellungen::{self, Diagnose, Einstellungen};
 use crate::projekt::{self, zeige, Projekt, ORDNER};
 use crate::zug::MODELLFEHLER;
 
-/// So viele Zeichen des SHA-256 tippt der Mensch hinter `ja`.
+/// So viele Zeichen des SHA-256 tippt der Mensch hinter `ja`, wo eine Frage sie verlangt.
 pub const CODE_ZEICHEN: usize = 4;
+/// Kommt ein `ja` ohne Code schneller, stand es schon in der Eingabe, bevor die Frage zu lesen war.
+pub const BEDENKZEIT: Duration = Duration::from_millis(200);
 /// So oft fragt der Ablauf nach, bevor er ohne Entscheidung anhält.
 const VERSUCHE: usize = 3;
 /// Rolle der Planung in der Profildatei.
@@ -58,7 +65,7 @@ const MAX_ANTWORT_ZEILEN: usize = 12;
 /// Wahl, wenn die Planung ohne gültigen Plan endete.
 const WEITER_PLANEN: [(&str, &str); 3] = [
     ("weiter", "das Modell noch einmal planen lassen"),
-    ("einfach", "einen Plan mit einem einzigen Schritt nehmen"),
+    ("einfach", "den Rest als einen einzigen Schritt nehmen"),
     ("pause", "anhalten, der Auftrag bleibt offen"),
 ];
 /// Der Ablauf wartete auf den Menschen: `frage` (Stelle im Ablauf), `antwort` (das gewählte Wort,
@@ -243,6 +250,19 @@ enum Offen {
     Bleibt,
 }
 
+/// Ordnet einer Eingabe (ohne Leerraum außen) und der Zeit seit der Frage eines der Worte zu. `Err`: Die
+/// Eingabe zählt aus diesem Grund nicht.
+type Lesen<'a> = dyn Fn(&str, Duration) -> Result<Option<usize>, &'static str> + 'a;
+
+/// Was `ja` in einer Frage braucht.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Zusage<'s> {
+    /// `ja` genügt nach [`BEDENKZEIT`]; mit dem Code eines dieser SHA-256 gilt es sofort.
+    Einfach(&'s [&'s str]),
+    /// Nur `ja` mit dem Code dieses SHA-256.
+    MitCode(&'s str),
+}
+
 /// Entscheidung über einen Plan.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Antwort {
@@ -331,8 +351,21 @@ impl Fuehrung<'_> {
         frage: &str,
         worte: &[(&str, &str)],
     ) -> Result<Option<usize>, String> {
+        self.waehlen_mit(wf, frage, worte, &|z, _| {
+            Ok(worte.iter().position(|(w, _)| *w == z))
+        })
+    }
+
+    /// Wie [`Self::waehlen`]; `lesen` entscheidet, welches Wort gemeint ist.
+    fn waehlen_mit(
+        &mut self,
+        wf: &str,
+        frage: &str,
+        worte: &[(&str, &str)],
+        lesen: &Lesen<'_>,
+    ) -> Result<Option<usize>, String> {
         let seit = Instant::now();
-        let wahl = self.worte_fragen(worte)?;
+        let wahl = self.worte_fragen(worte, lesen)?;
         // Hinter `ja` steht der Code des Plans; er gehört nicht ins Protokoll
         let antwort = wahl
             .and_then(|i| worte[i].0.split(' ').next())
@@ -341,7 +374,11 @@ impl Fuehrung<'_> {
         Ok(wahl)
     }
 
-    fn worte_fragen(&mut self, worte: &[(&str, &str)]) -> Result<Option<usize>, String> {
+    fn worte_fragen(
+        &mut self,
+        worte: &[(&str, &str)],
+        lesen: &Lesen<'_>,
+    ) -> Result<Option<usize>, String> {
         let breite = worte
             .iter()
             .map(|(w, _)| w.chars().count())
@@ -352,44 +389,60 @@ impl Fuehrung<'_> {
             for (w, was) in worte {
                 self.sagen(&format!("  {w:breite$}   {was}"))?;
             }
+            let gefragt = Instant::now();
             let Some(z) = self.zeile()? else {
                 self.sagen("Ende der Eingabe. Es ist nichts entschieden.")?;
                 return Ok(None);
             };
-            if let Some(i) = worte.iter().position(|(w, _)| *w == z.trim()) {
-                return Ok(Some(i));
-            }
-            self.sagen(if versuch < VERSUCHE {
-                "Das war keine dieser Eingaben. Es ist nichts entschieden.\n"
+            let grund = match lesen(z.trim(), gefragt.elapsed()) {
+                Ok(Some(i)) => return Ok(Some(i)),
+                Ok(None) => "Das war keine dieser Eingaben.",
+                Err(g) => g,
+            };
+            self.sagen(&if versuch < VERSUCHE {
+                format!("{grund} Es ist nichts entschieden.\n")
             } else {
-                "Das war keine dieser Eingaben. Es ist nichts entschieden, der Ablauf hält an."
+                format!("{grund} Es ist nichts entschieden, der Ablauf hält an.")
             })?;
         }
         Ok(None)
     }
 
-    /// Zustimmung zum Plan mit dem SHA-256 `sha` (siehe Modul).
-    fn zustimmen(&mut self, wf: &str, frage: &str, sha: &str) -> Result<Antwort, String> {
-        let code = sha
-            .get(..CODE_ZEICHEN)
-            .filter(|_| sha.len() == 64)
-            .ok_or("Der Plan hat keinen lesbaren SHA-256.")?;
-        let ja = format!("ja {code}");
-        Ok(
-            match self.waehlen(
-                wf,
-                frage,
-                &[
-                    (&ja, "zustimmen"),
-                    ("nein", "ablehnen"),
-                    ("pause", "später entscheiden"),
-                ],
-            )? {
-                Some(0) => Antwort::Ja,
-                Some(1) => Antwort::Nein,
-                _ => Antwort::Pause,
-            },
-        )
+    /// Fragt nach der Zustimmung (siehe Modul).
+    fn zustimmen(&mut self, wf: &str, frage: &str, zusage: Zusage<'_>) -> Result<Antwort, String> {
+        let shas = match &zusage {
+            Zusage::Einfach(s) => *s,
+            Zusage::MitCode(s) => std::slice::from_ref(s),
+        };
+        let mut mit_code = Vec::new();
+        for sha in shas {
+            let code = sha
+                .get(..CODE_ZEICHEN)
+                .filter(|_| sha.len() == 64)
+                .ok_or("Der Plan hat keinen lesbaren SHA-256.")?;
+            mit_code.push(format!("ja {code}"));
+        }
+        let einfach = matches!(zusage, Zusage::Einfach(_));
+        let ja = if einfach { "ja" } else { &mit_code[0] };
+        let worte = [
+            (ja, "zustimmen"),
+            ("nein", "ablehnen"),
+            ("pause", "später entscheiden"),
+        ];
+        let wahl = self.waehlen_mit(wf, frage, &worte, &|z, dauer| {
+            if mit_code.iter().any(|c| *c == code_lesbar(z)) {
+                return Ok(Some(0));
+            }
+            if einfach && z == "ja" && dauer < BEDENKZEIT {
+                return Err("Diese Eingabe war schon da, bevor Sie die Frage lesen konnten.");
+            }
+            Ok(worte.iter().position(|(w, _)| *w == z))
+        })?;
+        Ok(match wahl {
+            Some(0) => Antwort::Ja,
+            Some(1) => Antwort::Nein,
+            _ => Antwort::Pause,
+        })
     }
 
     /// Eine Zeile Begründung; leer am Ende der Eingabe. Nicht erlaubte Zeichen fallen weg.
@@ -800,7 +853,7 @@ impl Fuehrung<'_> {
             let weiter = match (zustand, freigabe) {
                 ("COMPLETED" | "COMPLETED_WITH_WARNINGS" | "CANCELLED" | "FAILED", _) => false,
                 ("CREATED" | "ANALYZING" | "PLANNING", _) => self.planen(wf, &u)?,
-                ("AWAITING_APPROVAL", "PENDING") => self.arbeitsplan_entscheiden(wf)?,
+                ("AWAITING_APPROVAL", "PENDING") => self.plaene_entscheiden(wf)?,
                 // ein früherer Aufruf endete zwischen Entscheidung und Rückführung: nachholen
                 ("AWAITING_APPROVAL", "DENIED") => self.nachholen(wf, &u, "ablehnen")?,
                 ("AWAITING_APPROVAL", "CANCELLED") => self.nachholen(wf, &u, "zurueckziehen")?,
@@ -871,16 +924,25 @@ impl Fuehrung<'_> {
             .ok_or_else(|| "Die Sitzung der Planung hat keine Kennung.".into())
     }
 
-    /// Das Modell plant; reicht es keinen gültigen Plan ein, legt der Proxy einen mit einem Schritt
-    /// vor. Beide gelten erst mit der Zustimmung des Menschen. Bei einem Fehler des Modellservers und
+    /// Ein neuer Auftrag beginnt als ein Schritt, den der Proxy vorlegt (ADR-041). Danach plant das
+    /// Modell, was offen ist; reicht es keinen gültigen Plan ein, legt der Proxy wieder einen Schritt
+    /// vor. Jeder Plan gilt erst mit der Zustimmung des Menschen. Bei einem Fehler des Modellservers und
     /// nach zu vielen ungültigen Plänen entscheidet der Mensch, wie es weitergeht (`false`: anhalten).
     fn planen(&mut self, wf: &str, u: &Value) -> Result<bool, String> {
+        let erster = lesend(&self.e.event_store)?
+            .work_plan(wf)
+            .map_err(|e| e.to_string())?
+            .is_none();
+        if erster {
+            self.ein_schritt_vorlegen(wf)?;
+            return Ok(true);
+        }
         let anlass = &u["planaenderung"];
         if anlass["quelle"] == "modell" {
             self.sagen("\nDas Modell verlangt einen neuen Arbeitsplan. Seine Begründung:")?;
             self.fremd_sagen(&fremde_zeilen(anlass["grund"].as_str().unwrap_or_default()))?;
         }
-        self.sagen("\nDas Modell plant. Das kann einige Minuten dauern.")?;
+        self.sagen("\nDas Modell plant, was noch offen ist. Das kann einige Minuten dauern.")?;
         let sitzung = self.planer_sitzung(wf)?;
         let regeln = self.regeln(wf)?;
         let (db, ordner, profil) = (
@@ -1001,8 +1063,9 @@ impl Fuehrung<'_> {
         Ok((text, alt.map_or(1, |w| w.version + 1)))
     }
 
-    /// Zeigt den vorgelegten Arbeitsplan und fragt. `true`: Es ist entschieden.
-    fn arbeitsplan_entscheiden(&mut self, wf: &str) -> Result<bool, String> {
+    /// Zeigt den vorgelegten Arbeitsplan und einen frischen Prüfplan dazu und fragt einmal nach
+    /// beiden. `true`: Es ist entschieden.
+    fn plaene_entscheiden(&mut self, wf: &str) -> Result<bool, String> {
         let db = self.db();
         let v = self.rufen(&["arbeitsplan", "zeigen"], &[("db", &db), ("task", wf)])?;
         let sha = v["sha256"].as_str().unwrap_or_default().to_owned();
@@ -1051,17 +1114,28 @@ impl Fuehrung<'_> {
         let datei = self.ablegen(wf, &format!("arbeitsplan-{}.json", v["version"]), &ganz)?;
         self.sagen(&format!("Der Plan als Datei, mit allen Angaben: {datei}"))?;
         self.sagen(&format!("SHA-256: {sha}"))?;
-        let entscheiden = [
-            ("db", db.as_str()),
-            ("task", wf),
-            ("sha256", &sha),
-            ("von", &self.von.clone()),
-        ];
-        match self.zustimmen(wf, "arbeitsplan", &sha)? {
+        let pruefplan = self.pruefplan_vorlegen(wf)?;
+        self.sagen(
+            "\nIhr Ja gilt für genau diese beiden Pläne. Danach arbeitet das Modell, bis alles fertig \
+             ist oder es nicht weiterkommt.",
+        )?;
+        let von = self.von.clone();
+        let entscheiden = |sha| {
+            [
+                ("db", db.as_str()),
+                ("task", wf),
+                ("sha256", sha),
+                ("von", von.as_str()),
+            ]
+        };
+        let (arbeit, pruefung) = (entscheiden(sha.as_str()), entscheiden(pruefplan.as_str()));
+        match self.zustimmen(wf, "arbeitsplan", Zusage::Einfach(&[&sha, &pruefplan]))? {
             Antwort::Pause => Ok(false),
+            // Bricht der Ablauf dazwischen ab, fragt der nächste Aufruf nur nach dem Prüfplan
             Antwort::Ja => {
-                self.rufen(&["arbeitsplan", "freigeben"], &entscheiden)?;
-                self.sagen("Sie haben dem Arbeitsplan zugestimmt.")?;
+                self.rufen(&["arbeitsplan", "freigeben"], &arbeit)?;
+                self.rufen(&["plan", "freigeben"], &pruefung)?;
+                self.sagen("Sie haben beiden Plänen zugestimmt.")?;
                 Ok(true)
             }
             Antwort::Nein => {
@@ -1069,12 +1143,13 @@ impl Fuehrung<'_> {
                     wf,
                     "Was soll anders werden? Eine Zeile, das Modell bekommt sie für den neuen Plan.",
                 )?;
-                let mut o = entscheiden.to_vec();
+                let mut o = arbeit.to_vec();
                 if !grund.is_empty() {
                     o.push(("grund", &grund));
                 }
+                self.rufen(&["plan", "ablehnen"], &pruefung)?;
                 self.rufen(&["arbeitsplan", "ablehnen"], &o)?;
-                self.sagen("Sie haben den Arbeitsplan abgelehnt.")?;
+                self.sagen("Sie haben beide Pläne abgelehnt.")?;
                 Ok(true)
             }
         }
@@ -1102,7 +1177,7 @@ impl Fuehrung<'_> {
                 ("sha256", &r.sha256),
                 ("von", &self.von.clone()),
             ];
-            match self.zustimmen(wf, "zugriff", &r.sha256)? {
+            match self.zustimmen(wf, "zugriff", Zusage::MitCode(&r.sha256))? {
                 Antwort::Pause => return Ok(false),
                 Antwort::Ja => {
                     self.rufen(&["zugriff", "freigeben"], &entscheiden)?;
@@ -1128,7 +1203,9 @@ impl Fuehrung<'_> {
     }
 
     /// Sorgt für einen freigegebenen, noch nutzbaren Prüfplan, der nach dem Arbeitsplan vorgelegt
-    /// wurde (die Zahl der Läufe folgt aus dessen Schritten). `false`: nicht zugestimmt.
+    /// wurde (die Zahl der Läufe folgt aus dessen Schritten). Meist gibt es ihn schon seit
+    /// [`Self::plaene_entscheiden`]; gefragt wird, wenn er abgelaufen oder aufgebraucht ist. `false`:
+    /// nicht zugestimmt.
     fn pruefplan(&mut self, wf: &str) -> Result<bool, String> {
         {
             let tm = lesend(&self.e.event_store)?;
@@ -1147,6 +1224,34 @@ impl Fuehrung<'_> {
                 _ => {}
             }
         }
+        let sha = self.pruefplan_vorlegen(wf)?;
+        let db = self.db();
+        let entscheiden = [
+            ("db", db.as_str()),
+            ("task", wf),
+            ("sha256", &sha),
+            ("von", &self.von.clone()),
+        ];
+        match self.zustimmen(wf, "pruefplan", Zusage::Einfach(&[&sha]))? {
+            Antwort::Pause => Ok(false),
+            Antwort::Ja => {
+                self.rufen(&["plan", "freigeben"], &entscheiden)?;
+                self.sagen("Sie haben dem Prüfplan zugestimmt.")?;
+                Ok(true)
+            }
+            Antwort::Nein => {
+                self.rufen(&["plan", "ablehnen"], &entscheiden)?;
+                self.sagen(
+                    "Sie haben den Prüfplan abgelehnt. Ohne Prüfplan läuft kein Schritt; der Auftrag \
+                     bleibt offen.",
+                )?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Legt einen Prüfplan aus der Vorlage des Programms vor und zeigt ihn. Gibt seinen SHA-256 zurück.
+    fn pruefplan_vorlegen(&mut self, wf: &str) -> Result<String, String> {
         let vorlage = serde_json::to_string_pretty(&projekt::pruefplan(&self.projekt))
             .map_err(|e| e.to_string())?;
         let vorlage = self.ablegen(wf, "pruefplan.json", &vorlage)?;
@@ -1168,28 +1273,7 @@ impl Fuehrung<'_> {
         }
         let text = pruefplan_text(&plan)?;
         self.sagen(&text)?;
-        let entscheiden = [
-            ("db", db.as_str()),
-            ("task", wf),
-            ("sha256", &sha),
-            ("von", &self.von.clone()),
-        ];
-        match self.zustimmen(wf, "pruefplan", &sha)? {
-            Antwort::Pause => Ok(false),
-            Antwort::Ja => {
-                self.rufen(&["plan", "freigeben"], &entscheiden)?;
-                self.sagen("Sie haben dem Prüfplan zugestimmt.")?;
-                Ok(true)
-            }
-            Antwort::Nein => {
-                self.rufen(&["plan", "ablehnen"], &entscheiden)?;
-                self.sagen(
-                    "Sie haben den Prüfplan abgelehnt. Ohne Prüfplan läuft kein Schritt; der Auftrag \
-                     bleibt offen.",
-                )?;
-                Ok(false)
-            }
-        }
+        Ok(sha)
     }
 
     /// Ein Aufruf von `schritt`. `true`: Der Ablauf geht weiter.
@@ -1297,7 +1381,7 @@ impl Fuehrung<'_> {
             "schritt",
             &[
                 ("weiter", "am selben Schritt weiterarbeiten lassen"),
-                ("neu", "neuen Arbeitsplan verlangen"),
+                ("neu", "das Modell teilt auf, was noch fehlt"),
                 ("pause", "anhalten, der Auftrag bleibt offen"),
             ],
         )? {
@@ -1340,7 +1424,7 @@ impl Fuehrung<'_> {
             wf,
             "blockiert",
             &[
-                ("neu", "neuen Arbeitsplan verlangen"),
+                ("neu", "das Modell teilt auf, was noch fehlt"),
                 (
                     "abbrechen",
                     "diesen Auftrag aufgeben, die Dateien bleiben, wie sie sind",
@@ -1409,6 +1493,24 @@ impl Fuehrung<'_> {
             NICHT_FERTIG
         })
     }
+}
+
+/// Eingabe mit den Verwechslungen, die im Code nicht vorkommen können: Er besteht aus `0` bis `9` und
+/// `a` bis `f`, also ist ein `l` immer eine 1 und ein `o` immer eine 0.
+fn code_lesbar(z: &str) -> String {
+    let Some(code) = z.strip_prefix("ja ") else {
+        return z.to_owned();
+    };
+    let code: String = code
+        .trim()
+        .chars()
+        .map(|c| match c.to_ascii_lowercase() {
+            'l' => '1',
+            'o' => '0',
+            c => c,
+        })
+        .collect();
+    format!("ja {code}")
 }
 
 /// Die Rückfrage `nr` zu einem Ordner oder einer Datei: was genau erlaubt würde, ohne ein Wort des
@@ -1483,6 +1585,13 @@ fn pruefplan_text(p: &Pruefplan) -> Result<String, String> {
             ".\n    Optionen: {} {}",
             r.optionen.join(" "),
             r.link_optionen.join(" ")
+        ));
+    }
+    if let Some(test) = crate::start::rezept(p).and_then(|r| r.test.as_ref()) {
+        t.push_str(&format!(
+            "\n  Das Modell darf das Programm aus app/ in der Sandbox selbst STARTEN, mit Argumenten und \
+             Eingabetext\n    seiner Wahl (je Start höchstens {} Sekunden, jeder zählt als Prüflauf).",
+            test.wandzeit_s
         ));
     }
     t.push_str(&format!("\nSHA-256: {}", p.sha256().as_str()));

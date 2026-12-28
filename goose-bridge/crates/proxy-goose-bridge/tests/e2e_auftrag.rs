@@ -5,8 +5,8 @@
 //!
 //! - AUFTRAG-00 `projekt neu`, `store anlegen`, `broker einrichten`. Das Projekt liegt im
 //!   gewöhnlichen Temp-Ordner, außerhalb der Ordner des Brokers; Rechte ändert niemand.
-//! - AUFTRAG-01 falsche Zeichen stimmen nicht zu; der erste Arbeitsplan wird abgelehnt, der zweite
-//!   angenommen; am Prüfplan hält der Mensch an, kein Lauf im Container.
+//! - AUFTRAG-01 falsche Zeichen stimmen nicht zu; der erste Arbeitsplan wird abgelehnt, zum zweiten,
+//!   vom Modell, hält der Mensch an, kein Lauf im Container.
 //! - AUFTRAG-02 derselbe Befehl setzt fort: Bau und Tests im Container, Schreiben nach `.git`
 //!   abgelehnt, Bericht „fertig und geprüft“, Exit-Code 0.
 //! - AUFTRAG-03 der Befehl aus dem Bericht baut das Programm außerhalb der Sandbox.
@@ -32,6 +32,11 @@
 //!   Rückfragen ist Schluss.
 //! - AUFTRAG-11 Broker, Sandbox, Verwaltung, Zugangsdaten und `.git` bleiben zu, auch zum Lesen.
 //! - AUFTRAG-12 Lesen außerhalb des Projekts und auf dem anderen Laufwerk; Schreiben dorthin nie.
+//!
+//! ADR-041 (Plan „Proxy einfacher machen“, Nr. 5), im Auftrag von AUFTRAG-02:
+//!
+//! - AUFTRAG-13 das Modell startet das Programm im Container mit Argumenten und Eingabetext und sieht
+//!   Ausgabe und Exit-Code; beide Starts stehen im Bericht.
 //!
 //! Läuft NUR in der Windows-CI (Job `gcc-einzelschritte`) mit dem Wegwerf-AppContainer-Profil:
 //!
@@ -75,13 +80,31 @@ use broker_start::LauncherQuelle;
 use einsichtpruefung::{abschnitt, alle_texte, nachrechnen};
 use gemeinsam::auftraghilfe::{plan_einreichen, Tippt, Werkstatt};
 use gemeinsam::e2ehilfe::umgebung;
-use gemeinsam::skriptserver::Skriptserver;
-use gemeinsam::zughilfe::{laufzeit, pfad, rufen, skript, text, ALIAS};
+use gemeinsam::skriptserver::{Chat, Skriptserver};
+use gemeinsam::zughilfe::{chat_anfragen, laufzeit, pfad, rufen, skript, text, texte, ALIAS};
 use proxy_tasks::TaskState;
+use serde_json::json;
 use Tippt::{FalschesJa, Ja, Zeile};
 
 const TEST_MAL: &str = "#include \"mal.h\"\n#include \"pruefen.h\"\n\n\
                         int main(void)\n{\n    PRUEFE(mal(6, 7) == 42);\n    return 0;\n}\n";
+
+/// Zeigt, was ankommt: Argument, Eingabe und (über den Exit-Code) die Entscheidung des Programms.
+const HAUPTPROGRAMM: &str = "#include <stdio.h>\n#include <string.h>\n\n#include \"mal.h\"\n\n\
+                             int main(int argc, char **argv)\n{\n    char zeile[32];\n\n\
+                             \x20   printf(\"%d args, first %s, mal %d\\n\", argc - 1,\n\
+                             \x20          argc > 1 ? argv[1] : \"-\", mal(6, 7));\n\
+                             \x20   while (fgets(zeile, sizeof zeile, stdin) != NULL)\n    {\n\
+                             \x20       printf(\"stdin %s\", zeile);\n    }\n\
+                             \x20   return argc > 1 && strcmp(argv[1], \"abc\") == 0 ? 2 : 0;\n}\n";
+
+/// Ein Aufruf von `proxy_verify__start`.
+fn start(argumente: serde_json::Value) -> Chat {
+    Chat {
+        werkzeug: Some((proxy_goose_bridge::start::WERKZEUG_VOLL.into(), argumente)),
+        ..Chat::default()
+    }
+}
 
 #[test]
 #[ignore = "nur in der Windows-CI mit Wegwerfprofil (PSB_GCC_BROKER, PSB_AUF_KONFIG)"]
@@ -112,29 +135,23 @@ fn auftrag_e2e_mit_echtem_broker() {
     println!("AUFTRAG-00 ok: Projekt {} angelegt", pfad(&w.proj));
 
     // AUFTRAG-01
-    let plan = |task: &str, id: &str, titel: &str| {
-        [
-            plan_einreichen(task, "Add mal()", &[(id, titel)]),
+    let titel = "Implement mal with a test";
+    server.aendern(|k| {
+        k.folge = vec![
+            plan_einreichen("rechner-1", "Add mal()", &[("s1", titel)]),
             text("Plan submitted."),
         ]
-    };
-    server.aendern(|k| {
-        k.folge = plan("rechner-1", "s1", "Implement mal")
-            .into_iter()
-            .chain(plan("rechner-1", "s1", "Implement mal with a test"))
-            .collect()
+        .into()
     });
     let auftrag = ("Beschreiben Sie den Auftrag", Zeile("Add mal()."));
     let ende = ("> ", Zeile("ENDE"));
-    let pruefplan = "Prüfplan für";
     let (code, bericht, gespraech) = w.auftrag(&[
         auftrag,
         ende,
         ("Arbeitsplan, Version 1", FalschesJa),
         ("Es ist nichts entschieden.", Zeile("nein")),
         ("Was soll anders werden?", Zeile("Bitte mit Test.")),
-        ("Arbeitsplan, Version 2", Ja),
-        (pruefplan, Zeile("pause")),
+        ("Arbeitsplan, Version 2", Zeile("pause")),
     ]);
     assert_eq!(code, 3, "{gespraech}\n{bericht}");
     assert!(bericht.contains("Ergebnis: unterbrochen"), "{bericht}");
@@ -152,13 +169,16 @@ fn auftrag_e2e_mit_echtem_broker() {
                 "#include \"mal.h\"\n\nint mal(int a, int b)\n{\n    return a * b;\n}\n",
             ),
             w.w("tests/test_mal.c", TEST_MAL),
+            w.w("app/main.c", HAUPTPROGRAMM),
+            start(json!({ "arguments": ["25,5 C", "x"], "input": "7 8\nlast" })),
+            start(json!({ "arguments": ["abc"] })),
             text("Added mal() with a test."),
         ]
         .into()
     });
     let (code, bericht, gespraech) = w.auftrag(&[
         ("einen offenen Auftrag: rechner-1", Zeile("weiter")),
-        (pruefplan, Ja),
+        ("Arbeitsplan, Version 2", Ja),
     ]);
     assert_eq!(code, 0, "{gespraech}\n{bericht}");
     assert_eq!(w.zustand("rechner-1"), TaskState::Completed);
@@ -182,6 +202,27 @@ fn auftrag_e2e_mit_echtem_broker() {
     for wort in ["pre-commit", "mal.c", "PRUEFE", "Add mal", "Implement"] {
         assert!(!e.contains(wort), "{wort} steht in: {e}");
     }
+
+    // AUFTRAG-13
+    let antworten: Vec<String> = chat_anfragen(&server).iter().flat_map(texte).collect();
+    for teile in [
+        [
+            "| 2 args, first 25,5 C, mal 42\n",
+            "| stdin 7 8\n| stdin last\n",
+            "Exit code 0.",
+        ],
+        ["| 1 args, first abc, mal 42\n", "(1 lines;", "Exit code 2."],
+    ] {
+        assert!(
+            antworten
+                .iter()
+                .any(|a| teile.iter().all(|t| a.contains(t))),
+            "{teile:?} fehlt in: {antworten:?}"
+        );
+    }
+    let starts = "- mit „25,5 C“ „x“, Eingabe 8 Bytes: Exit-Code 0\n- mit „abc“: Exit-Code 2\n";
+    assert!(bericht.contains(starts), "{bericht}");
+    println!("AUFTRAG-13 ok: Programm im Container mit Argumenten und Eingabe gestartet");
 
     // AUFTRAG-03
     let zeile = bericht
@@ -223,15 +264,13 @@ fn auftrag_e2e_mit_echtem_broker() {
 
     // AUFTRAG-04
     server.aendern(|k| {
-        let mut f: Vec<_> = plan("rechner-2", "s1", "Test the edge case").into();
-        f.push(w.w("tests/test_mal.c", &TEST_MAL.replace("== 42", "== 43")));
-        k.folge = f.into()
+        let rot = TEST_MAL.replace("== 42", "== 43");
+        k.folge = vec![w.w("tests/test_mal.c", &rot)].into()
     });
     let (code, bericht, gespraech) = w.auftrag(&[
         ("Beschreiben Sie den Auftrag", Zeile("Test mal().")),
         ende,
         ("Arbeitsplan, Version 1", Ja),
-        (pruefplan, Ja),
         ("Der Auftrag kommt so nicht weiter.", Zeile("pause")),
     ]);
     assert_eq!(code, 3, "{gespraech}\n{bericht}");

@@ -348,8 +348,8 @@ fn ki_7_4_erledigter_schritt_bleibt_unveraendert() {
 /// Das Modell verlangt im Schritt-Zug von Schritt 3 eine Planänderung: Schritt 3 endet
 /// `CANCELLED`, die Freigabe ist zurückgezogen, der Workflow in `PLANNING`; danach ist im Zug
 /// nichts mehr erlaubt. Der nächste PLAN-Zug zeigt den Grund und Version 1 mit dem Stand ihrer
-/// Schritte als Daten; eine Einreichung, die den erledigten Schritt 1 ändert, ist ungültig
-/// (KI-7.4 im PLAN-Zug), die richtige wird Version 2. Nach der Freigabe läuft der neue Schritt
+/// Schritte als Daten. Die Einreichung gibt den erledigten Schritt 1 mit anderem Wortlaut wieder; der
+/// Proxy setzt ihn unverändert ein (ADR-041), und sie wird Version 2. Nach der Freigabe läuft der neue Schritt
 /// `s3b` als Schritt 3 und der Workflow schließt mit Version 2 ab.
 #[test]
 fn modell_verlangt_planaenderung_im_schritt() {
@@ -359,9 +359,8 @@ fn modell_verlangt_planaenderung_im_schritt() {
     let x = Ablauf::neu(server.port, plan4(), Some((8, 3_600_000)));
     plan_werkzeuge_erlauben(&x);
     let s3b = schritt_json("s3b", "Declare d", "include/d.h", &["s2"]);
-    let gut = plan_v2(s3b, "s3b");
-    let mut falsch = gut.clone();
-    falsch["schritte"][0]["beschreibung"] = json!("Write include/c.h with a comment.");
+    let mut neu = plan_v2(s3b, "s3b");
+    neu["schritte"][0]["beschreibung"] = json!("Write include/c.h with a comment.");
     server.aendern(|sk| {
         sk.folge = vec![
             w(&x.a, "include/c.h", "int c(void);\n"),
@@ -373,8 +372,7 @@ fn modell_verlangt_planaenderung_im_schritt() {
             w(&x.a, "include/d.h", "int d(void);\n"),
             text("Stopping for a new plan."),
             // PLAN-Zug
-            einreichen(falsch),
-            einreichen(gut),
+            einreichen(neu),
             text("Plan submitted."),
             // Version 2
             w(&x.a, "include/d.h", "int d(void);\n"),
@@ -444,11 +442,11 @@ fn modell_verlangt_planaenderung_im_schritt() {
     assert_eq!(p["zustand"], "AWAITING_APPROVAL", "{p}");
     assert_eq!(p["arbeitsplan"]["version"], 2, "{p}");
     let einreichungen = p["einreichungen"].as_array().expect("einreichungen");
-    assert_eq!(einreichungen[0]["ergebnis"], "ungueltig", "{p}");
-    assert!(
-        einreichungen[0]["fehler"]
-            .to_string()
-            .contains("completed step s1 must stay unchanged"),
+    assert_eq!(einreichungen.len(), 1, "{p}");
+    assert_eq!(einreichungen[0]["ergebnis"], "vorgelegt", "{p}");
+    assert_eq!(
+        einreichungen[0]["geordnet"]["uebernommen"],
+        json!(["s1", "s2"]),
         "{p}"
     );
     let anfragen = chat_anfragen(&server);
@@ -479,6 +477,12 @@ fn modell_verlangt_planaenderung_im_schritt() {
     // Version 2 freigeben, s3b als Schritt 3, Abschluss
     let v2 = aktueller_plan(&x);
     assert_eq!(v2.plan.vorgaenger.as_deref(), Some(v1.sha256.as_str()));
+    let s1 = |w: &proxy_tasks::WorkPlan| w.plan.schritt("s1").expect("s1").inhalt();
+    assert_eq!(
+        s1(&v2),
+        s1(&v1),
+        "erledigte Schritte bleiben, wie sie waren"
+    );
     freigeben(&x, &v2.sha256);
     let e = schritt_ok(&x, "s3b", "COMPLETED");
     assert_eq!(

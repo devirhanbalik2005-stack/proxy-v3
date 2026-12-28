@@ -29,6 +29,13 @@
 //! Task aus der Ablage im Ordner des Event Store, benannt nur mit SHA-256 (kein
 //! Pfad). Ohne erlaubende Regel für das Werkzeug wird es abgelehnt.
 //!
+//! `proxy_verify__start` (ADR-041, [`crate::start`]) bekommt dieselben Aktionen wie `build`, aber nur in
+//! `RUNNING`.
+//!
+//! `proxy_files__delete` (ADR-041, [`crate::dateien`]) bekommt eine Aktion `write` mit dem Pfad im
+//! Arbeitsordner. Ein Pfad außerhalb, der Ordner selbst und jeder Zustand außer `RUNNING` sind ohne
+//! Regelprüfung gesperrt. Ob das Modell die Datei selbst angelegt hat, prüft das Werkzeug.
+//!
 //! Unabhängig von jeder Regel gesperrt ([`werkzeugregel`]):
 //! - Invarianten der Bridge:
 //!   - `shell` (auch mit Erweiterungspräfix): Prozessstarts für Projektcode
@@ -127,9 +134,10 @@ pub(crate) fn ist_tree(name: &str) -> bool {
     datei_werkzeug(name).is_some() && basisname(name) == "tree"
 }
 
-/// Schreibt dieses Werkzeug von Goose Dateien?
+/// Ändert dieses Werkzeug Dateien (`write` und `edit` von Goose, `proxy_files__delete`)?
 pub(crate) fn schreibt(name: &str) -> bool {
-    datei_werkzeug(name).is_some_and(|(k, _)| k == Category::Write)
+    name == crate::dateien::LOESCHEN_VOLL
+        || datei_werkzeug(name).is_some_and(|(k, _)| k == Category::Write)
 }
 
 /// Bildformate, die `read_image` liest (`developer/image.rs`: png, jpeg, gif, webp).
@@ -358,6 +366,17 @@ pub const GRUND_EINREICHEN: &str = "invariant: proxy_plan__submit_plan only in p
 /// Grund, wenn `proxy_plan__request_replan` außerhalb von `RUNNING` gerufen wird (AP 4.I, I-V7).
 pub const GRUND_NEU_PLANEN: &str =
     "invariant: proxy_plan__request_replan only while a step runs (RUNNING)";
+/// Grund, wenn `proxy_verify__start` außerhalb von `RUNNING` gerufen wird (ADR-041).
+pub const GRUND_STARTEN: &str = "invariant: proxy_verify__start only while a step runs (RUNNING)";
+/// Grund, wenn `proxy_files__delete` außerhalb von `RUNNING` gerufen wird (ADR-041).
+pub const GRUND_LOESCHEN: &str = "invariant: proxy_files__delete only while a step runs (RUNNING)";
+/// Grund, wenn `proxy_files__delete` keine Datei im Arbeitsordner nennt (ADR-041).
+pub const GRUND_LOESCHEN_AUSSERHALB: &str =
+    "invariant: proxy_files__delete only for a file inside the working directory";
+/// Grund, wenn die Datei nur mit Zustimmung des Menschen änderbar ist: Zum Löschen fragt der Proxy
+/// nicht (ADR-041).
+pub const GRUND_LOESCHEN_OHNE_FRAGE: &str =
+    "invariant: proxy_files__delete never asks for consent, this file stays";
 
 /// Phasen-Invariante (AP 4.I, I-V4, D-I5): Sperre nach dem Zustand des Task, vor jeder Regel.
 pub fn phasenregel(name: &str, task_state: Option<&str>) -> Option<&'static str> {
@@ -368,6 +387,8 @@ pub fn phasenregel(name: &str, task_state: Option<&str>) -> Option<&'static str>
         _ if name == crate::planung::WERKZEUG_VOLL => Some(GRUND_EINREICHEN),
         Some("RUNNING") => None,
         _ if name == crate::planung::WERKZEUG_NEU_VOLL => Some(GRUND_NEU_PLANEN),
+        _ if name == crate::dateien::LOESCHEN_VOLL => Some(GRUND_LOESCHEN),
+        _ if name == crate::start::WERKZEUG_VOLL => Some(GRUND_STARTEN),
         _ => None,
     }
 }
@@ -426,13 +447,36 @@ pub fn planen(
         tool: Some(name.to_owned()),
         ..grund.clone()
     }];
-    if name == crate::pruefung::WERKZEUG_VOLL {
+    if [crate::pruefung::WERKZEUG_VOLL, crate::start::WERKZEUG_VOLL].contains(&name) {
         let Some(pfad) = sitzung.arbeitsordner.to_str() else {
             return Plan::Gesperrt("Arbeitsordner ist kein gültiges Unicode".into());
         };
         aktionen.push(Action {
             category: Category::Read,
             path: Some(pfad.to_owned()),
+            ..grund
+        });
+        return Plan::Aktionen(aktionen);
+    }
+    if name == crate::dateien::LOESCHEN_VOLL {
+        let Some(roh) = argumente
+            .and_then(|a| a.get("path"))
+            .and_then(Value::as_str)
+        else {
+            return Plan::Gesperrt("Argument \"path\" fehlt oder ist kein Text".into());
+        };
+        let ziel = sitzung
+            .arbeitsordner
+            .to_str()
+            .and_then(|o| proxy_index::Arbeitsordner::neu(o).ok())
+            .and_then(|ao| ao.aufloesen(roh).ok())
+            .filter(|p| !p.relativ.is_empty());
+        let Some(p) = ziel else {
+            return Plan::Gesperrt(GRUND_LOESCHEN_AUSSERHALB.into());
+        };
+        aktionen.push(Action {
+            category: Category::Write,
+            path: Some(p.absolut),
             ..grund
         });
         return Plan::Aktionen(aktionen);

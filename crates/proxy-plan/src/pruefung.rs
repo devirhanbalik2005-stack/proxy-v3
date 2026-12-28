@@ -722,7 +722,8 @@ pub fn text_fehler(t: &str, max: usize, mehrzeilig: bool) -> Option<String> {
     None
 }
 
-fn ist_id(id: &str) -> bool {
+/// Ob `id` als Schritt-Id gilt: 1 bis [`MAX_ID`] Zeichen `a-z`, `0-9` und `-`, vorn kein `-`.
+pub fn ist_id(id: &str) -> bool {
     let b = id.as_bytes();
     !b.is_empty()
         && b.len() <= MAX_ID

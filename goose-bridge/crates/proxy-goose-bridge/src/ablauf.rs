@@ -670,6 +670,10 @@ fn abweichung<F: FsCheck + Send + Sync + 'static>(
         .ok_or("the working directory is not valid Unicode")?;
     let ao = proxy_index::Arbeitsordner::neu(ordner).map_err(|e| e.to_string())?;
     let windows = matches!(PathFlavor::native(), PathFlavor::Windows);
+    // ADR-041: Was das Modell wieder gelöscht hat, nennt der Bericht an anderer Stelle
+    let geloescht = mit_tm(bridge, |tm| {
+        crate::aenderungen::wieder_geloeschte(tm, &[task_id])
+    })?;
     let mut aus = BTreeSet::new();
     for p in crate::kontext::geschriebene_pfade(bridge, task_id)? {
         // Außerhalb des Projekts (ADR-038) zählt der volle Pfad
@@ -684,7 +688,7 @@ fn abweichung<F: FsCheck + Send + Sync + 'static>(
                 *d == rel
             }
         });
-        if !erwartet {
+        if !erwartet && !geloescht.contains_key(&rel) {
             aus.insert(rel);
         }
     }
@@ -1185,6 +1189,10 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         befund.as_ref(),
         neu_planen_moeglich(bridge, &sitzung),
     );
+    if mit_tm(bridge, |tm| crate::projekt::ausgangslage(tm, wf))?.is_some() {
+        text.push_str("\n\n");
+        text.push_str(crate::projekt::AUFBAU);
+    }
     // ADR-038: was der Mensch über Ordner außerhalb des Projekts entschieden hat
     if let Some(h) = mit_tm(bridge, |tm| crate::bereiche::hinweis(tm, wf))? {
         text.push_str("\n\n");

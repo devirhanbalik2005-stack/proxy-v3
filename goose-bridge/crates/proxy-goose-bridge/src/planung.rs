@@ -9,7 +9,8 @@
 //!   `proxy_index`, `proxy_knowledge` und die eingebaute Erweiterung `proxy_plan` mit dem Werkzeug
 //!   `submit_plan`; kein `proxy_verify`. Unabhängig davon sperrt die Phasen-Invariante
 //!   ([`crate::abbildung::phasenregel`]) in `PLANNING` jedes andere Werkzeug vor jeder Regel.
-//! - **Einreichen:** `proxy_plan__submit_plan` prüft den Plan mit `proxy_plan::pruefen` (Rollen aus
+//! - **Einreichen:** `proxy_plan__submit_plan` bringt den Plan in Form ([`crate::planform`]: Kennungen,
+//!   erledigte Schritte, fehlende Felder), prüft ihn mit `proxy_plan::pruefen` (Rollen aus
 //!   der Profildatei), schreibt eine neue Version mit `proxy_plan::fortschreiben` fort, wenn es
 //!   schon einen Plan gibt (Stand der Schritt-Tasks aus dem Event Store), und legt ihn als System
 //!   vor (`proxy_tasks::TaskManager::present_work_plan`: Freigabe `arbeitsplan:<sha256>`, Task
@@ -50,6 +51,7 @@ use serde_json::{json, Map, Value};
 use crate::arbeitsplan::{self, zeilen, Ablehnung, Art, Auftrag, Ruecknahme};
 use crate::modell::{Modellzugang, EREIGNIS_AUFRUF};
 use crate::planaenderung::{Anlass, Quelle};
+use crate::planform::MAX_OFFEN;
 use crate::pruefung::{ergebnis, meta_text, Antwort, META_AUFRUF, META_SITZUNG};
 use crate::zug::{
     ereignisse_seit, goose_zug, sitzung_pruefen_als, wahl_json, zustand, Zugangaben, Zugart,
@@ -76,14 +78,14 @@ pub const MAX_UNGUELTIG: u32 = 3;
 pub const PRAEFIX: &str = "[proxy plan]";
 
 const BESCHREIBUNG: &str = "Submit the work plan of this task (phase PLAN). Argument plan: a \
-JSON object {\"format\": 1, \"task\": <task id>, \"ziel\": <goal, at most 500 characters>, \
-\"schritte\": [{\"id\": <lowercase letters, digits and '-', at most 16>, \"titel\": <title>, \
-\"beschreibung\": <what to do>, \"abhaengig_von\": [<ids of earlier steps>], \"dateien\": \
-[<expected files, relative paths>], \"kriterien\": [<acceptance criteria>], \"rolle\": <role>}]} \
-with 1 to 16 steps; a step depends only on earlier steps. The proxy checks the plan and answers \
-with every error and its location; a valid plan goes to a human for approval. Nothing is \
-changed, built or run before the approval. The plan grants no rights: it has no fields for \
-commands, tools, models or permissions.";
+JSON object {\"ziel\": <goal>, \"schritte\": [{\"titel\": <title>, \"beschreibung\": <what to do>, \
+\"dateien\": [<files this step creates or changes>], \"kriterien\": [<acceptance criteria>], \
+\"rolle\": <role, optional>}]} with 1 to 4 steps, run in this order. Give only work that is still \
+open: the proxy names the steps and keeps the finished ones. Every step changes files and ends \
+with a passed build and passed tests, so there is no step that only reads, analyses, tests or \
+checks. The proxy checks the plan and answers with every error and its location; a valid plan \
+goes to a human for approval. Nothing is changed, built or run before the approval. The plan \
+grants no rights: it has no fields for commands, tools, models or permissions.";
 
 const BESCHREIBUNG_NEU: &str = "Request a new version of the approved work plan (only while a \
 step runs). Use it when the plan cannot work as approved, instead of doing something else than \
@@ -196,6 +198,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         tm: &mut TaskManager,
         task_id: &str,
         plan: Option<&Value>,
+        ordner: &std::path::Path,
         goose: &Value,
         versuch: u32,
     ) -> Result<Value, Ablehnung> {
@@ -211,10 +214,12 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         let Some(plan) = plan else {
             return Err(ein_fehler("plan", "required JSON object"));
         };
-        let neu = arbeitsplan::vorbereiten(tm, task_id, plan, &self.rollen)?;
+        let (neu, geordnet) =
+            arbeitsplan::vorbereiten_geordnet(tm, task_id, plan, &self.rollen, ordner)?;
         let mut angaben = Map::new();
         angaben.insert("goose".into(), goose.clone());
         angaben.insert("versuch".into(), json!(versuch));
+        angaben.insert("geordnet".into(), geordnet);
         arbeitsplan::vorlegen(tm, task_id, &neu, angaben, false).map_err(Ablehnung::Abgelehnt)
     }
 
@@ -259,7 +264,7 @@ impl<F: FsCheck + Send + Sync + 'static> Plandienst for Dienst<F> {
         let Some(sitzung) = self.bridge.innen.sitzung(session_id) else {
             return fehler_antwort("this session is not linked to a proxy task".into());
         };
-        let task_id = sitzung.task_id;
+        let (task_id, ordner) = (sitzung.task_id, sitzung.arbeitsordner);
         let goose = json!({
             "session_id": session_id,
             "tool_request_id": aufruf,
@@ -290,7 +295,7 @@ impl<F: FsCheck + Send + Sync + 'static> Plandienst for Dienst<F> {
         }
         let versuch = stand.ungueltig;
         let r = self.bridge.mit_ablage(|a| {
-            match self.vorlegen(a.tm(), &task_id, plan.as_ref(), &goose, versuch) {
+            match self.vorlegen(a.tm(), &task_id, plan.as_ref(), &ordner, &goose, versuch) {
                 Ok(v) => Ok(Ok(v)),
                 Err(Ablehnung::Abgelehnt(grund)) => {
                     let payload = json!({ "goose": goose, "ergebnis": "abgelehnt",
@@ -550,13 +555,15 @@ fn werkzeug_neu() -> Tool {
 /// Das Schema des Arbeitsplans, Feld für Feld (ADR-040). Es muss jedes Feld nennen: Goose ergänzt
 /// ein Objekt ohne Felder um `"properties": {}`, und `llama-server` baut daraus eine Grammatik, die
 /// nur `{}` zulässt. Es hilft dem Modell beim Schreiben; was gilt, prüft allein
-/// [`proxy_plan::pruefen`]. Längen stehen deshalb nur in den Beschreibungen.
+/// [`proxy_plan::pruefen`]. Längen stehen deshalb nur in den Beschreibungen. Was der Proxy selbst
+/// setzt ([`crate::planform`]), steht nicht darin: `format`, `task`, Kennungen, Reihenfolge.
 fn plan_schema() -> Value {
     let text = |beschreibung: String| json!({ "type": "string", "description": beschreibung });
-    let liste = |max: usize, beschreibung: &str| {
+    let liste = |min: usize, max: usize, beschreibung: &str| {
         json!({
             "type": "array",
             "items": { "type": "string" },
+            "minItems": min,
             "maxItems": max,
             "description": beschreibung
         })
@@ -564,36 +571,36 @@ fn plan_schema() -> Value {
     let schritt = json!({
         "type": "object",
         "properties": {
-            "id": text(format!(
-                "Lowercase letters, digits and '-', at most {}, for example s1.",
-                proxy_plan::MAX_ID
-            )),
             "titel": text(format!("Title, at most {} characters.", proxy_plan::MAX_TITEL)),
-            "beschreibung": text("What to do in this step.".to_owned()),
-            "abhaengig_von": liste(proxy_plan::MAX_SCHRITTE, "Ids of earlier steps."),
-            "dateien": liste(proxy_plan::MAX_DATEIEN, "Expected files, relative paths."),
-            "kriterien": liste(proxy_plan::MAX_KRITERIEN, "Acceptance criteria."),
-            "rolle": text("Role that does the step.".to_owned())
+            "beschreibung": text(format!(
+                "What to do in this step, at most {} characters.",
+                proxy_plan::MAX_BESCHREIBUNG
+            )),
+            "dateien": liste(
+                1,
+                proxy_plan::MAX_DATEIEN,
+                "Files this step creates or changes, relative paths."
+            ),
+            "kriterien": liste(0, proxy_plan::MAX_KRITERIEN, "Acceptance criteria."),
+            "rolle": text("Role that does the step; leave it out if unsure.".to_owned())
         },
-        "required": ["id", "titel", "beschreibung", "abhaengig_von", "dateien", "kriterien", "rolle"],
+        "required": ["titel", "beschreibung", "dateien", "kriterien"],
         "additionalProperties": false
     });
     json!({
         "type": "object",
-        "description": "The work plan in format 1 (see the tool description).",
+        "description": "The work plan (see the tool description).",
         "properties": {
-            "format": { "type": "integer", "enum": [proxy_plan::FORMAT] },
-            "task": text("Id of this task.".to_owned()),
             "ziel": text(format!("Goal, at most {} characters.", proxy_plan::MAX_ZIEL)),
             "schritte": {
                 "type": "array",
                 "items": schritt,
                 "minItems": 1,
-                "maxItems": proxy_plan::MAX_SCHRITTE,
-                "description": "The steps in order."
+                "maxItems": MAX_OFFEN,
+                "description": "The open steps in order."
             }
         },
-        "required": ["format", "task", "ziel", "schritte"],
+        "required": ["ziel", "schritte"],
         "additionalProperties": false
     })
 }
@@ -751,8 +758,8 @@ pub fn nachricht(
         "{PRAEFIX} Phase PLAN for task {task_id}. In this phase you only read: use the \
          proxy_index and proxy_knowledge tools and tree to understand the project; nothing can \
          be written, built or run. Then submit a work plan with {WERKZEUG_VOLL} (argument plan, \
-         format 1, see its description; \"task\" is \"{task_id}\"). Roles for the steps: \
-         {rollen}. A human approves the plan before any step runs; after a successful \
+         see its description): 1 to {MAX_OFFEN} steps with the work that is still open, no step \
+         that only reads, analyses, tests or checks. Roles for the steps: {rollen}. A human approves the plan before any step runs; after a successful \
          submission, end your turn."
     );
     if let Some(v) = vorher.map(|v| v.plan.version) {
@@ -796,9 +803,10 @@ pub fn nachricht(
     if let Some(v) = vorher {
         text.push_str(&format!(
             "\n\nVersion {} as quoted data (each line starts with \"| \"): its goal, then each \
-             step as JSON with its state. A step marked [done] must appear in your plan \
-             unchanged (same id and content). The id of a step marked [used] must not appear \
-             again: plan that work as a new step with a new id. Steps marked [open] may change.",
+             step as JSON with its state. Steps marked [done] are finished; the proxy keeps them \
+             in the plan, so leave them out. A step marked [used] was started but not finished: \
+             its changes are in the files, and what is missing belongs into your plan. Steps \
+             marked [open] were not started; plan them again if they are still needed.",
             v.plan.version
         ));
         text.push_str("\n| goal: ");
@@ -865,7 +873,7 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
 ) -> Result<Planergebnis, String> {
     let sitzung = sitzung_pruefen_als(bridge, angaben, Zugart::Plan).await?;
     let rollen: BTreeSet<String> = zugang.profile().routing().rollen.keys().cloned().collect();
-    let (vorher, ruecknahme, anlass, gespeichert) = bridge
+    let (vorher, ruecknahme, anlass, gespeichert, projekt) = bridge
         .mit_ablage(|a| -> Result<_, String> {
             let tm = a.tm();
             let vorher = match tm.work_plan(&angaben.task_id).map_err(|e| e.to_string())? {
@@ -880,11 +888,12 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
                 arbeitsplan::ruecknahme(tm, &angaben.task_id)?,
                 crate::planaenderung::anlass(tm, &angaben.task_id)?,
                 arbeitsplan::auftrag(tm, &angaben.task_id)?,
+                crate::projekt::ausgangslage(tm, &angaben.task_id)?.is_some(),
             ))
         })
         .ok_or("event store not available")??;
     let auftrag = auftrag_fuer(gespeichert, &angaben.task_id, &angaben.auftrag)?;
-    let nachricht = nachricht(
+    let mut nachricht = nachricht(
         &angaben.task_id,
         &rollen,
         vorher.as_ref(),
@@ -892,6 +901,10 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
         anlass.as_ref(),
         &auftrag,
     );
+    if projekt {
+        nachricht.push_str("\n\n");
+        nachricht.push_str(crate::projekt::AUFBAU);
+    }
     crate::spur::auftrag("planung", &auftrag, &nachricht);
     in_planung(bridge, &angaben.task_id)?;
     let _planung = bridge.planung(&angaben.session_id, rollen.clone());

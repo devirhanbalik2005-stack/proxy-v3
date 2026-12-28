@@ -2429,3 +2429,53 @@ nicht anders angegeben.
   (`AWAITING_APPROVAL`); damit das kleine Modell nicht endlos sucht, verlangte ein Zwischenstück dort Werkzeugaufrufe und
   ließ nach vier Leseaufrufen nur noch die Einreichung übrig. Ob das große Modell gute Pläne schreibt, zeigt erst die
   Wiederholung der Praxisprobe.
+
+## ADR-041: Einfacherer Ablauf, eigene Dateien löschen, das Programm starten
+
+- **Status:** Plan freigegeben am 28.12.2026, 18:48 (Karte „Wie empfohlen freigeben“). Umgesetzt, noch nicht abgenommen.
+- **Kontext:** Die Wiederholung der Praxisprobe (28.12.2026, Stand `6f1adbb`, echtes Modell, echter Broker) ergab 0 von 4
+  Aufträgen sauber fertig bei 26 Entscheidungen des Menschen. Das Modell reichte 19 ungültige Pläne ein, alle nur wegen
+  der Form: vergebene Kennungen, nicht wortgleich wiederholte fertige Schritte, Laufwerkspfade in der Dateiliste. Drei
+  Aufträge endeten ohne Bau, weil eine überflüssige Datei im Weg lag: zweimal eine geleerte Quelle, einmal ein zweites
+  Hauptprogramm. Löschen konnte das Modell sie nicht. In zwei Aufträgen bestanden die Tests, das Programm selbst war falsch.
+  Gesehen hat das Modell das nicht, denn es konnte sein Programm nie starten.
+- **Entscheidung (ein Schritt zuerst):** `auftrag` legt für einen neuen Auftrag sofort einen Plan mit einem einzigen Schritt
+  vor, ohne Modellaufruf. Erst wenn der nicht fertig wird oder der Mensch ihn ablehnt, teilt das Modell auf, was offen ist,
+  in höchstens vier Schritte. Reine Analyse- oder Prüfschritte verhindern nur Schema (jeder Schritt nennt mindestens eine
+  Datei) und Anweisung; eine harte Prüfung des Inhalts gibt es nicht.
+- **Entscheidung (eine Zustimmung):** Arbeitsplan und Prüfplan stehen in einer Frage, `ja` genügt. An `arbeitsplan
+  freigeben` und `plan freigeben` geht weiter der ganze SHA-256 des gezeigten Plans, beide Befehle vergleichen ihn mit dem
+  Event Store. Ein `ja`, das weniger als 200 ms nach der Frage da ist, war schon vorher getippt und zählt nicht. `ja` mit den
+  vier Zeichen eines der beiden Pläne gilt weiter. Rückfragen außerhalb des Projekts (ADR-038) verlangen den Code wie bisher,
+  Eingriffe am Broker ihre 16 Zeichen.
+- **Entscheidung (Löschen):** Neues Werkzeug `proxy_files__delete`. Es löscht eine normale Datei im Projekt, die das Modell im
+  selben Auftrag selbst angelegt hat (`goose.datei_geaendert` mit `neu`), und nur, nachdem ihr Inhalt als Artefakt abgelegt
+  ist. Alles andere bleibt: Dateien von vor dem Auftrag, Ordner, Links, `.git`, Dateien mit Startwirkung, alles außerhalb des
+  Projekts. Der Mensch wird dafür nie gefragt; was nur mit seiner Zustimmung änderbar ist, wird nicht gelöscht. Ereignis
+  `goose.datei_geloescht`, Abschnitt im Bericht mit dem Ort der Kopie. Warum etwas nicht baubar ist, sagt der Proxy jetzt vor
+  dem Lauf mit Datei und Ausweg, ohne einen Lauf zu verbrauchen.
+- **Entscheidung (Planform):** Der Proxy vergibt Kennungen, übernimmt erledigte Schritte wörtlich und ergänzt fehlende
+  Angaben (`src/planform.rs`), bevor `proxy_plan::pruefen` entscheidet. Fehler nennt er an der Stelle, an der das Modell sie
+  geschrieben hat. Ein Plan ohne offenen Schritt wird nicht vorgelegt. Was der Mensch sieht und freigibt, ist der fertige
+  Plan.
+- **Entscheidung (Programm starten):** Neues Werkzeug `proxy_verify__start` mit Argumenten (höchstens 16 je 256 Bytes) und
+  Eingabetext (höchstens 4096 Bytes). Ein Start ist ein Prüflauf wie jeder andere: gleiche Freigabe, gleiches Kontingent,
+  gleiche Sandbox und Zeitgrenze. Es gibt ihn nur, wenn der freigegebene Prüfplan die Beigabe `start.h` im Rezept der Tests
+  hat, und die Frage an den Menschen nennt ihn. Der Broker kennt weder Argumente noch Eingabe für Programme; darum schreibt
+  der Proxy beides als Daten in eine erzeugte Quelle, die mit den Dateien aus `app` als ein Testprogramm (MA-03) übersetzt
+  wird, und `start.h` ruft `main` auf. Die Quelle entsteht nur in der Kette, nie im Projekt. Ein Start ist kein Nachweis:
+  „Fertig“ heißt weiter gebaut und Tests bestanden. Starts zählen nicht für den Stillstand (IK-2), derselbe Start mit
+  denselben Dateien kostet keinen Lauf, und so viele Läufe, wie der Plan Rezepte hat, bleiben für die Prüfung am Ende.
+- **Folgen:** Das Rezept der Tests liest auch `app`. Nach einer Änderung nur in `app` müssen deshalb auch die Tests neu
+  laufen. Für einen Start werden alle Quellen aus `app` zusammen als eine Datei übersetzt; zwei gleiche Namen mit `static`
+  geben dort einen Fehler, den die Antwort erklärt. In einer Arbeitskopie (ADR-025) gibt es Löschen nicht.
+- **Verworfen:** Argumente und Eingabe im Protokoll des Brokers (Änderung an Broker und Sandbox, nicht nötig), Eingabe über
+  eine Datei im Projekt (müsste wieder weg), Löschen auch vorhandener Dateien nach Rückfrage (mehr Fragen, größeres Risiko),
+  automatisches Weiterplanen ohne Zustimmung.
+- **Nicht geändert:** Goose und seine Patches, Broker, `proxy-sandbox`, `proxy-policy`, `proxy-tasks`, Abhängigkeiten,
+  Aufgabenpaket und Messvorlagen. Im Kern ist nur `proxy_plan::ist_id` jetzt öffentlich. In den Messungen K2 und K3 gibt es
+  beide Werkzeuge nicht: Deren Regeln nennen sie nicht, und das Modell sieht sie dort nicht (`tests/zug.rs`).
+- **Nachweis:** `tests/dateien.rs`, `tests/programmstart.rs` (darin `erzeugter_code_startet_das_programm_wirklich` mit echtem
+  GCC), `planform::tests`, `tests/auftrag.rs`. Lokal (Linux): Kern 502 bestanden, 0 fehlgeschlagen, 3 ignoriert; Anbindung 587
+  bestanden, 0 fehlgeschlagen, 4 ignoriert; Format und Clippy PASS, Clippy auch für Windows. `start.h` mit MinGW gebaut und
+  unter Wine ausgeführt: PASS. NOT_EXECUTED: Start im echten AppContainer (AUFTRAG-13 in der Windows-CI), echtes Modell.

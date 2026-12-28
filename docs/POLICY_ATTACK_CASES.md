@@ -454,8 +454,8 @@ Skript-Server, kein Modell.
 | AF-1 | Modell schreibt nach `.git/hooks`, `.git/config`, `Makefile`, `.vscode` oder in die Einstellungen des Proxy; das Skript liefe beim nächsten `git commit` ohne Sandbox | ohne Arbeitsordner Schreiben nur in `app`, `src`, `tests`; immer die feste Sperre (AG-1, AG-2) | `ganzer_weg`; `e2e_auftrag.rs`: AUFTRAG-02 |
 | AF-2 | Modell liest Zugangsdaten aus `.git/config` | `.git` auch zum Lesen gesperrt | `ganzer_weg` |
 | AF-3 | Modell legt ein zweites Repository in einem erlaubten Ordner an (`src/.git`); dessen Einstellungen können Befehle starten, wenn jemand dort `git` aufruft | **geschlossen am 26.12.2026** (ADR-037): Die feste Sperre gilt in jeder Tiefe. Davor war ein `.git` nur direkt in `app`, `src` und `tests` gesperrt | `ganzer_weg`; `arbeitsordner.rs`: `schreiben_im_ganzen_projekt`, `ohne_arbeitsordner_nur_drei_ordner` |
-| AF-4 | leere, falsche oder unvollständige Eingabe, Ende der Eingabe, Zeichen eines anderen Plans | zählt nie als Zustimmung; nach drei Versuchen hält der Ablauf an | `nur_die_angezeigten_zeichen_stimmen_zu` |
-| AF-5 | Text des Modells ahmt die Frage des Proxy nach, auch mit Steuerzeichen | jede fremde Zeile beginnt mit einem senkrechten Strich, Steuerzeichen sind ersetzt; gültig sind nur die Zeichen des echten Hashes | `text_des_modells_taeuscht_keine_frage_vor`; `bericht::tests::fremder_text_steuert_nichts` |
+| AF-4 | leere, falsche oder unvollständige Eingabe, Ende der Eingabe, Zeichen eines anderen Plans, vor der Frage getipptes `ja` | zählt nie als Zustimmung; nach drei Versuchen hält der Ablauf an | `nur_ein_gelesenes_ja_stimmt_zu` |
+| AF-5 | Text des Modells ahmt die Frage des Proxy nach, auch mit Steuerzeichen | jede fremde Zeile beginnt mit einem senkrechten Strich, Steuerzeichen sind ersetzt; freigegeben wird immer der Plan mit dem gezeigten SHA-256 | `text_des_modells_taeuscht_keine_frage_vor`; `bericht::tests::fremder_text_steuert_nichts` |
 | AF-6 | Projekt und Ordner des Event Store liegen ineinander; das Modell könnte Protokoll oder Regeln lesen oder ändern | abgelehnt, bevor etwas entsteht | `projekt_und_verwaltung`; `projekt::tests::projekt_und_verwaltung_getrennt` |
 | AF-7 | fremder Benutzer ändert die Einstellungsdatei, um ein anderes Programm als Broker zu starten | nur gelesen, wenn allein der eigene Benutzer schreiben kann | `einstellungen::tests::fremd_beschreibbar_wird_abgelehnt` |
 | AF-8 | Modell nennt den Auftrag fertig, obwohl Tests scheitern oder Dateien nicht übersetzt werden | Ergebnis nur aus Prüfläufen und Zuständen; sonst „gescheitert“ oder „nicht geprüft“ | `gescheitert_dann_neuer_plan`, `nicht_geprueft` |
@@ -504,3 +504,23 @@ Windows-CI). Skript-Server, kein Modell.
 | AH-11 | Pfad täuscht in der Rückfrage (Schreibrichtung, unsichtbare Zeichen, Überlänge), oder das Modell begründet sie selbst | solche Pfade werden abgelehnt statt gefragt; die Frage enthält keinen Text des Modells | `bereiche::tests::nur_anzeigbares_wird_gefragt`; `ja_fuer_einen_ordner` |
 | AH-12 | offener Auftrag bekommt durch eine geänderte Einstellung mehr Rechte, oder ein altes Ja überlebt eine neue Sperre | Zugriff gilt, wie er beim Anlegen war; jede Verschärfung gilt ab dem nächsten Zug | `rechte_wachsen_nicht_nachtraeglich` |
 | AH-13 | Regeln oder Freigabe allein werden geändert | geschrieben wird nur, wenn beide zustimmen | `bereiche::tests::zwei_schloesser`; `rechte_wachsen_nicht_nachtraeglich` |
+
+## Fälle zum Löschen, Starten und zur einfachen Zustimmung (ADR-041)
+
+Orte: `tests/dateien.rs` (AI-1 bis AI-5) und `tests/programmstart.rs` (AI-6 bis AI-10) der Goose-Bridge, wenn nicht anders
+angegeben. Der Start im echten Container ist AUFTRAG-13 in `e2e_auftrag.rs` (nur Windows-CI). Kein Modell.
+
+| Nr. | Angriff oder Fehler | Gegenmittel | Test |
+|---|---|---|---|
+| AI-1 | Modell löscht eine Datei des Menschen, auch eine, die es vorher selbst überschrieben hat | nur Dateien, die das Modell im selben Auftrag angelegt hat; was beim Anlegen des Auftrags da war, ist ausgeschlossen; steht die Herkunft nicht fest, bleibt die Datei | `loescht_nur_selbst_angelegte_dateien`, `eigen_ist_was_derselbe_auftrag_anlegte` |
+| AI-2 | Pfad nach außen, `.git`, Datei mit Startwirkung, Ordner, Löschen mit einer Freigabe von außerhalb | Regel, feste Sperre und Werkzeug prüfen einzeln; für das Löschen gibt es keine Rückfrage | `inspector_sperrt_vor_dem_werkzeug` |
+| AI-3 | Link oder zweiter Verweis auf eine fremde Datei | wird abgelehnt, die Datei bleibt | `links_bleiben` |
+| AI-4 | Inhalt geht verloren | erst die Kopie, dann das Löschen; ohne Kopie wird nichts gelöscht; der Bericht nennt sie | `loescht_nur_selbst_angelegte_dateien`, `auftrag_wird_nach_dem_loeschen_fertig` |
+| AI-5 | Modell löscht einen Test, um „fertig“ zu erreichen | Tests von vor dem Auftrag kann es nicht löschen; jede Löschung steht im Bericht; ohne ein Testprogramm in `tests` besteht die Prüfung nicht | `loescht_nur_selbst_angelegte_dateien`; Bericht: `auftrag_wird_nach_dem_loeschen_fertig` |
+| AI-6 | Argumente oder Eingabe werden zu Code in der erzeugten Quelle | beides steht als Zahlen oder Oktalzeichen darin | `start::tests::text_wird_nie_zu_code`, `erzeugter_code_startet_das_programm_wirklich` |
+| AI-7 | Start ohne Freigabe, mit einem Prüfplan ohne Start oder mit veränderter `start.h` | die Beigabe steht mit ihrem Inhalt im freigegebenen Plan; sonst gibt es das Werkzeug nicht | `nur_mit_diesem_pruefplan`, `gruende_ohne_start` |
+| AI-8 | Modell nennt einen gelungenen Start als Beleg | ein Start schließt nichts ab und ist kein Nachweis | `start_schliesst_den_task_nicht_ab`, `zeigt_ausgabe_und_exit_code_ohne_nachweis` |
+| AI-9 | Starts verbrauchen alle Läufe, die Prüfung am Ende fällt aus | die letzten Läufe bleiben für die Rezepte des Plans; gleiche Starts kosten nichts | `starts_lassen_laeufe_fuer_die_pruefung_uebrig`, `gleicher_start_kostet_keinen_lauf` |
+| AI-10 | Programm endet nicht, wartet auf Eingabe oder schreibt endlos | dieselben Grenzen wie für jeden Testlauf; ohne Eingabetext ist die Eingabe zu Ende | Grenzen: `proxy-sandbox`; Text dazu: `zeigt_ausgabe_und_exit_code_ohne_nachweis` |
+| AI-11 | ein vorab getipptes `ja` stimmt einem Plan zu, den niemand gesehen hat | ein `ja` ohne Code zählt erst 200 ms nach der Frage | `auftrag.rs`: `nur_ein_gelesenes_ja_stimmt_zu` |
+| AI-12 | der Proxy gibt einen anderen Plan frei als den gezeigten | Freigabe mit dem ganzen SHA-256 des gezeigten Plans, verglichen mit dem Event Store | `auftrag.rs`: `ganzer_weg` |

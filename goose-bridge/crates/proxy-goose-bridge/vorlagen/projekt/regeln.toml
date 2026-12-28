@@ -38,11 +38,29 @@ effect = "allow"
 categories = ["mcp"]
 tools = ["write", "edit", "tree"]
 
+# Löschen geht nur bei Dateien, die das Modell in diesem Auftrag selbst angelegt hat; das prüft das
+# Werkzeug, die Regel hier hebt es nicht auf (ADR-041).
+[[rule]]
+id = "eigene-dateien-loeschen"
+effect = "allow"
+categories = ["mcp"]
+tools = ["proxy_files__delete"]
+task_states = ["RUNNING"]
+
 [[rule]]
 id = "pruefen"
 effect = "allow"
 categories = ["mcp"]
 tools = ["proxy_verify__build"]
+
+# Ein Start des Programms in der Sandbox zählt als Prüflauf; der Prüfplan, dem der Mensch zustimmt,
+# muss ihn nennen (ADR-041).
+[[rule]]
+id = "programm-starten"
+effect = "allow"
+categories = ["mcp"]
+tools = ["proxy_verify__start"]
+task_states = ["RUNNING"]
 
 [[rule]]
 id = "plan-einreichen"

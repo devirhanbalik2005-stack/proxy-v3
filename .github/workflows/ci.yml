@@ -826,7 +826,7 @@ jobs:
           New-Item -ItemType Directory -Force $env:PSB_AUF_ARBEIT | Out-Null
           cargo test -p proxy-goose-bridge --test e2e_auftrag --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($k in @('AUFTRAG-00 ok', 'AUFTRAG-01 ok', 'AUFTRAG-02 ok', 'AUFTRAG-03 ok', 'AUFTRAG-04 ok', 'AUFTRAG-05 ok', 'AUFTRAG-06 ok', 'AUFTRAG-07 ok', 'AUFTRAG-08 ok', 'AUFTRAG-09 ok', 'AUFTRAG-10 ok', 'AUFTRAG-11 ok', 'AUFTRAG-12 ok', 'AUFTRAG-ENDE ok')) {
+          foreach ($k in @('AUFTRAG-00 ok', 'AUFTRAG-01 ok', 'AUFTRAG-02 ok', 'AUFTRAG-03 ok', 'AUFTRAG-04 ok', 'AUFTRAG-05 ok', 'AUFTRAG-06 ok', 'AUFTRAG-07 ok', 'AUFTRAG-08 ok', 'AUFTRAG-09 ok', 'AUFTRAG-10 ok', 'AUFTRAG-11 ok', 'AUFTRAG-12 ok', 'AUFTRAG-13 ok', 'AUFTRAG-ENDE ok')) {
             if (-not ($aus | Select-String $k)) { throw "Schritt 5, 6 und 6b: $k fehlt" }
           }
       - uses: actions/download-artifact@v7

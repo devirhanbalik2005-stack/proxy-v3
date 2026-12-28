@@ -133,9 +133,26 @@ sie je Auftrag außerhalb des Projekts ab:
 - Lesen im ganzen Projekt, außer in `.git`.
 - Schreiben nur, während ein Schritt läuft: im ganzen Projekt, wenn es im
   eingestellten Arbeitsordner liegt, sonst nur in `app`, `src` und `tests`.
-- Werkzeuge: Lesewerkzeuge, `write`, `edit`, `tree`, der Prüflauf, einen
+- Werkzeuge: Lesewerkzeuge, `write`, `edit`, `tree`, der Prüflauf, das Programm
+  starten und eigene Dateien löschen (beide nur im Schritt, ADR-041), einen
   Arbeitsplan einreichen (nur beim Planen), einen neuen Plan verlangen (nur im
   Schritt). Alles andere ist ohne Regel verboten.
+
+### Löschen und Starten (ADR-041)
+
+`proxy_files__delete` braucht das Recht zum Schreiben auf genau diesen Pfad. Danach
+prüft das Werkzeug selbst, und keine Regel hebt das auf:
+
+| Datei | Löschen |
+|---|---|
+| vom Modell im selben Auftrag im Projekt angelegt | ja, nachdem eine Kopie abgelegt ist |
+| schon vor dem Auftrag oder vor dem ersten Schreiben des Modells da | nein |
+| Ordner, Link, zweiter Verweis, nicht als Text lesbar oder zu groß für die Kopie | nein |
+| `.git`, Datei mit Startwirkung, alles außerhalb des Projekts | nein, auch nicht mit einer Freigabe |
+
+`proxy_verify__start` bekommt dieselben Aktionen wie der Prüflauf. Es startet nur das
+Programm aus `app` in der Sandbox, nur mit einem freigegebenen Prüfplan, der den Start
+nennt, und verbraucht einen Lauf.
 
 ### Feste Sperre in eigenen Projekten (Schritt 6, ADR-037)
 
@@ -188,8 +205,8 @@ Die Goose-Bridge sperrt nach dem Zustand des Task, **vor** jeder Regel
 |---|---|
 | `PLANNING` (PLAN-Zug) | `proxy_index__*`, `proxy_knowledge__*`, `tree`, `proxy_plan__submit_plan` |
 | `AWAITING_APPROVAL`, `NEEDS_REVIEW` | keine |
-| `RUNNING` | wie bisher; `proxy_plan__request_replan` (I-V7, nur im Schritt-Zug angeboten); `proxy_plan__submit_plan` nie |
-| alle anderen | wie bisher; `proxy_plan__submit_plan` und `proxy_plan__request_replan` nie |
+| `RUNNING` | wie bisher; `proxy_plan__request_replan` (I-V7, nur im Schritt-Zug angeboten), `proxy_files__delete` und `proxy_verify__start` (ADR-041); `proxy_plan__submit_plan` nie |
+| alle anderen | wie bisher; `proxy_plan__submit_plan`, `proxy_plan__request_replan`, `proxy_files__delete` und `proxy_verify__start` nie |
 
 `write`, `edit`, `proxy_verify__build` und alles andere sind in `PLANNING`
 abgelehnt, auch wenn eine Regel sie erlaubt (Grund

@@ -39,7 +39,9 @@ use goose::session::Session;
 use proxy_policy::fs::FsCheck;
 use rmcp::model::CallToolRequestParams;
 
-use crate::abbildung::{ordnerhinweis, pfadhinweis, werkzeugregel};
+use crate::abbildung::{
+    ordnerhinweis, pfadhinweis, werkzeugregel, GRUND_LOESCHEN_AUSSERHALB, GRUND_LOESCHEN_OHNE_FRAGE,
+};
 use crate::startwirkung::{
     GRUND_AUSSERHALB, GRUND_SKRIPT, GRUND_STARTWIRKUNG, GRUND_VERSIONSVERWALTUNG,
 };
@@ -171,6 +173,13 @@ fn sperrhinweis(grund: &str) -> Option<&'static str> {
              answer what the user has to change there."
         }
         GRUND_AUSSERHALB => "Write only inside the project folder.",
+        GRUND_LOESCHEN_AUSSERHALB => {
+            "proxy_files__delete takes one file inside the working directory, as a relative path."
+        }
+        GRUND_LOESCHEN_OHNE_FRAGE => {
+            "This file is locked and cannot be deleted. Go on without deleting it and say in your \
+             final answer that the user may delete it."
+        }
         bereiche::GRUND_ZUGANGSDATEN => {
             "Files with passwords and keys are locked everywhere, also for reading. Go on without \
              them."

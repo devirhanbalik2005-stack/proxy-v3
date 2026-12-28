@@ -211,6 +211,20 @@ Modell ruft write ──► Inspector: Regeln, dann Bereiche ──► erlaubt /
 
 Neue Ereignisarten sind außerdem `goose.rueckfragen_grenze` und das Feld `zugriff` an `goose.projekt`.
 
+ADR-041 ändert den Anfang des Ablaufs und ergänzt drei Module:
+
+```
+Auftrag ──► Plan mit einem Schritt (vom Proxy) ──► eine Frage für Arbeitsplan und Prüfplan ──► Schritt
+                                                          ▲                                      │ nicht fertig
+                                                          └── Modell teilt den Rest auf ◄── `neu` ┘
+```
+
+`src/planform.rs` bringt einen Plan des Modells in Form, bevor `proxy_plan` ihn prüft: Kennungen, erledigte Schritte,
+Vorgaben. `src/dateien.rs` ist die Erweiterung `proxy_files` mit `delete`. `src/start.rs` erzeugt für
+`proxy_verify__start` eine Quelle mit Argumenten und Eingabe als Daten und lässt sie als einzelnes Testprogramm (MA-03)
+laufen; das Programm ruft `vorlagen/projekt/start.h` auf, eine Beigabe des freigegebenen Prüfplans. Broker und
+`proxy-sandbox` kennen den Start nicht. Neue Ereignisarten: `goose.datei_geloescht`, `goose.programm_start`.
+
 ## proxy-diagnostics (AP 4.L, ADR-032)
 
 Beobachtet Aufgaben und macht sie nachträglich untersuchbar. Kein zweiter Task Manager: Zustände,

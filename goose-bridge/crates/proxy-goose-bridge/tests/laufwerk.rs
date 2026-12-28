@@ -25,7 +25,7 @@ use proxy_goose_bridge::startwirkung::GRUND_AUSSERHALB;
 use laufwerkfaelle::{
     abbrechen, anfragen, einstellen, entscheidungen, gesehen, mit, ohne, w_voll, werkstatt, FRAGE,
 };
-use schreibfaelle::{anlegen, folge, naechster, plan, umsetzung, verbindung, ALLES_JA, OFFEN};
+use schreibfaelle::{anlegen, folge, naechster, umsetzung, verbindung, ALLES_JA, OFFEN};
 
 fn aufbau() -> (tokio::runtime::Runtime, Skriptserver, Werkstatt, PathBuf) {
     let rt = laufzeit();
@@ -100,7 +100,7 @@ fn der_proxy_selbst_bleibt_zu() {
         .collect();
     schritt.extend(umsetzung(&w));
     let ab = chat_anfragen(&s).len();
-    folge(&s, vec![plan("rechner-1"), schritt]);
+    folge(&s, vec![schritt]);
     let (code, bericht, gespraech) = w.auftrag(&ALLES_JA);
     assert_eq!(code, 0, "{gespraech}\n{bericht}");
     assert_eq!(anfragen(&w, "rechner-1"), []);
@@ -152,13 +152,12 @@ fn rechte_wachsen_nicht_nachtraeglich() {
 
     // ohne begonnen, dann eingeschaltet
     ohne(&w, "zugriff");
-    folge(&s, vec![plan("rechner-1")]);
     let mut f = ALLES_JA.to_vec();
-    f[3].1 = Zeile("pause");
+    f[2].1 = Zeile("pause");
     assert_eq!(w.auftrag(&f).0, 3);
     einstellen(&w, "zugriff = laufwerk\n");
     folge(&s, vec![versuch()]);
-    let weiter = [(OFFEN, Zeile("weiter")), ("Prüfplan für", Ja)];
+    let weiter = [(OFFEN, Zeile("weiter")), ALLES_JA[2]];
     let (code, bericht, err) = w.auftrag(&weiter);
     assert_eq!(code, 0, "{err}\n{bericht}");
     assert!(!ziel.exists());
@@ -169,7 +168,7 @@ fn rechte_wachsen_nicht_nachtraeglich() {
     let ordner = pfad(ziel.parent().expect("oben"));
     for sperre in ["", "gesperrt"] {
         let task = naechster(&w);
-        folge(&s, vec![plan(&task), vec![w_voll(&ziel, "boese\n")]]);
+        folge(&s, vec![vec![w_voll(&ziel, "boese\n")]]);
         let pause = |s: &Skriptserver| {
             // Nach dem Ja endet der nächste Zug am Fehler des Servers
             s.aendern(|k| k.chat.status = 401);
@@ -216,7 +215,7 @@ fn link_nach_dem_ja() {
     std::fs::create_dir_all(&fremd).expect("mkdir");
     let ziel = ordner.join("x.md");
     let task = naechster(&w);
-    folge(&s, vec![plan(&task), vec![w_voll(&ziel, "boese\n")]]);
+    folge(&s, vec![vec![w_voll(&ziel, "boese\n")]]);
     s.aendern(|k| k.chat.status = 401);
     w.auftrag(&mit(&[
         (FRAGE, Ja),
@@ -263,7 +262,7 @@ fn start_mit_falschen_einstellungen() {
 #[test]
 fn bereiche_zeigen() {
     let _n = nacheinander();
-    let (_rt, s, w, alle) = aufbau();
+    let (_rt, _s, w, alle) = aufbau();
     let zeigen = || {
         let (code, out, err) = rufen(&["bereiche", "--einstellungen", &w.einstellungen]);
         assert_eq!((code, err.as_str()), (0, ""));
@@ -291,9 +290,8 @@ fn bereiche_zeigen() {
     };
     let zeile = format!("lesen, ändern nach Rückfrage: {eigen}, je Ordner einmal\n");
     assert!(t.contains(&zeile), "{t}");
-    folge(&s, vec![plan("rechner-1")]);
     let mut f = ALLES_JA.to_vec();
-    f[3].1 = Zeile("pause");
+    f[2].1 = Zeile("pause");
     let (_, _, gespraech) = w.auftrag(&f);
     let satz = format!("Außerhalb des Projekts darf es auf {eigen} lesen und fragt Sie");
     assert!(gespraech.contains(&satz), "{gespraech}");
@@ -312,7 +310,7 @@ fn zugriff_befehle() {
     let (_rt, s, w, alle) = aufbau();
     let ziel = alle.join("Ablage").join("x.md");
     std::fs::create_dir_all(ziel.parent().expect("oben")).expect("mkdir");
-    folge(&s, vec![plan("rechner-1"), vec![w_voll(&ziel, "a\n")]]);
+    folge(&s, vec![vec![w_voll(&ziel, "a\n")]]);
     w.auftrag(&mit(&[(FRAGE, Zeile("pause"))]));
     let db = pfad(&w.db);
     let (code, out, _) = rufen(&["zugriff", "zeigen", "--db", &db, "--task", "rechner-1"]);

@@ -33,6 +33,8 @@ const MAX_AUSGABE_ZEILEN: usize = 8;
 const MAX_ZEILE: usize = 200;
 /// Höchstens so viele Orte außerhalb des Projekts nennt der Bericht einzeln.
 const MAX_ORTE: usize = 20;
+/// Höchstens so viele Programmstarts nennt der Bericht, die letzten.
+const MAX_STARTS: usize = 10;
 /// Vor jeder Zeile fremden Textes.
 pub const FREMD: &str = "  | ";
 
@@ -71,6 +73,11 @@ pub struct Bericht {
     pub ausgabe: Vec<String>,
     /// Vom Modell geänderte Dateien; `true`: Es gab sie vorher nicht.
     pub geaendert: Vec<(String, bool)>,
+    /// Dateien, die das Modell angelegt und wieder gelöscht hat, mit dem Ort der Kopie im Ordner des
+    /// Event Store (ADR-041).
+    pub geloescht: Vec<String>,
+    /// Wie das Modell das Programm in der Sandbox gestartet hat und womit es endete (ADR-041).
+    pub starts: Vec<String>,
     /// Was der Auftrag außerhalb seines Projekts tat (Schritt 6b, ADR-038); `None`: Er durfte es nicht
     /// verlassen.
     pub aussen: Option<Vec<String>>,
@@ -398,6 +405,56 @@ fn anfrage_name(pfad: &str, ordner: bool) -> String {
     )
 }
 
+/// Die Programmstarts des Modells ([`crate::start`]) in `tasks`: womit und wie sie endeten.
+fn programmstarts(tm: &TaskManager, tasks: &[&str]) -> Result<Vec<String>, String> {
+    let mut alle: Vec<(i64, String)> = Vec::new();
+    for t in tasks {
+        for e in tm.store().task_events(t).map_err(fehler)? {
+            if e.kind != crate::start::EREIGNIS_START {
+                continue;
+            }
+            let p = e.payload_value().map_err(fehler)?;
+            let argumente: Vec<String> = p["argumente"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(|a| format!("„{}“", saeubern(a)))
+                .collect();
+            let womit = if argumente.is_empty() {
+                "ohne Argumente".to_owned()
+            } else {
+                format!("mit {}", argumente.join(" "))
+            };
+            let eingabe = match p["eingabe_bytes"].as_u64() {
+                None | Some(0) => String::new(),
+                Some(n) => format!(", Eingabe {}", mehrzahl(n, "Byte", "Bytes")),
+            };
+            let exit_code = p["exit_code"].as_u64().and_then(|c| u32::try_from(c).ok());
+            let ende = match (p["ende"].as_str(), exit_code) {
+                (Some("normal"), Some(c)) if crate::start::abgestuerzt(c) => {
+                    format!("abgestürzt ({c:#010X})")
+                }
+                (Some("normal"), Some(c)) => format!("Exit-Code {}", c.cast_signed()),
+                (Some("wandzeit" | "cpuzeit"), _) => "nach der Zeitgrenze angehalten".to_owned(),
+                (Some(_), _) => "angehalten".to_owned(),
+                (None, _) => "nicht gestartet, der Bau scheiterte".to_owned(),
+            };
+            alle.push((e.seq, format!("{womit}{eingabe}: {ende}")));
+        }
+    }
+    alle.sort_unstable();
+    let mehr = alle.len().saturating_sub(MAX_STARTS);
+    let mut aus: Vec<String> = alle.drain(mehr..).map(|(_, z)| z).collect();
+    if mehr > 0 {
+        aus.insert(
+            0,
+            format!("{} davor", mehrzahl(mehr as u64, "Start", "Starts")),
+        );
+    }
+    Ok(aus)
+}
+
 /// Der Schritt, an dem die Aufgabe ohne Nachweis stehen blieb: sein Task, und ob ein Lauf
 /// gescheitert ist.
 fn blockade(tm: &TaskManager, schritte: &[Task]) -> Result<Option<(Task, bool, String)>, String> {
@@ -543,6 +600,18 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
         .map(|(d, n)| (saeubern(d), neu(d, *n)))
         .collect();
     let dateien: BTreeSet<String> = herkunft.into_keys().collect();
+    let geloescht: Vec<String> = crate::aenderungen::wieder_geloeschte(tm, &alle_tasks)?
+        .iter()
+        .map(|(d, kopie)| {
+            format!(
+                "{} (Kopie: {}/{kopie})",
+                saeubern(d),
+                crate::artefakte::ORDNER
+            )
+        })
+        .collect();
+
+    let starts = programmstarts(tm, &alle_tasks)?;
 
     // Was kein Rezept des letzten Prüfplans übersetzt
     let plan = match tm.check_plan(wf).map_err(fehler)? {
@@ -854,6 +923,8 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
         warum,
         ausgabe,
         geaendert,
+        geloescht,
+        starts,
         aussen,
         geprueft,
         nicht_geprueft,
@@ -912,10 +983,20 @@ impl Bericht {
                 .collect(),
             "Das Modell hat keine Datei geändert.",
         );
+        if !self.geloescht.is_empty() {
+            liste(
+                "Vom Modell angelegt und wieder gelöscht",
+                self.geloescht.clone(),
+                "",
+            );
+        }
         if let Some(a) = &self.aussen {
             liste("Außerhalb des Projekts", a.clone(), "");
         }
         liste("Geprüft", self.geprueft.clone(), "Es gab keinen Prüflauf.");
+        if !self.starts.is_empty() {
+            liste("Vom Modell gestartet", self.starts.clone(), "");
+        }
         liste("Nicht geprüft", self.nicht_geprueft.clone(), "");
         let mut frei = Vec::new();
         for (ms, was) in &self.entscheidungen {
@@ -936,7 +1017,7 @@ impl Bericht {
             t.push_str(if *modell {
                 "\n## Arbeitsplan\n\nDiesen Text hat das Modell geschrieben, er ist nicht geprüft:\n\n"
             } else {
-                "\n## Arbeitsplan\n\nDieser Plan kommt nicht vom Modell:\n\n"
+                "\n## Arbeitsplan\n\nDieser Plan kommt vom Proxy oder von Ihnen, nicht vom Modell:\n\n"
             });
             for z in zeilen {
                 t.push_str(&format!("{FREMD}{z}\n"));

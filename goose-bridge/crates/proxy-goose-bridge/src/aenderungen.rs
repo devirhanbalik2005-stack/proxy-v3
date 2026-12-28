@@ -33,8 +33,9 @@ use proxy_index::Grenzen;
 use proxy_policy::fs::FsCheck;
 use proxy_tasks::TaskManager;
 use rmcp::model::{CallToolRequestParams, CallToolResult};
-use serde_json::json;
+use serde_json::{json, Value};
 
+use crate::dateien::EREIGNIS_GELOESCHT;
 use crate::Bridge;
 
 /// Name der Operation und Werkzeug ihrer Leseentscheidungen im Event Store.
@@ -229,18 +230,68 @@ pub(crate) fn nachtragen<F: FsCheck + Send + Sync + 'static>(
         .map_err(|e| format!("changed files not recorded: {e}"))
 }
 
-/// Vom Modell geänderte Dateien des Task `task_id` (relativ zum Arbeitsordner), nach
-/// [`EREIGNIS_GEAENDERT`].
-pub(crate) fn geaenderte(tm: &TaskManager, task_id: &str) -> Result<BTreeSet<String>, String> {
-    Ok(tm
-        .store()
-        .task_events(task_id)
-        .map_err(|e| e.to_string())?
-        .into_iter()
-        .filter(|e| e.kind == EREIGNIS_GEAENDERT)
-        .filter_map(|e| e.payload_value().ok())
-        .filter_map(|p| p["datei"].as_str().map(str::to_owned))
+/// Was das Modell mit einer Datei getan hat, über alle Aufrufe hinweg.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Verlauf {
+    /// [`Schreibaufruf::neu`] der ersten Änderung.
+    neu: Option<bool>,
+    /// Sie liegt noch da; sonst hat das Modell sie zuletzt gelöscht ([`crate::dateien`]).
+    da: bool,
+}
+
+/// Änderungen und Löschungen der Tasks `tasks` in ihrer Reihenfolge.
+fn eintraege(tm: &TaskManager, tasks: &[&str]) -> Result<Vec<(bool, Value)>, String> {
+    let mut alle = Vec::new();
+    for t in tasks {
+        alle.extend(tm.store().task_events(t).map_err(|e| e.to_string())?);
+    }
+    alle.retain(|e| [EREIGNIS_GEAENDERT, EREIGNIS_GELOESCHT].contains(&e.kind.as_str()));
+    alle.sort_by_key(|e| e.seq);
+    Ok(alle
+        .iter()
+        .filter_map(|e| Some((e.kind == EREIGNIS_GELOESCHT, e.payload_value().ok()?)))
         .collect())
+}
+
+/// Der [`Verlauf`] je Datei. In `tasks` angelegt und wieder gelöscht: keine Änderung, sie fehlt.
+fn verlauf(tm: &TaskManager, tasks: &[&str]) -> Result<BTreeMap<String, Verlauf>, String> {
+    let mut aus: BTreeMap<String, Verlauf> = BTreeMap::new();
+    for (geloescht, p) in eintraege(tm, tasks)? {
+        let Some(d) = p["datei"].as_str() else {
+            continue;
+        };
+        match (geloescht, aus.get_mut(d)) {
+            (false, Some(v)) => v.da = true,
+            (false, None) => {
+                let neu = p["neu"].as_bool();
+                aus.insert(d.to_owned(), Verlauf { neu, da: true });
+            }
+            (true, Some(v)) if v.neu != Some(true) => v.da = false,
+            (true, Some(_)) => {
+                aus.remove(d);
+            }
+            // Angelegt hat sie ein früherer Schritt
+            (true, None) => {
+                let neu = Some(false);
+                aus.insert(d.to_owned(), Verlauf { neu, da: false });
+            }
+        }
+    }
+    Ok(aus)
+}
+
+/// Vom Modell geänderte Dateien des Task `task_id` (relativ zum Arbeitsordner), nach
+/// [`EREIGNIS_GEAENDERT`]; ohne die, die es wieder gelöscht hat.
+pub(crate) fn geaenderte(tm: &TaskManager, task_id: &str) -> Result<BTreeSet<String>, String> {
+    Ok(geaenderte_mit_herkunft(tm, &[task_id])?
+        .into_keys()
+        .collect())
+}
+
+/// Hat der Task `task_id` am Ende etwas geändert: eine Datei geschrieben, die noch daliegt, oder
+/// eine gelöscht, die es vor ihm gab?
+pub(crate) fn etwas_geaendert(tm: &TaskManager, task_id: &str) -> Result<bool, String> {
+    Ok(!verlauf(tm, &[task_id])?.is_empty())
 }
 
 /// Wie [`geaenderte`] für mehrere Tasks, mit [`Schreibaufruf::neu`] der ersten Änderung je Datei.
@@ -248,16 +299,37 @@ pub(crate) fn geaenderte_mit_herkunft(
     tm: &TaskManager,
     tasks: &[&str],
 ) -> Result<BTreeMap<String, Option<bool>>, String> {
-    let mut alle = Vec::new();
-    for t in tasks {
-        alle.extend(tm.store().task_events(t).map_err(|e| e.to_string())?);
-    }
-    alle.retain(|e| e.kind == EREIGNIS_GEAENDERT);
-    alle.sort_by_key(|e| e.seq);
+    Ok(verlauf(tm, tasks)?
+        .into_iter()
+        .filter(|(_, v)| v.da)
+        .map(|(d, v)| (d, v.neu))
+        .collect())
+}
+
+/// ADR-041: Hat das Modell `datei` in `tasks` selbst angelegt? `false` auch, wenn es sie vor seinem
+/// ersten Aufruf gab, wenn das nicht feststeht oder wenn es sie schon wieder gelöscht hat.
+pub(crate) fn angelegt(tm: &TaskManager, tasks: &[&str], datei: &str) -> Result<bool, String> {
+    Ok(verlauf(tm, tasks)?
+        .get(datei)
+        .is_some_and(|v| v.da && v.neu == Some(true)))
+}
+
+/// ADR-041: Dateien, die das Modell in `tasks` angelegt und zuletzt wieder gelöscht hat, mit dem
+/// SHA-256 der Kopie ([`crate::artefakte`]).
+pub(crate) fn wieder_geloeschte(
+    tm: &TaskManager,
+    tasks: &[&str],
+) -> Result<BTreeMap<String, String>, String> {
     let mut aus = BTreeMap::new();
-    for p in alle.iter().filter_map(|e| e.payload_value().ok()) {
-        if let Some(d) = p["datei"].as_str() {
-            aus.entry(d.to_owned()).or_insert(p["neu"].as_bool());
+    for (geloescht, p) in eintraege(tm, tasks)? {
+        let Some(d) = p["datei"].as_str() else {
+            continue;
+        };
+        if geloescht {
+            let kopie = p["sha256"].as_str().unwrap_or_default();
+            aus.insert(d.to_owned(), kopie.to_owned());
+        } else {
+            aus.remove(d);
         }
     }
     Ok(aus)
@@ -273,6 +345,7 @@ pub(crate) fn ungewiss(tm: &TaskManager, task_id: &str) -> Result<BTreeSet<Strin
         if ![
             crate::zug::EREIGNIS_ZUG,
             EREIGNIS_GEAENDERT,
+            EREIGNIS_GELOESCHT,
             "policy.decision",
         ]
         .contains(&e.kind.as_str())
@@ -284,7 +357,7 @@ pub(crate) fn ungewiss(tm: &TaskManager, task_id: &str) -> Result<BTreeSet<Strin
         if e.kind == crate::zug::EREIGNIS_ZUG {
             im_zug = p["phase"] == "beginn";
             offen.clear();
-        } else if e.kind == EREIGNIS_GEAENDERT || p["decision"]["effect"] != "allow" {
+        } else if e.kind != "policy.decision" || p["decision"]["effect"] != "allow" {
             // Zu einem Aufruf kann es mehrere Entscheidungen geben; eine Ablehnung genügt
             offen.remove(aufruf);
             erledigt.insert(aufruf.to_owned());
@@ -302,16 +375,10 @@ pub(crate) fn ungewiss(tm: &TaskManager, task_id: &str) -> Result<BTreeSet<Strin
     })
 }
 
-/// Anzahl der erfolgreichen Schreibaufrufe des Modells im Task `task_id` (MA-02: hat sich seit dem
-/// letzten `build` etwas geändert?).
+/// Anzahl der erfolgreichen Schreib- und Löschaufrufe des Modells im Task `task_id` (MA-02: hat sich
+/// seit dem letzten `build` etwas geändert?).
 pub(crate) fn anzahl(tm: &TaskManager, task_id: &str) -> Result<usize, String> {
-    Ok(tm
-        .store()
-        .task_events(task_id)
-        .map_err(|e| e.to_string())?
-        .iter()
-        .filter(|e| e.kind == EREIGNIS_GEAENDERT)
-        .count())
+    Ok(eintraege(tm, &[task_id])?.len())
 }
 
 /// Die Aufrufe von `edit` der letzten Assistenten-Nachricht, die nichts änderten ([`Fehlschlag`])

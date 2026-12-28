@@ -30,8 +30,12 @@ use super::zughilfe::{pfad, profiltext, rufen};
 #[derive(Debug, Clone, Copy)]
 pub enum Tippt {
     Zeile(&'static str),
-    /// `ja` mit den angezeigten vier Zeichen.
+    /// `ja`, wie die Frage es verlangt: gelesen und getippt, oder mit den angezeigten vier Zeichen.
     Ja,
+    /// `ja` mit den vier Zeichen, auch wenn die Frage sie nicht verlangt.
+    JaMitCode,
+    /// `ja`, bevor die Frage zu lesen war.
+    JaVorab,
     /// `ja` mit vier anderen Zeichen.
     FalschesJa,
     /// Die vier Zeichen ohne `ja`.
@@ -63,13 +67,22 @@ impl Gespraech {
             .pop_front()
             .unwrap_or_else(|| panic!("unerwartete Frage: {neu}"));
         assert!(neu.contains(marke), "{marke:?} fehlt in: {neu}");
+        // Der Code steht am Anfang des letzten SHA-256 über der Frage
         let code = || -> String {
-            let i = neu.rfind("  ja ").expect("Frage mit Zeichen") + 5;
-            neu[i..i + 4].to_owned()
+            let i = err.rfind("\nSHA-256: ").expect("Frage mit SHA-256") + 10;
+            err[i..i + 4].to_owned()
         };
         match tippt {
             Tippt::Zeile(z) => Some(z.to_owned()),
-            Tippt::Ja => Some(format!("ja {}", code())),
+            Tippt::Ja if neu.contains(&format!("\n  ja {}", code())) => {
+                Some(format!("ja {}", code()))
+            }
+            Tippt::Ja => {
+                std::thread::sleep(proxy_goose_bridge::cli::auftrag::BEDENKZEIT * 2);
+                Some("ja".to_owned())
+            }
+            Tippt::JaVorab => Some("ja".to_owned()),
+            Tippt::JaMitCode => Some(format!("ja {}", code())),
             Tippt::FalschesJa => {
                 let falsch = if code() == "0000" { "1111" } else { "0000" };
                 Some(format!("ja {falsch}"))

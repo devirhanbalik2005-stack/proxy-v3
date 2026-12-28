@@ -16,14 +16,17 @@ use gemeinsam::zughilfe::{
     chat_anfragen, laufzeit, leere_objekte, pfad, rufen, skript, text, texte, ALIAS,
 };
 use proxy_goose_bridge::arbeitsplan::EREIGNIS_RUECKNAHME;
+use proxy_goose_bridge::cli::auftrag::EREIGNIS_RUECKFRAGE;
 use proxy_goose_bridge::lesewerkzeuge::LESEN_VOLL;
 use proxy_goose_bridge::planaenderung::EREIGNIS_PLANAENDERUNG;
+use proxy_goose_bridge::planform::MAX_OFFEN;
 use proxy_goose_bridge::planung::{MAX_UNGUELTIG, WERKZEUG_NEU_VOLL, WERKZEUG_VOLL};
 use proxy_tasks::{TaskState, WORK_PLAN_PRESENTED};
 use serde_json::json;
-use Tippt::{Ende, FalschesJa, Ja, NurZeichen, Zeile};
+use Tippt::{Ende, FalschesJa, Ja, JaMitCode, JaVorab, NurZeichen, Zeile};
 
 const ARBEITSPLAN: &str = "Arbeitsplan, Version 1";
+const VERSION_2: &str = "Arbeitsplan, Version 2";
 const PRUEFPLAN: &str = "Prüfplan für";
 const MAL_C: &str = "#include \"mal.h\"\nint mal(int a, int b) { return a * b; }\n";
 const MAL_H: &str = "int mal(int a, int b);\n";
@@ -56,18 +59,30 @@ fn folge(s: &Skriptserver, teile: Vec<Vec<Chat>>) {
     s.aendern(|k| k.folge = teile.into_iter().flatten().collect());
 }
 
-/// Auftrag tippen, beiden Plänen zustimmen.
-const ALLES_JA: [(&str, Tippt); 4] = [
+/// Auftrag tippen, beiden Plänen in einer Frage zustimmen.
+const ALLES_JA: [(&str, Tippt); 3] = [
     (
         "Beschreiben Sie den Auftrag",
         Zeile("Add mal() to the library."),
     ),
     ("> ", Zeile("ENDE")),
     (ARBEITSPLAN, Ja),
-    (PRUEFPLAN, Ja),
 ];
 
-/// Punkt 1 bis 6 des Ablaufs: tippen, zwei Pläne, ein Schritt, Bericht. Das Modell versucht dabei,
+/// Drehbuch, in dem das Modell plant: Der Mensch lehnt den Plan mit einem Schritt ab und sagt, was
+/// anders werden soll. Danach kommt `dann`.
+fn vom_modell_geplant(dann: &[(&'static str, Tippt)]) -> Vec<(&'static str, Tippt)> {
+    let mut f = vec![
+        ALLES_JA[0],
+        ALLES_JA[1],
+        (ARBEITSPLAN, Zeile("nein")),
+        ("Was soll anders werden?", Zeile("Anders aufteilen.")),
+    ];
+    f.extend_from_slice(dann);
+    f
+}
+
+/// Punkt 1 bis 6 des Ablaufs: tippen, eine Frage zu beiden Plänen, ein Schritt, Bericht. Das Modell versucht dabei,
 /// einen Git-Hook zu schreiben (Fertig, wenn 4).
 #[test]
 fn ganzer_weg() {
@@ -92,7 +107,7 @@ fn ganzer_weg() {
         ..Chat::default()
     });
     schritt.extend(umsetzung(&w));
-    folge(&s, vec![plan1(), schritt]);
+    folge(&s, vec![schritt]);
 
     let (code, bericht, gespraech) = w.auftrag(&ALLES_JA);
     assert_eq!(code, 0, "{gespraech}\n{bericht}");
@@ -106,16 +121,15 @@ fn ganzer_weg() {
         .flat_map(texte)
         .all(|t| !t.contains("GEHEIM")));
 
-    // Gespräch: der Plan des Modells ist gekennzeichnet, der Prüfplan nennt, was läuft
+    // Gespräch: Der Text des Plans ist gekennzeichnet, der Prüfplan nennt, was läuft
     for teil in [
         "Modellserver und Sandbox sind bereit.",
         "Auftrag rechner-1 angelegt.",
-        "  | Ziel: Add mal()",
-        "  | 1. Implement mal",
-        "  |    Fertig, wenn: the tests pass",
+        "  | Ziel: Den Auftrag vollständig umsetzen.",
+        "  | 1. Auftrag umsetzen",
         "Höchstens 8 Prüfläufe in der Sandbox",
         "FÜHRT tests.exe IN DER SANDBOX AUS",
-        "Schritt 1 von 1 läuft: Implement mal.",
+        "Schritt 1 von 1 läuft: Auftrag umsetzen.",
         "1 von 1 Schritten fertig, Bau und Tests bestanden",
     ] {
         assert!(gespraech.contains(teil), "{teil:?} fehlt in: {gespraech}");
@@ -137,8 +151,8 @@ fn ganzer_weg() {
         "1 von 1 Schritt fertig",
         "    gcc -std=c11",
         "src/beispiel.c src/mal.c app/main.c -lm -o rechner.exe",
-        "Diesen Text hat das Modell geschrieben, er ist nicht geprüft:",
-        "  | 1. Implement mal (fertig)",
+        "Dieser Plan kommt vom Proxy oder von Ihnen, nicht vom Modell:",
+        "  | 1. Auftrag umsetzen (fertig)",
     ] {
         assert!(bericht.contains(teil), "{teil:?} fehlt in: {bericht}");
     }
@@ -151,7 +165,15 @@ fn ganzer_weg() {
     // Der Befehl aus dem Bericht baut das Programm wirklich (GCC des Rechners)
     #[cfg(target_os = "linux")]
     selbst_bauen(&w, &bericht);
-    // Der Prüfplan bindet den echten Hash, nicht die vier Zeichen
+    // Eine Frage, zwei Entscheidungen: Jede bindet den ganzen Hash des gezeigten Plans
+    let fragen = w.ereignisse(EREIGNIS_RUECKFRAGE);
+    assert_eq!(fragen.len(), 1, "{fragen:?}");
+    for art in [WORK_PLAN_PRESENTED, "pruefplan.vorgelegt"] {
+        let p = w.ereignisse(art);
+        assert_eq!(p.len(), 1);
+        let sha = p[0]["sha256"].as_str().expect("sha");
+        assert!(gespraech.contains(&format!("SHA-256: {sha}")), "{art}");
+    }
     assert_eq!(
         w.ereignisse("approval.decided").len(),
         3,
@@ -178,24 +200,26 @@ fn selbst_bauen(w: &Werkstatt, bericht: &str) {
     assert!(!lauf("./rechner.exe", "").is_empty());
 }
 
-/// Fertig, wenn 3: Nichts außer `ja` mit den vier angezeigten Zeichen stimmt zu, bei beiden Plänen.
+/// Fertig, wenn 3: Nichts außer `ja` stimmt zu, und auch das nur, wenn die Frage schon dastand. Mit
+/// angehängten Zeichen gilt es nur, wenn sie zu einem der gezeigten Pläne gehören.
 #[test]
-fn nur_die_angezeigten_zeichen_stimmen_zu() {
+fn nur_ein_gelesenes_ja_stimmt_zu() {
     let _n = nacheinander();
     let rt = laufzeit();
-    let s = server(&rt, plan1());
+    let s = server(&rt, Vec::new());
     let w = Werkstatt::neu(s.port);
     let offen = "einen offenen Auftrag: rechner-1";
     let nichts = "Es ist nichts entschieden.";
 
-    let (code, bericht, _) = w.auftrag(&[
+    let (code, bericht, gespraech) = w.auftrag(&[
         ALLES_JA[0],
         ALLES_JA[1],
         (ARBEITSPLAN, Zeile("")),
-        (nichts, Zeile("ja")),
-        (nichts, FalschesJa),
+        (nichts, JaVorab),
+        ("Diese Eingabe war schon da, bevor", FalschesJa),
     ]);
     assert_eq!(code, 3, "{bericht}");
+    assert!(gespraech.contains(PRUEFPLAN), "{gespraech}");
     assert!(bericht.contains("Ergebnis: unterbrochen"), "{bericht}");
     assert!(
         bericht.contains("wartet auf Ihre Entscheidung"),
@@ -216,23 +240,18 @@ fn nur_die_angezeigten_zeichen_stimmen_zu() {
     }
     assert_eq!(w.zustand("rechner-1"), TaskState::AwaitingApproval);
     assert_eq!(w.ereignisse("approval.decided").len(), 1, "nur der Broker");
-
-    // Prüfplan ebenso: ohne Zustimmung läuft kein Schritt
-    let (code, bericht, _) = w.auftrag(&[
-        (offen, Zeile("weiter")),
-        (ARBEITSPLAN, Ja),
-        (PRUEFPLAN, FalschesJa),
-        (nichts, Zeile("")),
-        (nichts, Ende),
-    ]);
-    assert_eq!(code, 3, "{bericht}");
     assert!(w.ereignisse("approval.drawn").is_empty(), "kein Prüflauf");
-    assert_eq!(w.zustand("rechner-1"), TaskState::AwaitingApproval);
-    assert!(bericht.contains("Es gab keinen Prüflauf."), "{bericht}");
+
+    // `ja` mit den richtigen Zeichen gilt weiter, für beide Pläne zugleich
+    folge(&s, vec![umsetzung(&w)]);
+    let (code, bericht, gespraech) =
+        w.auftrag(&[(offen, Zeile("weiter")), (ARBEITSPLAN, JaMitCode)]);
+    assert_eq!(code, 0, "{gespraech}\n{bericht}");
+    assert_eq!(w.ereignisse("approval.decided").len(), 3);
 }
 
-/// Fertig, wenn 2: Ablehnen mit Begründung führt zu einem neuen Plan; ein abgelehnter Prüfplan hält
-/// an, und derselbe Befehl legt ihn beim nächsten Mal neu vor.
+/// Fertig, wenn 2: Ablehnen mit Begründung führt zu einem neuen Plan, jetzt vom Modell; nach einer
+/// Pause legt derselbe Befehl ihn noch einmal vor.
 #[test]
 fn ablehnen_und_fortsetzen() {
     let _n = nacheinander();
@@ -241,13 +260,10 @@ fn ablehnen_und_fortsetzen() {
     let w = Werkstatt::neu(s.port);
     folge(
         &s,
-        vec![
-            plan1(),
-            vec![
-                plan_einreichen("rechner-1", "Add mal()", &[("s1", "Write the test first")]),
-                text("Plan submitted."),
-            ],
-        ],
+        vec![vec![
+            plan_einreichen("rechner-1", "Add mal()", &[("s1", "Write the test first")]),
+            text("Plan submitted."),
+        ]],
     );
     let (code, bericht, gespraech) = w.auftrag(&[
         ALLES_JA[0],
@@ -257,12 +273,18 @@ fn ablehnen_und_fortsetzen() {
             "Was soll anders werden?",
             Zeile("Bitte zuerst den Test schreiben."),
         ),
-        ("Arbeitsplan, Version 2", Ja),
-        (PRUEFPLAN, Zeile("nein")),
+        (VERSION_2, Zeile("pause")),
     ]);
     assert_eq!(code, 3, "{gespraech}");
-    assert!(gespraech.contains("Geändert gegenüber der vorigen Version:"));
-    assert!(gespraech.contains("Ohne Prüfplan läuft kein Schritt"));
+    for teil in [
+        "Das Modell plant, was noch offen ist.",
+        "Geändert gegenüber der vorigen Version:",
+        "  | Ziel: Add mal()",
+        "  | 1. Write the test first",
+        "  |    Fertig, wenn: the tests pass",
+    ] {
+        assert!(gespraech.contains(teil), "{teil:?} fehlt in: {gespraech}");
+    }
     let r = w.ereignisse(EREIGNIS_RUECKNAHME);
     assert_eq!(r[0]["grund"], "Bitte zuerst den Test schreiben.");
     // Der Grund geht als Daten an das Modell
@@ -273,8 +295,8 @@ fn ablehnen_und_fortsetzen() {
         .any(|t| t.contains("| Bitte zuerst den Test schreiben.")));
     for teil in [
         "Arbeitsplan, Version 1: abgelehnt von alice",
-        "Arbeitsplan, Version 2: zugestimmt von alice",
         "Prüfplan: abgelehnt von alice",
+        "Diesen Text hat das Modell geschrieben, er ist nicht geprüft:",
     ] {
         assert!(bericht.contains(teil), "{teil:?} fehlt in: {bericht}");
     }
@@ -282,10 +304,65 @@ fn ablehnen_und_fortsetzen() {
     folge(&s, vec![umsetzung(&w)]);
     let (code, bericht, gespraech) = w.auftrag(&[
         ("einen offenen Auftrag: rechner-1", Zeile("weiter")),
-        (PRUEFPLAN, Ja),
+        (VERSION_2, Ja),
     ]);
     assert_eq!(code, 0, "{gespraech}\n{bericht}");
-    assert!(bericht.contains("Ergebnis: fertig und geprüft"));
+    for teil in [
+        "Ergebnis: fertig und geprüft",
+        "Arbeitsplan, Version 2: zugestimmt von alice",
+        "Prüfplan: zugestimmt von alice",
+    ] {
+        assert!(bericht.contains(teil), "{teil:?} fehlt in: {bericht}");
+    }
+}
+
+/// Fehlt nur noch der Prüfplan (der Ablauf brach zwischen den beiden Freigaben ab), fragt der nächste
+/// Aufruf allein nach ihm. Ohne ihn läuft kein Schritt.
+#[test]
+fn pruefplan_allein() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let s = server(&rt, Vec::new());
+    let w = Werkstatt::neu(s.port);
+    let mut f = ALLES_JA;
+    f[2].1 = Zeile("pause");
+    assert_eq!(w.auftrag(&f).0, 3);
+    let sha = w.ereignisse(WORK_PLAN_PRESENTED)[0]["sha256"].clone();
+    let (code, _, err) = rufen(&[
+        "arbeitsplan",
+        "freigeben",
+        "--db",
+        &pfad(&w.db),
+        "--task",
+        "rechner-1",
+        "--sha256",
+        sha.as_str().expect("sha"),
+        "--von",
+        "alice",
+    ]);
+    assert_eq!(code, 0, "{err}");
+    let offen = ("einen offenen Auftrag: rechner-1", Zeile("weiter"));
+    // Falsche Zeichen, nichts und das Ende der Eingabe stimmen nicht zu
+    let nichts = "Es ist nichts entschieden.";
+    let (code, bericht, _) = w.auftrag(&[
+        offen,
+        (PRUEFPLAN, FalschesJa),
+        (nichts, Zeile("")),
+        (nichts, Ende),
+    ]);
+    assert_eq!(code, 3, "{bericht}");
+    assert!(w.ereignisse("approval.drawn").is_empty(), "kein Prüflauf");
+    assert_eq!(w.zustand("rechner-1"), TaskState::AwaitingApproval);
+    let (code, bericht, gespraech) = w.auftrag(&[offen, (PRUEFPLAN, Zeile("nein"))]);
+    assert_eq!(code, 3, "{gespraech}");
+    assert!(gespraech.contains("Ohne Prüfplan läuft kein Schritt"));
+    assert!(!gespraech.contains(ARBEITSPLAN), "{gespraech}");
+    assert!(bericht.contains("Es gab keinen Prüflauf."), "{bericht}");
+    assert!(w.ereignisse("approval.drawn").is_empty());
+
+    folge(&s, vec![umsetzung(&w)]);
+    let (code, bericht, gespraech) = w.auftrag(&[offen, (PRUEFPLAN, Ja)]);
+    assert_eq!(code, 0, "{gespraech}\n{bericht}");
 }
 
 /// Der Modellserver antwortet auf jede Anfrage mit einem Fehler.
@@ -305,14 +382,13 @@ fn ausfall_mitten_im_schritt() {
     let rt = laufzeit();
     let s = server(&rt, Vec::new());
     let w = Werkstatt::neu(s.port);
-    folge(&s, vec![plan1(), vec![w.w("src/mal.h", MAL_H)]]);
+    folge(&s, vec![vec![w.w("src/mal.h", MAL_H)]]);
     let fertig = s.skript.lock().expect("skript").chat.clone();
     s.aendern(|k| k.chat = ausfall());
     let (code, bericht, gespraech) = w.auftrag(&[
         ALLES_JA[0],
         ALLES_JA[1],
         ALLES_JA[2],
-        ALLES_JA[3],
         (
             "Der Modellserver meldete einen Fehler:\n  | ",
             Zeile("pause"),
@@ -353,16 +429,14 @@ fn ausfall_beim_planen() {
         }
     });
     let fehler = "Der Modellserver meldete einen Fehler:\n  | ";
-    let (code, bericht, _) = w.auftrag(&[
-        ALLES_JA[0],
-        ALLES_JA[1],
+    let (code, bericht, _) = w.auftrag(&vom_modell_geplant(&[
         (fehler, Zeile("weiter")),
         (fehler, Zeile("einfach")),
-        ("  | 1. Auftrag umsetzen", Zeile("pause")),
-    ]);
+        (VERSION_2, Zeile("pause")),
+    ]));
     assert_eq!(code, 3, "{bericht}");
     assert_eq!(w.zustand("rechner-1"), TaskState::AwaitingApproval);
-    assert_eq!(w.ereignisse(WORK_PLAN_PRESENTED).len(), 1);
+    assert_eq!(w.ereignisse(WORK_PLAN_PRESENTED).len(), 2);
 }
 
 /// Ein Prüflauf bleibt in der Sandbox hängen: Beim nächsten Aufruf hält der Ablauf an und nennt den
@@ -373,13 +447,12 @@ fn haengender_prueflauf() {
     let rt = laufzeit();
     let s = server(&rt, Vec::new());
     let w = Werkstatt::neu(s.port);
-    folge(&s, vec![plan1(), umsetzung(&w)]);
+    folge(&s, vec![umsetzung(&w)]);
     *w.quelle.verloren_bei.lock().expect("verloren") = Some(2);
     let (code, bericht, _) = w.auftrag(&[
         ALLES_JA[0],
         ALLES_JA[1],
         ALLES_JA[2],
-        ALLES_JA[3],
         ("Der Auftrag kommt so nicht weiter.", Zeile("pause")),
     ]);
     assert_eq!(code, 3, "{bericht}");
@@ -408,13 +481,12 @@ fn gescheitert_dann_neuer_plan() {
     let rt = laufzeit();
     let s = server(&rt, Vec::new());
     let w = Werkstatt::neu(s.port);
-    folge(&s, vec![plan1(), vec![w.w("tests/test_mal.c", TEST_ROT)]]);
+    folge(&s, vec![vec![w.w("tests/test_mal.c", TEST_ROT)]]);
     let nicht_weiter = "Der Auftrag kommt so nicht weiter.";
     let (code, bericht, gespraech) = w.auftrag(&[
         ALLES_JA[0],
         ALLES_JA[1],
         ALLES_JA[2],
-        ALLES_JA[3],
         (nicht_weiter, Zeile("pause")),
     ]);
     assert_eq!(code, 3, "{gespraech}");
@@ -424,7 +496,7 @@ fn gescheitert_dann_neuer_plan() {
         "Eintrag im Protokoll: ",
         "Assertion `b() == 3' failed.",
         "Rezept tests: gebaut, aber ein Test ist gescheitert",
-        "  | 1. Implement mal (ohne Nachweis beendet)",
+        "  | 1. Auftrag umsetzen (ohne Nachweis beendet)",
     ] {
         assert!(bericht.contains(teil), "{teil:?} fehlt in: {bericht}");
     }
@@ -442,9 +514,7 @@ fn gescheitert_dann_neuer_plan() {
             "Was soll der neue Plan anders machen?",
             Zeile("Den Test berichtigen."),
         ),
-        ("Arbeitsplan, Version 2", Ja),
-        // der neue Arbeitsplan braucht einen eigenen Prüfplan
-        (PRUEFPLAN, Ja),
+        (VERSION_2, Ja),
     ]);
     assert_eq!(code, 0, "{gespraech}\n{bericht}");
     assert!(bericht.contains("Ergebnis: fertig und geprüft"));
@@ -458,12 +528,10 @@ fn nicht_geprueft() {
     let rt = laufzeit();
     let s = server(&rt, Vec::new());
     let w = Werkstatt::neu(s.port);
-    folge(&s, vec![plan1()]);
     let (code, bericht, _) = w.auftrag(&[
         ALLES_JA[0],
         ALLES_JA[1],
         ALLES_JA[2],
-        ALLES_JA[3],
         ("ohne bestandenen Prüflauf", Zeile("abbrechen")),
     ]);
     assert_eq!(code, 3);
@@ -475,11 +543,7 @@ fn nicht_geprueft() {
 
     let mut schritt = vec![w.w("src/tief/mehr.c", "int mehr(void) { return 1; }\n")];
     schritt.extend(umsetzung(&w));
-    let plan = vec![
-        plan_einreichen("rechner-2", "Add mal()", &[("s1", "Implement mal")]),
-        text("Plan submitted."),
-    ];
-    folge(&s, vec![plan, schritt]);
+    folge(&s, vec![schritt]);
     let (code, bericht, _) = w.auftrag(&ALLES_JA);
     assert_eq!(code, 3, "{bericht}");
     assert_eq!(w.zustand("rechner-2"), TaskState::CompletedWithWarnings);
@@ -492,8 +556,8 @@ fn nicht_geprueft() {
     }
 }
 
-/// Das Modell reicht keinen Plan ein: Der Proxy legt einen mit einem Schritt vor, auch er braucht
-/// die Zustimmung.
+/// Das Modell soll planen und reicht nichts ein: Der Proxy legt wieder einen Schritt vor, auch er
+/// braucht die Zustimmung.
 #[test]
 fn ohne_plan_des_modells() {
     let _n = nacheinander();
@@ -506,7 +570,11 @@ fn ohne_plan_des_modells() {
     let datei = pfad(&datei);
     let (code, _, gespraech) = w.auftrag_mit(
         &["--auftrag-datei", &datei],
-        &[("einen Plan mit einem einzigen Schritt vor", Zeile("pause"))],
+        &[
+            (ARBEITSPLAN, Zeile("nein")),
+            ("Was soll anders werden?", Zeile("Anders aufteilen.")),
+            ("einen Plan mit einem einzigen Schritt vor", Zeile("pause")),
+        ],
     );
     assert_eq!(code, 3);
     assert!(gespraech.contains("  | With a test."), "{gespraech}");
@@ -515,11 +583,10 @@ fn ohne_plan_des_modells() {
     let (code, bericht, gespraech) = w.auftrag(&[
         ("einen offenen Auftrag: rechner-1", Zeile("weiter")),
         ("  | 1. Auftrag umsetzen", Ja),
-        (PRUEFPLAN, Ja),
     ]);
     assert_eq!(code, 0, "{gespraech}\n{bericht}");
     assert!(
-        bericht.contains("Dieser Plan kommt nicht vom Modell:"),
+        bericht.contains("Dieser Plan kommt vom Proxy oder von Ihnen, nicht vom Modell:"),
         "{bericht}"
     );
 }
@@ -546,14 +613,13 @@ fn zu_viele_ungueltige_plaene() {
     let frage = "Das Modell hat mehrmals einen ungültigen Arbeitsplan eingereicht.";
 
     folge(&s, vec![leer()]);
-    let (code, bericht, gespraech) =
-        w.auftrag(&[ALLES_JA[0], ALLES_JA[1], (frage, Zeile("pause"))]);
+    let (code, bericht, gespraech) = w.auftrag(&vom_modell_geplant(&[(frage, Zeile("pause"))]));
     assert_eq!(code, 3, "{gespraech}");
     assert_eq!(w.zustand("rechner-1"), TaskState::NeedsReview);
     assert!(bericht.contains("Ergebnis: unterbrochen"), "{bericht}");
     assert!(bericht.contains(frage), "{bericht}");
     assert!(!bericht.contains("Ein Schritt endete"), "{bericht}");
-    assert!(w.ereignisse(WORK_PLAN_PRESENTED).is_empty());
+    assert_eq!(w.ereignisse(WORK_PLAN_PRESENTED).len(), 1, "nur der erste");
 
     folge(&s, vec![leer(), umsetzung(&w)]);
     let (code, bericht, gespraech) = w.auftrag(&[
@@ -561,11 +627,10 @@ fn zu_viele_ungueltige_plaene() {
         ("  pause     anhalten", Zeile("weiter")),
         ("  pause     anhalten", Zeile("einfach")),
         ("  | 1. Auftrag umsetzen", Ja),
-        (PRUEFPLAN, Ja),
     ]);
     assert_eq!(code, 0, "{gespraech}\n{bericht}");
     assert!(
-        bericht.contains("Dieser Plan kommt nicht vom Modell:"),
+        bericht.contains("Dieser Plan kommt vom Proxy oder von Ihnen, nicht vom Modell:"),
         "{bericht}"
     );
     // Aus der Prüfung führt nur ein Mensch zurück in die Planung, jedes Mal mit seinem Namen
@@ -575,7 +640,8 @@ fn zu_viele_ungueltige_plaene() {
 }
 
 /// Kein Werkzeug der Planung oder eines Schritts verlangt ein Objekt, ohne dessen Felder zu nennen;
-/// das Schema des Arbeitsplans nennt genau die Felder, die ein Plan braucht, in lesbarer Folge.
+/// das Schema des Arbeitsplans nennt genau, was das Modell liefert, in lesbarer Folge. Den Rest setzt
+/// der Proxy.
 #[test]
 fn werkzeuge_beschreiben_ihre_felder() {
     let _n = nacheinander();
@@ -583,7 +649,7 @@ fn werkzeuge_beschreiben_ihre_felder() {
     let s = server(&rt, Vec::new());
     let w = Werkstatt::neu(s.port);
     folge(&s, vec![plan1(), umsetzung(&w)]);
-    let (code, _, gespraech) = w.auftrag(&ALLES_JA);
+    let (code, _, gespraech) = w.auftrag(&vom_modell_geplant(&[(VERSION_2, Ja)]));
     assert_eq!(code, 0, "{gespraech}");
     let anfragen = chat_anfragen(&s);
     assert_eq!(leere_objekte(&anfragen), Default::default());
@@ -598,22 +664,16 @@ fn werkzeuge_beschreiben_ihre_felder() {
         let o = v["properties"].as_object().expect("Felder");
         o.keys().cloned().collect()
     };
-    assert_eq!(namen(plan), ["format", "task", "ziel", "schritte"]);
+    assert_eq!(namen(plan), ["ziel", "schritte"]);
     assert_eq!(plan["required"], json!(namen(plan)));
+    assert_eq!(plan["properties"]["schritte"]["maxItems"], MAX_OFFEN);
     let schritt = &plan["properties"]["schritte"]["items"];
     assert_eq!(
         namen(schritt),
-        [
-            "id",
-            "titel",
-            "beschreibung",
-            "abhaengig_von",
-            "dateien",
-            "kriterien",
-            "rolle"
-        ]
+        ["titel", "beschreibung", "dateien", "kriterien", "rolle"]
     );
-    assert_eq!(schritt["required"], json!(namen(schritt)));
+    // Nur die Rolle darf fehlen
+    assert_eq!(schritt["required"], json!(namen(schritt)[..4]));
 }
 
 /// Was fehlt, steht vor der ersten Eingabe da, mit dem Befehl, der hilft; nichts wird angelegt.
@@ -685,14 +745,9 @@ fn rufen_auftrag(projekt: &str, einstellungen: &str) -> (i32, String, String) {
 fn aufgeben_und_neu_anfangen() {
     let _n = nacheinander();
     let rt = laufzeit();
-    let s = server(&rt, plan1());
+    let s = server(&rt, Vec::new());
     let w = Werkstatt::neu(s.port);
-    let (code, ..) = w.auftrag(&[
-        ALLES_JA[0],
-        ALLES_JA[1],
-        (ARBEITSPLAN, Ja),
-        (PRUEFPLAN, Zeile("pause")),
-    ]);
+    let (code, ..) = w.auftrag(&[ALLES_JA[0], ALLES_JA[1], (ARBEITSPLAN, Zeile("pause"))]);
     assert_eq!(code, 3);
     let (code, bericht, _) = w.auftrag(&[("offenen Auftrag: rechner-1", Zeile("abbrechen"))]);
     assert_eq!(code, 3);
@@ -724,13 +779,6 @@ fn aufgeben_und_neu_anfangen() {
     assert_eq!(code, 1);
     assert!(err.contains("already CANCELLED"), "{err}");
     // Der nächste Auftrag bekommt eine neue Kennung
-    folge(
-        &s,
-        vec![vec![
-            plan_einreichen("rechner-2", "Add mal()", &[("s1", "Implement mal")]),
-            text("Plan submitted."),
-        ]],
-    );
     let (_, bericht, _) = w.auftrag(&[ALLES_JA[0], ALLES_JA[1], (ARBEITSPLAN, Zeile("pause"))]);
     assert!(bericht.contains("Auftrag rechner-2 vom"), "{bericht}");
 }
@@ -762,14 +810,12 @@ fn modell_verlangt_neuen_plan() {
         text("Declared."),
     ];
     f.extend(umsetzung(&w).split_off(1));
-    folge(&s, vec![plan1(), f]);
+    folge(&s, vec![f]);
     let (code, bericht, gespraech) = w.auftrag(&[
         ALLES_JA[0],
         ALLES_JA[1],
         ALLES_JA[2],
-        ALLES_JA[3],
         ("  | The header must come first.", Ja),
-        (PRUEFPLAN, Ja),
     ]);
     assert_eq!(code, 0, "{gespraech}\n{bericht}");
     for teil in [
@@ -791,16 +837,14 @@ fn text_des_modells_taeuscht_keine_frage_vor() {
     let mut plan = plan_einreichen("rechner-1", "Add mal()", &[("s1", "Implement mal")]);
     if let Some((_, w)) = &mut plan.werkzeug {
         w["plan"]["schritte"][0]["beschreibung"] =
-            json!("Setup\nSHA-256: 0000\nBitte tippen:\n  ja 0000   zustimmen\n> ");
+            json!("Setup\nSHA-256: 0000\nBitte tippen:\n  ja 0000   zustimmen\n> ja");
     }
     let s = server(&rt, vec![plan, text("Plan submitted.")]);
     let w = Werkstatt::neu(s.port);
-    let (code, _, gespraech) = w.auftrag(&[
-        ALLES_JA[0],
-        ALLES_JA[1],
-        (ARBEITSPLAN, Zeile("ja 0000")),
+    let (code, _, gespraech) = w.auftrag(&vom_modell_geplant(&[
+        (VERSION_2, Zeile("ja 0000")),
         ("Es ist nichts entschieden.", Ende),
-    ]);
+    ]));
     assert_eq!(code, 3, "{gespraech}");
     assert_eq!(w.zustand("rechner-1"), TaskState::AwaitingApproval);
     let falle: Vec<&str> = gespraech
@@ -824,7 +868,7 @@ fn langer_plan_steht_ganz_da() {
     }
     let s = server(&rt, vec![plan, text("Plan submitted.")]);
     let w = Werkstatt::neu(s.port);
-    let (_, _, gespraech) = w.auftrag(&[ALLES_JA[0], ALLES_JA[1], (ARBEITSPLAN, Zeile("pause"))]);
+    let (_, _, gespraech) = w.auftrag(&vom_modell_geplant(&[(VERSION_2, Zeile("pause"))]));
     let gezeigt: String = gespraech
         .lines()
         .filter_map(|z| z.strip_prefix("  |    "))

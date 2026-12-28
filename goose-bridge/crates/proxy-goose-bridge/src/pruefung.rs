@@ -58,7 +58,7 @@ use proxy_sandbox::protokoll::Sha256Hex;
 use proxy_sandbox::protokoll::{Programmname, MAX_DATEI_BYTES, MAX_KETTE_BYTES, MAX_KETTE_DATEIEN};
 use proxy_sandbox::prueflauf::{
     self, Fehlerart, Fehlerfolge, Freigegeben, Fristen, Laufwahl, PlanFehler, PruefErgebnis,
-    Prueflauf,
+    PruefFehler, Prueflauf,
 };
 use proxy_sandbox::pruefling::PrueflingAblage;
 use proxy_sandbox::pruefplan::{dateistand, muster_passt, Abdeckung, Pruefplan, Rezept};
@@ -78,6 +78,7 @@ use serde_json::{json, Map, Value};
 use crate::abbildung::Sitzung;
 use crate::meldungen;
 use crate::ohne_lauf::{alter_fehler, Lage};
+use crate::start::{self, Start};
 use crate::{Bridge, Dienste, Sitzungsdienst};
 
 /// Name der Erweiterung in Goose.
@@ -316,6 +317,40 @@ pub fn diagnose_zeilen(l: &Prueflauf) -> Vec<String> {
         .collect()
 }
 
+/// ADR-041: Warum die Sandbox diese Dateien nicht annimmt, mit einem Ausweg für das Modell; `None`:
+/// Hier steht nichts im Weg. `dateien` und `quellen` kommen aus [`Rezept::auswahl_fuer`]. Es sind
+/// Regeln von `proxy_sandbox::gcc`, die auch der Compiler nicht erklärt; dort gelten sie weiter.
+fn hindernis(r: &Rezept, dateien: &[(String, Vec<u8>)], quellen: &[String]) -> Option<String> {
+    const LOESCHEN: &str = "delete it with proxy_files__delete, if that tool is in your tool list";
+    let leer: Vec<String> = dateien
+        .iter()
+        .filter(|(_, inhalt)| inhalt.is_empty())
+        .map(|(name, _)| r.echter_name(name))
+        .collect();
+    if !leer.is_empty() {
+        return Some(format!(
+            "empty files cannot be built: {}. Write the content, or if you created the file in \
+             this task and do not need it, {LOESCHEN}",
+            aufzaehlung(&leer)
+        ));
+    }
+    let mut staemme: BTreeMap<String, &String> = BTreeMap::new();
+    for q in quellen {
+        let name = q.rsplit('/').next().unwrap_or(q);
+        let stamm = name.rsplit_once('.').map_or(name, |(s, _)| s);
+        if let Some(erste) = staemme.insert(stamm.to_ascii_lowercase(), q) {
+            return Some(format!(
+                "{} and {} have the same file name in different folders and cannot be built \
+                 together. Only one of them can keep the name. If you created the other one in this \
+                 task, {LOESCHEN}, and put its code into a file with another name if you need it",
+                r.echter_name(erste),
+                r.echter_name(q)
+            ));
+        }
+    }
+    None
+}
+
 // ---------------------------------------------------------------------------------------------
 // Dateien des Rezepts einlesen
 
@@ -539,7 +574,12 @@ fn plan_mit_rest(
 /// Prüfplan, dessen Freigabe gilt (auch mit verbrauchtem Kontingent, dann antwortet `build` noch mit
 /// gespeicherten Ergebnissen).
 pub(crate) fn build_moeglich(tm: &TaskManager, task: &str) -> Result<(), String> {
-    plan_der_nachweise(tm, &inhaber(tm, task)?.haupt).map(|_| ())
+    plan_zu(tm, task).map(|_| ())
+}
+
+/// Der Prüfplan, der für den Task `task` gilt (sein eigener oder der seines Workflow-Task).
+pub(crate) fn plan_zu(tm: &TaskManager, task: &str) -> Result<Pruefplan, String> {
+    plan_der_nachweise(tm, &inhaber(tm, task)?.haupt).map(|f| f.plan)
 }
 
 /// AP 4.I-b, I-V11 (UW-2, UW-9): Dateistand je Rezept des freigegebenen Prüfplans von `task` für
@@ -672,6 +712,14 @@ pub(crate) trait Pruefer: Sitzungsdienst {
         test: Option<&str>,
         abbruch: &AtomicBool,
     ) -> Antwort;
+    /// ADR-041: das Programm des Projekts einmal starten ([`crate::start`]).
+    fn starten(
+        &self,
+        session_id: &str,
+        aufruf: &str,
+        start: &Start,
+        abbruch: &AtomicBool,
+    ) -> Antwort;
     /// Entscheidung des Stop-Gate am Ende eines Zuges (V-5).
     fn tor(&self, session_id: &str, abbruch: &AtomicBool) -> Tor;
     /// MA-02: Ende mitten im Zug, wenn `build` nichts mehr bewirken kann ([`crate::ohne_lauf`]).
@@ -716,6 +764,150 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             _ => Err(format!("reading {rel} is not allowed ({})", d.reason)),
         }
     }
+
+    /// Prüfplan und Inhaber zur Sitzung, für `build` und `start`; dazu der Grund, wenn alle Läufe des
+    /// Plans verbraucht sind ([`plan_mit_rest`]).
+    fn grundlage(
+        &self,
+        tm: &TaskManager,
+        sitzung: &Sitzung,
+    ) -> Result<(Inhaber, Freigegeben, Option<PlanFehler>), String> {
+        // AP 4.I, I-V6: Prüfplan, Kontingent und IK-2 beim Inhaber; der Task der Sitzung bleibt
+        // der, dessen Zustand die Richtlinie sieht und dem das Artefakt gehört
+        let task = sitzung.task_id.as_str();
+        let inhaber = inhaber(tm, task)?;
+        let (mut frei, verbraucht) =
+            plan_mit_rest(tm, &inhaber.haupt).map_err(|e| meldungen::satz(&e))?;
+        // AP 4.K-d, V5: Läufe zählen auch je Schritt
+        frei.schritt = inhaber.schritt().then(|| task.to_owned());
+        if Path::new(&frei.plan.arbeitsordner) != self.bridge.logischer_ordner(sitzung) {
+            return Err(
+                "the check plan belongs to another working directory than this session".to_owned(),
+            );
+        }
+        Ok((inhaber, frei, verbraucht))
+    }
+
+    /// Ein Prüflauf mit dem Broker dieses Dienstes. `Err`: Grund und, wenn schon gezogen wurde, die
+    /// Ziehung.
+    fn laufen(
+        &self,
+        tm: &mut TaskManager,
+        haupt: &str,
+        frei: &Freigegeben,
+        wahl: Laufwahl<'_>,
+        dateien: &[(String, Vec<u8>)],
+        abbruch: &AtomicBool,
+    ) -> Result<Prueflauf, PruefFehler> {
+        let vorher = |grund: &str| PruefFehler {
+            grund: grund.to_owned(),
+            ziehung: None,
+        };
+        let Ok(mut zugang) = self.zugang.lock() else {
+            return Err(vorher("sandbox broker not available"));
+        };
+        // AP 4.I-b, I-V10: wer auf den Event Store oder den Broker gewartet hat und inzwischen
+        // abgebrochen wurde (Frist von Goose), zieht keinen Lauf mehr
+        if abbruch.load(Ordering::SeqCst) {
+            return Err(vorher(ABGEBROCHEN_VOR_DEM_LAUF));
+        }
+        let v = crate::spur::messen_sync(
+            Schritt::neu("pruefung", "verbinden", "pruefung.broker"),
+            || zugang.verbinden(tm),
+        )
+        .map_err(|g| vorher(&g))?;
+        let l = crate::spur::messen_sync(
+            Schritt::neu("proxy-sandbox", "prueflauf::ausfuehren", "pruefung.lauf"),
+            || {
+                prueflauf::ausfuehren(
+                    tm,
+                    haupt,
+                    frei,
+                    wahl,
+                    dateien,
+                    v.dienst,
+                    &v.programme,
+                    &v.info,
+                    self.fristen,
+                    abbruch,
+                    v.ablage,
+                )
+            },
+        )?;
+        crate::spur::merken(|_, s| {
+            s.wert("pruefauftrag", l.ziehung.kind.as_str()).wert(
+                "ergebnis",
+                match l.ergebnis {
+                    PruefErgebnis::Bestanden { .. } => "bestanden",
+                    PruefErgebnis::Gescheitert { .. } => "gescheitert",
+                },
+            )
+        });
+        Ok(l)
+    }
+
+    /// Ein Start ([`crate::start`]). `Err`: Grund, warum es keinen gab; dann ist auch kein Lauf
+    /// verbraucht.
+    fn starten_in(
+        &self,
+        tm: &mut TaskManager,
+        sitzung: &Sitzung,
+        goose: &Value,
+        s: &Start,
+        abbruch: &AtomicBool,
+    ) -> Result<Antwort, String> {
+        let task = sitzung.task_id.as_str();
+        let zustand = tm.get(task).map_err(|e| e.to_string())?.state;
+        if zustand != TaskState::Running {
+            return Err(format!("task {task} is {}", zustand.as_str()));
+        }
+        let (inhaber, frei, verbraucht) = self.grundlage(tm, sitzung)?;
+        let haupt = inhaber.haupt.as_str();
+        let r = start::rezept(&frei.plan).ok_or_else(start::ohne_start)?;
+        let wandzeit_s = r.test.as_ref().map_or(0, |t| t.wandzeit_s);
+        if let Some(g) = kein_lauf(tm, haupt, &frei, verbraucht)? {
+            return Err(g);
+        }
+        // Die Testprogramme des Projekts gehören nicht zum Programm
+        let mut ohne_tests = r.clone();
+        ohne_tests.dateien.retain(|m| !m.starts_with("tests/"));
+        let mut dateien = dateien_sammeln(&sitzung.arbeitsordner, &ohne_tests, |rel, pfad| {
+            let z = zustand.as_str();
+            self.lesen_erlaubt(tm, sitzung, z, goose, start::WERKZEUG_VOLL, rel, pfad)
+        })?;
+        let (quelle, zahl) = {
+            let app = start::quellen_der_app(&dateien);
+            if app.is_empty() {
+                return Err("there is no .c file in app/, so there is no program".to_owned());
+            }
+            (s.quelle(&frei.plan.projekt, &app), app.len())
+        };
+        dateien.push((start::DATEI.to_owned(), quelle.into_bytes()));
+        let (auswahl, quellen) = r.auswahl_fuer(&dateien, Some(start::DATEI))?;
+        if let Some(g) = hindernis(r, &auswahl, &quellen) {
+            return Err(g);
+        }
+        let (sha, stand) = (frei.plan.sha256(), dateistand(&auswahl));
+        if let Some((l, t)) = start::frueherer(tm, haupt, &sha, &stand)? {
+            return Ok(start::wiederholt(s, &l, &t, wandzeit_s));
+        }
+        if let Some(g) = start::zu_wenige(tm, &frei)? {
+            return Err(g);
+        }
+        let wahl = Laufwahl {
+            rezept: Some(&r.name),
+            testprogramm: Some(start::DATEI),
+        };
+        Ok(
+            match self.laufen(tm, haupt, &frei, wahl, &dateien, abbruch) {
+                Ok(l) => start::auswerten(tm, task, s, &l, zahl, wandzeit_s, goose),
+                Err(PruefFehler { grund, ziehung }) => match ziehung {
+                    Some(z) => Antwort::nicht(&grund, Some(&z)),
+                    None => return Err(grund),
+                },
+            },
+        )
+    }
 }
 
 impl<F: FsCheck + Send + Sync + 'static> Sitzungsdienst for Dienst<F> {
@@ -749,29 +941,15 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
         });
         let store_ordner = ablage.ordner().to_path_buf();
         let tm = ablage.tm();
-        // AP 4.I, I-V6: Prüfplan, Kontingent und IK-2 beim Inhaber; der Task der Sitzung bleibt
-        // der, dessen Zustand die Richtlinie sieht und dem das Artefakt gehört
         let task = sitzung.task_id.as_str();
-        let inhaber = match inhaber(tm, task) {
-            Ok(i) => i,
+        let (inhaber, frei, verbraucht) = match self.grundlage(tm, &sitzung) {
+            Ok(x) => x,
             Err(g) => return Antwort::nicht(&g, None),
         };
         let haupt = inhaber.haupt.as_str();
-        let (mut frei, verbraucht) = match plan_mit_rest(tm, haupt) {
-            Ok(x) => x,
-            Err(e) => return Antwort::nicht(&meldungen::satz(&e), None),
-        };
-        // AP 4.K-d, V5: Läufe zählen auch je Schritt
-        frei.schritt = inhaber.schritt().then(|| task.to_owned());
         // AP 4.I-b, I-V11: eine Strang-Sitzung baut die Dateien ihrer Kopie; der Prüfplan nennt
         // den Hauptordner
         let ordner = sitzung.arbeitsordner.as_path();
-        if Path::new(&frei.plan.arbeitsordner) != self.bridge.logischer_ordner(&sitzung) {
-            return Antwort::nicht(
-                "the check plan belongs to another working directory than this session",
-                None,
-            );
-        }
         let r = match prueflauf::rezept_lesen(&frei.plan, rezept) {
             Ok(r) => r.clone(),
             Err(e) => return Antwort::nicht(&meldungen::satz(&e), None),
@@ -809,7 +987,7 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
         // MA-02: gleiche Dateien, gleiches Ergebnis: keine Ziehung. Eine ungültige Auswahl meldet
         // der Prüflauf selbst.
         match r.auswahl_fuer(&dateien, einzeln.as_deref()) {
-            Ok((auswahl, _)) => {
+            Ok((auswahl, quellen)) => {
                 let stand = dateistand(&auswahl);
                 let mut lage = Lage {
                     task,
@@ -842,6 +1020,9 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
                     Ok(None) => {}
                     Err(g) => return Antwort::nicht(&g, None),
                 }
+                if let Some(g) = hindernis(&r, &auswahl, &quellen) {
+                    return Antwort::nicht(&g, None);
+                }
             }
             Err(g) => {
                 if let Some(k) = &kein_lauf {
@@ -849,52 +1030,12 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
                 }
             }
         }
-        let Ok(mut zugang) = self.zugang.lock() else {
-            return Antwort::nicht("sandbox broker not available", None);
+        let wahl = Laufwahl {
+            rezept: Some(&r.name),
+            testprogramm: einzeln.as_deref(),
         };
-        // AP 4.I-b, I-V10: wer auf den Event Store oder den Broker gewartet hat und inzwischen
-        // abgebrochen wurde (Frist von Goose), zieht keinen Lauf mehr
-        if abbruch.load(Ordering::SeqCst) {
-            return Antwort::nicht(ABGEBROCHEN_VOR_DEM_LAUF, None);
-        }
-        let v = match crate::spur::messen_sync(
-            Schritt::neu("pruefung", "verbinden", "pruefung.broker"),
-            || zugang.verbinden(tm),
-        ) {
-            Ok(v) => v,
-            Err(g) => return Antwort::nicht(&g, None),
-        };
-        match crate::spur::messen_sync(
-            Schritt::neu("proxy-sandbox", "prueflauf::ausfuehren", "pruefung.lauf"),
-            || {
-                prueflauf::ausfuehren(
-                    tm,
-                    haupt,
-                    &frei,
-                    Laufwahl {
-                        rezept: Some(&r.name),
-                        testprogramm: einzeln.as_deref(),
-                    },
-                    &dateien,
-                    v.dienst,
-                    &v.programme,
-                    &v.info,
-                    self.fristen,
-                    abbruch,
-                    v.ablage,
-                )
-            },
-        ) {
+        match self.laufen(tm, haupt, &frei, wahl, &dateien, abbruch) {
             Ok(l) => {
-                crate::spur::merken(|_, s| {
-                    s.wert("pruefauftrag", l.ziehung.kind.as_str()).wert(
-                        "ergebnis",
-                        match l.ergebnis {
-                            PruefErgebnis::Bestanden { .. } => "bestanden",
-                            PruefErgebnis::Gescheitert { .. } => "gescheitert",
-                        },
-                    )
-                });
                 let mut a = antwort(&l);
                 // MA-08: Ein bestandener Lauf sagt nichts über Dateien, die das Rezept nicht baut
                 if einzeln.is_none() && matches!(l.ergebnis, PruefErgebnis::Bestanden { .. }) {
@@ -943,6 +1084,25 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
             }
             Err(e) => Antwort::nicht(&e.grund, e.ziehung.as_ref()),
         }
+    }
+
+    fn starten(
+        &self,
+        session_id: &str,
+        aufruf: &str,
+        start: &Start,
+        abbruch: &AtomicBool,
+    ) -> Antwort {
+        let Some(sitzung) = self.bridge.innen.sitzung(session_id) else {
+            return start::nicht("this session is not linked to a proxy task");
+        };
+        let Ok(mut ablage) = self.bridge.innen.ablage.lock() else {
+            return start::nicht("event store not available");
+        };
+        let goose = json!({ "session_id": session_id, "tool_request_id": aufruf,
+                            "werkzeug": start::WERKZEUG_VOLL });
+        self.starten_in(ablage.tm(), &sitzung, &goose, start, abbruch)
+            .unwrap_or_else(|g| start::nicht(&g))
     }
 
     fn tor(&self, session_id: &str, abbruch: &AtomicBool) -> Tor {
@@ -1103,7 +1263,7 @@ fn ereignisse(tm: &TaskManager, haupt: &str, art: &str) -> Result<Vec<Value>, St
 }
 
 fn stillstand(tm: &TaskManager, haupt: &str, plan: &Sha256Hex) -> Result<Stillstand, String> {
-    let Some(f) = prueflauf::fehlerfolge(tm, haupt, plan)? else {
+    let Some(f) = start::fehlerfolge(tm, haupt, plan)? else {
         return Ok(Stillstand::Keiner);
     };
     if f.kinder.len() < STILLSTAND_LAEUFE {
@@ -1392,7 +1552,11 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             let gelesen = dateien_sammeln(&ordner, r, |rel, pfad| {
                 self.lesen_erlaubt(tm, sitzung, "RUNNING", goose, TOR_WERKZEUG, rel, pfad)
             })
-            .and_then(|d| r.auswahl(&d).map(|(a, _)| a));
+            .and_then(|d| r.auswahl(&d))
+            .and_then(|(a, quellen)| match hindernis(r, &a, &quellen) {
+                Some(g) => Err(g),
+                None => Ok(a),
+            });
             let dateien = match gelesen {
                 Ok(d) => d,
                 Err(g) => {
@@ -1558,7 +1722,9 @@ fn bestanden(
     nachweise: Vec<String>,
 ) -> Result<Tor, String> {
     let geaendert = crate::aenderungen::geaenderte(tm, task)?;
-    if geaendert.is_empty() && (!inh.schritt() || letzter_ohne_aenderung(tm, task, inh)?) {
+    if !crate::aenderungen::etwas_geaendert(tm, task)?
+        && (!inh.schritt() || letzter_ohne_aenderung(tm, task, inh)?)
+    {
         let gefragt = ereignisse(tm, task, EREIGNIS_TOR)?
             .iter()
             .any(|p| p["ergebnis"] == NACHFRAGE);
@@ -1712,7 +1878,7 @@ fn letzter_ohne_aenderung(tm: &TaskManager, task: &str, inh: &Inhaber) -> Result
         let fertig = ereignisse(tm, &id, EREIGNIS_TOR)?
             .last()
             .is_some_and(|p| p["ergebnis"] == "PASS");
-        if !fertig || !crate::aenderungen::geaenderte(tm, &id)?.is_empty() {
+        if !fertig || crate::aenderungen::etwas_geaendert(tm, &id)? {
             return Ok(false);
         }
     }
@@ -1790,7 +1956,7 @@ fn nach_fail(
         }
         Stillstand::Melden(f) => Some(lagemeldung(tm, haupt, goose, "stillstand", Some(&f), l)?),
         Stillstand::Keiner | Stillstand::Gemeldet(_) if rest == 1 => {
-            let f = prueflauf::fehlerfolge(tm, haupt, &frei.plan.sha256())?;
+            let f = start::fehlerfolge(tm, haupt, &frei.plan.sha256())?;
             Some(lagemeldung(
                 tm,
                 haupt,
@@ -1908,7 +2074,7 @@ pub fn erweiterung_mit_frist(frist: Option<u64>) -> ExtensionConfig {
         description: "Build the project with the approved check plan".to_owned(),
         timeout: frist,
         bundled: None,
-        available_tools: vec![WERKZEUG.to_owned()],
+        available_tools: vec![WERKZEUG.to_owned(), start::WERKZEUG.to_owned()],
     }
 }
 
@@ -1949,6 +2115,76 @@ fn werkzeug() -> Tool {
     Tool::new(WERKZEUG, BESCHREIBUNG, schema)
 }
 
+fn werkzeug_start() -> Tool {
+    let Value::Object(schema) = start::schema() else {
+        unreachable!("Schema ist ein Objekt")
+    };
+    Tool::new(start::WERKZEUG, start::BESCHREIBUNG, schema)
+}
+
+/// Ein gelesener Aufruf.
+enum Aufruf {
+    Bauen {
+        rezept: Option<String>,
+        test: Option<String>,
+    },
+    Starten(Start),
+}
+
+impl Aufruf {
+    /// `Err`: die Ablehnung für das Modell.
+    fn lesen(name: &str, argumente: &Map<String, Value>) -> Result<Aufruf, Antwort> {
+        match name {
+            WERKZEUG => {
+                let (mut rezept, mut test) = (None, None);
+                for (k, v) in argumente {
+                    let ziel = match k.as_str() {
+                        "recipe" => &mut rezept,
+                        "test" => &mut test,
+                        _ => return Err(unerwartet(k)),
+                    };
+                    match v {
+                        Value::String(s) => *ziel = Some(s.clone()),
+                        Value::Null => {}
+                        _ => return Err(unerwartet(k)),
+                    }
+                }
+                Ok(Aufruf::Bauen { rezept, test })
+            }
+            start::WERKZEUG => Start::lesen(argumente)
+                .map(Aufruf::Starten)
+                .map_err(|g| start::nicht(&g)),
+            _ => Err(Antwort::nicht(&format!("unknown tool {name}"), None)),
+        }
+    }
+
+    fn werkzeug(&self) -> &'static str {
+        match self {
+            Aufruf::Bauen { .. } => WERKZEUG,
+            Aufruf::Starten(_) => start::WERKZEUG,
+        }
+    }
+
+    fn ausfuehren(
+        &self,
+        dienst: &dyn Pruefer,
+        session_id: &str,
+        aufruf: &str,
+        abbruch: &AtomicBool,
+    ) -> Antwort {
+        match self {
+            Aufruf::Bauen { rezept, test } => dienst.bauen(
+                session_id,
+                aufruf,
+                rezept.as_deref(),
+                test.as_deref(),
+                abbruch,
+            ),
+            Aufruf::Starten(s) => dienst.starten(session_id, aufruf, s, abbruch),
+        }
+    }
+}
+
 pub(crate) fn meta_text(meta: &Map<String, Value>, schluessel: &str) -> Option<String> {
     meta.get(schluessel)
         .and_then(Value::as_str)
@@ -1965,11 +2201,8 @@ pub(crate) fn ergebnis(a: Antwort) -> CallToolResponse {
     })
 }
 
-fn unerwartet(argument: &str) -> CallToolResponse {
-    ergebnis(Antwort::nicht(
-        &format!("unexpected argument {argument:?}"),
-        None,
-    ))
+fn unerwartet(argument: &str) -> Antwort {
+    Antwort::nicht(&format!("unexpected argument {argument:?}"), None)
 }
 
 impl ServerHandler for PruefServer {
@@ -1986,11 +2219,18 @@ impl ServerHandler for PruefServer {
         _request: Option<PaginatedRequestParams>,
         _context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
-        Ok(ListToolsResult::with_all_items(vec![werkzeug()]))
+        Ok(ListToolsResult::with_all_items(vec![
+            werkzeug(),
+            werkzeug_start(),
+        ]))
     }
 
     fn get_tool(&self, name: &str) -> Option<Tool> {
-        (name == WERKZEUG).then(werkzeug)
+        match name {
+            WERKZEUG => Some(werkzeug()),
+            start::WERKZEUG => Some(werkzeug_start()),
+            _ => None,
+        }
     }
 
     async fn call_tool(
@@ -1998,25 +2238,10 @@ impl ServerHandler for PruefServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        if request.name != WERKZEUG {
-            return Ok(ergebnis(Antwort::nicht(
-                &format!("unknown tool {}", request.name),
-                None,
-            )));
-        }
-        let (mut rezept, mut test) = (None, None);
-        for (k, v) in request.arguments.iter().flatten() {
-            let ziel = match k.as_str() {
-                "recipe" => &mut rezept,
-                "test" => &mut test,
-                _ => return Ok(unerwartet(k)),
-            };
-            match v {
-                Value::String(s) => *ziel = Some(s.clone()),
-                Value::Null => {}
-                _ => return Ok(unerwartet(k)),
-            }
-        }
+        let auftrag = match Aufruf::lesen(&request.name, &request.arguments.unwrap_or_default()) {
+            Ok(a) => a,
+            Err(a) => return Ok(ergebnis(a)),
+        };
         let meta = &context.meta.0 .0;
         let Some(session_id) = meta_text(meta, META_SITZUNG) else {
             return Ok(ergebnis(Antwort::nicht(
@@ -2037,20 +2262,12 @@ impl ServerHandler for PruefServer {
             let abbruch = Arc::clone(&abbruch);
             move || {
                 let schritt = Schritt::neu("pruefung", "bauen", "werkzeug.pruefen")
-                    .wert("werkzeug", WERKZEUG);
+                    .wert("werkzeug", auftrag.werkzeug());
                 crate::spur::werkzeug(
                     ort,
                     &aufruf,
                     schritt,
-                    || {
-                        dienst.bauen(
-                            &session_id,
-                            &aufruf,
-                            rezept.as_deref(),
-                            test.as_deref(),
-                            &abbruch,
-                        )
-                    },
+                    || auftrag.ausfuehren(&*dienst, &session_id, &aufruf, &abbruch),
                     |a| a.fehler,
                 )
             }

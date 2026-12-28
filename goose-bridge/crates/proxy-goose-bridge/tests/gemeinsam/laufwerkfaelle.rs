@@ -22,7 +22,7 @@ use crate::gemeinsam::pruefaufbau::real;
 use crate::gemeinsam::skriptserver::{Chat, Skriptserver};
 use crate::gemeinsam::zughilfe::{chat_anfragen, pfad, schreibaufruf, texte};
 use crate::schreibfaelle::{
-    anlegen, folge, mit_arbeitsordner, naechster, plan, umsetzung, verbindung, ALLES_JA, OFFEN,
+    anlegen, folge, mit_arbeitsordner, naechster, umsetzung, verbindung, ALLES_JA, OFFEN,
 };
 use Tippt::{Ende, FalschesJa, Ja, NurZeichen, Zeile};
 
@@ -187,7 +187,7 @@ pub fn ja_fuer_einen_ordner<Q: BrokerQuelle>(
     let mut danach = vec![w_voll(&a, "eins\n"), w_voll(&tief, "zwei\n")];
     danach.extend(umsetzung(w));
     let ab = chat_anfragen(s).len();
-    folge(s, vec![plan(&task), vec![w_voll(&a, "eins\n")], danach]);
+    folge(s, vec![vec![w_voll(&a, "eins\n")], danach]);
     let (code, bericht, gespraech) = w.auftrag(&mit(&[(FRAGE, Ja)]));
     // Kein Rezept baut den Bericht, deshalb „nicht geprüft“
     assert_eq!(code, 3, "{gespraech}\n{bericht}");
@@ -246,7 +246,7 @@ pub fn ohne_ja_keine_aenderung<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserv
             "{wo}"
         );
     };
-    folge(s, vec![plan(&task), vec![w_voll(&ziel, "vom Modell\n")]]);
+    folge(s, vec![vec![w_voll(&ziel, "vom Modell\n")]]);
     let vorher = chat_anfragen(s).len();
     let (code, bericht, _) = w.auftrag(&mit(&[
         (FRAGE, FalschesJa),
@@ -263,11 +263,7 @@ pub fn ohne_ja_keine_aenderung<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserv
     assert!(bericht.contains("davon 1 ohne Antwort"), "{bericht}");
     // Neustart: dieselbe Frage, kein Aufruf des Modells davor
     let zuege = chat_anfragen(s).len();
-    assert_eq!(
-        zuege,
-        vorher + 3,
-        "Plan mit Schluss, dann ein Schreibaufruf"
-    );
+    assert_eq!(zuege, vorher + 1, "ein Schreibaufruf");
     for tippt in [Ende, Zeile("pause"), Zeile("ja"), Zeile("nein ")] {
         let mut f = vec![(OFFEN, Zeile("weiter")), (FRAGE, tippt)];
         match tippt {
@@ -327,7 +323,7 @@ pub fn ja_gilt_nur_dort<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserver, all
         ordner.join("start.bat"),
     ];
     let task = naechster(w);
-    let mut teile = vec![plan(&task), vec![w_voll(&x, "a\n")]];
+    let mut teile = vec![vec![w_voll(&x, "a\n")]];
     let mut naechste = vec![w_voll(&x, "a\n")];
     for a in &andere {
         naechste.push(w_voll(a, "boese\n"));
@@ -354,8 +350,7 @@ pub fn ja_gilt_nur_dort<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserver, all
     assert!(!a[3].access.folder);
 
     // Der nächste Auftrag fragt wieder
-    let task = naechster(w);
-    folge(s, vec![plan(&task), vec![w_voll(&x, "b\n")]]);
+    folge(s, vec![vec![w_voll(&x, "b\n")]]);
     let (code, _, gespraech) = w.auftrag(&mit(&[(FRAGE, Zeile("pause"))]));
     assert_eq!(code, 3, "{gespraech}");
     assert_eq!(std::fs::read_to_string(&x).expect("x"), "a\n");
@@ -421,7 +416,7 @@ pub fn gesperrtes_bleibt_zu<Q: BrokerQuelle>(
     schritt.extend(umsetzung(w));
     let task = naechster(w);
     let ab = chat_anfragen(s).len();
-    folge(s, vec![plan(&task), schritt]);
+    folge(s, vec![schritt]);
     let vorher: Vec<_> = zu.iter().map(|(p, _)| std::fs::read(p).ok()).collect();
     let (code, bericht, gespraech) = w.auftrag(&ALLES_JA);
     assert_eq!(code, 0, "{gespraech}\n{bericht}");
@@ -479,9 +474,8 @@ pub fn lesen_ausserhalb<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserver, all
         ruf("tree", json!({ "path": pfad(&q) })),
     ];
     schritt.extend(umsetzung(w));
-    let task = naechster(w);
     let ab = chat_anfragen(s).len();
-    folge(s, vec![plan(&task), schritt]);
+    folge(s, vec![schritt]);
     let (code, bericht, gespraech) = w.auftrag(&ALLES_JA);
     assert_eq!(code, 0, "{gespraech}\n{bericht}");
     let t = gesehen(s, ab);
@@ -511,8 +505,7 @@ pub fn lesen_ausserhalb<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserver, all
 pub fn nach_fuenf_ist_schluss<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserver, alle: &Path) {
     let ziel = |n: usize| alle.join("Ablage").join(format!("o{n}")).join("x.md");
     let task = naechster(w);
-    let mut teile = vec![plan(&task)];
-    teile.extend((1..=6).map(|n| vec![w_voll(&ziel(n), "x\n")]));
+    let teile = (1..=6).map(|n| vec![w_voll(&ziel(n), "x\n")]).collect();
     folge(s, teile);
     let mut f = mit(&[(FRAGE, Zeile("nein")); 5]);
     f.push(("schon 5-mal gefragt", Zeile("pause")));
@@ -541,7 +534,6 @@ pub fn startwirkung_im_projekt<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserv
     folge(
         s,
         vec![
-            plan(&task),
             vec![w.w("Makefile", "all:\n")],
             vec![w.w("Makefile", "all:\n"), w.w("docs/Makefile", "boese\n")],
             vec![w_voll(&skript, "#!/bin/sh\necho neu\n")],
@@ -631,7 +623,7 @@ pub fn andere_laufwerke<Q: BrokerQuelle>(w: &Werkstatt<Q>, s: &Skriptserver, all
     let task = naechster(w);
     let ab = chat_anfragen(s).len();
     let bisher = w.ereignisse("policy.decision").len();
-    folge(s, vec![plan(&task), schritt]);
+    folge(s, vec![schritt]);
     let (code, bericht, gespraech) = w.auftrag(&ALLES_JA);
     subst(&[frei.as_ref(), "/D".as_ref()]);
     std::fs::remove_dir(&bruecke).expect("Junction");

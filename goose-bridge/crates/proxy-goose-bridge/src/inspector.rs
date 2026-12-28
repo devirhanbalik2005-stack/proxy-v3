@@ -134,7 +134,17 @@ impl<F: FsCheck + Send + Sync + 'static> PolicyInspector<F> {
         let mut gesamt = Effect::Allow;
         let mut gruende = Vec::new();
         for (aktion, physisch) in &aktionen {
-            let entscheidung = self.innen.entscheiden(aktion, physisch.as_deref());
+            let mut entscheidung = self.innen.entscheiden(aktion, physisch.as_deref());
+            if name == crate::dateien::LOESCHEN_VOLL
+                && entscheidung.effect == Effect::RequireApproval
+            {
+                // ADR-041: Gelöscht wird nur, was das Modell ohne Rückfrage ändern darf
+                entscheidung = Decision {
+                    effect: Effect::Deny,
+                    matched_rules: Vec::new(),
+                    reason: crate::abbildung::GRUND_LOESCHEN_OHNE_FRAGE.to_owned(),
+                };
+            }
             let mut payload = decision_payload(aktion, &entscheidung);
             payload["goose"] = crate::mit_strang_pfad(&goose(name), physisch.as_deref());
             if let Err(e) =

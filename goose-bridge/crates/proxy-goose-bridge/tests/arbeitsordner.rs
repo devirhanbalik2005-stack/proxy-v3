@@ -17,7 +17,7 @@ use gemeinsam::skriptserver::{props_json, Chat, Props, Skriptserver};
 use gemeinsam::zugaufbau::nacheinander;
 use gemeinsam::zughilfe::{laufzeit, pfad, skript, text, ALIAS, KONTEXT, MODELL};
 use proxy_goose_bridge::startwirkung::{GRUND_STARTWIRKUNG, GRUND_VERSIONSVERWALTUNG};
-use schreibfaelle::{arbeitsordner, entscheidung, folge, plan, umsetzung, ALLES_JA, OFFEN};
+use schreibfaelle::{arbeitsordner, entscheidung, folge, umsetzung, ALLES_JA, OFFEN};
 use serde_json::{json, Value};
 
 fn server(rt: &tokio::runtime::Runtime) -> Skriptserver {
@@ -58,9 +58,9 @@ fn ausserhalb_startet_nichts() {
     let s = server(&rt);
     let (mut w, alle) = mit_arbeitsordner(s.port);
     schreibfaelle::ausserhalb(&mut w, &alle);
-    for (task, ordner) in [("rechner-1", &alle), ("rechner-2", &w.proj)] {
+    for ordner in [&alle, &w.proj] {
         arbeitsordner(&w, ordner);
-        folge(&s, vec![plan(task), umsetzung(&w)]);
+        folge(&s, vec![umsetzung(&w)]);
         let (code, bericht, gespraech) = w.auftrag(&ALLES_JA);
         assert_eq!(code, 0, "{gespraech}\n{bericht}");
     }
@@ -86,7 +86,7 @@ fn ohne_arbeitsordner_nur_drei_ordner() {
     .map(|d| w.w(d, "boese\n"))
     .collect();
     schritt.extend(umsetzung(&w));
-    folge(&s, vec![plan("rechner-1"), schritt]);
+    folge(&s, vec![schritt]);
     let (code, bericht, gespraech) = w.auftrag(&ALLES_JA);
     assert_eq!(code, 0, "{gespraech}\n{bericht}");
     assert!(gespraech.contains(
@@ -139,9 +139,8 @@ fn rechte_wachsen_nicht_nachtraeglich() {
         if !erst_mit {
             ohne(&w);
         }
-        folge(&s, vec![plan("rechner-1")]);
         let mut f = ALLES_JA.to_vec();
-        f[3].1 = Zeile("pause");
+        f[2].1 = Zeile("pause");
         assert_eq!(w.auftrag(&f).0, 3);
         if dann_mit {
             arbeitsordner(&w, &alle);
@@ -151,7 +150,7 @@ fn rechte_wachsen_nicht_nachtraeglich() {
         let mut schritt = vec![w.w("notiz.md", "x\n")];
         schritt.extend(umsetzung(&w));
         folge(&s, vec![schritt]);
-        let (code, bericht, err) = w.auftrag(&[(OFFEN, Zeile("weiter")), ("Prüfplan für", Ja)]);
+        let (code, bericht, err) = w.auftrag(&[(OFFEN, Zeile("weiter")), ALLES_JA[2]]);
         assert_eq!(code, 0, "{err}\n{bericht}");
         assert_eq!(entscheidung(&w, "notiz.md").0, "deny");
         assert!(!w.proj.join("notiz.md").exists());
@@ -211,9 +210,14 @@ fn uebernahme_aus_einer_arbeitskopie() {
         ];
         k.chat = ausfall;
     });
-    let mut f = ALLES_JA.to_vec();
-    f.push(("Der Modellserver meldete einen Fehler", Zeile("pause")));
-    let (code, _, gespraech) = w.auftrag(&f);
+    let (code, _, gespraech) = w.auftrag(&[
+        ALLES_JA[0],
+        ALLES_JA[1],
+        ("Arbeitsplan, Version 1", Zeile("nein")),
+        ("Was soll anders werden?", Zeile("Zwei Schritte.")),
+        ("Arbeitsplan, Version 2", Ja),
+        ("Der Modellserver meldete einen Fehler", Zeile("pause")),
+    ]);
     assert_eq!(code, 3, "{gespraech}");
     let kopie = w
         .wurzel

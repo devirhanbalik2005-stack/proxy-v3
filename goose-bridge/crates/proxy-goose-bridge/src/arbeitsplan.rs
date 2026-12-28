@@ -293,8 +293,9 @@ pub fn zeilen(f: &Fehlerliste) -> Vec<String> {
 }
 
 /// Prüft `plan` für den Workflow `wf` (Rollen der Profildatei) und schreibt ihn als neue Version
-/// fort, wenn es schon einen Plan gibt (Stand der Schritt-Tasks aus dem Event Store). Schreibt
-/// nichts.
+/// fort, wenn es schon einen Plan gibt (Stand der Schritt-Tasks aus dem Event Store). Eine neue
+/// Version braucht einen offenen Schritt; ohne ihn liefe nach der Freigabe nichts mehr (ADR-041).
+/// Schreibt nichts.
 pub fn vorbereiten(
     tm: &TaskManager,
     wf: &str,
@@ -309,8 +310,48 @@ pub fn vorbereiten(
         None => Ok(neu),
         Some(alt) => {
             let stand = vorstand(tm, wf).map_err(Ablehnung::Abgelehnt)?;
-            proxy_plan::fortschreiben(neu, &alt.plan, &stand).map_err(Ablehnung::Ungueltig)
+            let neu =
+                proxy_plan::fortschreiben(neu, &alt.plan, &stand).map_err(Ablehnung::Ungueltig)?;
+            if neu.schritte.iter().all(|s| s.erledigt.is_some()) {
+                return Err(Ablehnung::Ungueltig(Fehlerliste {
+                    fehler: vec![proxy_plan::Fehler {
+                        ort: "schritte".to_owned(),
+                        text: crate::planform::OHNE_OFFENEN.to_owned(),
+                    }],
+                    weitere: 0,
+                }));
+            }
+            Ok(neu)
         }
+    }
+}
+
+/// Wie [`vorbereiten`] für eine Einreichung des Modells: [`crate::planform::ordnen`] bringt sie
+/// vorher in Form. `ordner`: Projektordner. Dazu, was dabei geschah (für das Protokoll).
+pub fn vorbereiten_geordnet(
+    tm: &TaskManager,
+    wf: &str,
+    plan: &Value,
+    rollen: &BTreeSet<String>,
+    ordner: &std::path::Path,
+) -> Result<(Plan, Value), Ablehnung> {
+    let alt = tm
+        .work_plan(wf)
+        .map_err(|e| Ablehnung::Abgelehnt(e.to_string()))?;
+    let stand = vorstand(tm, wf).map_err(Ablehnung::Abgelehnt)?;
+    let g = crate::planform::ordnen(
+        plan,
+        wf,
+        rollen,
+        alt.as_ref().map(|w| &w.plan),
+        &stand,
+        ordner,
+    )
+    .map_err(Ablehnung::Ungueltig)?;
+    match vorbereiten(tm, wf, &g.plan, rollen) {
+        Ok(p) => Ok((p, g.angaben)),
+        Err(Ablehnung::Ungueltig(f)) => Err(Ablehnung::Ungueltig(g.uebersetzen(f))),
+        Err(a) => Err(a),
     }
 }
 

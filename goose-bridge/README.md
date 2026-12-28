@@ -1025,11 +1025,25 @@ proxy-goose aufgabe abbrechen --db … --task … --von … --grund …
 proxy-goose bereiche                                     was das Modell lesen und ändern darf
 ```
 
-`auftrag` prüft zuerst Modellserver und Broker und nennt sonst den Befehl, der hilft. Danach folgen Auftrag, Arbeitsplan,
-Prüfplan, Schritte und Bericht. Pläne nimmt nur `ja` mit den vier angezeigten Zeichen an. Beenden geht jederzeit;
-derselbe Befehl setzt fort. Das Gespräch steht auf der Fehlerausgabe, der Bericht auf der Standardausgabe. Exit-Code:
-0 fertig und geprüft, 3 Bericht mit anderem Ergebnis, 1 Fehler. Auftrag, Pläne, Regeln und Bericht liegen neben dem
-Event Store unter `auftraege/<Auftrag>/`, nie im Projekt.
+`auftrag` prüft zuerst Modellserver und Broker und nennt sonst den Befehl, der hilft. Danach folgen Auftrag, eine Frage zu
+Arbeitsplan und Prüfplan, Schritte und Bericht. Hier genügt `ja` (ADR-041); es gilt für genau die gezeigten Pläne. Nur eine
+Rückfrage außerhalb des Projekts verlangt `ja` mit den vier angezeigten Zeichen. Beenden geht jederzeit; derselbe Befehl
+setzt fort. Das Gespräch steht auf der Fehlerausgabe, der Bericht auf der Standardausgabe. Exit-Code: 0 fertig und geprüft,
+3 Bericht mit anderem Ergebnis, 1 Fehler. Auftrag, Pläne, Regeln und Bericht liegen neben dem Event Store unter
+`auftraege/<Auftrag>/`, nie im Projekt.
+
+**Ein Schritt zuerst** (ADR-041). Jeder Auftrag beginnt als ein Schritt. Wird der nicht fertig, wählen Sie `weiter` oder
+`neu`; bei `neu` teilt das Modell auf, was noch fehlt, in höchstens vier Schritte, und Sie stimmen wieder zu.
+
+**Was das Modell zusätzlich kann** (ADR-041), nur während ein Schritt läuft:
+
+- `proxy_verify__start` baut das Programm aus `app` und startet es in der Sandbox, mit Argumenten und Eingabetext. Das
+  Modell sieht Ausgabe und Exit-Code. Jeder Start zählt als Prüflauf und ist kein Nachweis: Fertig heißt weiter gebaut und
+  Tests bestanden. Mehrere `.c`-Dateien in `app` werden dabei als eine Datei übersetzt.
+- `proxy_files__delete` löscht eine Datei im Projekt, die das Modell im selben Auftrag selbst angelegt hat. Eine Kopie
+  bleibt unter `artefakte/` neben dem Event Store. Ihre eigenen Dateien kann es nicht löschen.
+
+Beides steht im Bericht. Tests: `tests/auftrag.rs`, `tests/dateien.rs`, `tests/programmstart.rs`.
 
 **Einsicht.** Jeder Bericht endet damit, auch nach einem Abbruch oder Fehlschlag:
 
