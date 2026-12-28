@@ -384,7 +384,7 @@ pub fn ablehnungsgrund(grund: &str) -> String {
         ("this path cannot be shown", "Pfad nicht sicher anzeigbar"),
         ("the user declined writing", "von Ihnen abgelehnt"),
     ];
-    const SPERREN: [(&str, &str); 9] = [
+    const SPERREN: [(&str, &str); 11] = [
         ("path goes through a link", "Link im Pfad"),
         (" is spelled differently on disk", "andere Schreibweise"),
         (
@@ -394,6 +394,11 @@ pub fn ablehnungsgrund(grund: &str) -> String {
         ("agents never get admin", "Verwaltung"),
         ("Goose-Werkzeug", "Werkzeug von Goose"),
         ("read_image", "Bild aus dem Netz"),
+        ("phase PLAN has ended", "Planung ist beendet"),
+        (
+            "proxy_plan__submit_plan only in phase PLAN",
+            "Planung ist beendet",
+        ),
         ("phase PLAN", "Planung ist nur lesend"),
         ("proxy_plan__", "Planung ist nur lesend"),
         ("a strand works only inside", "außerhalb der Arbeitskopie"),

@@ -183,6 +183,39 @@ pub fn chat_anfragen(server: &Skriptserver) -> Vec<Value> {
         .collect()
 }
 
+/// Argumente vom Typ `object` ohne eigene Felder in den Werkzeugen aller Anfragen, als
+/// `werkzeug.pfad`. `llama-server` lässt dafür nur `{}` zu (Praxisprobe vom 27.12.2026).
+pub fn leere_objekte(anfragen: &[Value]) -> std::collections::BTreeSet<String> {
+    fn suchen(v: &Value, ort: &str, aus: &mut std::collections::BTreeSet<String>) {
+        let felder = v["properties"].as_object();
+        if v["type"] == "object" && felder.is_none_or(serde_json::Map::is_empty) {
+            aus.insert(ort.to_owned());
+        }
+        for (name, f) in felder.into_iter().flatten() {
+            suchen(f, &format!("{ort}.{name}"), aus);
+        }
+        if v["items"].is_object() {
+            suchen(&v["items"], &format!("{ort}[]"), aus);
+        }
+    }
+    let mut aus = std::collections::BTreeSet::new();
+    for a in anfragen {
+        for w in a["tools"].as_array().into_iter().flatten() {
+            let f = &w["function"];
+            let name = f["name"].as_str().expect("name");
+            // Ein Werkzeug ganz ohne Argumente ist erlaubt
+            for (arg, s) in f["parameters"]["properties"]
+                .as_object()
+                .into_iter()
+                .flatten()
+            {
+                suchen(s, &format!("{name}.{arg}"), &mut aus);
+            }
+        }
+    }
+    aus
+}
+
 /// Die Texte der für das Modell bestimmten Nachrichten einer Anfrage (ohne Systemprompt).
 pub fn texte(anfrage: &Value) -> Vec<String> {
     anfrage["messages"]

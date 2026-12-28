@@ -155,6 +155,14 @@ fn mehrzahl(n: u64, eins: &str, viele: &str) -> String {
     }
 }
 
+fn minuten_text(n: u64) -> String {
+    if n == 0 {
+        "weniger als 1 Minute".to_owned()
+    } else {
+        mehrzahl(n, "Minute", "Minuten")
+    }
+}
+
 /// Letztes Ereignis `kind` von `task` mit Payload.
 fn letztes(
     tm: &TaskManager,
@@ -616,10 +624,15 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
             }
             Ergebnis::NichtGeprueft
         }
-        TaskState::Blocked
-        | TaskState::NotVerified
-        | TaskState::Failed
-        | TaskState::NeedsReview => {
+        TaskState::NeedsReview => {
+            warum.push(
+                "Das Modell hat mehrmals einen ungültigen Arbeitsplan eingereicht. Es gibt noch \
+                 keinen Arbeitsplan, dem Sie zugestimmt haben."
+                    .to_owned(),
+            );
+            Ergebnis::Unterbrochen
+        }
+        TaskState::Blocked | TaskState::NotVerified | TaskState::Failed => {
             let (gescheitert, grund) = match &blockade {
                 Some((_, g, grund)) => (*g, grund.clone()),
                 None => (task.state == TaskState::Failed, String::new()),
@@ -794,8 +807,8 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
         mehrzahl(gesamt as u64, "Schritt", "Schritten"),
         mehrzahl(aufrufe, "Modellaufruf", "Modellaufrufe"),
         mehrzahl(ziehungen, "Prüflauf", "Prüfläufe"),
-        mehrzahl(minuten, "Minute", "Minuten"),
-        mehrzahl(modell_min, "Minute", "Minuten"),
+        minuten_text(minuten),
+        minuten_text(modell_min),
     );
 
     let arbeitsplan = match &wp {

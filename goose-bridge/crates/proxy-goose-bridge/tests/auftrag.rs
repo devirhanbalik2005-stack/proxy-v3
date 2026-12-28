@@ -12,10 +12,13 @@ mod gemeinsam;
 use gemeinsam::auftraghilfe::{plan_einreichen, Tippt, Werkstatt};
 use gemeinsam::skriptserver::{Chat, Props, Skriptserver};
 use gemeinsam::zugaufbau::nacheinander;
-use gemeinsam::zughilfe::{chat_anfragen, laufzeit, pfad, rufen, skript, text, texte, ALIAS};
+use gemeinsam::zughilfe::{
+    chat_anfragen, laufzeit, leere_objekte, pfad, rufen, skript, text, texte, ALIAS,
+};
 use proxy_goose_bridge::arbeitsplan::EREIGNIS_RUECKNAHME;
 use proxy_goose_bridge::lesewerkzeuge::LESEN_VOLL;
-use proxy_goose_bridge::planung::WERKZEUG_NEU_VOLL;
+use proxy_goose_bridge::planaenderung::EREIGNIS_PLANAENDERUNG;
+use proxy_goose_bridge::planung::{MAX_UNGUELTIG, WERKZEUG_NEU_VOLL, WERKZEUG_VOLL};
 use proxy_tasks::{TaskState, WORK_PLAN_PRESENTED};
 use serde_json::json;
 use Tippt::{Ende, FalschesJa, Ja, NurZeichen, Zeile};
@@ -519,6 +522,98 @@ fn ohne_plan_des_modells() {
         bericht.contains("Dieser Plan kommt nicht vom Modell:"),
         "{bericht}"
     );
+}
+
+/// Das Modell reicht nur leere Pläne ein, bis die Grenze erreicht ist (Praxisprobe vom 27.12.2026).
+/// Dann entscheidet der Mensch: anhalten, noch einmal planen lassen oder der Plan mit einem Schritt.
+/// Jeder dieser Wege führt weiter, auch in einem neuen Aufruf.
+#[test]
+fn zu_viele_ungueltige_plaene() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let s = server(&rt, Vec::new());
+    let w = Werkstatt::neu(s.port);
+    let leer = || {
+        let mut v: Vec<Chat> = (0..=MAX_UNGUELTIG)
+            .map(|_| Chat {
+                werkzeug: Some((WERKZEUG_VOLL.to_owned(), json!({ "plan": {} }))),
+                ..Chat::default()
+            })
+            .collect();
+        v.push(text("I cannot submit the plan."));
+        v
+    };
+    let frage = "Das Modell hat mehrmals einen ungültigen Arbeitsplan eingereicht.";
+
+    folge(&s, vec![leer()]);
+    let (code, bericht, gespraech) =
+        w.auftrag(&[ALLES_JA[0], ALLES_JA[1], (frage, Zeile("pause"))]);
+    assert_eq!(code, 3, "{gespraech}");
+    assert_eq!(w.zustand("rechner-1"), TaskState::NeedsReview);
+    assert!(bericht.contains("Ergebnis: unterbrochen"), "{bericht}");
+    assert!(bericht.contains(frage), "{bericht}");
+    assert!(!bericht.contains("Ein Schritt endete"), "{bericht}");
+    assert!(w.ereignisse(WORK_PLAN_PRESENTED).is_empty());
+
+    folge(&s, vec![leer(), umsetzung(&w)]);
+    let (code, bericht, gespraech) = w.auftrag(&[
+        ("einen offenen Auftrag: rechner-1", Zeile("weiter")),
+        ("  pause     anhalten", Zeile("weiter")),
+        ("  pause     anhalten", Zeile("einfach")),
+        ("  | 1. Auftrag umsetzen", Ja),
+        (PRUEFPLAN, Ja),
+    ]);
+    assert_eq!(code, 0, "{gespraech}\n{bericht}");
+    assert!(
+        bericht.contains("Dieser Plan kommt nicht vom Modell:"),
+        "{bericht}"
+    );
+    // Aus der Prüfung führt nur ein Mensch zurück in die Planung, jedes Mal mit seinem Namen
+    let neu = w.ereignisse(EREIGNIS_PLANAENDERUNG);
+    assert_eq!(neu.len(), 2, "{neu:?}");
+    assert!(neu.iter().all(|p| p["quelle"] == "mensch"), "{neu:?}");
+}
+
+/// Kein Werkzeug der Planung oder eines Schritts verlangt ein Objekt, ohne dessen Felder zu nennen;
+/// das Schema des Arbeitsplans nennt genau die Felder, die ein Plan braucht, in lesbarer Folge.
+#[test]
+fn werkzeuge_beschreiben_ihre_felder() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let s = server(&rt, Vec::new());
+    let w = Werkstatt::neu(s.port);
+    folge(&s, vec![plan1(), umsetzung(&w)]);
+    let (code, _, gespraech) = w.auftrag(&ALLES_JA);
+    assert_eq!(code, 0, "{gespraech}");
+    let anfragen = chat_anfragen(&s);
+    assert_eq!(leere_objekte(&anfragen), Default::default());
+
+    let plan = anfragen
+        .iter()
+        .flat_map(|a| a["tools"].as_array().into_iter().flatten())
+        .find(|t| t["function"]["name"] == WERKZEUG_VOLL)
+        .map(|t| &t["function"]["parameters"]["properties"]["plan"])
+        .expect("submit_plan");
+    let namen = |v: &serde_json::Value| -> Vec<String> {
+        let o = v["properties"].as_object().expect("Felder");
+        o.keys().cloned().collect()
+    };
+    assert_eq!(namen(plan), ["format", "task", "ziel", "schritte"]);
+    assert_eq!(plan["required"], json!(namen(plan)));
+    let schritt = &plan["properties"]["schritte"]["items"];
+    assert_eq!(
+        namen(schritt),
+        [
+            "id",
+            "titel",
+            "beschreibung",
+            "abhaengig_von",
+            "dateien",
+            "kriterien",
+            "rolle"
+        ]
+    );
+    assert_eq!(schritt["required"], json!(namen(schritt)));
 }
 
 /// Was fehlt, steht vor der ersten Eingabe da, mit dem Befehl, der hilft; nichts wird angelegt.

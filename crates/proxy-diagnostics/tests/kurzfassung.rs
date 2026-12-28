@@ -188,6 +188,27 @@ fn gruende_in_festen_worten() {
     }
 }
 
+/// Während der Planung gesperrt oder nach ihrem Ende: Das sind zwei Gründe.
+#[test]
+fn gesperrt_in_der_planung_oder_danach() {
+    for (grund, soll) in [
+        (
+            "invariant: phase PLAN is read-only (proxy_index, proxy_knowledge, tree, proxy_plan__submit_plan)",
+            "feste Sperre: Planung ist nur lesend",
+        ),
+        (
+            "invariant: phase PLAN has ended (work plan submitted or too many invalid plans), no tools",
+            "feste Sperre: Planung ist beendet",
+        ),
+        (
+            "invariant: proxy_plan__submit_plan only in phase PLAN",
+            "feste Sperre: Planung ist beendet",
+        ),
+    ] {
+        assert_eq!(ablehnungsgrund(grund), soll);
+    }
+}
+
 /// Eine Rückfrage zählt als Warten, nicht als Laufzeit. Überschneidet sie eine offene Freigabe, zählt
 /// die Zeit einmal; was in einen laufenden Zug fiele, gar nicht.
 #[test]

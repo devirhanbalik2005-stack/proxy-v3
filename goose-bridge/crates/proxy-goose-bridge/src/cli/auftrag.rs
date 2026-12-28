@@ -55,6 +55,12 @@ const ROLLE_CODER: &str = "coder";
 const MAX_TITEL: usize = 80;
 /// Höchstens so viele Zeilen einer Antwort des Modells.
 const MAX_ANTWORT_ZEILEN: usize = 12;
+/// Wahl, wenn die Planung ohne gültigen Plan endete.
+const WEITER_PLANEN: [(&str, &str); 3] = [
+    ("weiter", "das Modell noch einmal planen lassen"),
+    ("einfach", "einen Plan mit einem einzigen Schritt nehmen"),
+    ("pause", "anhalten, der Auftrag bleibt offen"),
+];
 /// Der Ablauf wartete auf den Menschen: `frage` (Stelle im Ablauf), `antwort` (das gewählte Wort,
 /// `keine`, oder bei einer Begründung `text` und `leer`), `dauer_ms`. Der Zeitpunkt ist die Antwort.
 pub const EREIGNIS_RUECKFRAGE: &str = "goose.rueckfrage";
@@ -808,6 +814,7 @@ impl Fuehrung<'_> {
                         && self.schritt(wf, &u)?
                 }
                 ("BLOCKED", _) => self.blockiert(wf)?,
+                ("NEEDS_REVIEW", _) => self.ohne_gueltigen_plan(wf)?,
                 _ => {
                     return Err(format!(
                     "Für den Zustand {zustand} gibt es keinen geführten Weg. Einzelheiten zeigt \
@@ -865,8 +872,8 @@ impl Fuehrung<'_> {
     }
 
     /// Das Modell plant; reicht es keinen gültigen Plan ein, legt der Proxy einen mit einem Schritt
-    /// vor. Beide gelten erst mit der Zustimmung des Menschen. Bei einem Fehler des Modellservers
-    /// entscheidet der Mensch, wie es weitergeht (`false`: anhalten).
+    /// vor. Beide gelten erst mit der Zustimmung des Menschen. Bei einem Fehler des Modellservers und
+    /// nach zu vielen ungültigen Plänen entscheidet der Mensch, wie es weitergeht (`false`: anhalten).
     fn planen(&mut self, wf: &str, u: &Value) -> Result<bool, String> {
         let anlass = &u["planaenderung"];
         if anlass["quelle"] == "modell" {
@@ -892,20 +899,15 @@ impl Fuehrung<'_> {
         ];
         o.extend(self.spur(&spur));
         let v = self.rufen(&["planen"], &o)?;
-        if v["zustand"] == "AWAITING_APPROVAL" {
+        // zu viele ungültige Pläne: Der Mensch entscheidet (`ablaufen`, `NEEDS_REVIEW`)
+        if matches!(
+            v["zustand"].as_str(),
+            Some("AWAITING_APPROVAL" | "NEEDS_REVIEW")
+        ) {
             return Ok(true);
         }
         if self.modellfehler(&v)? {
-            let i = self.waehlen(
-                wf,
-                "modellfehler",
-                &[
-                    ("weiter", "das Modell noch einmal planen lassen"),
-                    ("einfach", "einen Plan mit einem einzigen Schritt nehmen"),
-                    ("pause", "anhalten, der Auftrag bleibt offen"),
-                ],
-            )?;
-            match i {
+            match self.waehlen(wf, "modellfehler", &WEITER_PLANEN)? {
                 Some(0) => return Ok(true),
                 Some(1) => {}
                 _ => return Ok(false),
@@ -915,6 +917,37 @@ impl Fuehrung<'_> {
             "Das Modell hat keinen gültigen Plan eingereicht. Der Proxy schlägt stattdessen einen \
              Plan mit einem einzigen Schritt vor.",
         )?;
+        self.ein_schritt_vorlegen(wf)?;
+        Ok(true)
+    }
+
+    /// Das Modell hat die Grenze ungültiger Pläne erreicht (`NEEDS_REVIEW`): Erst die Entscheidung
+    /// des Menschen führt zurück in die Planung.
+    fn ohne_gueltigen_plan(&mut self, wf: &str) -> Result<bool, String> {
+        self.sagen("\nDas Modell hat mehrmals einen ungültigen Arbeitsplan eingereicht.")?;
+        let einfach = match self.waehlen(wf, "ungueltige_plaene", &WEITER_PLANEN)? {
+            Some(0) => false,
+            Some(1) => true,
+            _ => return Ok(false),
+        };
+        self.rufen(
+            &["arbeitsplan", "neu"],
+            &[
+                ("db", &self.db()),
+                ("task", wf),
+                ("von", &self.von),
+                ("grund", "Kein gültiger Arbeitsplan des Modells."),
+            ],
+        )?;
+        if einfach {
+            self.ein_schritt_vorlegen(wf)?;
+        }
+        Ok(true)
+    }
+
+    /// Legt den Plan mit einem Schritt vor ([`Self::ein_schritt`]).
+    fn ein_schritt_vorlegen(&mut self, wf: &str) -> Result<(), String> {
+        let (db, profil) = (self.db(), zeige(&self.e.modellprofil));
         let (plan, nr) = self.ein_schritt(wf)?;
         let datei = self.ablegen(wf, &format!("arbeitsplan-{nr}.json"), &plan)?;
         self.rufen(
@@ -927,7 +960,7 @@ impl Fuehrung<'_> {
                 ("von", &self.von),
             ],
         )?;
-        Ok(true)
+        Ok(())
     }
 
     /// Plan mit einem neuen Schritt für den ganzen Auftrag; erledigte Schritte einer früheren Version

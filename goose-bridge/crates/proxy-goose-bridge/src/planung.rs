@@ -547,14 +547,62 @@ fn werkzeug_neu() -> Tool {
     Tool::new(WERKZEUG_NEU, BESCHREIBUNG_NEU, schema)
 }
 
+/// Das Schema des Arbeitsplans, Feld für Feld (ADR-040). Es muss jedes Feld nennen: Goose ergänzt
+/// ein Objekt ohne Felder um `"properties": {}`, und `llama-server` baut daraus eine Grammatik, die
+/// nur `{}` zulässt. Es hilft dem Modell beim Schreiben; was gilt, prüft allein
+/// [`proxy_plan::pruefen`]. Längen stehen deshalb nur in den Beschreibungen.
+fn plan_schema() -> Value {
+    let text = |beschreibung: String| json!({ "type": "string", "description": beschreibung });
+    let liste = |max: usize, beschreibung: &str| {
+        json!({
+            "type": "array",
+            "items": { "type": "string" },
+            "maxItems": max,
+            "description": beschreibung
+        })
+    };
+    let schritt = json!({
+        "type": "object",
+        "properties": {
+            "id": text(format!(
+                "Lowercase letters, digits and '-', at most {}, for example s1.",
+                proxy_plan::MAX_ID
+            )),
+            "titel": text(format!("Title, at most {} characters.", proxy_plan::MAX_TITEL)),
+            "beschreibung": text("What to do in this step.".to_owned()),
+            "abhaengig_von": liste(proxy_plan::MAX_SCHRITTE, "Ids of earlier steps."),
+            "dateien": liste(proxy_plan::MAX_DATEIEN, "Expected files, relative paths."),
+            "kriterien": liste(proxy_plan::MAX_KRITERIEN, "Acceptance criteria."),
+            "rolle": text("Role that does the step.".to_owned())
+        },
+        "required": ["id", "titel", "beschreibung", "abhaengig_von", "dateien", "kriterien", "rolle"],
+        "additionalProperties": false
+    });
+    json!({
+        "type": "object",
+        "description": "The work plan in format 1 (see the tool description).",
+        "properties": {
+            "format": { "type": "integer", "enum": [proxy_plan::FORMAT] },
+            "task": text("Id of this task.".to_owned()),
+            "ziel": text(format!("Goal, at most {} characters.", proxy_plan::MAX_ZIEL)),
+            "schritte": {
+                "type": "array",
+                "items": schritt,
+                "minItems": 1,
+                "maxItems": proxy_plan::MAX_SCHRITTE,
+                "description": "The steps in order."
+            }
+        },
+        "required": ["format", "task", "ziel", "schritte"],
+        "additionalProperties": false
+    })
+}
+
 fn werkzeug() -> Tool {
     let schema = json!({
         "type": "object",
         "properties": {
-            "plan": {
-                "type": "object",
-                "description": "The work plan in format 1 (see the tool description)."
-            }
+            "plan": plan_schema()
         },
         "required": ["plan"],
         "additionalProperties": false

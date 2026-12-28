@@ -196,7 +196,10 @@ nicht in der Liste stand (Goose beantwortet ihn selbst, bevor der Inspector ihn 
    System vor (`present_work_plan`: Ereignis `arbeitsplan.vorgelegt`, Freigabe
    `arbeitsplan:<sha256>`, Task `AWAITING_APPROVAL`). Ein ungültiger Plan
    bekommt alle Fehler mit Ort zurück; nach 3 ungültigen geht der Task bei der
-   nächsten ungültigen Einreichung nach `NEEDS_REVIEW`. Jede Einreichung steht
+   nächsten ungültigen Einreichung nach `NEEDS_REVIEW` (zurück führt
+   `arbeitsplan neu`, im geführten Ablauf fragt `auftrag`). Das Schema des
+   Werkzeugs nennt jedes Feld des Plans, sonst ließe der Modellserver nur einen
+   leeren Plan zu (ADR-040). Jede Einreichung steht
    als `goose.plan_einreichung` im Event Store (Ergebnis, Versuch, Fehler oder
    Hash, Version, Freigabe; nie der Plan selbst).
 5. Das Stop-Gate greift in `PLANNING` nicht. Die Ausgabe ist JSON (Wahl,

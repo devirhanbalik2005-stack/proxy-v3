@@ -2394,3 +2394,38 @@ nicht anders angegeben.
 - **Nachweis:** `naechste::tests`, `tests/zug.rs` (ganzer Zug mit dem echten `edit` von Goose). Die 36 gespeicherten Fälle
   aus K2b nachgestellt: 15 von 15 erkannt, bei den übrigen 21 keine Meldung. Das belegt den Hinweis. Ob das Modell mit
   der neuen Anzeige seltener danebengreift, zeigen erst Praxisprobe und K3.
+
+## ADR-040: Der Arbeitsplan im Schema, Rückweg nach zu vielen ungültigen Plänen
+
+- **Status:** Fehlerbehebung nach dem ersten Lauf der Praxisprobe am 27.12.2026 (Stand `d79bcd4`, echtes Modell).
+  Noch nicht abgenommen.
+- **Kontext:** Drei von drei Aufträgen blieben in der Planung stehen. Das Modell las die richtigen Dateien und rief dann
+  `submit_plan` jedes Mal mit `{"plan": {}}` auf. Das Schema nannte `plan` nur als `object`, die Felder standen allein in
+  der Beschreibung. Goose ergänzt solche Objekte um `"properties": {}` (`sanitize_schema_node`), und `llama-server` baut
+  daraus eine Grammatik, die nur `{}` zulässt. Das Modell konnte also gar keinen Plan einreichen. Der Skript-Server der
+  Tests kennt keine Grammatik, deshalb fiel es dort nicht auf. K2 und K2b führen fertige Pläne aus und sind nicht
+  betroffen.
+- **Entscheidung (Schema):** `submit_plan` nennt jedes Feld des Plans und seiner Schritte, mit den Höchstzahlen der Listen
+  aus `proxy-plan`. Was gilt, prüft weiter allein `proxy_plan::pruefen`. Höchstlängen von Texten stehen nur in den
+  Beschreibungen, weil große Wiederholungen die Grammatik sprengen können. `parallel` fehlt wie bisher in der
+  Beschreibung des Werkzeugs; ein Mensch kann es in seinem Plan weiter angeben.
+- **Entscheidung (Rückweg):** Nach mehr als drei ungültigen Plänen steht der Auftrag in `NEEDS_REVIEW`. `proxy-goose
+  auftrag` wollte dann den Plan mit einem Schritt vorlegen, was in diesem Zustand nicht geht, und fand auch beim nächsten
+  Aufruf keinen Weg. Jetzt entscheidet der Mensch: noch einmal planen lassen, der Plan mit einem Schritt oder anhalten.
+  Zurück in die Planung führt der vorhandene Befehl `arbeitsplan neu` mit seinem Namen. Zustände und Übergänge sind
+  unverändert.
+- **Entscheidung (Texte):** Der Bericht nennt diesen Fall beim Namen statt „Ein Schritt endete ohne bestandenen
+  Prüflauf“, die Einsicht unterscheidet „Planung ist nur lesend“ und „Planung ist beendet“, und aus „0 Minuten“ wird
+  „weniger als 1 Minute“.
+- **Verworfen:** den Plan als Text (JSON in einer Zeichenkette) annehmen (doppelt maskiert, fehleranfälliger), das leere
+  Objekt in Goose nicht ergänzen (Änderung an Goose), den Plan mit einem Schritt ohne Rückfrage vorlegen (aus
+  `NEEDS_REVIEW` führt nur ein Mensch).
+- **Nicht geändert:** Richtlinie, Broker, Sandbox, Goose und seine Patches, Abhängigkeiten, Aufgabenpaket.
+- **Nachweis:** `tests/auftrag.rs`: `werkzeuge_beschreiben_ihre_felder` prüft an den gesendeten Anfragen, dass kein
+  Werkzeug der Planung oder eines Schritts ein Objekt ohne Felder verlangt; `zu_viele_ungueltige_plaene` geht alle drei
+  Wege. Mit dem alten Schema schlägt der erste fehl. Gegenprobe mit `llama-server` (Stand `e21cdc1`), der Chatvorlage von
+  Qwen3-Coder und einem kleinen Modell: mit dem alten Schema `{}` (28 Token), mit dem neuen ein vollständiger Plan mit
+  zwei Schritten (438 Token). Ein ganzer `planen`-Zug über Goose gegen denselben Server endete mit einem vorgelegten Plan
+  (`AWAITING_APPROVAL`); damit das kleine Modell nicht endlos sucht, verlangte ein Zwischenstück dort Werkzeugaufrufe und
+  ließ nach vier Leseaufrufen nur noch die Einreichung übrig. Ob das große Modell gute Pläne schreibt, zeigt erst die
+  Wiederholung der Praxisprobe.

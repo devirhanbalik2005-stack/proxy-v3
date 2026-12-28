@@ -916,6 +916,10 @@
   is locked“, ADR-035). Sie fragt häufiger, und wer lange schreibt, lässt ihr eine kurze Lücke. Die Grenze von
   10 s bleibt.
 
+- Planung mit echtem Modell (ADR-040): Das Schema von `proxy_plan__submit_plan` nennt jetzt jedes Feld des Plans. Vorher
+  ließ der Modellserver nur einen leeren Plan zu. Nach mehr als drei ungültigen Plänen fragt `proxy-goose auftrag`, wie
+  es weitergeht, statt mit einem Fehler zu enden. Bericht und Einsicht nennen diesen Fall richtig.
+
 - Diagnose: Ein abgelehnter Aufruf galt als ausgeführt, wenn die Spur ihn vor der Entscheidung beendet hatte. Jetzt zählt
   der Event Store.
 

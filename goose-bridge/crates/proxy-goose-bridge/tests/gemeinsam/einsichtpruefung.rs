@@ -97,25 +97,31 @@ pub fn nachrechnen(bericht: &str) -> Value {
         1_000_000
     };
 
-    // Laufzeit und Aufteilung: jede Zeile stimmt, und zusammen ergeben sie genau die Laufzeit
+    // Laufzeit und Aufteilung: jede Zeile stimmt, und zusammen ergeben sie genau die Laufzeit. Eine
+    // Laufzeit, die gerundet 0 s ist, wird nicht aufgeteilt (auf einem schnellen Rechner möglich)
     let laufzeit = zeile(e, "Laufzeit ");
     nah(laufzeit, aktiv, einheit / 2);
     assert!(aktiv > 0, "nichts gemessen");
+    let aufgeteilt = zehntel(laufzeit) > 0;
     let (mut summe, mut prozente, mut summe_us) = (0, 0, 0);
     for (name, arten) in GRUPPEN {
+        let soll: u64 = arten.iter().map(|a| us(&z["arten"][a]["wanduhr_us"])).sum();
+        summe_us += soll;
+        if !aufgeteilt {
+            assert!(!e.contains(&format!("- {name}: ")), "{name} in: {e}");
+            continue;
+        }
         let zeile = zeile(e, &format!("- {name}: "));
         let (dauer, p) = zeile
             .strip_suffix(" %)")
             .and_then(|z| z.split_once(" ("))
             .unwrap_or_else(|| panic!("{zeile:?}"));
-        let soll: u64 = arten.iter().map(|a| us(&z["arten"][a]["wanduhr_us"])).sum();
         nah(dauer, soll, einheit);
         let p: u64 = p.parse().expect("Prozent");
         let genau = soll as f64 * 100.0 / aktiv as f64;
         assert!((p as f64 - genau).abs() < 1.0, "{name}: {p} statt {genau}");
         summe += zehntel(dauer);
         prozente += p;
-        summe_us += soll;
     }
     assert_eq!(us(&z["arten"]["nicht_getrennt"]["wanduhr_us"]), 0);
     assert!(
@@ -124,7 +130,7 @@ pub fn nachrechnen(bericht: &str) -> Value {
     );
     assert_eq!(summe_us, aktiv, "nichts doppelt, nichts vergessen");
     assert_eq!(summe, zehntel(laufzeit), "{e}");
-    assert_eq!(prozente, 100, "{e}");
+    assert_eq!(prozente, if aufgeteilt { 100 } else { 0 }, "{e}");
 
     // Pausen
     let (warten, uebrig) = zeile(e, "Dazu Warten auf Ihre Antwort: ")
