@@ -335,16 +335,10 @@ pub(crate) fn nicht(grund: &str) -> Antwort {
     }
 }
 
-/// Windows meldet Abstürze als NTSTATUS, etwa 0xC0000005. `return -1` kommt dort als 0xFFFFFFFF an und
-/// ist keiner.
-pub(crate) fn abgestuerzt(exit_code: u32) -> bool {
-    (0xC000_0000..=0xCFFF_FFFF).contains(&exit_code)
-}
-
 /// Ausgabe und Exit-Code eines Starts.
 fn gelaufen(t: &Testausgabe, wandzeit_s: u32) -> String {
     let ende = match t.ende.as_str() {
-        "normal" if abgestuerzt(t.exit_code) => format!(
+        "normal" if diagnose::abgestuerzt(t.exit_code) => format!(
             "The program crashed, exit code {:#010X}",
             t.exit_code
         ),

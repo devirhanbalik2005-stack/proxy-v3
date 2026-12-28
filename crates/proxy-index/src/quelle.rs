@@ -359,6 +359,156 @@ pub fn analysieren(text_der_datei: &str, sprache: Sprache) -> Quelle {
     q
 }
 
+/// Eine Klammer ohne Gegenstück ([`klammern`]). Zeilen und Spalten ab 1, Spalten in Zeichen.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Klammerfehler {
+    /// Bis zum Ende der Datei nicht geschlossen.
+    Offen {
+        klammer: char,
+        zeile: usize,
+        spalte: usize,
+    },
+    /// Schließt nichts, oder schließt eine andere Klammer, als zuletzt geöffnet wurde (`statt`:
+    /// diese und ihre Zeile).
+    Unpassend {
+        klammer: char,
+        zeile: usize,
+        spalte: usize,
+        statt: Option<(char, usize)>,
+    },
+}
+
+/// Erste Klammer `(`, `[` oder `{` ohne Gegenstück. Klammern in Strings, Zeichen, Kommentaren und
+/// Makrotexten zählen nicht; das entscheidet die Grammatik.
+///
+/// Die Fehlerknoten von tree-sitter ([`Quelle::fehler_zeilen`]) taugen dafür nicht: Makros wie
+/// `CLIB_TEST(name) { … }` ergeben sie auch in fehlerfreiem Code (42 von 94 Dateien, ADR-042).
+/// Mit `#else` oder `#elif` darf dieselbe Klammer zweimal dastehen: Dann zählt ein Befund nur, wenn
+/// die Datei weder mit den ersten noch mit den letzten Zweigen allein aufgeht.
+pub fn klammern(text_der_datei: &str, sprache: Sprache) -> Option<Klammerfehler> {
+    // Header von C++ enden oft auf `.h`; nur diese Grammatik kennt Raw-Strings
+    let sprache = if text_der_datei.contains("R\"") {
+        Sprache::Cpp
+    } else {
+        sprache
+    };
+    let befund = klammern_zaehlen(text_der_datei, sprache)?;
+    let Some((erste, letzte)) = zweige(text_der_datei) else {
+        return Some(befund);
+    };
+    klammern_zaehlen(&letzte, sprache)?;
+    klammern_zaehlen(&erste, sprache)
+}
+
+/// Der Text nur mit dem ersten und nur mit dem letzten Zweig jeder Bedingung des Präprozessors; die
+/// Zeilen der anderen sind leer, damit die Nummern stimmen. `None`: Es gibt keine zweiten Zweige.
+fn zweige(text_der_datei: &str) -> Option<(String, String)> {
+    // Je Bedingung die Zahl ihrer Zweige; je Zeile die offenen Bedingungen mit dem Zweig, in dem sie steht
+    let mut zahl: Vec<usize> = Vec::new();
+    let mut offen: Vec<(usize, usize)> = Vec::new();
+    let mut zeilen: Vec<(&str, Vec<(usize, usize)>)> = Vec::new();
+    for z in text_der_datei.split('\n') {
+        let direktive = z.trim_start().strip_prefix('#').map_or("", str::trim_start);
+        if direktive.starts_with("if") {
+            offen.push((zahl.len(), 0));
+            zahl.push(1);
+        } else if direktive.starts_with("el") {
+            if let Some((bedingung, zweig)) = offen.last_mut() {
+                *zweig += 1;
+                zahl[*bedingung] += 1;
+            }
+        }
+        // Die Direktiven selbst bleiben weg: Ohne ihre Zweige ergäben sie keinen Sinn
+        let sichtbar = if ["if", "el", "endif"]
+            .iter()
+            .any(|d| direktive.starts_with(d))
+        {
+            ""
+        } else {
+            z
+        };
+        zeilen.push((sichtbar, offen.clone()));
+        if direktive.starts_with("endif") {
+            offen.pop();
+        }
+    }
+    if zahl.iter().all(|n| *n == 1) {
+        return None;
+    }
+    let nur = |letzter: bool| {
+        zeilen
+            .iter()
+            .map(|(z, in_zweigen)| {
+                let da = in_zweigen
+                    .iter()
+                    .all(|(b, zweig)| *zweig == if letzter { zahl[*b] - 1 } else { 0 });
+                if da {
+                    *z
+                } else {
+                    ""
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    Some((nur(false), nur(true)))
+}
+
+fn klammern_zaehlen(text_der_datei: &str, sprache: Sprache) -> Option<Klammerfehler> {
+    let mut p = Parser::new();
+    p.set_language(&sprache.grammatik()).ok()?;
+    let baum = p.parse(text_der_datei, None)?;
+    let stelle = |n: Node| {
+        let anfang = n.start_byte() - n.start_position().column;
+        let spalte = text_der_datei
+            .get(anfang..n.start_byte())
+            .map_or(0, |v| v.chars().count());
+        (zeile(n), spalte + 1)
+    };
+    let mut offen: Vec<(char, Node)> = Vec::new();
+    let mut stapel = vec![baum.root_node()];
+    while let Some(n) = stapel.pop() {
+        let zahl = n.child_count();
+        if zahl > 0 {
+            stapel.extend((0..zahl).rev().filter_map(|i| n.child(i)));
+            continue;
+        }
+        if n.is_missing() {
+            continue;
+        }
+        let (klammer, auf) = match n.kind() {
+            "(" => ('(', None),
+            "[" => ('[', None),
+            "{" => ('{', None),
+            ")" => (')', Some('(')),
+            "]" => (']', Some('[')),
+            "}" => ('}', Some('{')),
+            _ => continue,
+        };
+        let Some(auf) = auf else {
+            offen.push((klammer, n));
+            continue;
+        };
+        let zuletzt = offen.pop();
+        if zuletzt.is_none_or(|(k, _)| k != auf) {
+            let (zeile, spalte) = stelle(n);
+            return Some(Klammerfehler::Unpassend {
+                klammer,
+                zeile,
+                spalte,
+                statt: zuletzt.map(|(k, o)| (k, self::zeile(o))),
+            });
+        }
+    }
+    let (klammer, n) = offen.pop()?;
+    let (zeile, spalte) = stelle(n);
+    Some(Klammerfehler::Offen {
+        klammer,
+        zeile,
+        spalte,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -491,5 +641,131 @@ int pruefen(const char *pfad)
         for p in ["a.rs", "Makefile", ".c", "c", "a.c.txt"] {
             assert_eq!(Sprache::aus_pfad(p), None, "{p}");
         }
+    }
+
+    fn offen(klammer: char, zeile: usize, spalte: usize) -> Option<Klammerfehler> {
+        Some(Klammerfehler::Offen {
+            klammer,
+            zeile,
+            spalte,
+        })
+    }
+
+    #[test]
+    fn klammern_ohne_gegenstueck() {
+        assert_eq!(klammern(C, Sprache::C), None);
+        assert_eq!(
+            klammern("int f(void)\n{\n    return 1;\n", Sprache::C),
+            offen('{', 2, 1)
+        );
+        assert_eq!(
+            klammern("int f(void)\n{\n    return 1;\n}\n}\n", Sprache::C),
+            Some(Klammerfehler::Unpassend {
+                klammer: '}',
+                zeile: 5,
+                spalte: 1,
+                statt: None
+            })
+        );
+        // Spalte in Zeichen, nicht in Bytes
+        assert_eq!(
+            klammern("int f(void)\n{\n    /* äö */ g(1;\n}\n", Sprache::C),
+            Some(Klammerfehler::Unpassend {
+                klammer: '}',
+                zeile: 4,
+                spalte: 1,
+                statt: Some(('(', 3))
+            })
+        );
+        assert_eq!(klammern("/* äö */ int a[3;", Sprache::C), offen('[', 1, 15));
+    }
+
+    #[test]
+    fn klammern_ohne_fehlalarm() {
+        for (text, sprache) in [
+            ("", Sprache::C),
+            (
+                "/* ({[ */ // )]}\nconst char *s = \"({[\"; char c = '{';\n",
+                Sprache::C,
+            ),
+            ("#define AUF {\n#define ZU }\nint a;\n", Sprache::C),
+            (
+                "CLIB_TEST(name)\n{\n    CLIB_CHECK(1 == 1);\n}\n",
+                Sprache::C,
+            ),
+            ("extern \"C\" {\nint f(void);\n}\n", Sprache::C),
+            // Beide Zweige öffnen dieselbe Klammer
+            (
+                "#ifdef A\nint f(void) {\n#else\nint f(int a) {\n#endif\n    return 1;\n}\n",
+                Sprache::C,
+            ),
+            // Nur ein Zweig ist Code
+            (
+                "#if 0\nalt (\n#elif 1\nint a[2];\n#else\nint b;\n#endif\n",
+                Sprache::C,
+            ),
+            (
+                "template <typename T> struct S { std::vector<std::vector<int>> v{}; };\n\
+                 auto l = [](int a) { return a; };\n",
+                Sprache::Cpp,
+            ),
+            // Ein Header von C++ heißt oft `.h`
+            ("const char *r = R\"x(({[)x\";\n", Sprache::C),
+        ] {
+            assert_eq!(klammern(text, sprache), None, "{text}");
+        }
+        assert_eq!(
+            klammern("auto l = [](int a) { return a; ;\n", Sprache::Cpp),
+            offen('{', 1, 20)
+        );
+        assert_eq!(
+            klammern(
+                "#ifdef A\nint a;\n#else\nint b;\n#endif\nint f(void)\n{\n",
+                Sprache::C
+            ),
+            offen('{', 7, 1)
+        );
+    }
+
+    /// Der Broker als Bestand aus echtem C: kein Befund; fehlt eine Klammer, fast immer einer.
+    #[test]
+    fn klammern_im_quelltext_des_brokers() {
+        let mut ordner =
+            vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../broker")];
+        let (mut dateien, mut entfernt, mut gefunden) = (0, 0, 0);
+        while let Some(o) = ordner.pop() {
+            for e in std::fs::read_dir(&o).unwrap() {
+                let p = e.unwrap().path();
+                if p.is_dir() {
+                    ordner.push(p);
+                    continue;
+                }
+                let Some(s) = Sprache::aus_pfad(&p.to_string_lossy()) else {
+                    continue;
+                };
+                let Ok(text) = std::fs::read_to_string(&p) else {
+                    continue;
+                };
+                assert_eq!(klammern(&text, s), None, "{}", p.display());
+                dateien += 1;
+                for zu in ['}', ')'] {
+                    let stellen: Vec<usize> = text.match_indices(zu).map(|(i, _)| i).collect();
+                    let Some(&i) = stellen.get(stellen.len() / 2) else {
+                        continue;
+                    };
+                    let mut kaputt = text.clone();
+                    kaputt.remove(i);
+                    entfernt += 1;
+                    let befund = klammern(&kaputt, s).is_some();
+                    gefunden += usize::from(befund);
+                    if !befund {
+                        let zeile = text[..i].matches('\n').count();
+                        println!("{zu} {}: {:?}", p.display(), text.lines().nth(zeile));
+                    }
+                }
+            }
+        }
+        assert!(dateien >= 10, "{dateien}");
+        assert!(gefunden * 100 >= entfernt * 80, "{gefunden} von {entfernt}");
     }
 }

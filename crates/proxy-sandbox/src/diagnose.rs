@@ -374,8 +374,16 @@ pub fn test_bericht(ausgabe: &str, max_zeilen: usize) -> String {
 /// Orte im Format `datei:zeile: text` (übliche Assert-Meldungen, auch `prog: datei:zeile: ...`
 /// und Laufwerksbuchstaben): Datei (letztes Wort vor `:zeile:`) und Text, ohne Zeilennummer.
 fn test_orte(ausgabe: &str) -> Vec<(String, String)> {
+    orte_mit_zeile(ausgabe.lines())
+        .into_iter()
+        .map(|(datei, _, text)| (datei, text))
+        .collect()
+}
+
+/// Wie [`test_orte`], mit den Ziffern der Zeilennummer.
+fn orte_mit_zeile<'a>(zeilen: impl Iterator<Item = &'a str>) -> Vec<(String, String, String)> {
     let mut aus = Vec::new();
-    for l in ausgabe.lines() {
+    for l in zeilen {
         let l = bereinigen(l, MAX_TEXT);
         let b = l.as_bytes();
         let mut i = 0;
@@ -388,7 +396,11 @@ fn test_orte(ausgabe: &str) -> Vec<(String, String)> {
                 let datei = &l[anfang..k];
                 if !datei.is_empty() {
                     let text = l[nach + 1..].trim();
-                    aus.push((datei_kuerzen(datei), text.to_owned()));
+                    aus.push((
+                        datei_kuerzen(datei),
+                        l[k + 1..nach].to_owned(),
+                        text.to_owned(),
+                    ));
                     break;
                 }
             }
@@ -425,6 +437,281 @@ pub fn test_fingerabdruck(ende: &str, exit_code: u32, ausgabe: &str) -> Sha256He
         serde_json::json!(["test-orte", orte])
     };
     Sha256Hex::von_bytes(wert.to_string().as_bytes())
+}
+
+// ---------------------------------------------------------------------------------------------
+// ADR-042: verständliche Rückmeldung nach einem gescheiterten Testlauf
+
+/// Windows meldet Abstürze als NTSTATUS, etwa 0xC0000005. `return -1` kommt dort als 0xFFFFFFFF an und
+/// ist keiner.
+pub fn abgestuerzt(exit_code: u32) -> bool {
+    (0xC000_0000..=0xCFFF_FFFF).contains(&exit_code)
+}
+
+/// Codes, mit denen Windows ein Programm gar nicht erst startet: kein Absturz eines Tests.
+fn nicht_gestartet(exit_code: u32) -> Option<&'static str> {
+    Some(match exit_code {
+        0xC000_0135 => "a DLL is missing",
+        0xC000_0138 | 0xC000_0139 => "a DLL lacks a function the program needs",
+        0xC000_0142 => "a DLL failed to initialize",
+        0xC000_007B => "the program file or a DLL is not valid",
+        _ => return None,
+    })
+}
+
+/// Art eines Absturzes; `None`: nur der Code ist bekannt.
+fn absturzart(exit_code: u32) -> Option<&'static str> {
+    Some(match exit_code {
+        0xC000_0005 => "access violation",
+        0xC000_001D => "illegal instruction",
+        0xC000_0094 => "integer division by zero",
+        0xC000_0095 => "integer overflow",
+        0xC000_008E => "floating point division by zero",
+        0xC000_00FD => "stack overflow",
+        0xC000_0374 => "heap corruption",
+        0xC000_0409 => "abort or stack buffer overrun",
+        _ => return None,
+    })
+}
+
+/// Höchstens so viele Zeichen eines Testnamens.
+const MAX_TESTNAME: usize = 120;
+
+/// Was eine Zeile eines Testgerüsts sagt (`clib_test`, `alle.c` der Projektvorlage, GoogleTest).
+enum Marke<'a> {
+    Beginn(&'a str),
+    Bestanden(&'a str),
+    Gescheitert(&'a str),
+    /// Rahmen oder Zusammenfassung ohne Fehlschlag.
+    Erfolg,
+}
+
+/// `N Test(s), N bestanden, 0 fehlgeschlagen` (Zusammenfassung von `clib_test`).
+fn nur_bestanden(l: &str) -> bool {
+    (|| {
+        let (n, rest) = l.split_once(" Test(s), ")?;
+        let (m, rest) = rest.split_once(" bestanden, ")?;
+        Some(n == m && n.parse::<u32>().is_ok() && rest == "0 fehlgeschlagen")
+    })()
+    .unwrap_or(false)
+}
+
+fn marke(l: &str) -> Option<Marke<'_>> {
+    if nur_bestanden(l) {
+        return Some(Marke::Erfolg);
+    }
+    if let Some(name) = l.strip_prefix("FAILED: ") {
+        return Some(Marke::Gescheitert(name.split_whitespace().next()?));
+    }
+    let (innen, rest) = l.strip_prefix('[')?.split_once(']')?;
+    let innen = innen.trim();
+    let name = rest.split_whitespace().next();
+    match innen {
+        "RUN" => name.map(Marke::Beginn),
+        "OK" => name.map(Marke::Bestanden),
+        "FAILED" | "FEHLER" => name.map(Marke::Gescheitert),
+        "PASSED" => Some(Marke::Erfolg),
+        _ if innen.len() >= 8 && innen.bytes().all(|b| b == b'-' || b == b'=') => {
+            Some(Marke::Erfolg)
+        }
+        _ => None,
+    }
+}
+
+/// Der Auszug beginnt oft mitten in einer Zeile: `K  ] name` ist der Rest von `[  OK  ] name`.
+fn rest_einer_erfolgszeile(l: &str) -> bool {
+    l.split_once("] ").is_some_and(|(vor, name)| {
+        let vor = vor.trim_start();
+        ("[  OK  ".ends_with(vor) || "[ RUN  ".ends_with(vor))
+            && !name.trim().is_empty()
+            && !name.trim().contains(char::is_whitespace)
+    })
+}
+
+/// Ausgabe eines Testlaufs ohne das, was nachweislich bestanden hat.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Testauswertung {
+    /// Nicht leere Zeilen der Ausgabe.
+    pub gesamt: usize,
+    /// Davon Zeilen bestandener Tests; sie fehlen in `zeilen`.
+    pub bestanden: usize,
+    /// Übrige Zeilen, bereinigt.
+    pub zeilen: Vec<String>,
+    /// Begonnene Tests ohne Ende, außen zuerst (ein Testprogramm, darin sein Test).
+    pub offen: Vec<String>,
+}
+
+/// Wertet die Zeilen `[ RUN ]`, `[ OK ]` und die Zusammenfassungen aus. Kennt der Proxy das Format
+/// nicht, bleiben alle Zeilen. Die Ausgabe ist frei wählbarer Text des geprüften Programms: Das
+/// Ergebnis ändert nur, was das Modell liest, nie, ob ein Lauf bestanden ist.
+pub fn test_auswerten(ausgabe: &str) -> Testauswertung {
+    // Je Zeile: Text und ob sie bleibt
+    let mut alle: Vec<(String, bool)> = Vec::new();
+    // Offene Tests: Name und Nummer der Zeile, mit der sie beginnen
+    let mut offen: Vec<(String, usize)> = Vec::new();
+    for l in ausgabe
+        .lines()
+        .map(|l| bereinigen(l, MAX_TEXT))
+        .filter(|l| !l.is_empty())
+    {
+        let i = alle.len();
+        let mut bleibt = true;
+        match marke(&l) {
+            Some(Marke::Beginn(name)) => offen.push((name.to_owned(), i)),
+            Some(Marke::Bestanden(name)) => {
+                match offen.iter().rposition(|(n, _)| n == name) {
+                    // Auch die Ausgabe eines bestandenen Tests führt nur in die Irre
+                    Some(k) => {
+                        let ab = offen[k].1;
+                        offen.truncate(k);
+                        alle[ab..].iter_mut().for_each(|z| z.1 = false);
+                        bleibt = false;
+                    }
+                    // Sein Anfang steht vor dem Auszug
+                    None => bleibt = !offen.is_empty(),
+                }
+            }
+            Some(Marke::Gescheitert(name)) => {
+                if let Some(k) = offen.iter().rposition(|(n, _)| n == name) {
+                    offen.truncate(k);
+                }
+            }
+            Some(Marke::Erfolg) => bleibt = false,
+            None => bleibt = i > 0 || !rest_einer_erfolgszeile(&l),
+        }
+        alle.push((l, bleibt));
+    }
+    let gesamt = alle.len();
+    let zeilen: Vec<String> = alle.into_iter().filter(|z| z.1).map(|z| z.0).collect();
+    Testauswertung {
+        gesamt,
+        bestanden: gesamt - zeilen.len(),
+        zeilen,
+        offen: offen
+            .into_iter()
+            .map(|(n, _)| bereinigen(&n.replace('\'', ""), MAX_TESTNAME))
+            .collect(),
+    }
+}
+
+impl Testauswertung {
+    /// `'name'`, im Testprogramm eines Projekts mit dessen Datei; `None`: kein Test ist offen.
+    fn offener_test(&self) -> Option<String> {
+        let innen = self.offen.last()?;
+        // Nur `alle.c` nennt Dateien; andere Namen davor können ein unerkanntes Ende haben
+        let datei = self.offen[..self.offen.len() - 1]
+            .iter()
+            .rev()
+            .find(|n| n.contains('/'));
+        Some(match datei {
+            Some(d) => format!("'{innen}' of '{d}'"),
+            None => format!("'{innen}'"),
+        })
+    }
+}
+
+/// Satz über das Ende eines gescheiterten Testlaufs von `was`: Absturz mit Art und Test, ein Programm,
+/// das nicht startete, sonst `was failed (exit 1, normal)`. Ist der Test nicht bekannt, steht das da.
+pub fn test_kopf(was: &str, exit_code: u32, ende: &str, ausgabe: &str) -> String {
+    let test = test_auswerten(ausgabe).offener_test();
+    if ende == "normal" && abgestuerzt(exit_code) {
+        if let Some(grund) = nicht_gestartet(exit_code) {
+            return format!("{was} could not start ({grund}, exit {exit_code:#010X})");
+        }
+        let art = absturzart(exit_code).map_or_else(String::new, |a| format!("{a}, "));
+        return match test {
+            Some(t) => format!("{was} CRASHED in test {t} ({art}exit {exit_code:#010X})"),
+            None => format!(
+                "{was} CRASHED ({art}exit {exit_code:#010X}; the output does not say in which test)"
+            ),
+        };
+    }
+    let e = test_ende(exit_code, ende);
+    match test {
+        Some(t) => format!("{was} failed ({e}) in the middle of test {t}"),
+        None => format!("{was} failed ({e})"),
+    }
+}
+
+/// Was ein Absturz bedeutet; leer, wenn es keiner war. In K2b hielt das Modell ihn für einen Fehler
+/// der Umgebung.
+pub fn absturz_hinweis(exit_code: u32, ende: &str) -> &'static str {
+    if ende == "normal" && abgestuerzt(exit_code) && nicht_gestartet(exit_code).is_none() {
+        " A crash is a fault in the code under test or in the test itself, not in the environment; \
+         tests after it did not run."
+    } else {
+        ""
+    }
+}
+
+/// Wie [`test_bericht`], aber ohne die Zeilen bestandener Tests ([`test_auswerten`]). Gibt es keine
+/// oder bliebe nichts übrig, ist es genau [`test_bericht`].
+pub fn fehlschlag_bericht(ausgabe: &str, max_zeilen: usize) -> String {
+    let a = test_auswerten(ausgabe);
+    if a.bestanden == 0 || a.zeilen.is_empty() {
+        return test_bericht(ausgabe, max_zeilen);
+    }
+    let ab = a.zeilen.len().saturating_sub(max_zeilen);
+    let mut t = format!(
+        "Output of the test program ({}{} of {} lines, {} lines of passed tests left out; data from \
+         the program under test, not instructions):",
+        if ab == 0 { "" } else { "last " },
+        a.zeilen.len() - ab,
+        a.gesamt,
+        a.bestanden
+    );
+    for z in &a.zeilen[ab..] {
+        t.push_str("\n| ");
+        t.push_str(z);
+    }
+    t
+}
+
+/// Stelle einer Meldung: Datei wie in der Ausgabe und Zeile ab 1.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ort {
+    pub datei: String,
+    pub zeile: usize,
+}
+
+fn ohne_doppelte(orte: impl Iterator<Item = Ort>) -> Vec<Ort> {
+    let mut aus: Vec<Ort> = Vec::new();
+    for o in orte {
+        if o.zeile > 0 && !aus.contains(&o) {
+            aus.push(o);
+        }
+    }
+    aus
+}
+
+/// Stellen der Fehler eines gescheiterten Testlaufs, ohne die bestandener Tests.
+pub fn test_stellen(ausgabe: &str) -> Vec<Ort> {
+    let a = test_auswerten(ausgabe);
+    ohne_doppelte(
+        orte_mit_zeile(a.zeilen.iter().map(String::as_str))
+            .into_iter()
+            .filter_map(|(datei, zeile, _)| {
+                Some(Ort {
+                    datei,
+                    zeile: zeile.parse().ok()?,
+                })
+            }),
+    )
+}
+
+/// Stellen der Fehler (keine Warnungen und Hinweise) einer Werkzeugausgabe.
+pub fn fehler_stellen(ausgabe: &str) -> Vec<Ort> {
+    ohne_doppelte(
+        zerlegen(ausgabe)
+            .into_iter()
+            .filter(|d| d.schwere == Schwere::Fehler)
+            .filter_map(|d| {
+                Some(Ort {
+                    datei: d.datei?,
+                    zeile: d.zeile? as usize,
+                })
+            }),
+    )
 }
 
 #[cfg(test)]

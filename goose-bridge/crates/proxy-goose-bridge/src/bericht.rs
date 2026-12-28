@@ -432,7 +432,7 @@ fn programmstarts(tm: &TaskManager, tasks: &[&str]) -> Result<Vec<String>, Strin
             };
             let exit_code = p["exit_code"].as_u64().and_then(|c| u32::try_from(c).ok());
             let ende = match (p["ende"].as_str(), exit_code) {
-                (Some("normal"), Some(c)) if crate::start::abgestuerzt(c) => {
+                (Some("normal"), Some(c)) if proxy_sandbox::diagnose::abgestuerzt(c) => {
                     format!("abgestürzt ({c:#010X})")
                 }
                 (Some("normal"), Some(c)) => format!("Exit-Code {}", c.cast_signed()),

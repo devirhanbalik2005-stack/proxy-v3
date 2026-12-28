@@ -30,6 +30,8 @@
 //! `bench/k2/vorlage-core.json` (Prüfplan Version 5): Ausgangsstand grün, der eingebaute Fehler von
 //! B01 rot, die Lösung grün. Die gemeldete Dauer gilt für den CI-Runner, nicht für den Zielrechner.
 //!
+//! ADR-042: VERIFY-16 lässt ein Testprogramm wirklich abstürzen (Schreiben über einen Nullzeiger).
+//!
 //! Fehlt `PSB_GCC_BROKER`, meldet der Test "NICHT AUSGEFUEHRT"; die CI prüft die letzte Kennung
 //! `VERIFY-ENDE ok`.
 #![cfg(windows)]
@@ -186,6 +188,25 @@ int main(int argc, char **argv)
         return 1;
     }
     printf("PASS: test_b\n");
+    return 0;
+}
+"#;
+
+/// ADR-042: ein bestandener Test, dann schreibt der zweite über einen Nullzeiger.
+const TEST_ABSTURZ: &str = r#"#include <stdio.h>
+
+static void nullzeiger(void)
+{
+    volatile int *volatile p = NULL;
+    *p = 1;
+}
+
+int main(void)
+{
+    setvbuf(stdout, NULL, _IONBF, 0);
+    printf("[ RUN  ] eins\n[  OK  ] eins\n[ RUN  ] nullzeiger\n");
+    nullzeiger();
+    printf("[  OK  ] nullzeiger\n");
     return 0;
 }
 "#;
@@ -743,6 +764,33 @@ async fn verify_e2e_mit_echtem_broker() {
     } else {
         println!("VERIFY-11 NICHT AUSGEFUEHRT - PSB_VERIFY_ACL nicht ci");
     }
+
+    // VERIFY-16 (ADR-042): ein echter Absturz im Container; Windows meldet 0xC0000005
+    let a4 = mit_task(a4, "t9");
+    schreiben(&a4.proj, "tests/t.c", TEST_ABSTURZ);
+    a4.plan_fuer("t9", &info, tabelle, &proj, vec![rezept_tests(60)], 8, true);
+    let antwort = bauen(&c, Some(&a4.sitzung), json!({})).await;
+    println!("VERIFY-16 Antwort:\n{}", antwort.text);
+    let (ende9, exit9, ausgabe9) = testausgabe(&a4, "t9.pruef-1");
+    assert_eq!(
+        (ende9.as_str(), exit9),
+        ("normal", 0xC000_0005),
+        "{ausgabe9}"
+    );
+    assert!(
+        antwort.text.starts_with(
+            "FAIL: tests of recipe 'tests' CRASHED in test 'nullzeiger' (access violation, exit \
+             0xC0000005), check run 1 of 8."
+        ),
+        "{}",
+        antwort.text
+    );
+    assert!(
+        antwort.text.contains("\ntests/t.c:\n") && antwort.text.contains("→    *p = 1;"),
+        "{}",
+        antwort.text
+    );
+    println!("VERIFY-16 ok: Absturz mit Art, Test und Codezeilen gemeldet");
     let a4 = clib_mit_plan_v3(a4, &c, &info, tabelle).await;
 
     let n = a4.tm(|tm| tm.store().verify_chain().expect("Kette"));

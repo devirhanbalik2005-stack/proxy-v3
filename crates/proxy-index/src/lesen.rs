@@ -14,6 +14,9 @@ use crate::text;
 /// Höchstens so viele Zeilen je Aufruf.
 pub const MAX_ZEILEN: usize = 200;
 
+/// Längste Zeile in einem [`ausschnitt`] in Zeichen.
+const MAX_AUSSCHNITT: usize = 200;
+
 /// Inhalt einer Datei als Text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Dateitext {
@@ -151,6 +154,22 @@ pub const TRENNER_ALT: char = '|';
 /// Ersetzungen). Was nach dem Trenner steht, ist deshalb genau der Text der Datei.
 pub fn zeile(nummer: usize, breite: usize, text: &str) -> String {
     format!("{nummer:>breite$}{TRENNER}{text}\n")
+}
+
+/// Zeilen `von` bis `bis` (ab 1, soweit vorhanden) von `text` mit Nummer wie bei [`lesen()`], für
+/// Hinweise zu einer Stelle; leer, wenn es sie nicht gibt.
+pub fn ausschnitt(text_der_datei: &str, von: usize, bis: usize) -> String {
+    let alle = text::zeilen(text_der_datei);
+    let (von, bis) = (von.max(1), bis.min(alle.len()));
+    if von > bis {
+        return String::new();
+    }
+    let breite = bis.to_string().len();
+    alle[von - 1..bis]
+        .iter()
+        .enumerate()
+        .map(|(i, z)| zeile(von + i, breite, &text::sichtbar(z, MAX_AUSSCHNITT)))
+        .collect()
 }
 
 /// `read`: höchstens `max_zeilen` (≤ [`MAX_ZEILEN`]) Zeilen ab `ab_zeile` (ab 1), und nur so

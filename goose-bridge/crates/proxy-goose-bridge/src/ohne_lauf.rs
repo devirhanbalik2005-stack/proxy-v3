@@ -26,7 +26,7 @@ use proxy_sandbox::pruefplan::{Abdeckung, Rezept};
 use proxy_tasks::{Principal, TaskManager, TaskState};
 use serde_json::{json, Value};
 
-use crate::pruefung::{lauf_text, Antwort, KEIN_NACHWEIS, MAX_DIAGNOSE_ZEILEN};
+use crate::pruefung::{codestellen, lauf_text, Antwort, KEIN_NACHWEIS, MAX_DIAGNOSE_ZEILEN};
 
 /// Ein Aufruf von `build` ohne neuen Lauf: `art` ([`ART_WIEDERHOLT`], [`ART_ABGELEHNT`]), `rezept`,
 /// `dateistand`, `plan`, `zahl` (der wievielte dieser Art), `ende` (der Zug endet jetzt).
@@ -74,26 +74,30 @@ pub(crate) fn alter_fehler(
         return None;
     }
     let (was, bericht) = match prueflauf::letzter_testlauf(tm, &l.task.id) {
-        Some(t) if t.ende == "normal" && t.exit_code != 0 => (
-            "whose tests failed",
-            format!(
-                "\nThe tests failed ({}).\n{}",
-                diagnose::test_ende(t.exit_code, &t.ende),
-                diagnose::test_bericht(
-                    &rezept.echte_pfade(&t.ausgabe, dateien),
-                    MAX_DIAGNOSE_ZEILEN
-                )
-            ),
-        ),
+        Some(t) if t.ende == "normal" && t.exit_code != 0 => {
+            let ausgabe = rezept.echte_pfade(&t.ausgabe, dateien);
+            (
+                "whose tests failed",
+                format!(
+                    "\n{}.{}\n{}{}",
+                    diagnose::test_kopf("The tests", t.exit_code, &t.ende, &ausgabe),
+                    diagnose::absturz_hinweis(t.exit_code, &t.ende),
+                    diagnose::fehlschlag_bericht(&ausgabe, MAX_DIAGNOSE_ZEILEN),
+                    codestellen(rezept, dateien, &ausgabe, true)
+                ),
+            )
+        }
         Some(_) => return None,
         None => {
             let ausgabe = prueflauf::letzte_ausgabe(tm, &l.task.id);
             diagnose::fingerabdruck(&diagnose::zerlegen(&ausgabe))?;
+            let ausgabe = rezept.echte_pfade(&ausgabe, dateien);
             (
                 "which failed",
                 format!(
-                    "\n{}",
-                    diagnose::bericht(&rezept.echte_pfade(&ausgabe, dateien), MAX_DIAGNOSE_ZEILEN)
+                    "\n{}{}",
+                    diagnose::bericht(&ausgabe, MAX_DIAGNOSE_ZEILEN),
+                    codestellen(rezept, dateien, &ausgabe, false)
                 ),
             )
         }
