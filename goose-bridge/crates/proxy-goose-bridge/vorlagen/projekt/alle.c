@@ -40,12 +40,15 @@ int main(int argc, char **argv)
     atexit(ende);
     for (p = programme; p->datei != NULL; p++)
     {
+        /* The proxy names the test program that crashed by the line without its end */
+        printf("[ RUN  ] %s\n", p->datei);
         if (((int (*)(int, char **))p->start)(argc, argv) != 0)
         {
             printf("FAILED: %s\n", p->datei);
             fertig = 1;
             return 1;
         }
+        printf("[  OK  ] %s\n", p->datei);
         anzahl++;
     }
     fertig = 1;
