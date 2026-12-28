@@ -104,7 +104,8 @@ fn fertiger_auftrag() {
         werkzeug: Some(("shell".into(), json!({ "command": "make" }))),
         ..Chat::default()
     });
-    chats.push(langsam(w.w("src/mal.h", MAL_H), 700));
+    // Deutlich länger als ein nachgebauter Prüflauf auf einem ausgelasteten Rechner (dort 1,3 s)
+    chats.push(langsam(w.w("src/mal.h", MAL_H), 5_000));
     chats.extend(umsetzung(&w));
     folge(&s, chats);
     let (code, bericht, gespraech) = w.auftrag(&ALLES_JA);

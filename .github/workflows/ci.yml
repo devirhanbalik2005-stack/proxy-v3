@@ -269,7 +269,8 @@ jobs:
         run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
       - name: Bridge Tests
         working-directory: goose-bridge
-        run: cargo test --workspace --locked
+        # Ein Fehler soll die übrigen Testprogramme nicht verdecken
+        run: cargo test --workspace --locked --no-fail-fast
       # AP 4.F F-V5 (D-F8): lesende Werkzeuge mit echten Windows-Pfaden (Junction,
       # 8.3-Kurzname, andere Schreibweise, Laufwerk, UNC).
       - name: Lesewerkzeuge E2E (Windows-Pfade)

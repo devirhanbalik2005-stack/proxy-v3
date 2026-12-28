@@ -24,8 +24,8 @@ use gemeinsam::wissenhilfe::{
 };
 use gemeinsam::zugaufbau::{nacheinander, Zugaufbau};
 use gemeinsam::zughilfe::{
-    chat_anfragen, json_von, laufzeit, pfad, profiltext, rufen, schichten, schreibaufruf, skript,
-    text, werkzeugnamen, ALIAS, KONTEXT, MODELL, UEBER, ZUSAMMENFASSUNG,
+    chat_anfragen, json_von, laufzeit, ohne_uhrzeit, pfad, profiltext, rufen, schichten,
+    schreibaufruf, skript, text, werkzeugnamen, ALIAS, KONTEXT, MODELL, UEBER, ZUSAMMENFASSUNG,
 };
 use proxy_goose_bridge::kontext::{EREIGNIS_KONTEXT, NAME};
 use proxy_goose_bridge::lesewerkzeuge::MEMORY_VOLL;
@@ -237,13 +237,14 @@ fn kj_8_4_und_8_6_ohne_eintraege_oder_regel_unveraendert() {
         zug(&a);
         let anfragen = chat_anfragen(&server)[ab..].to_vec();
         assert_eq!(anfragen.len(), 2);
-        let ohne_pfad = |v: &Value| {
-            v.to_string().replace(
+        // Ordner und Uhrzeit sind je Zug andere: Zwischen zwei Zügen kann die Minute wechseln.
+        let ohne_ort_und_zeit = |v: &Value| {
+            ohne_uhrzeit(&v.to_string().replace(
                 &json!(pfad(&a.wurzel)).to_string().replace('"', ""),
                 "WURZEL",
-            )
+            ))
         };
-        let anfrage = ohne_pfad(&anfragen[0]);
+        let anfrage = ohne_ort_und_zeit(&anfragen[0]);
         if regel && eintrag {
             assert!(anfrage.contains(MEMORY_VOLL));
             assert_eq!(index(&anfragen[0]).len(), 1);

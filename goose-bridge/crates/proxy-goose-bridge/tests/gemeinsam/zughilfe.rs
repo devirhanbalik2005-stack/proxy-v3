@@ -235,6 +235,43 @@ pub fn texte(anfrage: &Value) -> Vec<String> {
         .collect()
 }
 
+/// Ersetzt Datum und Uhrzeit (`2026-12-25 13:04:05`, `2026-12-25 13:04`).
+pub fn ohne_uhrzeit(t: &str) -> String {
+    let b = t.as_bytes();
+    let form = b"dddd-dd-dd";
+    let passt = |i: usize, form: &[u8]| {
+        i + form.len() <= b.len()
+            && form.iter().enumerate().all(|(k, f)| match f {
+                b'd' => b[i + k].is_ascii_digit(),
+                c => b[i + k] == *c,
+            })
+    };
+    let mut aus = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let n = [
+            &b"dddd-dd-dd dd:dd:dd"[..],
+            b"dddd-dd-dd dd:dd",
+            b"dddd-dd-ddTdd:dd:dd",
+            form,
+        ]
+        .into_iter()
+        .find(|f| passt(i, f))
+        .map(<[u8]>::len);
+        match n {
+            Some(n) => {
+                aus.extend_from_slice(b"<Zeit>");
+                i += n;
+            }
+            None => {
+                aus.push(b[i]);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(aus).expect("utf8")
+}
+
 /// Alle Schichten der Bridge (`proxy_context`) in einer Anfrage, in ihrer Reihenfolge. Eine
 /// Schicht beginnt mit einer Zeile gleich [`proxy_context::BEGINN`] und endet mit einer Zeile
 /// gleich [`proxy_context::ENDE`]; Datenzeilen (`| `) enthalten die Marken höchstens als Text.

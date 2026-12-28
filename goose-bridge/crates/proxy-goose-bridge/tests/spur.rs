@@ -21,7 +21,7 @@ use gemeinsam::ablaufhilfe::{plan_mit, schritt_json, w, Ablauf, KAPUTT};
 use gemeinsam::skriptserver::{props_json, Chat, Props, Skriptserver};
 use gemeinsam::zugaufbau::nacheinander;
 use gemeinsam::zughilfe::{
-    bauaufruf, chat_anfragen, json_von, laufzeit, pfad, profiltext, rufen, rufen_mit,
+    bauaufruf, chat_anfragen, json_von, laufzeit, ohne_uhrzeit, pfad, profiltext, rufen, rufen_mit,
     schreibaufruf, skript, text, ALIAS, KONTEXT, MODELL, UEBER, ZUSAMMENFASSUNG,
 };
 use proxy_diagnostics::auswertung::{Ausgang, Auswertung, Quellen};
@@ -697,43 +697,6 @@ fn gleiche_anfragen_mit_und_ohne_spur() {
 fn in_json(t: &str) -> String {
     let j = json!(t).to_string();
     j[1..j.len() - 1].to_owned()
-}
-
-/// Ersetzt Datum und Uhrzeit (`2026-12-25 13:04:05`, `2026-12-25 13:04`).
-fn ohne_uhrzeit(t: &str) -> String {
-    let b = t.as_bytes();
-    let form = b"dddd-dd-dd";
-    let passt = |i: usize, form: &[u8]| {
-        i + form.len() <= b.len()
-            && form.iter().enumerate().all(|(k, f)| match f {
-                b'd' => b[i + k].is_ascii_digit(),
-                c => b[i + k] == *c,
-            })
-    };
-    let mut aus = Vec::new();
-    let mut i = 0;
-    while i < b.len() {
-        let n = [
-            &b"dddd-dd-dd dd:dd:dd"[..],
-            b"dddd-dd-dd dd:dd",
-            b"dddd-dd-ddTdd:dd:dd",
-            form,
-        ]
-        .into_iter()
-        .find(|f| passt(i, f))
-        .map(<[u8]>::len);
-        match n {
-            Some(n) => {
-                aus.extend_from_slice(b"<Zeit>");
-                i += n;
-            }
-            None => {
-                aus.push(b[i]);
-                i += 1;
-            }
-        }
-    }
-    String::from_utf8(aus).expect("utf8")
 }
 
 /// AK-4: Prüfwörter aus Auftrag, Datei, Parametern, Antwort und Fehlermeldung stehen in keiner

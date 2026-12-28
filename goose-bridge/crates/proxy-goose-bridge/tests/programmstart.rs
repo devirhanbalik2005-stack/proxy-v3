@@ -299,7 +299,6 @@ async fn nur_mit_diesem_pruefplan() {
         }
     };
     let ohne_app = |r: &mut Vec<Rezept>| r[1].dateien.retain(|d| d != "app/*.c");
-    let c = client().await;
     let faelle: [(&str, Aendern); 3] = [
         ("start-ohne-beigabe", &ohne_beigabe),
         ("start-andere-beigabe", &andere_beigabe),
@@ -308,7 +307,8 @@ async fn nur_mit_diesem_pruefplan() {
     for (name, aendern) in faelle {
         let f = Fall::neu(name, |r| aendern(r));
         assert!(start::rezept(&f.plan).is_none(), "{name}");
-        let r = f.start(&c, json!({})).await;
+        // Erst der Fall meldet die Erweiterung an
+        let r = f.start(&client().await, json!({})).await;
         assert!(r.fehler, "{name}: {}", r.text);
         enthaelt(&r, &["check plan does not allow a program start"]);
         assert!(kinder(&f.a).is_empty(), "{name}");
