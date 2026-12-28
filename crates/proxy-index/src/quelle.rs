@@ -734,8 +734,8 @@ int pruefen(const char *pfad)
             vec![std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../broker")];
         let (mut dateien, mut entfernt, mut gefunden) = (0, 0, 0);
         while let Some(o) = ordner.pop() {
-            for e in std::fs::read_dir(&o).unwrap() {
-                let p = e.unwrap().path();
+            for e in std::fs::read_dir(&o).expect("broker") {
+                let p = e.expect("Eintrag").path();
                 if p.is_dir() {
                     ordner.push(p);
                     continue;
