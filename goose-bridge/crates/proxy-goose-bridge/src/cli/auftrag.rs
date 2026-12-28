@@ -68,9 +68,19 @@ const WEITER_PLANEN: [(&str, &str); 3] = [
     ("einfach", "den Rest als einen einzigen Schritt nehmen"),
     ("pause", "anhalten, der Auftrag bleibt offen"),
 ];
+/// Beschreibung des Schritts, mit dem ein Auftrag beginnt.
+const GANZER_AUFTRAG: &str =
+    "Setze den ganzen Auftrag um, mit einem Testprogramm in tests für das \
+neue Verhalten.";
+/// Beschreibung des Schritts, der nach einem Halt weitermacht (ADR-043).
+const WEITER_NACH_HALT: &str = "Der vorige Schritt endete ohne bestandenen Prüflauf. Die Dateien sind \
+so, wie er sie hinterließ. Baue zuerst, behebe den ersten Fehler und setze dann den ganzen Auftrag zu \
+Ende um, mit einem Testprogramm in tests für das neue Verhalten.";
 /// Der Ablauf wartete auf den Menschen: `frage` (Stelle im Ablauf), `antwort` (das gewählte Wort,
 /// `keine`, oder bei einer Begründung `text` und `leer`), `dauer_ms`. Der Zeitpunkt ist die Antwort.
 pub const EREIGNIS_RUECKFRAGE: &str = "goose.rueckfrage";
+/// Grund für einen neuen Plan nach einem Halt.
+const OHNE_PRUEFLAUF: &str = "Der Schritt endete ohne bestandenen Prüflauf.";
 /// Exit-Code, wenn der Auftrag nicht fertig und geprüft endete.
 pub const NICHT_FERTIG: i32 = 3;
 
@@ -934,7 +944,7 @@ impl Fuehrung<'_> {
             .map_err(|e| e.to_string())?
             .is_none();
         if erster {
-            self.ein_schritt_vorlegen(wf)?;
+            self.ein_schritt_vorlegen(wf, GANZER_AUFTRAG)?;
             return Ok(true);
         }
         let anlass = &u["planaenderung"];
@@ -979,7 +989,7 @@ impl Fuehrung<'_> {
             "Das Modell hat keinen gültigen Plan eingereicht. Der Proxy schlägt stattdessen einen \
              Plan mit einem einzigen Schritt vor.",
         )?;
-        self.ein_schritt_vorlegen(wf)?;
+        self.ein_schritt_vorlegen(wf, GANZER_AUFTRAG)?;
         Ok(true)
     }
 
@@ -992,25 +1002,17 @@ impl Fuehrung<'_> {
             Some(1) => true,
             _ => return Ok(false),
         };
-        self.rufen(
-            &["arbeitsplan", "neu"],
-            &[
-                ("db", &self.db()),
-                ("task", wf),
-                ("von", &self.von),
-                ("grund", "Kein gültiger Arbeitsplan des Modells."),
-            ],
-        )?;
+        self.planung_oeffnen(wf, "Kein gültiger Arbeitsplan des Modells.")?;
         if einfach {
-            self.ein_schritt_vorlegen(wf)?;
+            self.ein_schritt_vorlegen(wf, GANZER_AUFTRAG)?;
         }
         Ok(true)
     }
 
     /// Legt den Plan mit einem Schritt vor ([`Self::ein_schritt`]).
-    fn ein_schritt_vorlegen(&mut self, wf: &str) -> Result<(), String> {
+    fn ein_schritt_vorlegen(&mut self, wf: &str, beschreibung: &str) -> Result<(), String> {
         let (db, profil) = (self.db(), zeige(&self.e.modellprofil));
-        let (plan, nr) = self.ein_schritt(wf)?;
+        let (plan, nr) = self.ein_schritt(wf, beschreibung)?;
         let datei = self.ablegen(wf, &format!("arbeitsplan-{nr}.json"), &plan)?;
         self.rufen(
             &["arbeitsplan", "vorlegen"],
@@ -1027,7 +1029,7 @@ impl Fuehrung<'_> {
 
     /// Plan mit einem neuen Schritt für den ganzen Auftrag; erledigte Schritte einer früheren Version
     /// bleiben davor stehen, wie es `arbeitsplan vorlegen` verlangt. Dazu die Nummer der Version.
-    fn ein_schritt(&self, wf: &str) -> Result<(String, u32), String> {
+    fn ein_schritt(&self, wf: &str, beschreibung: &str) -> Result<(String, u32), String> {
         let tm = lesend(&self.e.event_store)?;
         let alt = tm.work_plan(wf).map_err(|e| e.to_string())?;
         let stand = arbeitsplan::vorstand(&tm, wf)?;
@@ -1046,8 +1048,7 @@ impl Fuehrung<'_> {
         schritte.push(json!({
             "id": id,
             "titel": "Auftrag umsetzen",
-            "beschreibung": "Setze den ganzen Auftrag um, mit einem Testprogramm in tests für das \
-                             neue Verhalten.",
+            "beschreibung": beschreibung,
             "abhaengig_von": [],
             "dateien": [],
             "kriterien": [],
@@ -1412,7 +1413,9 @@ impl Fuehrung<'_> {
         Ok(true)
     }
 
-    /// Ein Schritt endete ohne Nachweis: Der Mensch entscheidet, wie es weitergeht.
+    /// Ein Schritt endete ohne Nachweis: Der Mensch entscheidet, wie es weitergeht. Mit `weiter` legt der
+    /// Proxy denselben Auftrag wieder als einen Schritt vor (ADR-043); neue Prüfläufe gibt es erst mit
+    /// der Zustimmung zu diesem Plan.
     fn blockiert(&mut self, wf: &str) -> Result<bool, String> {
         let b = bericht::erstellen(&lesend(&self.e.event_store)?, wf)?;
         self.sagen("\nDer Auftrag kommt so nicht weiter.")?;
@@ -1424,6 +1427,10 @@ impl Fuehrung<'_> {
             wf,
             "blockiert",
             &[
+                (
+                    "weiter",
+                    "am selben Auftrag weiterarbeiten lassen, mit neuen Prüfläufen",
+                ),
                 ("neu", "das Modell teilt auf, was noch fehlt"),
                 (
                     "abbrechen",
@@ -1433,10 +1440,15 @@ impl Fuehrung<'_> {
             ],
         )? {
             Some(0) => {
-                self.neu_planen(wf, "Der Schritt endete ohne bestandenen Prüflauf.")?;
+                self.planung_oeffnen(wf, OHNE_PRUEFLAUF)?;
+                self.ein_schritt_vorlegen(wf, WEITER_NACH_HALT)?;
                 Ok(true)
             }
             Some(1) => {
+                self.neu_planen(wf, OHNE_PRUEFLAUF)?;
+                Ok(true)
+            }
+            Some(2) => {
                 self.aufgeben(wf)?;
                 Ok(false)
             }
@@ -1450,7 +1462,11 @@ impl Fuehrung<'_> {
             wf,
             "Was soll der neue Plan anders machen? Eine Zeile, das Modell bekommt sie.",
         )?;
-        let grund = if grund.is_empty() { sonst } else { &grund };
+        self.planung_oeffnen(wf, if grund.is_empty() { sonst } else { &grund })
+    }
+
+    /// Öffnet die Planung wieder (`arbeitsplan neu`).
+    fn planung_oeffnen(&mut self, wf: &str, grund: &str) -> Result<(), String> {
         self.rufen(
             &["arbeitsplan", "neu"],
             &[
@@ -1590,8 +1606,12 @@ fn pruefplan_text(p: &Pruefplan) -> Result<String, String> {
     if let Some(test) = crate::start::rezept(p).and_then(|r| r.test.as_ref()) {
         t.push_str(&format!(
             "\n  Das Modell darf das Programm aus app/ in der Sandbox selbst STARTEN, mit Argumenten und \
-             Eingabetext\n    seiner Wahl (je Start höchstens {} Sekunden, jeder zählt als Prüflauf).",
-            test.wandzeit_s
+             Eingabetext\n    seiner Wahl (je Start höchstens {} Sekunden, {}).",
+            test.wandzeit_s,
+            match p.max_starts {
+                Some(n) => format!("höchstens {n} Starts zusätzlich zu den Prüfläufen"),
+                None => "jeder zählt als Prüflauf".to_owned(),
+            }
         ));
     }
     t.push_str(&format!("\nSHA-256: {}", p.sha256().as_str()));

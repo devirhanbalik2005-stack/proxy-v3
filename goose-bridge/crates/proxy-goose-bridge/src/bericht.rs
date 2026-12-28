@@ -549,6 +549,16 @@ fn entscheidungen(tm: &TaskManager, wf: &str) -> Result<Vec<(i64, String)>, Stri
     Ok(aus)
 }
 
+/// Ist `datei` ein Text für Menschen? Nach der Endung; Baudateien mit `.txt` sind keine.
+fn ist_text(datei: &str) -> bool {
+    let name = datei.rsplit('/').next().unwrap_or(datei).to_lowercase();
+    let baudatei = name == "cmakelists.txt" || name.starts_with("requirements");
+    !baudatei
+        && name.rsplit_once('.').is_some_and(|(stamm, endung)| {
+            !stamm.is_empty() && ["md", "markdown", "txt", "rst", "adoc"].contains(&endung)
+        })
+}
+
 /// Bericht zur Aufgabe `wf` (ohne Eltern-Task), nur lesen.
 pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
     let task = tm.get(wf).map_err(fehler)?;
@@ -618,14 +628,16 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
         Some(_) => Some(prueflauf::vorgelegter_plan(tm, wf)?.0),
         None => None,
     };
-    let ungedeckt: Vec<String> = dateien
-        .iter()
-        .filter(|d| {
-            plan.as_ref()
-                .is_none_or(|p| crate::pruefung::abdeckung(p, d) != Abdeckung::Uebersetzt)
-        })
-        .map(|d| saeubern(d))
-        .collect();
+    let (ungedeckt, gedeckt): (Vec<&String>, Vec<&String>) = dateien.iter().partition(|d| {
+        plan.as_ref()
+            .is_none_or(|p| crate::pruefung::abdeckung(p, d) != Abdeckung::Uebersetzt)
+    });
+    // ADR-043: Ein Text lässt sich nicht übersetzen. Er hält das Ergebnis nicht auf, wenn der Prüflauf
+    // daneben etwas belegt, was das Modell geändert hat
+    let (texte, ungedeckt): (Vec<&String>, Vec<&String>) = ungedeckt
+        .into_iter()
+        .partition(|d| plan.is_some() && !gedeckt.is_empty() && ist_text(d));
+    let namen = |l: &[&String]| l.iter().map(|d| saeubern(d)).collect::<Vec<_>>().join(", ");
 
     // Womit die Schritte des geltenden Plans endeten
     let mut offene_enden = Vec::new();
@@ -773,14 +785,20 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
         nicht_geprueft.push(if plan.is_some() {
             format!(
                 "Kein Rezept des Prüfplans übersetzt diese geänderten Dateien: {}.",
-                ungedeckt.join(", ")
+                namen(&ungedeckt)
             )
         } else {
             format!(
                 "Es gibt keinen Prüfplan. Nicht gebaut und nicht getestet: {}.",
-                ungedeckt.join(", ")
+                namen(&ungedeckt)
             )
         });
+    }
+    if !texte.is_empty() {
+        nicht_geprueft.push(format!(
+            "Diese Textdateien prüft kein Prüflauf, bitte ansehen: {}.",
+            namen(&texte)
+        ));
     }
     if !fertig && !dateien.is_empty() {
         let namen: Vec<String> = dateien.iter().map(|d| saeubern(d)).collect();
@@ -869,9 +887,14 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
         .unwrap_or_default()
         / 60_000;
     let ziehungen = k["prueflaeufe"]["gezogen"].as_u64().unwrap_or_default();
+    // ADR-043: Programmstarts mit eigener Zählung
+    let eigene_starts = match k["prueflaeufe"]["starts"].as_u64().unwrap_or_default() {
+        0 => String::new(),
+        n => format!(", {}", mehrzahl(n, "Programmstart", "Programmstarts")),
+    };
     let minuten = u64::try_from((ende_ms - beginn_ms) / 60_000).unwrap_or_default();
     let aufwand = format!(
-        "{erledigt} von {} fertig, {}, {}, {} vom Auftrag bis zum letzten Eintrag, davon {} \
+        "{erledigt} von {} fertig, {}, {}{eigene_starts}, {} vom Auftrag bis zum letzten Eintrag, davon {} \
          Rechenzeit des Modells",
         mehrzahl(gesamt as u64, "Schritt", "Schritten"),
         mehrzahl(aufrufe, "Modellaufruf", "Modellaufrufe"),

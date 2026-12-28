@@ -851,6 +851,9 @@
   (`proxy_files__delete`, mit Kopie). Beides steht im Bericht. Das Modell erfährt den Aufbau des Projekts.
 - ADR-042 (freigegeben am 28.12.2026, 21:08): Nach jedem `write` und `edit` erfährt das Modell sofort, wenn eine JSON-Datei
   ungültig ist oder in C und C++ eine Klammer kein Gegenstück hat, mit Zeile, Spalte und den Zeilen darum.
+- ADR-043 (freigegeben am 28.12.2026, 21:11): Prüfpläne dürfen `max_starts` nennen; Programmstarts zählen dann für sich, höchstens
+  8 je Schritt, und verbrauchen keine Prüfläufe. Am Ende vergleicht das Modell einmal jedes Beispiel des Auftrags mit der
+  echten Ausgabe. Nach einem Halt genügen `weiter` und `ja`, um am selben Auftrag mit neuen Prüfläufen weiterzuarbeiten.
 
 ### Sicherheit
 - Schritt 6b: Der Proxy selbst, Windows, installierte Programme, `AppData` und Zugangsdaten sind auch zum Lesen gesperrt, auf
@@ -921,6 +924,8 @@
   vorgelegt. Das Rezept der Tests liest auch `app`, darum laufen die Tests auch nach einer Änderung nur dort.
 - Bericht nach gescheiterten Tests (ADR-042): Ein Absturz heißt Absturz, mit Art und Test. Zeilen bestandener Tests fehlen,
   die Zeilen im Code um die gemeldeten Stellen stehen dabei. `alle.c` neuer Projekte nennt jedes Testprogramm.
+- ADR-043: Ruft das Modell sechsmal in Folge nur bekannte Ergebnisse ab, prüft das Stop-Gate wie am Ende des Zuges. Vorher
+  liefen solche Schleifen bis zur Grenze der Runden.
 
 ### Behoben
 - Event Store: Eine Verbindung wartet nicht mehr vergeblich, während eine andere ohne Pause schreibt („database
@@ -939,6 +944,9 @@
 
 - Leere Quellen und gleiche Dateinamen in `app` und `src` meldet `build` vor dem Lauf mit Datei und Ausweg, ohne einen
   Lauf zu verbrauchen (ADR-041). Vorher kam nur, dass sich die Dateien nicht zusammenstellen ließen.
+
+- Geänderte Textdateien (etwa `README.md`) neben geprüftem Code machen aus einem fertigen Auftrag kein „nicht geprüft“ mehr
+  (ADR-043). Der Bericht nennt sie weiter.
 
 ### CI
 - Format und Clippy der Anbindung laufen als eigener Job `bridge-lint` neben den Tests; die Tests übersetzen mit

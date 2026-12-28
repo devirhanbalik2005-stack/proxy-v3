@@ -423,7 +423,10 @@ fn passed_check_after(
     }
     let rows = rows_with_seq(conn, check_task)?;
     let drawn = rows.iter().any(|(seq, k, p)| {
-        k == "approval.drawn" && p["parent_id"].as_str() == Some(workflow) && *seq > after
+        k == "approval.drawn"
+            && p["parent_id"].as_str() == Some(workflow)
+            && *seq > after
+            && !crate::is_start_draw(p)
     });
     let plain: Vec<(String, serde_json::Value)> =
         rows.into_iter().map(|(_, k, p)| (k, p)).collect();

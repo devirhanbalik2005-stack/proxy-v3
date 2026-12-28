@@ -788,7 +788,9 @@ demselben Plan, antwortet `build` damit und zieht keinen Lauf (Ereignis
 `goose.build_ohne_lauf`). Beim dritten Aufruf ohne Änderung an einem
 gescheiterten Stand und nach zwei Ablehnungen ohne verbleibenden Lauf endet der
 Zug mit `NOT_VERIFIED`. Ein Lauf ohne Urteil (Zeitgrenze, Absturz) darf auf
-denselben Dateien wiederholt werden.
+denselben Dateien wiederholt werden. Ruft das Modell sechsmal in Folge nur
+bestandene Ergebnisse oder gleiche Starts ab, prüft das Stop-Gate wie am Ende des
+Zuges (ADR-043).
 
 ## Stop-Gate (AP 4.E-a, V-5)
 
@@ -1033,13 +1035,19 @@ setzt fort. Das Gespräch steht auf der Fehlerausgabe, der Bericht auf der Stand
 `auftraege/<Auftrag>/`, nie im Projekt.
 
 **Ein Schritt zuerst** (ADR-041). Jeder Auftrag beginnt als ein Schritt. Wird der nicht fertig, wählen Sie `weiter` oder
-`neu`; bei `neu` teilt das Modell auf, was noch fehlt, in höchstens vier Schritte, und Sie stimmen wieder zu.
+`neu`. Mit `weiter` arbeitet das Modell am selben Auftrag mit neuen Prüfläufen weiter; bei `neu` teilt es auf, was noch fehlt,
+in höchstens vier Schritte. In beiden Fällen stimmen Sie dem neuen Plan mit `ja` zu.
+
+**Vergleich am Ende** (ADR-043). Bestehen Bau und Tests, muss das Modell einmal jedes Beispiel aus dem Auftrag mit der echten
+Ausgabe des Programms vergleichen. Ein Beweis ist das nicht: Schreiben Sie Beispiele in den Auftrag, und
+sehen Sie sich das Ergebnis an. Textdateien wie `README.md` prüft kein Prüflauf; der Bericht nennt sie, ohne das Ergebnis
+herabzustufen.
 
 **Was das Modell zusätzlich kann** (ADR-041), nur während ein Schritt läuft:
 
 - `proxy_verify__start` baut das Programm aus `app` und startet es in der Sandbox, mit Argumenten und Eingabetext. Das
-  Modell sieht Ausgabe und Exit-Code. Jeder Start zählt als Prüflauf und ist kein Nachweis: Fertig heißt weiter gebaut und
-  Tests bestanden. Mehrere `.c`-Dateien in `app` werden dabei als eine Datei übersetzt.
+  Modell sieht Ausgabe und Exit-Code. Starts zählen für sich, höchstens 8 je Schritt zusätzlich zu den 8 Prüfläufen
+  (ADR-043). Ein Start ist kein Nachweis: Fertig heißt weiter gebaut und Tests bestanden. Mehrere `.c`-Dateien in `app` werden dabei als eine Datei übersetzt.
 - `proxy_files__delete` löscht eine Datei im Projekt, die das Modell im selben Auftrag selbst angelegt hat. Eine Kopie
   bleibt unter `artefakte/` neben dem Event Store. Ihre eigenen Dateien kann es nicht löschen.
 

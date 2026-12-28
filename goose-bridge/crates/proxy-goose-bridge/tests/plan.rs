@@ -64,6 +64,7 @@ impl Aufbau {
             arbeitsordner: arbeit.to_string_lossy().into_owned(),
             rezepte: vec![rezept(&["src/*.c", "include/*.h"])],
             max_laeufe: max,
+            max_starts: None,
             gueltig_bis_ms: jetzt_ms() + gueltig_ms,
             broker: BrokerBindung::from(&info()),
             tabelle_version: 1,

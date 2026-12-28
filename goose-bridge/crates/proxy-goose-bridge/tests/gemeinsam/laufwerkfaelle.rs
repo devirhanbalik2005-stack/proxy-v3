@@ -189,8 +189,9 @@ pub fn ja_fuer_einen_ordner<Q: BrokerQuelle>(
     let ab = chat_anfragen(s).len();
     folge(s, vec![vec![w_voll(&a, "eins\n")], danach]);
     let (code, bericht, gespraech) = w.auftrag(&mit(&[(FRAGE, Ja)]));
-    // Kein Rezept baut den Bericht, deshalb „nicht geprüft“
-    assert_eq!(code, 3, "{gespraech}\n{bericht}");
+    // Kein Rezept baut die beiden Texte. Der Bericht nennt sie, das Ergebnis halten sie nicht auf
+    // (ADR-043)
+    assert_eq!(code, 0, "{gespraech}\n{bericht}");
     assert_eq!(w.zustand(&task), TaskState::CompletedWithWarnings);
     for teil in [
         "Rückfrage 1 von höchstens 5".to_owned(),
@@ -225,6 +226,11 @@ pub fn ja_fuer_einen_ordner<Q: BrokerQuelle>(
         format!(
             "Schreiben in Ordner {}: zugestimmt von alice",
             pfad(&ordner)
+        ),
+        format!(
+            "Diese Textdateien prüft kein Prüflauf, bitte ansehen: {}, {}.",
+            pfad(&a).replace('\\', "/"),
+            pfad(&tief).replace('\\', "/")
         ),
     ] {
         assert!(bericht.contains(&teil), "{teil:?} fehlt in: {bericht}");

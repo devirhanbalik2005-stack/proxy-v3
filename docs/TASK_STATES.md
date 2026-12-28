@@ -83,6 +83,10 @@ Freigegeben am 11.12.2026 (F-E1 bis F-E4). Code: `crates/proxy-tasks/src/check_p
    verbraucht die Freigabe (`approval.consumed`).
    Für einen Schritt eines Arbeitsplans nennt die Ziehung den Schritt-Task (`draw_check_run_for`,
    Felder `schritt_task` und `schritt_k`); erlaubt die Freigabe mehr als 8 Läufe, ist das Pflicht (W-9).
+   Nennt der Plan `max_starts` (ADR-043, gleiche Grenzen wie `max_laeufe`, nur mit einem Testschritt), zieht
+   `draw_program_start` Programmstarts mit denselben Wächtern, aber eigener Zählung (`start: true`,
+   `max_laeufe` nennt dann `max_starts`). Diese Ziehung verbraucht weder Prüflauf noch Freigabe und ist nie
+   ein Nachweis.
 4. Eine Ziehung trägt genau eine GCC-Kette eines Rezepts des Plans; Einzelläufe
    (`im_sandbox_ausfuehren`) sind damit nicht zulässig.
 5. `proxy_sandbox::prueflauf` (Werkzeug `build` und Stop-Gate) prüft Rezept, Auftrag und
@@ -101,6 +105,9 @@ Freigegeben am 11.12.2026 (F-E1 bis F-E4). Code: `crates/proxy-tasks/src/check_p
    einmal eine Rückfrage (`NACHFRAGE`), beim zweiten Mal endet der Task mit `NOT_VERIFIED`. Geänderte
    Dateien, die kein Rezept liest, stehen als `warnungen` im `PASS`; der Abschluss ist dann
    `COMPLETED_WITH_WARNINGS`.
+   ADR-043: Nennt der Plan `max_starts` und ist es der letzte offene Schritt, fragt das Gate nach bestandener
+   Prüfung einmal nach dem Vergleich mit dem Auftrag (`ABGLEICH`); der Zug geht weiter, die Nachweise bleiben.
+   Ruft das Modell sechsmal in Folge nur bekannte Ergebnisse ab, prüft das Gate, als hätte es den Zug beendet.
 7. Context Engine (AP 4.H, H-V5, `proxy-goose-bridge::kontext`): Folgen drei Verdichtungen
    eines Task in `RUNNING` aufeinander, ohne dass sich dazwischen der Dateistand oder die letzte
    Entscheidung des Stop-Gate geändert hat, führt das System den Task mit derselben Funktion wie
@@ -113,12 +120,12 @@ Freigegeben am 11.12.2026 (F-E1 bis F-E4). Code: `crates/proxy-tasks/src/check_p
 | W-1 | Nur `Principal::System` |
 | W-2 | Die Freigabe gehört dem Eltern-Task und ist `GRANTED`, laut Projektion **und** laut Ereignissen |
 | W-3 | Gegenstand `pruefplan:<sha256>` mit dem Hash des zuletzt vorgelegten Plans des Eltern-Task |
-| W-4 | Bisherige Ziehungen (aus den Ereignissen gezählt) < `max_laeufe` |
+| W-4 | Bisherige Ziehungen derselben Art (aus den Ereignissen gezählt) < `max_laeufe`, bei Programmstarts < `max_starts` (ohne das Feld 0, ADR-043) |
 | W-5 | Jetzt < `gueltig_bis_ms` |
 | W-6 | Eltern-Task ist `RUNNING` oder `VALIDATING` |
 | W-7 | Prüf-Task vom System angelegt, ohne Abhängigkeiten, nur `CREATED` → `ANALYZING` → `PLANNING` → `AWAITING_APPROVAL`, keine frühere Ziehung |
-| W-8 | Beim Lauf (`gcc_kette_ausfuehren`): der gezogene Plan ist noch der zuletzt vorgelegte, sein Hash stimmt, Broker-Version, Konfigurations-Hash und Version der Garantietabelle wie im Plan, der Auftrag ist ein Lauf eines Rezepts; sonst kein Schritt |
-| W-9 | AP 4.K-d, V5: Eine Ziehung für einen Schritt gehört zu einem Schritt-Task dieses Workflow und dessen bisherige Ziehungen sind weniger als 8; ohne Schritt nur, wenn `max_laeufe` höchstens 8 ist |
+| W-8 | Beim Lauf (`gcc_kette_ausfuehren`): der gezogene Plan ist noch der zuletzt vorgelegte, sein Hash stimmt, Broker-Version, Konfigurations-Hash und Version der Garantietabelle wie im Plan, der Auftrag ist ein Lauf eines Rezepts, bei einem Programmstart nur mit einem einzelnen Testprogramm (ADR-043); sonst kein Schritt |
+| W-9 | AP 4.K-d, V5: Eine Ziehung für einen Schritt gehört zu einem Schritt-Task dieses Workflow und dessen bisherige Ziehungen derselben Art sind weniger als 8; ohne Schritt nur, wenn `max_laeufe` (bei Programmstarts `max_starts`) höchstens 8 ist |
 
 `sandbox.kette_begonnen` hält bei einer Ziehung zusätzlich `pruefplan` fest: Freigabe-ID, `k`,
 `max_laeufe`, Plan-Hash, Rezept und Dateistand (SHA-256 über Namen und SHA-256 der Dateien).
@@ -336,9 +343,9 @@ Ereignissen neu auf und vergleicht.
 | `policy.decision` | Aktion und Entscheidung der Policy Engine (`crates/proxy-policy`) |
 | `goose.datei_geaendert` | Ein erfolgreiches `write` oder `edit` des Modells: `datei` (relativ zum Arbeitsordner), `werkzeug` (AP 4.K-d, V2/V3) |
 | `goose.datei_geloescht` | Eine Löschung mit `proxy_files__delete` (ADR-041): `datei` (relativ zum Arbeitsordner), `sha256` und `bytes` der aufgehobenen Kopie (Artefakt des Task), Sitzung und Aufruf |
-| `goose.programm_start` | Ein Aufruf von `proxy_verify__start`, der einen Lauf gezogen hat (ADR-041): `kind` (Prüf-Task), `argumente`, `eingabe_bytes`, `gebaut`, bei einem gestarteten Programm `ende` und `exit_code`, Sitzung und Aufruf; nie der Eingabetext oder die Ausgabe. Kein Nachweis und kein Zustandswechsel |
-| `goose.stop_gate` | Entscheidung des Stop-Gate: `ergebnis` (`PASS` mit Nachweisen, seit AP 4.K-d mit `geaendert` und `warnungen`, `NACHFRAGE` bei einem bestandenen Lauf ohne Änderung, `FAIL`, `ANGEHALTEN` mit `ziehung`, `NOT_VERIFIED` mit Grund und Nachweis, auch Grund `kontext_erschoepft` aus AP 4.H H-V5), Sitzung (AP 4.E-a, V-5); bei `FAIL` zusätzlich `diagnosen`: Kopf `FAIL: …` und Bericht wie an das Modell, höchstens 40 Zeilen (AP 4.H, H-V4) |
-| `goose.build_ohne_lauf` | Ein Aufruf von `build`, der keinen Prüflauf gezogen hat (Paket 1, MA-02, ADR-033): `art` (`wiederholt` mit `ergebnis` und Prüf-Task `kind`; `abgelehnt` mit `grund`), `zahl` gleicher Aufrufe, `ende` (der Zug endet danach mit `NOT_VERIFIED`), Name des Laufs, `dateistand`, `plan`, Sitzung und Aufruf |
+| `goose.programm_start` | Ein Aufruf von `proxy_verify__start`, der einen Lauf oder, mit `max_starts`, einen Programmstart gezogen hat (ADR-041, ADR-043): `kind` (Prüf-Task), `argumente`, `eingabe_bytes`, `gebaut`, bei einem gestarteten Programm `ende` und `exit_code`, Sitzung und Aufruf; nie der Eingabetext oder die Ausgabe. Kein Nachweis und kein Zustandswechsel |
+| `goose.stop_gate` | Entscheidung des Stop-Gate: `ergebnis` (`PASS` mit Nachweisen, seit AP 4.K-d mit `geaendert` und `warnungen`, `NACHFRAGE` bei einem bestandenen Lauf ohne Änderung, `ABGLEICH` mit Nachweisen bei der Frage nach dem Vergleich mit dem Auftrag (ADR-043), `FAIL`, `ANGEHALTEN` mit `ziehung`, `NOT_VERIFIED` mit Grund und Nachweis, auch Grund `kontext_erschoepft` aus AP 4.H H-V5), Sitzung (AP 4.E-a, V-5); bei `FAIL` zusätzlich `diagnosen`: Kopf `FAIL: …` und Bericht wie an das Modell, höchstens 40 Zeilen (AP 4.H, H-V4) |
+| `goose.build_ohne_lauf` | Ein Aufruf von `build`, der keinen Prüflauf gezogen hat (Paket 1, MA-02, ADR-033): `art` (`wiederholt` mit `ergebnis` und Prüf-Task `kind`; `abgelehnt` mit `grund`), `zahl` gleicher Aufrufe, `ende` (der Zug endet danach mit `NOT_VERIFIED`), Name des Laufs, seit ADR-043 auch gleiche Aufrufe von `start` (`ergebnis` `START`) und bei beiden `leerlauf` (der wievielte in Folge) und `seit` (Zahl der Änderungen, Läufe, Starts und Entscheidungen des Stop-Gate sowie die Freigabe, an denen die Folge hängt; `ende` heißt hier: das Stop-Gate prüft), `dateistand`, `plan`, Sitzung und Aufruf |
 | `goose.werkzeuge` | Werkzeugliste eines Zuges (Paket 1, MA-01, ADR-033): Sitzung, `zugart`, `betriebssystem`, `angeboten`, `weggelassen` (Werkzeug und Grund), SHA-256 der Grundanweisung; nie ihr Text |
 | `goose.werkzeug_nicht_angeboten` | Das Modell hat ein Werkzeug aufgerufen, das die Sitzung nicht anbietet (Paket 1, MA-01, ADR-033): `werkzeug` (höchstens 128 Zeichen), Sitzung und Aufruf. Goose führt es nicht aus und fragt den Inspector nicht; darum gibt es keine `policy.decision` |
 | `goose.lagemeldung` | Lagemeldung an das Modell (IK-2): `anlass` (`stillstand`, `rundengrenze`), Fingerabdruck, Prüf-Task, Läufe in Folge (AP 4.E-a, V-5) |

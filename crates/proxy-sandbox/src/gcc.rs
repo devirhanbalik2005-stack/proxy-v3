@@ -1911,6 +1911,7 @@ pub(crate) mod tests {
             arbeitsordner: s("C:\\w\\clib"),
             rezepte: vec![rezept_c()],
             max_laeufe: max,
+            max_starts: None,
             gueltig_bis_ms: jetzt_ms() + 3_600_000,
             broker: BrokerBindung::from(&info()),
             tabelle_version: b.garantien().tabelle_version,

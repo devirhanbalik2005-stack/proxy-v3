@@ -76,8 +76,9 @@ use rmcp::{ErrorData, RoleServer, ServerHandler, ServiceExt};
 use serde_json::{json, Map, Value};
 
 use crate::abbildung::Sitzung;
+use crate::abgleich::ABGLEICH;
 use crate::meldungen;
-use crate::ohne_lauf::{alter_fehler, Lage};
+use crate::ohne_lauf::{alter_fehler, Lage, Zugende};
 use crate::start::{self, Start};
 use crate::{Bridge, Dienste, Sitzungsdienst};
 
@@ -681,6 +682,7 @@ fn plan_mit_rest(
             plan,
             approval_id,
             schritt: None,
+            start: false,
         };
         return Ok((f, Some(g)));
     }
@@ -839,9 +841,18 @@ pub(crate) trait Pruefer: Sitzungsdienst {
     ) -> Antwort;
     /// Entscheidung des Stop-Gate am Ende eines Zuges (V-5).
     fn tor(&self, session_id: &str, abbruch: &AtomicBool) -> Tor;
-    /// MA-02: Ende mitten im Zug, wenn `build` nichts mehr bewirken kann ([`crate::ohne_lauf`]).
-    /// `None`: der Zug geht weiter.
-    fn ausweglos(&self, session_id: &str) -> Option<Tor>;
+    /// Was nach einem Aufruf von `build` oder `start` mitten im Zug geschieht.
+    fn mitten_im_zug(&self, session_id: &str) -> Mitte;
+}
+
+/// Entscheidung mitten im Zug ([`crate::ohne_lauf`]).
+pub(crate) enum Mitte {
+    /// Der Zug geht weiter.
+    Weiter,
+    /// ADR-043: nur noch Leerlauf; das Stop-Gate prüft wie am Ende des Zuges.
+    Pruefen,
+    /// MA-02: `build` kann nichts mehr bewirken; der Zug endet.
+    Ende(Tor),
 }
 
 struct Dienst<F: FsCheck> {
@@ -978,7 +989,9 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         if zustand != TaskState::Running {
             return Err(format!("task {task} is {}", zustand.as_str()));
         }
-        let (inhaber, frei, verbraucht) = self.grundlage(tm, sitzung)?;
+        let (inhaber, mut frei, verbraucht) = self.grundlage(tm, sitzung)?;
+        // ADR-043: eigene Zählung, wenn der Plan Programmstarts nennt
+        frei.start = frei.plan.max_starts.is_some();
         let haupt = inhaber.haupt.as_str();
         let r = start::rezept(&frei.plan).ok_or_else(start::ohne_start)?;
         let wandzeit_s = r.test.as_ref().map_or(0, |t| t.wandzeit_s);
@@ -1006,7 +1019,18 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         }
         let (sha, stand) = (frei.plan.sha256(), dateistand(&auswahl));
         if let Some((l, t)) = start::frueherer(tm, haupt, &sha, &stand)? {
-            return Ok(start::wiederholt(s, &l, &t, wandzeit_s));
+            let lage = Lage {
+                task,
+                frei: &frei,
+                rezept: r,
+                einzeln: Some(start::DATEI),
+                stand: &stand,
+                goose,
+            };
+            let leerlauf = lage.leerlauf(tm, "START", &l.task.id)?;
+            let mut a = start::wiederholt(s, &frei, &l, &t, wandzeit_s);
+            a.text.push_str(&leerlauf);
+            return Ok(a);
         }
         if let Some(g) = start::zu_wenige(tm, &frei)? {
             return Err(g);
@@ -1017,9 +1041,9 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         };
         Ok(
             match self.laufen(tm, haupt, &frei, wahl, &dateien, abbruch) {
-                Ok(l) => start::auswerten(tm, task, s, &l, zahl, wandzeit_s, goose),
+                Ok(l) => start::auswerten(tm, task, s, &frei, &l, zahl, wandzeit_s, goose),
                 Err(PruefFehler { grund, ziehung }) => match ziehung {
-                    Some(z) => Antwort::nicht(&grund, Some(&z)),
+                    Some(z) => start::abgebrochen(&frei, &grund, &z),
                     None => return Err(grund),
                 },
             },
@@ -1236,12 +1260,16 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
             .unwrap_or_else(|grund| Tor::Gestoert { grund })
     }
 
-    fn ausweglos(&self, session_id: &str) -> Option<Tor> {
-        let sitzung = self.bridge.innen.sitzung(session_id)?;
-        let mut ablage = self.bridge.innen.ablage.lock().ok()?;
+    fn mitten_im_zug(&self, session_id: &str) -> Mitte {
+        let Some(sitzung) = self.bridge.innen.sitzung(session_id) else {
+            return Mitte::Weiter;
+        };
+        let Ok(mut ablage) = self.bridge.innen.ablage.lock() else {
+            return Mitte::Weiter;
+        };
         let goose = json!({ "session_id": session_id, "werkzeug": TOR_WERKZEUG });
-        ausweglos_in(ablage.tm(), &sitzung.task_id, &goose)
-            .unwrap_or_else(|grund| Some(Tor::Gestoert { grund }))
+        mitte(ablage.tm(), &sitzung.task_id, &goose)
+            .unwrap_or_else(|grund| Mitte::Ende(Tor::Gestoert { grund }))
     }
 }
 
@@ -1299,23 +1327,25 @@ fn gespeichert(
     }
 }
 
-fn ausweglos_in(tm: &mut TaskManager, task: &str, goose: &Value) -> Result<Option<Tor>, String> {
+fn mitte(tm: &mut TaskManager, task: &str, goose: &Value) -> Result<Mitte, String> {
     if tm.get(task).map_err(|e| e.to_string())?.state != TaskState::Running {
-        return Ok(None);
+        return Ok(Mitte::Weiter);
     }
-    let haupt = inhaber(tm, task)?.haupt;
-    let Ok((frei, _)) = plan_mit_rest(tm, &haupt) else {
-        return Ok(None);
+    let inh = inhaber(tm, task)?;
+    let Ok((mut frei, _)) = plan_mit_rest(tm, &inh.haupt) else {
+        return Ok(Mitte::Weiter);
     };
-    let sha = frei.plan.sha256();
-    let Some((grund, beleg)) = crate::ohne_lauf::ende(tm, task, &sha)? else {
-        return Ok(None);
+    frei.schritt = inh.schritt().then(|| task.to_owned());
+    let (grund, beleg) = match crate::ohne_lauf::ende(tm, task, &frei)? {
+        None => return Ok(Mitte::Weiter),
+        Some(Zugende::Leerlauf) => return Ok(Mitte::Pruefen),
+        Some(Zugende::Ausweglos(grund, beleg)) => (grund, beleg),
     };
     let beleg = match beleg {
         Some(b) => nachweis(CheckStatus::Failed, &b),
-        None => nachweis(CheckStatus::NotExecuted, sha.as_str()),
+        None => nachweis(CheckStatus::NotExecuted, frei.plan.sha256().as_str()),
     };
-    beenden(tm, task, goose, &grund, beleg).map(Some)
+    beenden(tm, task, goose, &grund, beleg).map(Mitte::Ende)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1829,6 +1859,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
 ///   endet der Task mit `NOT_VERIFIED` (D-V2): Ein Prüflauf unveränderter Dateien belegt keine
 ///   erledigte Aufgabe. Mit Arbeitsplan zählt die ganze Aufgabe: Ein Schritt darf ohne Änderung
 ///   enden (etwa „Bau prüfen“); hat kein Schritt etwas geändert, gilt die Regel für den letzten.
+/// - **Abgleich mit dem Auftrag** (ADR-043, [`crate::abgleich`]): im letzten offenen Schritt einmal.
 /// - **Geänderte Dateien, die kein Rezept liest:** `PASS` mit einer Warnung, die sie nennt.
 /// - **Geänderte Quellen, die ein Rezept zwar liest, aber keines übersetzt** (MA-03): ebenso.
 fn bestanden(
@@ -1874,6 +1905,27 @@ fn bestanden(
             ),
             ziehung: false,
         });
+    }
+    let gefragt = ereignisse(tm, task, EREIGNIS_TOR)?
+        .iter()
+        .any(|p| p["ergebnis"] == ABGLEICH);
+    if !gefragt && letzter_schritt(tm, task, inh)? {
+        if let Some(text) = crate::abgleich::frage(tm, task, &inh.haupt, frei, &geaendert)? {
+            festhalten(
+                tm,
+                task,
+                goose,
+                json!({ "ergebnis": ABGLEICH, "nachweise": nachweise }),
+            )?;
+            return Ok(Tor::Weiter {
+                text,
+                hinweis:
+                    "Proxy check: build and tests pass; the model is asked once to compare the \
+                          program with the task, and the turn continues."
+                        .to_owned(),
+                ziehung: false,
+            });
+        }
     }
     let mut warnungen = Vec::new();
     for (stufe, was) in [
@@ -1984,23 +2036,37 @@ fn aufzaehlung(namen: &[impl AsRef<str>]) -> String {
 /// Hat auch kein anderer Schritt des Arbeitsplans etwas geändert, und haben alle anderen das Gate
 /// schon bestanden? Dann ist `task` der letzte, der noch etwas hätte ändern können.
 fn letzter_ohne_aenderung(tm: &TaskManager, task: &str, inh: &Inhaber) -> Result<bool, String> {
-    let Some(wp) = tm.work_plan(&inh.haupt).map_err(|e| e.to_string())? else {
-        return Ok(true);
-    };
-    for s in &wp.plan.schritte {
-        let id = s.task_id(&inh.haupt);
-        if id == task {
-            continue;
+    for id in andere_schritte(tm, task, inh)? {
+        if crate::aenderungen::etwas_geaendert(tm, &id)? {
+            return Ok(false);
         }
+    }
+    letzter_schritt(tm, task, inh)
+}
+
+/// Haben alle anderen Schritte des Arbeitsplans das Gate schon bestanden (ohne Plan: ja)?
+fn letzter_schritt(tm: &TaskManager, task: &str, inh: &Inhaber) -> Result<bool, String> {
+    for id in andere_schritte(tm, task, inh)? {
         // Ein Schritt, den es noch nicht gibt, hat keine Ereignisse
         let fertig = ereignisse(tm, &id, EREIGNIS_TOR)?
             .last()
             .is_some_and(|p| p["ergebnis"] == "PASS");
-        if !fertig || crate::aenderungen::etwas_geaendert(tm, &id)? {
+        if !fertig {
             return Ok(false);
         }
     }
     Ok(true)
+}
+
+/// Task-Kennungen der Schritte des Arbeitsplans außer `task`.
+fn andere_schritte(tm: &TaskManager, task: &str, inh: &Inhaber) -> Result<Vec<String>, String> {
+    let wp = tm.work_plan(&inh.haupt).map_err(|e| e.to_string())?;
+    Ok(wp
+        .iter()
+        .flat_map(|w| &w.plan.schritte)
+        .map(|s| s.task_id(&inh.haupt))
+        .filter(|id| id != task)
+        .collect())
 }
 
 /// Warnungen der letzten bestandenen Entscheidung des Stop-Gate zu `task` (für den Abschluss).

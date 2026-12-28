@@ -337,6 +337,7 @@ impl<F: FsCheck + Send + Sync + 'static> Aufbau<F> {
                     arbeitsordner: ordner.to_str().expect("utf8").to_owned(),
                     rezepte,
                     max_laeufe: max,
+                    max_starts: None,
                     gueltig_bis_ms: jetzt + 3_600_000,
                     broker: BrokerBindung::from(broker),
                     tabelle_version,

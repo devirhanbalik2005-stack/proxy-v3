@@ -65,6 +65,9 @@ pub struct Freigegeben {
     /// AP 4.K-d, V5: Schritt-Task, für den gezogen wird (höchstens `MAX_CHECK_RUNS` je Schritt);
     /// `None` ohne Arbeitsplan.
     pub schritt: Option<String>,
+    /// ADR-043: Der nächste Lauf ist ein Programmstart mit eigener Zählung
+    /// ([`Pruefplan::max_starts`]). Nur für einen Lauf mit einem Testprogramm.
+    pub start: bool,
 }
 
 /// Fristen eines Prüflaufs.
@@ -289,6 +292,7 @@ pub fn freigabe_lesen(tm: &TaskManager, haupt: &str) -> Result<Freigegeben, Plan
         plan,
         approval_id,
         schritt: None,
+        start: false,
     })
 }
 
@@ -644,6 +648,11 @@ pub fn ausfuehren<'a>(
             .programme_pruefen(programme)
             .map_err(PruefFehler::vorher)?;
     }
+    if frei.start && wahl.testprogramm.is_none() {
+        return Err(PruefFehler::vorher(
+            "ein Programmstart braucht ein Testprogramm",
+        ));
+    }
     let a = r
         .auftrag_einzeln(
             vorhanden,
@@ -674,13 +683,14 @@ pub fn ausfuehren<'a>(
             return Err(PruefFehler::vorher(grund));
         }
     }
-    let draw = match tm.draw_check_run_for(
-        &kind,
-        frei.approval_id,
-        frei.schritt.as_deref(),
-        &format!("Prueflauf {name} (Pruefplan {})", frei.plan.sha256()),
-        &sys,
-    ) {
+    let grund = format!("Prueflauf {name} (Pruefplan {})", frei.plan.sha256());
+    let (aid, schritt) = (frei.approval_id, frei.schritt.as_deref());
+    let gezogen = if frei.start {
+        tm.draw_program_start(&kind, aid, schritt, &grund, &sys)
+    } else {
+        tm.draw_check_run_for(&kind, aid, schritt, &grund, &sys)
+    };
+    let draw = match gezogen {
         Ok((_, d)) => d,
         Err(e) => {
             let grund = format!("keine Ziehung: {e}");
@@ -1164,6 +1174,7 @@ mod tests {
             arbeitsordner: s("/w/clib"),
             rezepte,
             max_laeufe: max,
+            max_starts: None,
             gueltig_bis_ms: jetzt + 3_600_000,
             broker: BrokerBindung::from(&info()),
             tabelle_version: b.garantien().tabelle_version,
@@ -2197,6 +2208,111 @@ mod tests {
         };
         abschluss(&mut tm, &[nachweis]).expect("abschluss");
         assert_eq!(starts.lock().expect("s").argv.len(), 2);
+        assert!(tm.projection_matches_events().expect("proj"));
+    }
+
+    /// ADR-043: Ein Programmstart zieht aus seiner eigenen Zählung und belegt nichts. Ohne
+    /// Testprogramm gibt es keinen, und seine Ziehung trägt keinen Lauf des ganzen Rezepts.
+    #[test]
+    fn programmstart_mit_eigener_zaehlung() {
+        let (_d, mut tm) = manager();
+        let mut ablage = SpeicherAblage::default();
+        let (mut b, _) = broker_mit_pruefling(&mut tm, &ablage);
+        let version = crate::pruefplan::PLAN_VERSION_TESTPROGRAMME;
+        let mut p = plan_in_version(&tm, &b, 1, vec![rezept_v5()], version);
+        p.max_starts = Some(3);
+        vorlegen(&mut tm, &p, true);
+        let mut d = dateien(false);
+        d.push((
+            s("unit/test_a.c"),
+            b"int main(void) { return 0; }\n".to_vec(),
+        ));
+        let mut lauf = |tm: &mut TaskManager, start: bool, programm: Option<&str>| {
+            let mut frei = freigegebener_plan(tm, "h").expect("frei");
+            frei.start = start;
+            let pr = b.programmnamen();
+            ausfuehren(
+                tm,
+                "h",
+                &frei,
+                Laufwahl {
+                    rezept: None,
+                    testprogramm: programm,
+                },
+                &d,
+                &mut b,
+                &pr,
+                &info(),
+                Fristen::default(),
+                &AtomicBool::new(false),
+                Some(&mut ablage),
+            )
+        };
+        let e = lauf(&mut tm, true, None).expect_err("ganzes Rezept");
+        assert!(
+            e.ziehung.is_none() && e.grund.contains("Testprogramm"),
+            "{}",
+            e.grund
+        );
+        assert_eq!(pruef_tasks(&tm, "h").expect("tasks").len(), 0);
+
+        for k in 1..=2 {
+            let l = lauf(&mut tm, true, Some("unit/test_a.c")).expect("start");
+            assert_eq!((l.ziehung.k, l.ziehung.max_laeufe), (k, 3));
+            assert_eq!(l.rezept, "tests:unit/test_a.c");
+            let PruefErgebnis::Bestanden { nachweis, .. } = &l.ergebnis else {
+                panic!("PASS erwartet: {:?}", l.ergebnis);
+            };
+            let frei = freigegebener_plan(&tm, "h").expect("Freigabe bleibt");
+            assert_eq!(
+                bestandener_lauf(&tm, "h", &frei, &l.rezept, &l.dateistand).expect("lesen"),
+                None
+            );
+            abschluss(&mut tm, &[nachweis]).expect_err("kein Nachweis");
+        }
+        // Die Ziehung eines Starts genügt für ein Testprogramm, nicht für das ganze Rezept.
+        let (kind, aid) = ("h.pruef-9", freigegebener_plan(&tm, "h").expect("frei"));
+        tm.create(kind, "Start", Some("h"), &[], &Principal::System)
+            .expect("create");
+        for z in [
+            TaskState::Analyzing,
+            TaskState::Planning,
+            TaskState::AwaitingApproval,
+        ] {
+            tm.transition(kind, z, uebergang("x"), &Principal::System)
+                .expect("schritt");
+        }
+        tm.draw_program_start(kind, aid.approval_id, None, "Start", &Principal::System)
+            .expect("ziehung");
+        let z = tm.ready_draw(kind).expect("lesen").expect("ziehung");
+        let f = Fristen::default();
+        let tabelle = p.tabelle_version;
+        for (programm, gut) in [(Some("unit/test_a.c"), true), (None, false)] {
+            let a = rezept_v5()
+                .auftrag_einzeln(&d, programm, f.schritt, Some(f.kette))
+                .expect("auftrag");
+            let r = crate::pruefplan::ziehung_pruefen(&tm, &z, &a, &info(), tabelle);
+            match r {
+                Ok((name, _)) => assert!(gut, "{name}"),
+                Err(g) => assert!(!gut && g.contains("ganzes Rezept"), "{g}"),
+            }
+        }
+        tm.transition(
+            kind,
+            TaskState::Cancelled,
+            uebergang("x"),
+            &Principal::System,
+        )
+        .expect("abbrechen");
+        let e = lauf(&mut tm, true, Some("unit/test_a.c")).expect_err("verbraucht");
+        assert!(e.grund.contains("all 3 program starts"), "{}", e.grund);
+
+        let l = lauf(&mut tm, false, None).expect("lauf");
+        assert_eq!((l.rezept.as_str(), l.ziehung.k), ("tests", 1));
+        let PruefErgebnis::Bestanden { nachweis, .. } = &l.ergebnis else {
+            panic!("PASS erwartet: {:?}", l.ergebnis);
+        };
+        abschluss(&mut tm, &[nachweis]).expect("abschluss");
         assert!(tm.projection_matches_events().expect("proj"));
     }
 

@@ -29,9 +29,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 
 pub use check_plan::{
-    check_plan_sha256, CheckDraw, CheckPlan, TestDraw, CHECK_PLAN_EVIDENCE,
+    check_plan_sha256, is_start_draw, CheckDraw, CheckPlan, TestDraw, CHECK_PLAN_EVIDENCE,
     CHECK_PLAN_SUBJECT_PREFIX, FILE_STATE_EVIDENCE, MAX_CHECK_PLAN_VALIDITY_MS, MAX_CHECK_RUNS,
-    MAX_CHECK_RUNS_TOTAL, PROGRAM_STORED_EVENT, RECIPE_EVIDENCE, TEST_EVIDENCE,
+    MAX_CHECK_RUNS_TOTAL, MAX_PROGRAM_STARTS, PROGRAM_STORED_EVENT, RECIPE_EVIDENCE, TEST_EVIDENCE,
 };
 pub use state::{TaskState, ALL_STATES};
 pub use unchecked::{UncheckedStart, UNCHECKED_SUBJECT_PREFIX};

@@ -386,6 +386,7 @@ pub fn plan_freigeben_rezepte(
         arbeitsordner: pfad(ordner),
         rezepte,
         max_laeufe,
+        max_starts: None,
         gueltig_bis_ms,
         broker: BrokerBindung::from(broker),
         tabelle_version,

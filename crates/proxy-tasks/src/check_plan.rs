@@ -29,6 +29,9 @@ use super::*;
 pub const MAX_CHECK_RUNS: u32 = 8;
 /// AP 4.K-d, V5 (D-V1): at most 32 check runs per check-plan approval, whatever the number of steps.
 pub const MAX_CHECK_RUNS_TOTAL: u32 = 32;
+/// ADR-043: a check plan may also allow program starts (`max_starts`), counted apart from its check
+/// runs: at most this many per step, and per approval as many as [`MAX_CHECK_RUNS_TOTAL`].
+pub const MAX_PROGRAM_STARTS: u32 = MAX_CHECK_RUNS;
 /// F-E2: a check plan is valid for at most 24 hours after it was presented.
 pub const MAX_CHECK_PLAN_VALIDITY_MS: i64 = 24 * 60 * 60 * 1000;
 /// Subject prefix of a check-plan approval (`pruefplan:<sha256>`).
@@ -51,12 +54,22 @@ pub const PROGRAM_STORED_EVENT: &str = "sandbox.pruefling_abgelegt";
 const STEP_TASK: &str = "schritt_task";
 /// Field of `approval.drawn`: number of this draw within the step.
 const STEP_K: &str = "schritt_k";
+/// Field of `approval.drawn`, `true` for a program start (ADR-043); absent for a check run.
+const START: &str = "start";
+
+/// Whether the payload `p` of `approval.drawn` is the draw of a program start (ADR-043). It has its
+/// own quota and is never evidence.
+pub fn is_start_draw(p: &serde_json::Value) -> bool {
+    p[START].as_bool() == Some(true)
+}
 
 /// The latest check plan presented for a task.
 #[derive(Debug, Clone, PartialEq)]
 pub struct CheckPlan {
     pub sha256: String,
     pub max_runs: u32,
+    /// ADR-043: program starts the plan allows on top (0: none, a start uses a check run).
+    pub max_starts: u32,
     pub valid_until_ms: i64,
     /// The plan as presented (JSON object).
     pub plan: serde_json::Value,
@@ -67,9 +80,12 @@ pub struct CheckPlan {
 pub struct CheckDraw {
     pub approval_id: i64,
     pub parent_id: String,
-    /// 1-based number of this draw.
+    /// 1-based number of this draw among those of its kind.
     pub k: u32,
+    /// Check runs the approval allows; for a start, its program starts.
     pub max_runs: u32,
+    /// ADR-043: a program start, not a check run.
+    pub start: bool,
     /// AP 4.K-d, V5: number of this draw within its step of the work plan (1 = first), if it was
     /// drawn for a step.
     pub step_k: Option<u32>,
@@ -77,7 +93,7 @@ pub struct CheckDraw {
 }
 
 impl CheckDraw {
-    /// Draws left after this one: of the approval and, for a step, of the step.
+    /// Draws of this kind left after this one: of the approval and, for a step, of the step.
     pub fn remaining(&self) -> u32 {
         let all = self.max_runs.saturating_sub(self.k);
         self.step_k
@@ -179,6 +195,10 @@ fn parse_plan_event(p: &serde_json::Value) -> Option<CheckPlan> {
     Some(CheckPlan {
         sha256: p.get("sha256")?.as_str()?.to_owned(),
         max_runs: u32::try_from(p.get("max_laeufe")?.as_u64()?).ok()?,
+        max_starts: match p.get("max_starts") {
+            Some(n) => u32::try_from(n.as_u64()?).ok()?,
+            None => 0,
+        },
         valid_until_ms: p.get("gueltig_bis_ms")?.as_i64()?,
         plan: p.get("plan")?.clone(),
     })
@@ -195,14 +215,23 @@ pub(crate) fn run_limit(conn: &rusqlite::Connection, task_id: &str) -> Result<u3
         .min(MAX_CHECK_RUNS_TOTAL))
 }
 
-/// Draws of this approval for the step task `step` (from the events).
-fn step_draws(conn: &rusqlite::Connection, approval_id: i64, step: &str) -> Result<u32> {
+/// Draws of this approval for the step task `step` (from the events): its program starts or its check
+/// runs.
+fn step_draws(
+    conn: &rusqlite::Connection,
+    approval_id: i64,
+    step: &str,
+    start: bool,
+) -> Result<u32> {
     let mut stmt = conn.prepare("SELECT payload FROM events WHERE kind = 'approval.drawn'")?;
     let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
     let mut n = 0;
     for r in rows {
         let p: serde_json::Value = serde_json::from_str(&r?).map_err(json_err)?;
-        if p["approval_id"].as_i64() == Some(approval_id) && p[STEP_TASK].as_str() == Some(step) {
+        if p["approval_id"].as_i64() == Some(approval_id)
+            && p[STEP_TASK].as_str() == Some(step)
+            && is_start_draw(&p) == start
+        {
             n += 1;
         }
     }
@@ -242,6 +271,8 @@ pub(crate) struct ApprovalHistory {
     pub(crate) cancelled: bool,
     pub(crate) consumed: bool,
     pub(crate) draws: u32,
+    /// ADR-043: draws of program starts, not in `draws`.
+    pub(crate) starts: u32,
 }
 
 pub(crate) fn approval_history(
@@ -279,6 +310,7 @@ pub(crate) fn approval_history(
             }
             "approval.cancelled" => h.cancelled = true,
             "approval.consumed" => h.consumed = true,
+            _ if is_start_draw(&p) => h.starts += 1,
             _ => h.draws += 1,
         }
     }
@@ -466,9 +498,9 @@ fn passed_check_run(
         return Ok(false);
     }
     let rows = task_event_rows(conn, child_id)?;
-    let drawn = rows
-        .iter()
-        .any(|(k, p)| k == "approval.drawn" && p["pruefplan_sha256"].as_str() == Some(sha256));
+    let drawn = rows.iter().any(|(k, p)| {
+        k == "approval.drawn" && p["pruefplan_sha256"].as_str() == Some(sha256) && !is_start_draw(p)
+    });
     let Some(evidence) = completion_evidence(&rows)? else {
         return Ok(false);
     };
@@ -544,7 +576,8 @@ impl TaskTx<'_, '_> {
     /// `max_laeufe` (1 to 8; with a work plan 1 to 8 per step, at most 32, AP 4.K-d V5),
     /// `gueltig_bis_ms` (in the future, at most 24 hours from now) and at
     /// least one recipe with a unique name. Recipes with a test step (AP 4.E-b) need plan version
-    /// 2; the event then names them in `fuehrt_programme_aus` (the plan runs built programs).
+    /// 2; the event then names them in `fuehrt_programme_aus` (the plan runs built programs). Such a
+    /// plan may also name `max_starts` (ADR-043, same limits as `max_laeufe`).
     pub fn present_check_plan(
         &mut self,
         task_id: &str,
@@ -605,8 +638,27 @@ impl TaskTx<'_, '_> {
         if !tests.is_empty() && !matches!(plan["version"].as_u64(), Some(2..=5)) {
             return Err(guard(to, "test steps need check plan version 2 to 5"));
         }
+        // ADR-043: program starts of their own, only for a plan that runs programs at all
+        let max_starts = match plan.get("max_starts") {
+            None => None,
+            Some(n) => Some(
+                n.as_u64()
+                    .filter(|n| !tests.is_empty() && (1..=u64::from(limit)).contains(n))
+                    .ok_or_else(|| {
+                        guard(
+                            to,
+                            format!(
+                                "max_starts must be 1..{limit} and needs a recipe with a test step"
+                            ),
+                        )
+                    })?,
+            ),
+        };
         let mut payload = json!({ "sha256": sha256, "max_laeufe": max_runs,
                                   "gueltig_bis_ms": valid_until, "plan": plan, "by": by });
+        if let Some(n) = max_starts {
+            payload["max_starts"] = json!(n);
+        }
         if !tests.is_empty() {
             payload["fuehrt_programme_aus"] = json!(tests);
         }
@@ -636,6 +688,34 @@ impl TaskTx<'_, '_> {
         child_id: &str,
         approval_id: i64,
         step: Option<&str>,
+        reason: &str,
+        by: &Principal,
+    ) -> Result<(Task, CheckDraw)> {
+        self.draw(child_id, approval_id, step, false, reason, by)
+    }
+
+    /// ADR-043: draws one program start. Same guards as [`Self::draw_check_run_for`], but counted
+    /// against `max_starts` of the plan (0 without the field) and, for a step, at most
+    /// [`MAX_PROGRAM_STARTS`]. `approval.drawn` carries `start: true`; the draw uses no check run,
+    /// never consumes the approval and is never evidence. When the check runs are used up, the
+    /// approval is consumed and there is no start either.
+    pub fn draw_program_start(
+        &mut self,
+        child_id: &str,
+        approval_id: i64,
+        step: Option<&str>,
+        reason: &str,
+        by: &Principal,
+    ) -> Result<(Task, CheckDraw)> {
+        self.draw(child_id, approval_id, step, true, reason, by)
+    }
+
+    fn draw(
+        &mut self,
+        child_id: &str,
+        approval_id: i64,
+        step: Option<&str>,
+        start: bool,
         reason: &str,
         by: &Principal,
     ) -> Result<(Task, CheckDraw)> {
@@ -707,14 +787,21 @@ impl TaskTx<'_, '_> {
                 ),
             ));
         }
-        // W-4 (counted from events)
-        if h.draws >= plan.max_runs {
+        // W-4 (counted from events); ADR-043: starts and check runs apart
+        let (before, max, per_step, what) = if start {
+            (
+                h.starts,
+                plan.max_starts,
+                MAX_PROGRAM_STARTS,
+                "program starts",
+            )
+        } else {
+            (h.draws, plan.max_runs, MAX_CHECK_RUNS, "check runs")
+        };
+        if before >= max {
             return Err(guard(
                 to,
-                format!(
-                    "all {} check runs of approval {approval_id} are used",
-                    plan.max_runs
-                ),
+                format!("all {max} {what} of approval {approval_id} are used"),
             ));
         }
         // W-5
@@ -734,16 +821,15 @@ impl TaskTx<'_, '_> {
         }
         // W-7
         check_fresh_check_task(self.sql(), &child, &parent_id)?;
-        let k = h.draws + 1;
-        // W-9 (AP 4.K-d, V5): at most MAX_CHECK_RUNS runs per step of the work plan
+        let k = before + 1;
+        // W-9 (AP 4.K-d, V5): at most `per_step` draws of a kind per step of the work plan
         let step_k = match step {
-            None if plan.max_runs > MAX_CHECK_RUNS => {
+            None if max > per_step => {
                 return Err(guard(
                     to,
                     format!(
-                        "approval {approval_id} allows {} check runs, {MAX_CHECK_RUNS} per step: a \
-                         draw must name the step",
-                        plan.max_runs
+                        "approval {approval_id} allows {max} {what}, {per_step} per step: a draw \
+                         must name the step"
                     ),
                 ))
             }
@@ -752,13 +838,12 @@ impl TaskTx<'_, '_> {
                 if !crate::work_plan::is_step_of(self.sql(), id, &parent_id)? {
                     return Err(guard(to, format!("{id} is not a step task of {parent_id}")));
                 }
-                let used = step_draws(self.sql(), approval_id, id)?;
-                if used >= MAX_CHECK_RUNS {
+                let used = step_draws(self.sql(), approval_id, id, start)?;
+                if used >= per_step {
                     return Err(guard(
                         to,
                         format!(
-                            "all {MAX_CHECK_RUNS} check runs of step {id} from approval \
-                             {approval_id} are used"
+                            "all {per_step} {what} of step {id} from approval {approval_id} are used"
                         ),
                     ));
                 }
@@ -767,14 +852,17 @@ impl TaskTx<'_, '_> {
         };
 
         let mut drawn = json!({ "approval_id": approval_id, "parent_id": parent_id, "k": k,
-                "max_laeufe": plan.max_runs, "pruefplan_sha256": plan.sha256, "by": by });
+                "max_laeufe": max, "pruefplan_sha256": plan.sha256, "by": by });
+        if start {
+            drawn[START] = json!(true);
+        }
         if let Some((id, n)) = step.zip(step_k) {
             drawn[STEP_TASK] = json!(id);
             drawn[STEP_K] = json!(n);
         }
         self.tx
             .append(NewEvent::new(Some(child_id), "approval.drawn", drawn))?;
-        if k == plan.max_runs {
+        if k == max && !start {
             self.tx.append(NewEvent::new(
                 Some(child_id),
                 "approval.consumed",
@@ -797,7 +885,8 @@ impl TaskTx<'_, '_> {
             approval_id,
             parent_id,
             k,
-            max_runs: plan.max_runs,
+            max_runs: max,
+            start,
             step_k,
             plan_sha256: plan.sha256,
         };
@@ -1033,8 +1122,21 @@ impl TaskManager {
         self.atomic(|t| t.draw_check_run_for(child_id, approval_id, step, reason, by))
     }
 
+    /// See [`TaskTx::draw_program_start`].
+    pub fn draw_program_start(
+        &mut self,
+        child_id: &str,
+        approval_id: i64,
+        step: Option<&str>,
+        reason: &str,
+        by: &Principal,
+    ) -> Result<(Task, CheckDraw)> {
+        self.atomic(|t| t.draw_program_start(child_id, approval_id, step, reason, by))
+    }
+
     /// AP 4.K-d, V5: the largest `max_laeufe` a check plan of this task may name now
-    /// ([`MAX_CHECK_RUNS`] per step of its latest work plan, at most [`MAX_CHECK_RUNS_TOTAL`]).
+    /// ([`MAX_CHECK_RUNS`] per step of its latest work plan, at most [`MAX_CHECK_RUNS_TOTAL`]); also
+    /// the largest `max_starts` (ADR-043).
     pub fn check_run_limit(&self, task_id: &str) -> Result<u32> {
         self.get(task_id)?;
         run_limit(self.store.conn(), task_id)
@@ -1042,7 +1144,16 @@ impl TaskManager {
 
     /// AP 4.K-d, V5: check runs already drawn from `approval_id` for the step task `step`.
     pub fn step_check_runs(&self, approval_id: i64, step: &str) -> Result<u32> {
-        step_draws(self.store.conn(), approval_id, step)
+        step_draws(self.store.conn(), approval_id, step, false)
+    }
+
+    /// ADR-043: program starts already drawn from `approval_id`, for the step task `step` or, without
+    /// one, for all.
+    pub fn program_starts(&self, approval_id: i64, step: Option<&str>) -> Result<u32> {
+        match step {
+            Some(s) => step_draws(self.store.conn(), approval_id, s, true),
+            None => Ok(approval_history(self.store.conn(), approval_id)?.starts),
+        }
     }
 
     /// Whether `reference` (`<check task>:<file state>`) names a passed check run of `recipe` from
@@ -1093,6 +1204,7 @@ impl TaskManager {
             parent_id: p["parent_id"].as_str().unwrap_or_default().to_owned(),
             k: field("k")?,
             max_runs: field("max_laeufe")?,
+            start: is_start_draw(p),
             step_k: p.get(STEP_K).map(|_| field(STEP_K)).transpose()?,
             plan_sha256: p["pruefplan_sha256"]
                 .as_str()

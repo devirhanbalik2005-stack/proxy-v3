@@ -14,7 +14,14 @@
 //!    bisher abgelehnt, und die Ablehnung wird gezählt.
 //! 3. **Ende statt Leerlauf.** Nach [`MAX_ABGELEHNT`] Ablehnungen oder [`MAX_WIEDERHOLT`]
 //!    gleichen Fehlern ohne Änderung einer Datei beendet das Stop-Gate den Zug; der Task endet
-//!    `NOT_VERIFIED`. Bestandene Läufe beenden nie einen Zug.
+//!    `NOT_VERIFIED`.
+//! 4. **Leerlauf nach einem bestandenen Lauf** (ADR-043). In der Praxisprobe vom 28.12.2026 rief das
+//!    Modell 182 von 365 Werkzeugen nur auf, um ein bekanntes Ergebnis noch einmal zu sehen, einmal
+//!    57 `build` am Stück. Gezählt werden Antworten ohne neuen Lauf (`build` bestanden, gleicher
+//!    `start`), bis eine Datei geändert, ein Lauf gezogen oder der Zug am Stop-Gate geprüft wird. Beim
+//!    [`LEERLAUF_HINWEIS`]-ten Mal fragt die Antwort, was laut Auftrag noch fehlt; beim
+//!    [`LEERLAUF_ENDE`]-ten prüft das Stop-Gate, als hätte das Modell den Zug beendet. Über Bestehen
+//!    oder Scheitern entscheidet damit weiter nur das Stop-Gate.
 //!
 //! Alles steht als [`EREIGNIS_OHNE_LAUF`] im Event Store des Task der Sitzung. Es ist kein Nachweis:
 //! Der Abschluss prüft weiter nur Prüf-Tasks und ihre Ziehungen (F-E4).
@@ -26,10 +33,14 @@ use proxy_sandbox::pruefplan::{Abdeckung, Rezept};
 use proxy_tasks::{Principal, TaskManager, TaskState};
 use serde_json::{json, Value};
 
-use crate::pruefung::{codestellen, lauf_text, Antwort, KEIN_NACHWEIS, MAX_DIAGNOSE_ZEILEN};
+use crate::pruefung::{
+    codestellen, lauf_text, Antwort, EREIGNIS_TOR, KEIN_NACHWEIS, MAX_DIAGNOSE_ZEILEN,
+};
 
 /// Ein Aufruf von `build` ohne neuen Lauf: `art` ([`ART_WIEDERHOLT`], [`ART_ABGELEHNT`]), `rezept`,
-/// `dateistand`, `plan`, `zahl` (der wievielte dieser Art), `ende` (der Zug endet jetzt).
+/// `dateistand`, `plan`, `zahl` (der wievielte dieser Art), `ende` (der Zug endet jetzt). Ein
+/// Leerlauf trägt auch `leerlauf` (der wievielte in Folge) und `seit` (woran die Folge hängt). Gleiche
+/// Starts ([`crate::start`]) stehen mit `ergebnis` `START` dabei.
 pub const EREIGNIS_OHNE_LAUF: &str = "goose.build_ohne_lauf";
 /// `art`: das gespeicherte Ergebnis zu denselben Dateien (`ergebnis`: `PASS` oder `FAIL`).
 pub const ART_WIEDERHOLT: &str = "wiederholt";
@@ -40,6 +51,10 @@ pub const ART_ABGELEHNT: &str = "abgelehnt";
 pub const MAX_WIEDERHOLT: usize = 3;
 /// Bei so vielen Ablehnungen ohne möglichen Lauf endet der Zug.
 pub const MAX_ABGELEHNT: usize = 2;
+/// Ab so vielen Aufrufen in Folge, die nichts Neues zeigen, fragt die Antwort nach dem, was fehlt.
+pub const LEERLAUF_HINWEIS: usize = 3;
+/// Bei so vielen prüft das Stop-Gate den Zug.
+pub const LEERLAUF_ENDE: usize = 6;
 /// Höchstens so viele geänderte Dateien nennt die Antwort.
 const MAX_GENANNT: usize = 8;
 
@@ -175,7 +190,61 @@ pub(crate) struct Lage<'a> {
     pub(crate) goose: &'a Value,
 }
 
+/// Woran eine Folge von Leerläufen hängt: Ändert sich etwas davon, beginnt sie neu.
+fn seit(tm: &TaskManager, task: &str, frei: &Freigegeben) -> Result<Value, String> {
+    let (laeufe, starts) = crate::start::gezogen(tm, frei)?;
+    let tore = tm
+        .store()
+        .task_events(task)
+        .map_err(|e| e.to_string())?
+        .iter()
+        .filter(|e| e.kind == EREIGNIS_TOR)
+        .count();
+    Ok(
+        json!({ "aenderungen": crate::aenderungen::anzahl(tm, task)?, "laeufe": laeufe,
+               "starts": starts, "tore": tore, "freigabe": frei.approval_id }),
+    )
+}
+
 impl Lage<'_> {
+    /// Hält einen Aufruf fest, der nichts Neues zeigt, und gibt den Satz dazu für das Modell zurück
+    /// (leer, solange [`LEERLAUF_HINWEIS`] nicht erreicht ist).
+    pub(crate) fn leerlauf(
+        &self,
+        tm: &mut TaskManager,
+        ergebnis: &str,
+        kind: &str,
+    ) -> Result<String, String> {
+        let bisher = alle(tm, self.task)?;
+        let zahl = bisher
+            .iter()
+            .filter(|p| p["ergebnis"] == ergebnis && p["kind"] == kind)
+            .count()
+            + 1;
+        let seit = seit(tm, self.task, self.frei)?;
+        let folge = bisher.iter().filter(|p| p["seit"] == seit).count() + 1;
+        let ende = folge >= LEERLAUF_ENDE;
+        self.festhalten(
+            tm,
+            json!({ "art": ART_WIEDERHOLT, "ergebnis": ergebnis, "kind": kind, "zahl": zahl,
+                    "leerlauf": folge, "seit": seit, "ende": ende }),
+        )?;
+        Ok(if folge < LEERLAUF_HINWEIS {
+            String::new()
+        } else {
+            format!(
+                "\nThis is call number {folge} in a row that shows nothing new.{}",
+                if ende {
+                    " The turn ends here, and the proxy makes the final check."
+                } else {
+                    " Do not call build or start again now. Read the task once more: if a file, a \
+                     function or a case that it names is still missing, write it now. If nothing is \
+                     missing, finish with a short answer."
+                }
+            )
+        })
+    }
+
     /// Name des Laufs ([`Rezept::laufname`]).
     pub(crate) fn name(&self) -> String {
         self.rezept.laufname(self.einzeln)
@@ -203,21 +272,12 @@ impl Lage<'_> {
         nachweis: &str,
     ) -> Result<Antwort, String> {
         let kind = nachweis.split_once(':').map_or(nachweis, |(k, _)| k);
-        let zahl = alle(tm, self.task)?
-            .iter()
-            .filter(|p| p["ergebnis"] == "PASS" && p["kind"] == kind)
-            .count()
-            + 1;
         let rest = nicht_geprueft(tm, self.task, self.rezept)?;
-        self.festhalten(
-            tm,
-            json!({ "art": ART_WIEDERHOLT, "ergebnis": "PASS", "kind": kind, "zahl": zahl,
-                    "ende": false }),
-        )?;
+        let leerlauf = self.leerlauf(tm, "PASS", kind)?;
         Ok(Antwort {
             text: format!(
                 "PASS: {} has already passed with exactly these files. No new build was needed and \
-                 no check run was used{}",
+                 no check run was used{}{leerlauf}",
                 self.was(),
                 if self.einzeln.is_some() {
                     format!(".\n{KEIN_NACHWEIS}")
@@ -304,24 +364,36 @@ impl Lage<'_> {
     }
 }
 
-/// Ende des Zuges, das der letzte Aufruf ohne Lauf verlangt: Grund und, bei einem alten Fehler, der
-/// Prüf-Task mit Dateistand.
+/// Ende des Zuges, das der letzte Aufruf ohne Lauf verlangt.
+pub(crate) enum Zugende {
+    /// Es geht nicht weiter: Grund und, bei einem alten Fehler, der Prüf-Task mit Dateistand.
+    Ausweglos(String, Option<String>),
+    /// Nur noch bekannte Ergebnisse: Das Stop-Gate entscheidet.
+    Leerlauf,
+}
+
 pub(crate) fn ende(
     tm: &TaskManager,
     task: &str,
-    plan: &Sha256Hex,
-) -> Result<Option<(String, Option<String>)>, String> {
-    let aenderungen = crate::aenderungen::anzahl(tm, task)?;
-    Ok(alle(tm, task)?
+    frei: &Freigegeben,
+) -> Result<Option<Zugende>, String> {
+    let Some(p) = alle(tm, task)?
         .pop()
-        .filter(|p| p["ende"] == true && p["plan"] == plan.as_str())
-        // In derselben Nachricht wie `build` kann eine Änderung stehen: dann beginnt es neu
-        .filter(|p| p["ergebnis"] != "FAIL" || p["aenderungen"] == aenderungen)
-        .map(|p| {
-            let beleg = p["kind"]
-                .as_str()
-                .zip(p["dateistand"].as_str())
-                .map(|(k, s)| format!("{k}:{s}"));
-            (p["grund"].as_str().unwrap_or_default().to_owned(), beleg)
-        }))
+        .filter(|p| p["ende"] == true && p["plan"] == frei.plan.sha256().as_str())
+    else {
+        return Ok(None);
+    };
+    // In derselben Nachricht wie `build` kann eine Änderung stehen: dann beginnt es neu
+    if !p["seit"].is_null() {
+        return Ok((p["seit"] == seit(tm, task, frei)?).then_some(Zugende::Leerlauf));
+    }
+    if p["ergebnis"] == "FAIL" && p["aenderungen"] != crate::aenderungen::anzahl(tm, task)? {
+        return Ok(None);
+    }
+    let beleg = p["kind"]
+        .as_str()
+        .zip(p["dateistand"].as_str())
+        .map(|(k, s)| format!("{k}:{s}"));
+    let grund = p["grund"].as_str().unwrap_or_default().to_owned();
+    Ok(Some(Zugende::Ausweglos(grund, beleg)))
 }

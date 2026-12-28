@@ -21,7 +21,8 @@
 //!   dann `NOT_VERIFIED`. Ohne Diagnosen (etwa ein Absturz von GCC) wird neu gebaut.
 //! - **Mitten im Zug** (MA-02): Kann `build` nichts mehr bewirken (Kontingent oder Stillstand, oder
 //!   mehrmals derselbe Fehler ohne geänderte Datei), endet der Zug mit `NOT_VERIFIED`, statt
-//!   leerzulaufen ([`crate::ohne_lauf`]).
+//!   leerzulaufen ([`crate::ohne_lauf`]). Ruft es nur noch bekannte Ergebnisse ab (ADR-043), prüft
+//!   das Gate, als hätte es den Zug beendet.
 //! - **Kein Lauf möglich** (Plan nicht freigegeben, abgelaufen, verbraucht; kein Broker unter
 //!   Linux und macOS, D-E4): `NOT_VERIFIED` (fail closed).
 //!
@@ -42,15 +43,19 @@ use goose::conversation::{effective_role, Conversation, EffectiveRole};
 use goose::session::Session;
 use proxy_policy::fs::FsCheck;
 
-use crate::pruefung::{pruefer_fuer, Tor, WERKZEUG_VOLL};
+use crate::pruefung::{pruefer_fuer, Mitte, Tor, WERKZEUG_VOLL};
 #[cfg(doc)]
 use crate::pruefung::{MAX_OHNE_ZIEHUNG, STILLSTAND_LAEUFE};
+use crate::start::WERKZEUG_VOLL as START_VOLL;
 use crate::Bridge;
 
 /// Name der Operation.
 pub const NAME: &str = "proxy_stop_gate";
 /// Schlüssel der Notiz an Nachrichten, mit denen das Gate einen Zug anhielt.
 pub const NOTIZ_ANGEHALTEN: &str = "angehalten";
+
+/// Zusatz an den Benutzer, wenn das Gate den Zug nach einem Leerlauf beendete (ADR-043).
+const LEERLAUF: &str = " The model only repeated finished checks, so the proxy ended the turn.";
 
 /// Das Stop-Gate einer Bridge (siehe Modul).
 pub struct StopGate<F: FsCheck> {
@@ -82,15 +87,15 @@ fn endnotiz(tor: Tor) -> Option<String> {
     }
 }
 
-/// Hat das Modell zuletzt `build` aufgerufen und eine Antwort darauf bekommen?
-fn nach_bauaufruf(nachrichten: &[Message]) -> bool {
+/// Hat das Modell zuletzt `build` oder `start` aufgerufen und eine Antwort darauf bekommen?
+fn nach_pruefaufruf(nachrichten: &[Message]) -> bool {
     let Some(start) = nachrichten
         .iter()
         .rposition(|m| effective_role(m) == EffectiveRole::Assistant)
     else {
         return false;
     };
-    let gebaut: Vec<&str> = nachrichten[start]
+    let geprueft: Vec<&str> = nachrichten[start]
         .content
         .iter()
         .filter_map(|c| match c {
@@ -98,7 +103,7 @@ fn nach_bauaufruf(nachrichten: &[Message]) -> bool {
                 .tool_call
                 .as_ref()
                 .ok()
-                .filter(|call| call.name == WERKZEUG_VOLL)
+                .filter(|call| [WERKZEUG_VOLL, START_VOLL].contains(&call.name.as_ref()))
                 .map(|_| r.id.as_str()),
             _ => None,
         })
@@ -106,7 +111,7 @@ fn nach_bauaufruf(nachrichten: &[Message]) -> bool {
     nachrichten[start + 1..]
         .iter()
         .flat_map(|m| &m.content)
-        .any(|c| matches!(c, MessageContent::ToolResponse(a) if gebaut.contains(&a.id.as_str())))
+        .any(|c| matches!(c, MessageContent::ToolResponse(a) if geprueft.contains(&a.id.as_str())))
 }
 
 #[async_trait]
@@ -122,24 +127,31 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for Sto
         emit: &Emitter,
     ) -> Result<OperationResult<GooseEffect>> {
         let nachrichten = messages_since_kickoff(conversation)?;
-        if !ends_turn(nachrichten) {
+        let leerlauf = !ends_turn(nachrichten);
+        if leerlauf {
             // MA-02: nach `build` ohne möglichen oder nötigen Lauf endet der Zug statt leerzulaufen
-            if !nach_bauaufruf(nachrichten) {
+            if !nach_pruefaufruf(nachrichten) {
                 return not_applicable();
             }
             let pruefer = pruefer_fuer(&self.bridge, &session.id);
             let id = session.id.clone();
-            let tor = tokio::task::spawn_blocking(move || pruefer.ausweglos(&id))
+            let mitte = tokio::task::spawn_blocking(move || pruefer.mitten_im_zug(&id))
                 .await
                 .unwrap_or_else(|e| {
-                    Some(Tor::Gestoert {
+                    Mitte::Ende(Tor::Gestoert {
                         grund: format!("the check stopped unexpectedly: {e}"),
                     })
                 });
-            return match tor.and_then(endnotiz) {
-                Some(text) => yielded_with([emit.message(notiz(text)).into()]),
-                None => not_applicable(),
-            };
+            match mitte {
+                Mitte::Weiter => return not_applicable(),
+                Mitte::Pruefen => {}
+                Mitte::Ende(tor) => {
+                    return match endnotiz(tor) {
+                        Some(text) => yielded_with([emit.message(notiz(text)).into()]),
+                        None => not_applicable(),
+                    }
+                }
+            }
         }
         let pruefer = pruefer_fuer(&self.bridge, &session.id);
         // Prüfen blockiert (Event Store, Broker): eigener Thread; ein Abbruch des Zuges gilt
@@ -176,6 +188,9 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect> for Sto
                 );
                 for w in &warnungen {
                     text.push_str(&format!(" Warning: {w}."));
+                }
+                if leerlauf {
+                    text.push_str(LEERLAUF);
                 }
                 yielded_with([emit.message(notiz(text)).into()])
             }
