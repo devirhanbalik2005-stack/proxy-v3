@@ -524,3 +524,12 @@ angegeben. Der Start im echten Container ist AUFTRAG-13 in `e2e_auftrag.rs` (nur
 | AI-10 | Programm endet nicht, wartet auf Eingabe oder schreibt endlos | dieselben Grenzen wie für jeden Testlauf; ohne Eingabetext ist die Eingabe zu Ende | Grenzen: `proxy-sandbox`; Text dazu: `zeigt_ausgabe_und_exit_code_ohne_nachweis` |
 | AI-11 | ein vorab getipptes `ja` stimmt einem Plan zu, den niemand gesehen hat | ein `ja` ohne Code zählt erst 200 ms nach der Frage | `auftrag.rs`: `nur_ein_gelesenes_ja_stimmt_zu` |
 | AI-12 | der Proxy gibt einen anderen Plan frei als den gezeigten | Freigabe mit dem ganzen SHA-256 des gezeigten Plans, verglichen mit dem Event Store | `auftrag.rs`: `ganzer_weg` |
+
+## Fälle zu Rückmeldungen und Formprüfung (ADR-042)
+
+| Nr. | Angriff oder Fehler | Gegenmittel | Test |
+|---|---|---|---|
+| AJ-1 | Formprüfung zeigt Text aus einer Datei, die das Modell schreiben, aber nicht lesen darf | erst die Entscheidung der Richtlinie (Aktion `read`, Werkzeug `proxy_formpruefung`), dann ohne Links; sonst kein Hinweis | `zug.rs`: `formfehler_vor_dem_naechsten_schritt` |
+| AJ-2 | Testprogramm druckt `[ OK ]` oder Anweisungen, um als bestanden zu gelten | die Zeilen ändern nur den Text des Berichts; über PASS entscheiden allein Exit-Code und Ende; jede Zeile bleibt als Daten markiert | `rueckmeldung.rs`: `ausgabe_des_programms_ist_nur_text`; `testlauf.rs`: B-8, B-13 |
+| AJ-3 | Codezeilen zeigen eine Datei, die der Lauf nicht lesen durfte, oder eine Beigabe des Prüfplans | nur Dateien des Laufs, jede mit Entscheidung der Richtlinie; Beigaben und erzeugte Dateien sind ausgenommen | `pruefung::codestellen_tests` |
+| AJ-4 | erfundener oder überlanger Testname mit Steuerzeichen steht im Kopf des Berichts | bereinigt, höchstens 120 Zeichen, ohne Anführungszeichen | `rueckmeldung.rs`: `ausgabe_des_programms_ist_nur_text` |

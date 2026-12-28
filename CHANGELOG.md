@@ -849,6 +849,8 @@
 - ADR-041 (freigegeben am 28.12.2026, 18:48): Das Modell kann das Programm eines eigenen Projekts in der Sandbox starten
   (`proxy_verify__start`, mit Argumenten und Eingabetext) und Dateien löschen, die es im selben Auftrag selbst angelegt hat
   (`proxy_files__delete`, mit Kopie). Beides steht im Bericht. Das Modell erfährt den Aufbau des Projekts.
+- ADR-042 (freigegeben am 28.12.2026, 21:08): Nach jedem `write` und `edit` erfährt das Modell sofort, wenn eine JSON-Datei
+  ungültig ist oder in C und C++ eine Klammer kein Gegenstück hat, mit Zeile, Spalte und den Zeilen darum.
 
 ### Sicherheit
 - Schritt 6b: Der Proxy selbst, Windows, installierte Programme, `AppData` und Zugangsdaten sind auch zum Lesen gesperrt, auf
@@ -917,6 +919,8 @@
   wird. Arbeitsplan und Prüfplan stehen in einer Frage, `ja` genügt. Rückfragen außerhalb des Projekts verlangen weiter den
   Code. Kennungen und erledigte Schritte eines Plans setzt der Proxy selbst ein; ein Plan ohne offenen Schritt wird nicht
   vorgelegt. Das Rezept der Tests liest auch `app`, darum laufen die Tests auch nach einer Änderung nur dort.
+- Bericht nach gescheiterten Tests (ADR-042): Ein Absturz heißt Absturz, mit Art und Test. Zeilen bestandener Tests fehlen,
+  die Zeilen im Code um die gemeldeten Stellen stehen dabei. `alle.c` neuer Projekte nennt jedes Testprogramm.
 
 ### Behoben
 - Event Store: Eine Verbindung wartet nicht mehr vergeblich, während eine andere ohne Pause schreibt („database

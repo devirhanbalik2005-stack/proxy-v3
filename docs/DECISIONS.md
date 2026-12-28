@@ -2479,3 +2479,40 @@ nicht anders angegeben.
   GCC), `planform::tests`, `tests/auftrag.rs`. Lokal (Linux): Kern 502 bestanden, 0 fehlgeschlagen, 3 ignoriert; Anbindung 587
   bestanden, 0 fehlgeschlagen, 4 ignoriert; Format und Clippy PASS, Clippy auch für Windows. `start.h` mit MinGW gebaut und
   unter Wine ausgeführt: PASS. NOT_EXECUTED: Start im echten AppContainer (AUFTRAG-13 in der Windows-CI), echtes Modell.
+
+## ADR-042: Verständliche Rückmeldungen und Formprüfung nach jeder Änderung
+
+- **Status:** Plan freigegeben am 28.12.2026, 21:08 (Karte „Ja, mit Projektvorlage“). Umgesetzt, noch nicht abgenommen.
+- **Kontext:** In der Messung K2b stürzte in 12 von 52 gescheiterten Testläufen das Testprogramm ab. Der Bericht sagte dazu
+  nur `exit 0xC0000005, normal`; das Modell suchte den Fehler teils in der Umgebung. Die Berichte bestanden fast ganz aus
+  Zeilen bestandener Tests (1.880 Zeilen in 47 Berichten). Fünfmal schrieb das Modell ungültiges JSON und erfuhr es erst
+  Schritte später, beim Prüflauf oder durch eigene Versuche; daran hingen elf Meldungen.
+- **Entscheidung (Absturz):** Endet ein Testprogramm mit einem Fehlercode von Windows (0xC0000000 bis 0xCFFFFFFF), heißt das
+  `CRASHED`, mit der Art und dem Test, der begonnen und nicht geendet hat. `return -1` und jeder andere Exit-Code ist kein
+  Absturz. Eine fehlende DLL heißt `could not start`. Nennt die Ausgabe keinen Test, sagt der Proxy das.
+- **Entscheidung (nur Fehlschläge):** Zeilen bestandener Tests (`[ RUN ]` bis `[ OK ]`, Zusammenfassungen ohne Fehler)
+  fehlen im Bericht, und er nennt ihre Zahl. Kennt der Proxy das Format nicht, bleibt der Bericht Zeichen für Zeichen wie
+  vorher. Die Ausgabe im Event Store ist weiter vollständig wie bisher, ebenso Fingerabdruck und Stillstand (IK-2).
+- **Entscheidung (Codezeilen):** Unter dem Bericht stehen höchstens drei Stellen mit je drei Zeilen davor und danach, bei
+  einem Absturz ohne Stelle der Anfang des Tests. Sie kommen aus den Dateien, die der Lauf gelesen hat; jede davon hat die
+  Richtlinie zum Lesen erlaubt. Beigaben des Prüfplans erscheinen nicht.
+- **Entscheidung (Formprüfung):** Nach jedem gelungenen `write` und `edit` liest der Proxy die Datei und meldet dem Modell vor
+  seinem nächsten Schritt ungültiges JSON sowie in C und C++ Klammern ohne Gegenstück, mit Zeile, Spalte und den Zeilen
+  darum. Es ist ein Hinweis: Er verhindert nichts, ändert keine Datei und zählt nicht als Prüfung. Gelesen wird nur mit der
+  Entscheidung der Richtlinie (Werkzeug `proxy_formpruefung` im Event Store); darf das Modell die Datei nicht lesen, gibt es
+  keinen Hinweis.
+- **Entscheidung (Projektvorlage):** `alle.c` nennt vor und nach jedem Testprogramm dessen Datei. Das ändert den SHA-256 neuer
+  Prüfpläne; freigegebene Pläne gelten mit ihrem alten Inhalt weiter.
+- **Folgen:** Die Klammern zählt der Proxy über die Zeichen, die tree-sitter als Klammern erkennt, nicht über Text; Strings,
+  Kommentare und Makros zählen nicht. Mit `#else` gilt ein Befund nur, wenn die Datei mit keinem der Zweige aufgeht. Andere
+  Syntaxfehler, etwa ein fehlendes Semikolon, findet weiter erst der Compiler. JSON-Dateien, die Kommentare enthalten
+  dürfen (`tsconfig`, `.vscode`, `devcontainer`), prüft der Proxy nicht.
+- **Verworfen:** die Fehlerknoten von tree-sitter als Syntaxprüfung: 42 von 94 fehlerfreien Dateien aus `clib` und dem Broker
+  haben welche, weil die Grammatik Makros wie `CLIB_TEST(name) { … }` nicht kennt. Ein Lauf von `gcc -fsyntax-only` nach jeder
+  Änderung (braucht Sandbox und Kontingent). Kaputte Schreibaufrufe ablehnen (eine Änderung in zwei Schritten ist erlaubt).
+- **Nicht geändert:** Broker, Sandbox, `proxy-policy`, `regeln.toml`, `bench/`, die Entscheidung über PASS, Abhängigkeiten.
+- **Nachweis:** `proxy-sandbox/tests/rueckmeldung.rs` mit den 52 Ausgaben aus K2b: 12 von 12 Abstürzen benannt, 1.880 Zeilen
+  werden 273, keine Fehlerzeile fehlt. `aenderungen::tests` mit den fünf JSON-Fassungen aus K2b. Einmal mit den gespeicherten
+  Daten gerechnet: kein Fehlalarm bei 173 Änderungen an C und 94 Dateien, 164 von 186 entfernten Klammern gefunden (der Rest
+  steht fast immer in Kommentaren oder Strings). `tests/testlauf.rs`, `tests/testgeruest.rs`, `tests/zug.rs`
+  (`formfehler_vor_dem_naechsten_schritt`). VERIFY-16 lässt in der Windows-CI ein Programm im echten Container abstürzen.
