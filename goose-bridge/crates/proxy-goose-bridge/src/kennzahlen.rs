@@ -107,7 +107,7 @@ pub fn kennzahlen(tm: &TaskManager, task_id: &str) -> Result<Value, String> {
     let mut je_server: BTreeMap<(String, String), Aufrufe> = BTreeMap::new();
     let mut je_task = Vec::new();
     let (mut laeufe, mut laeufe_je_zustand) = (0u64, BTreeMap::<&str, u64>::new());
-    let (mut testlaeufe, mut offene_laeufe) = (0u64, 0u64);
+    let (mut testlaeufe, mut offene_laeufe, mut starts) = (0u64, 0u64, 0u64);
     let mut verdichtungen = 0u64;
     let (mut zuege, mut enden) = (0u64, BTreeMap::<String, u64>::new());
     let (mut tore, mut letztes_tor) = (0u64, None::<(i64, Value)>);
@@ -131,8 +131,13 @@ pub fn kennzahlen(tm: &TaskManager, task_id: &str) -> Result<Value, String> {
                     .dazu(&p);
             } else if kind == "approval.drawn" {
                 pruef_task = true;
-                laeufe += 1;
-                *laeufe_je_zustand.entry(t.state.as_str()).or_default() += 1;
+                // ADR-043: Programmstarts mit eigener Zählung sind keine Prüfläufe
+                if proxy_tasks::is_start_draw(&p()?) {
+                    starts += 1;
+                } else {
+                    laeufe += 1;
+                    *laeufe_je_zustand.entry(t.state.as_str()).or_default() += 1;
+                }
             } else if kind == "approval.test_drawn" {
                 pruef_task = true;
                 testlaeufe += 1;
@@ -199,6 +204,7 @@ pub fn kennzahlen(tm: &TaskManager, task_id: &str) -> Result<Value, String> {
             "gezogen": laeufe,
             "je_zustand": laeufe_je_zustand,
             "testlaeufe": testlaeufe,
+            "starts": starts,
             // gezogen und nicht beendet: läuft gerade, oder das Programm endete mitten darin
             "offen": offene_laeufe,
         },

@@ -83,6 +83,7 @@ fn neuer_plan(a: &Aufbau, tabelle: u32, max: u32, gueltig_ms: i64) -> Pruefplan 
             arbeitsordner: a.proj.to_str().expect("utf8").to_owned(),
             rezepte,
             max_laeufe: max,
+            max_starts: None,
             gueltig_bis_ms: jetzt + gueltig_ms,
             broker: BrokerBindung::from(&info()),
             tabelle_version: tabelle,
@@ -128,7 +129,7 @@ async fn bestanden_und_unveraendert_zieht_keinen_lauf() {
     let c = client().await;
     let r = bau!(c, a);
     assert!(r.text.starts_with("PASS: recipe 'lib' built"), "{}", r.text);
-    // beliebig oft: bestandene Läufe beenden nie einen Zug
+    // weniger als LEERLAUF_ENDE Mal: der Zug geht weiter (ADR-043)
     for i in 1..=MAX_WIEDERHOLT + 1 {
         let r = bau!(c, a);
         assert!(!r.fehler, "{}", r.text);

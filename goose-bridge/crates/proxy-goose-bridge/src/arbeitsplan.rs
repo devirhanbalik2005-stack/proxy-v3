@@ -734,13 +734,14 @@ fn stand_str(s: Stand) -> &'static str {
     }
 }
 
-/// Verbrauchte Läufe der Prüfplan-Freigabe `aid` von `wf` (Ziehungen der Prüf-Tasks).
+/// Verbrauchte Läufe der Prüfplan-Freigabe `aid` von `wf` (Ziehungen der Prüf-Tasks), ohne
+/// Programmstarts mit eigener Zählung (ADR-043).
 fn laeufe(tm: &TaskManager, wf: &str, aid: i64) -> Result<usize, String> {
     let mut n = 0;
     for t in proxy_sandbox::prueflauf::pruef_tasks(tm, wf)? {
         n += ereignisse(tm, &t.id, "approval.drawn")?
             .iter()
-            .filter(|p| p["approval_id"].as_i64() == Some(aid))
+            .filter(|p| p["approval_id"].as_i64() == Some(aid) && !proxy_tasks::is_start_draw(p))
             .count();
     }
     Ok(n)

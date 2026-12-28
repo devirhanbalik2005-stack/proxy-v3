@@ -4,8 +4,9 @@
 //! Eines rechnete aus `abc C` ohne Fehlermeldung `0.0 C`, eines las die Eingabe dreimal. Mit `start`
 //! wählt das Modell Argumente und Eingabetext und sieht Ausgabe und Exit-Code.
 //!
-//! **Grenzen.** Ein Start ist ein Prüflauf wie jeder andere: gleiche Freigabe, gleiches Kontingent,
-//! gleiche Sandbox, gleiche Zeitgrenze. Broker und `proxy_sandbox` bleiben, wie sie sind. Es gibt ihn
+//! **Grenzen.** Ein Start ist ein Prüflauf wie jeder andere: gleiche Freigabe, gleiche Sandbox, gleiche
+//! Zeitgrenze. Nennt der Prüfplan `max_starts` (ADR-043), zählen Starts für sich, sonst verbrauchen sie
+//! Prüfläufe. Broker und `proxy_sandbox` bleiben, wie sie sind. Es gibt ihn
 //! nur, wenn der freigegebene Prüfplan ihn nennt: ein Rezept mit Testprogrammen, das `app/*.c` liest
 //! und die Beigabe [`BEIGABE`] mit genau dem Inhalt [`START_H`] hat ([`rezept`]).
 //!
@@ -17,8 +18,8 @@
 //!
 //! **Kein Nachweis.** Der Lauf heißt wie ein Einzeltest `<rezept>:<datei>` und belegt weder das Rezept
 //! noch den Task. Ein Exit-Code ungleich 0 kann genau richtig sein; Starts zählen darum nicht für den
-//! Stillstand (IK-2, [`fehlerfolge`]). So viele Läufe, wie der Plan Rezepte hat, bleiben für die
-//! Prüfung am Ende übrig ([`uebrig`]).
+//! Stillstand (IK-2, [`fehlerfolge`]). Ohne `max_starts` bleiben so viele Läufe, wie der Plan Rezepte
+//! hat, für die Prüfung am Ende übrig ([`zu_wenige`]).
 
 use proxy_sandbox::diagnose;
 use proxy_sandbox::protokoll::Sha256Hex;
@@ -26,7 +27,9 @@ use proxy_sandbox::prueflauf::{
     self, Fehlerfolge, Freigegeben, Kettenlauf, PruefErgebnis, Prueflauf, Testausgabe,
 };
 use proxy_sandbox::pruefplan::{muster_passt, Pruefplan, Rezept};
-use proxy_tasks::{Principal, TaskManager, TaskState, MAX_CHECK_RUNS};
+use proxy_tasks::{
+    is_start_draw, Principal, TaskManager, TaskState, MAX_CHECK_RUNS, MAX_PROGRAM_STARTS,
+};
 use serde_json::{json, Map, Value};
 
 use crate::pruefung::{Antwort, MAX_DIAGNOSE_ZEILEN};
@@ -58,8 +61,10 @@ pub(crate) const BESCHREIBUNG: &str =
     "Build the program in app/ from the current files and start it \
 once inside the proxy sandbox, with your arguments and your input text. You get its output (stdout \
 and stderr) and its exit code. Use it to see whether the program really does what the task asks \
-for, also with wrong input. There is no network, no terminal and no access to the user's files. A \
-start uses one check run and is no evidence: the task still needs a passing build.";
+for, also with wrong input. What the task writes after the program name on the command line goes \
+into arguments; input is only what the program reads from stdin. There is no network, no terminal \
+and no access to the user's files. The number of starts is limited, and a start is no evidence: the \
+task still needs a passing build.";
 
 /// Schema der Argumente.
 pub(crate) fn schema() -> Value {
@@ -182,15 +187,20 @@ impl Start {
 
     /// Worum es geht, für die Antwort an das Modell.
     fn wie(&self) -> String {
-        let argumente = if self.argumente.is_empty() {
-            "without arguments".to_owned()
-        } else {
-            format!("with the arguments {}", json!(self.argumente))
-        };
-        match self.eingabe.len() {
-            0 => argumente,
-            n => format!("{argumente} and {n} bytes of input"),
-        }
+        wie(&self.argumente, self.eingabe.len() as u64)
+    }
+}
+
+/// Womit ein Programm gestartet wurde, für das Modell.
+pub(crate) fn wie(argumente: &[String], eingabe_bytes: u64) -> String {
+    let argumente = if argumente.is_empty() {
+        "without arguments".to_owned()
+    } else {
+        format!("with the arguments {}", json!(argumente))
+    };
+    match eingabe_bytes {
+        0 => argumente,
+        n => format!("{argumente} and {n} bytes of input"),
     }
 }
 
@@ -236,35 +246,68 @@ pub(crate) fn ist_start(l: &Kettenlauf) -> bool {
     l.rezept.split_once(':').is_some_and(|(_, d)| d == DATEI)
 }
 
-/// Wie viele Läufe die Freigabe `frei` noch hat, für den Plan und für den Schritt (AP 4.K-d, V5).
-pub(crate) fn uebrig(tm: &TaskManager, frei: &Freigegeben) -> Result<u32, String> {
-    let gezogen = tm
+/// Gezogene Prüfläufe und Programmstarts der Freigabe `frei`: die des Schritts, ohne Schritt alle.
+pub(crate) fn gezogen(tm: &TaskManager, frei: &Freigegeben) -> Result<(u32, u32), String> {
+    let schritt = frei.schritt.as_deref();
+    let starts = tm
+        .program_starts(frei.approval_id, schritt)
+        .map_err(|e| e.to_string())?;
+    let laeufe = match schritt {
+        Some(s) => tm
+            .step_check_runs(frei.approval_id, s)
+            .map_err(|e| e.to_string())?,
+        None => alle_laeufe(tm, frei.approval_id)?,
+    };
+    Ok((laeufe, starts))
+}
+
+/// Prüfläufe der Freigabe `aid` über alle Schritte, ohne Programmstarts.
+fn alle_laeufe(tm: &TaskManager, aid: i64) -> Result<u32, String> {
+    let n = tm
         .store()
         .events()
         .map_err(|e| e.to_string())?
         .iter()
         .filter(|e| e.kind == "approval.drawn")
         .filter_map(|e| e.payload_value().ok())
-        .filter(|p| p["approval_id"].as_i64() == Some(frei.approval_id))
+        .filter(|p| p["approval_id"].as_i64() == Some(aid) && !is_start_draw(p))
         .count();
-    let plan = frei
-        .plan
-        .max_laeufe
-        .saturating_sub(u32::try_from(gezogen).unwrap_or(u32::MAX));
-    let schritt = match &frei.schritt {
-        Some(s) => MAX_CHECK_RUNS.saturating_sub(
-            tm.step_check_runs(frei.approval_id, s)
-                .map_err(|e| e.to_string())?,
-        ),
-        None => u32::MAX,
-    };
-    Ok(plan.min(schritt))
+    Ok(u32::try_from(n).unwrap_or(u32::MAX))
 }
 
-/// Grund, wenn nur noch die Läufe übrig sind, die die Prüfung am Ende braucht.
+/// Wie viele Prüfläufe oder, mit eigener Zählung, Programmstarts `frei` noch erlaubt, für den Plan und
+/// für den Schritt (AP 4.K-d, V5).
+pub(crate) fn uebrig(tm: &TaskManager, frei: &Freigegeben) -> Result<u32, String> {
+    let (laeufe, starts) = gezogen(tm, frei)?;
+    let (alle, im_schritt, max, je_schritt) = if frei.start {
+        let alle = tm
+            .program_starts(frei.approval_id, None)
+            .map_err(|e| e.to_string())?;
+        let max = frei.plan.max_starts.unwrap_or(0);
+        (alle, starts, max, MAX_PROGRAM_STARTS)
+    } else {
+        let alle = alle_laeufe(tm, frei.approval_id)?;
+        (alle, laeufe, frei.plan.max_laeufe, MAX_CHECK_RUNS)
+    };
+    let rest = max.saturating_sub(alle);
+    Ok(match &frei.schritt {
+        Some(_) => rest.min(je_schritt.saturating_sub(im_schritt)),
+        None => rest,
+    })
+}
+
+/// Grund, wenn kein Start mehr übrig ist oder, ohne eigene Zählung, nur noch die Läufe, die die Prüfung
+/// am Ende braucht.
 pub(crate) fn zu_wenige(tm: &TaskManager, frei: &Freigegeben) -> Result<Option<String>, String> {
-    let noetig = u32::try_from(frei.plan.rezepte.len()).unwrap_or(u32::MAX);
     let rest = uebrig(tm, frei)?;
+    if frei.start {
+        return Ok((rest == 0).then(|| {
+            "all program starts of this step are used. Check the code by reading it, then call \
+             proxy_verify__build"
+                .to_owned()
+        }));
+    }
+    let noetig = u32::try_from(frei.plan.rezepte.len()).unwrap_or(u32::MAX);
     Ok((rest <= noetig).then(|| {
         format!(
             "only {rest} check runs are left, and the final check needs them. Check the code by \
@@ -341,23 +384,30 @@ pub(crate) fn abgestuerzt(exit_code: u32) -> bool {
     (0xC000_0000..=0xCFFF_FFFF).contains(&exit_code)
 }
 
-/// Ausgabe und Exit-Code eines Starts.
-fn gelaufen(t: &Testausgabe, wandzeit_s: u32) -> String {
-    let ende = match t.ende.as_str() {
-        "normal" if abgestuerzt(t.exit_code) => format!(
-            "The program crashed, exit code {:#010X}",
-            t.exit_code
-        ),
+/// Wie ein Start endete. `wandzeit_s`: die Zeitgrenze, wenn die Antwort sie nennen soll.
+pub(crate) fn ende(t: &Testausgabe, wandzeit_s: Option<u32>) -> String {
+    match t.ende.as_str() {
+        "normal" if abgestuerzt(t.exit_code) => {
+            format!("The program crashed, exit code {:#010X}", t.exit_code)
+        }
         "normal" => format!("Exit code {}", t.exit_code.cast_signed()),
-        "wandzeit" | "cpuzeit" => format!(
-            "The program did not end and was stopped (time limit {wandzeit_s} seconds). Look for an \
-             endless loop"
-        ),
+        "wandzeit" | "cpuzeit" => match wandzeit_s {
+            Some(s) => format!(
+                "The program did not end and was stopped (time limit {s} seconds). Look for an \
+                 endless loop"
+            ),
+            None => "The program did not end and was stopped".to_owned(),
+        },
         "platte" => "The program was stopped because it wrote too much data".to_owned(),
         anders => format!("The program was stopped ({anders})"),
-    };
+    }
+}
+
+/// Ausgabe und Exit-Code eines Starts.
+fn gelaufen(t: &Testausgabe, wandzeit_s: u32) -> String {
     format!(
-        "{ende}.\n{}",
+        "{}.\n{}",
+        ende(t, Some(wandzeit_s)),
         diagnose::test_bericht(&t.ausgabe, MAX_DIAGNOSE_ZEILEN)
     )
 }
@@ -365,12 +415,28 @@ fn gelaufen(t: &Testausgabe, wandzeit_s: u32) -> String {
 const WEITER: &str = "Compare this with what the task asks for. A start is no evidence: when \
 everything is right, call proxy_verify__build before you finish.";
 
+/// Wie die Läufe heißen, die ein Start verbraucht.
+fn zaehlt_als(frei: &Freigegeben) -> &'static str {
+    if frei.start {
+        "program start"
+    } else {
+        "check run"
+    }
+}
+
 /// Antwort zu einem Start, den es mit denselben Dateien schon gab.
-pub(crate) fn wiederholt(s: &Start, l: &Kettenlauf, t: &Testausgabe, wandzeit_s: u32) -> Antwort {
+pub(crate) fn wiederholt(
+    s: &Start,
+    frei: &Freigegeben,
+    l: &Kettenlauf,
+    t: &Testausgabe,
+    wandzeit_s: u32,
+) -> Antwort {
+    let was = zaehlt_als(frei);
     Antwort {
         text: format!(
-            "The program already ran {} and exactly these files in check run {} of {}. It was not \
-             started again and no check run was used.\n{}\n{WEITER}",
+            "The program already ran {} and exactly these files in {was} {} of {}. It was not \
+             started again and no {was} was used.\n{}\n{WEITER}",
             s.wie(),
             l.k,
             l.max_laeufe,
@@ -380,11 +446,27 @@ pub(crate) fn wiederholt(s: &Start, l: &Kettenlauf, t: &Testausgabe, wandzeit_s:
     }
 }
 
+/// Antwort, wenn ein gezogener Start nicht zu Ende kam.
+pub(crate) fn abgebrochen(frei: &Freigegeben, grund: &str, z: &prueflauf::Ziehung) -> Antwort {
+    if !frei.start {
+        return Antwort::nicht(grund, Some(z));
+    }
+    Antwort {
+        text: format!(
+            "Program start aborted: {grund}. Program start {} of {} was used and did not complete.",
+            z.k, z.max_laeufe
+        ),
+        fehler: true,
+    }
+}
+
 /// Hält den Start fest und gibt die Antwort. `app`: Zahl der Quellen des Programms.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn auswerten(
     tm: &mut TaskManager,
     task: &str,
     s: &Start,
+    frei: &Freigegeben,
     l: &Prueflauf,
     app: usize,
     wandzeit_s: u32,
@@ -399,7 +481,13 @@ pub(crate) fn auswerten(
         ereignis["ende"] = json!(t.ende);
         ereignis["exit_code"] = json!(t.exit_code);
     }
-    let verbrauch = format!("check run {} of {}, {} left", z.k, z.max_laeufe, z.rest);
+    let verbrauch = format!(
+        "{} {} of {}, {} left",
+        zaehlt_als(frei),
+        z.k,
+        z.max_laeufe,
+        z.rest
+    );
     let mut text = match (&lauf, &l.ergebnis) {
         (Some(t), _) => format!(
             "The program ran {} ({verbrauch}).\n{}\n{WEITER}",

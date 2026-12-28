@@ -152,7 +152,8 @@ prüft das Werkzeug selbst, und keine Regel hebt das auf:
 
 `proxy_verify__start` bekommt dieselben Aktionen wie der Prüflauf. Es startet nur das
 Programm aus `app` in der Sandbox, nur mit einem freigegebenen Prüfplan, der den Start
-nennt, und verbraucht einen Lauf.
+nennt. Nennt er auch `max_starts` (ADR-043), zählen Starts für sich, höchstens 8 je
+Schritt; sonst verbraucht jeder einen Lauf.
 
 ### Feste Sperre in eigenen Projekten (Schritt 6, ADR-037)
 

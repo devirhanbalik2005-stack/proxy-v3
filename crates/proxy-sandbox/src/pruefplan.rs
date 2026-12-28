@@ -288,6 +288,11 @@ pub struct Pruefplan {
     pub arbeitsordner: String,
     pub rezepte: Vec<Rezept>,
     pub max_laeufe: u32,
+    /// ADR-043: so viele Programmstarts (ein Lauf mit nur einem Testprogramm, das der Proxy erzeugt)
+    /// zusätzlich zu den Prüfläufen; sie zählen getrennt. Fehlt es, kostet ein Start einen Prüflauf.
+    /// Nur mit [`Rezept::testprogramme`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_starts: Option<u32>,
     pub gueltig_bis_ms: i64,
     pub broker: BrokerBindung,
     pub tabelle_version: u32,
@@ -1307,6 +1312,15 @@ impl Pruefplan {
         if !(1..=MAX_LAEUFE).contains(&self.max_laeufe) {
             return Err(format!("max_laeufe muss 1..{MAX_LAEUFE} sein"));
         }
+        if let Some(n) = self.max_starts {
+            if !(1..=MAX_LAEUFE).contains(&n)
+                || self.rezepte.iter().all(|r| r.testprogramme.is_none())
+            {
+                return Err(format!(
+                    "max_starts muss 1..{MAX_LAEUFE} sein und braucht ein Rezept mit testprogrammen"
+                ));
+            }
+        }
         let rest = self.gueltig_bis_ms.checked_sub(angefordert_ms);
         if !rest.is_some_and(|r| r > 0 && r <= MAX_GUELTIGKEIT_MS) {
             return Err(
@@ -1374,11 +1388,14 @@ impl Pruefplan {
     /// Größe und SHA-256, der Text steht in der kanonischen Form) ist genannt.
     pub fn zusammenfassung(&self) -> String {
         let mut t = format!(
-            "Pruefplan {} fuer {} ({}): hoechstens {} Laeufe, Broker {}",
+            "Pruefplan {} fuer {} ({}): hoechstens {} Laeufe{}, Broker {}",
             self.sha256().as_str(),
             self.projekt,
             self.arbeitsordner,
             self.max_laeufe,
+            self.max_starts
+                .map(|n| format!(" und dazu {n} Programmstarts"))
+                .unwrap_or_default(),
             self.broker.version
         );
         for r in &self.rezepte {
@@ -1493,6 +1510,7 @@ impl PlanVorlage {
             arbeitsordner: self.arbeitsordner.clone(),
             rezepte: self.rezepte.clone(),
             max_laeufe: self.max_laeufe.unwrap_or(STANDARD_LAEUFE),
+            max_starts: None,
             gueltig_bis_ms,
             broker: BrokerBindung::from(broker),
             tabelle_version,
@@ -1535,6 +1553,10 @@ pub fn ziehung_pruefen(
         .iter()
         .find_map(|r| r.lauf_zu(a))
         .ok_or("Auftrag ist kein Lauf eines Rezepts des Pruefplans")?;
+    // ADR-043: die Zählung der Programmstarts trägt keinen Lauf eines ganzen Rezepts
+    if z.start && !lauf.contains(':') {
+        return Err("Ziehung eines Programmstarts fuer ein ganzes Rezept".into());
+    }
     Ok((lauf, dateistand(&a.dateien)))
 }
 
@@ -2945,6 +2967,34 @@ mod tests {
         let t = anders.rezepte[0].testprogramme.as_mut().expect("t");
         t.muster[0] = s("unit/test_a*.c");
         assert_ne!(anders.sha256(), p.sha256());
+    }
+
+    /// ADR-043: `max_starts` steht nur dann in der kanonischen Form, wenn der Plan es nennt (die
+    /// Hashes ohne das Feld stehen in `kk_2_2_feste_hashes_je_version`), und braucht Testprogramme.
+    #[test]
+    fn max_starts_nur_mit_testprogrammen() {
+        let ohne = beispiel_v5();
+        assert!(!ohne.kanonisch().contains("max_starts"));
+        assert!(!ohne.zusammenfassung().contains("Programmstarts"));
+        let mut mit = ohne.clone();
+        mit.max_starts = Some(8);
+        mit.pruefen(JETZT).expect("gueltig");
+        assert_ne!(mit.sha256(), ohne.sha256());
+        let k = mit.kanonisch();
+        assert!(k.contains(r#""max_starts":8"#), "{k}");
+        assert_eq!(Pruefplan::aus_json(&k).expect("lesbar"), mit);
+        assert!(mit
+            .zusammenfassung()
+            .contains("Laeufe und dazu 8 Programmstarts, Broker"));
+        for n in [0, MAX_LAEUFE + 1] {
+            mit.max_starts = Some(n);
+            assert!(mit.pruefen(JETZT).is_err(), "{n}");
+        }
+        for mut p in [beispiel(), beispiel_v2(), beispiel_v3(), beispiel_v4()] {
+            p.max_starts = Some(1);
+            let g = p.pruefen(JETZT).expect_err("ohne Testprogramme");
+            assert!(g.contains("braucht ein Rezept mit testprogrammen"), "{g}");
+        }
     }
 
     #[test]

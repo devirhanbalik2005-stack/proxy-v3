@@ -862,7 +862,12 @@ fn plan_vorlegen(
                 )
             };
             drop(zugang);
-            v.plan(tm.store().now_ms(), &info, tabelle, &programme)?
+            let mut p = v.plan(tm.store().now_ms(), &info, tabelle, &programme)?;
+            // ADR-043: Programmstarts zählen für sich, mit derselben Grenze wie die Prüfläufe
+            if crate::start::rezept(&p).is_some() {
+                p.max_starts = Some(tm.check_run_limit(task_id).map_err(|e| e.to_string())?);
+            }
+            p
         }
         (None, None) => return Err("--plan or --vorlage is required".into()),
     };
@@ -880,6 +885,7 @@ fn plan_vorlegen(
             "approval_id": a.id,
             "status": a.status.as_str(),
             "max_laeufe": plan.max_laeufe,
+            "max_starts": plan.max_starts,
             "gueltig_bis_ms": plan.gueltig_bis_ms,
             "fuehrt_programme_aus": plan.fuehrt_programme_aus(),
             "zusammenfassung": plan.zusammenfassung(),

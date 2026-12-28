@@ -239,13 +239,18 @@ struct Verlauf {
     da: bool,
 }
 
+/// Hält das Ereignis `kind` fest, dass das Modell eine Datei geändert oder gelöscht hat?
+pub(crate) fn ist_aenderung(kind: &str) -> bool {
+    [EREIGNIS_GEAENDERT, EREIGNIS_GELOESCHT].contains(&kind)
+}
+
 /// Änderungen und Löschungen der Tasks `tasks` in ihrer Reihenfolge.
 fn eintraege(tm: &TaskManager, tasks: &[&str]) -> Result<Vec<(bool, Value)>, String> {
     let mut alle = Vec::new();
     for t in tasks {
         alle.extend(tm.store().task_events(t).map_err(|e| e.to_string())?);
     }
-    alle.retain(|e| [EREIGNIS_GEAENDERT, EREIGNIS_GELOESCHT].contains(&e.kind.as_str()));
+    alle.retain(|e| ist_aenderung(&e.kind));
     alle.sort_by_key(|e| e.seq);
     Ok(alle
         .iter()

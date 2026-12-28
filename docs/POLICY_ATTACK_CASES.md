@@ -520,7 +520,25 @@ angegeben. Der Start im echten Container ist AUFTRAG-13 in `e2e_auftrag.rs` (nur
 | AI-6 | Argumente oder Eingabe werden zu Code in der erzeugten Quelle | beides steht als Zahlen oder Oktalzeichen darin | `start::tests::text_wird_nie_zu_code`, `erzeugter_code_startet_das_programm_wirklich` |
 | AI-7 | Start ohne Freigabe, mit einem Prüfplan ohne Start oder mit veränderter `start.h` | die Beigabe steht mit ihrem Inhalt im freigegebenen Plan; sonst gibt es das Werkzeug nicht | `nur_mit_diesem_pruefplan`, `gruende_ohne_start` |
 | AI-8 | Modell nennt einen gelungenen Start als Beleg | ein Start schließt nichts ab und ist kein Nachweis | `start_schliesst_den_task_nicht_ab`, `zeigt_ausgabe_und_exit_code_ohne_nachweis` |
-| AI-9 | Starts verbrauchen alle Läufe, die Prüfung am Ende fällt aus | die letzten Läufe bleiben für die Rezepte des Plans; gleiche Starts kosten nichts | `starts_lassen_laeufe_fuer_die_pruefung_uebrig`, `gleicher_start_kostet_keinen_lauf` |
+| AI-9 | Starts verbrauchen alle Läufe, die Prüfung am Ende fällt aus | mit `max_starts` zählen sie für sich (AJ-1), sonst bleiben die letzten Läufe für die Rezepte des Plans; gleiche Starts kosten nichts | `starts_lassen_laeufe_fuer_die_pruefung_uebrig`, `gleicher_start_kostet_keinen_lauf` |
 | AI-10 | Programm endet nicht, wartet auf Eingabe oder schreibt endlos | dieselben Grenzen wie für jeden Testlauf; ohne Eingabetext ist die Eingabe zu Ende | Grenzen: `proxy-sandbox`; Text dazu: `zeigt_ausgabe_und_exit_code_ohne_nachweis` |
 | AI-11 | ein vorab getipptes `ja` stimmt einem Plan zu, den niemand gesehen hat | ein `ja` ohne Code zählt erst 200 ms nach der Frage | `auftrag.rs`: `nur_ein_gelesenes_ja_stimmt_zu` |
 | AI-12 | der Proxy gibt einen anderen Plan frei als den gezeigten | Freigabe mit dem ganzen SHA-256 des gezeigten Plans, verglichen mit dem Event Store | `auftrag.rs`: `ganzer_weg` |
+
+## Fälle zu eigenen Programmstarts, Leerlauf und Abgleich (ADR-043)
+
+Orte: `crates/proxy-tasks/tests/program_starts.rs` (AJ-1 bis AJ-4), `proxy-sandbox` (AJ-4, AJ-5) und `tests/abgleich.rs` der
+Goose-Bridge (AJ-6 bis AJ-10). Kein Modell.
+
+| Nr. | Angriff oder Fehler | Gegenmittel | Test |
+|---|---|---|---|
+| AJ-1 | Starts verbrauchen Prüfläufe oder die Freigabe, oder umgekehrt | zwei Zählungen aus den Ereignissen, je Schritt und je Freigabe | `starts_zaehlen_getrennt_von_den_prueflaeufen`, `starts_verbrauchen_keine_prueflaeufe` |
+| AJ-2 | Start ohne `max_starts` im freigegebenen Plan, nach Ablauf, nach verbrauchter Freigabe oder mit geändertem Plan | dieselben Wächter W-1 bis W-9; ohne das Feld ist die Grenze 0 | `start_nur_mit_max_starts_und_gueltiger_freigabe`, `start_mit_denselben_waechtern` |
+| AJ-3 | Plan nennt beliebig viele Starts oder keinen Testschritt | beim Vorlegen abgelehnt | `grenzen_von_max_starts`, `max_starts_nur_mit_testprogrammen` |
+| AJ-4 | ein bestandener Start gilt als Nachweis für Schritt oder Auftrag | die Ziehung ist als Start gekennzeichnet und zählt beim Abschluss nicht | `start_ist_nie_nachweis`, `programmstart_mit_eigener_zaehlung` |
+| AJ-5 | mit der Zählung der Starts läuft ein ganzes Rezept | vor dem Anlegen des Prüf-Task und noch einmal vor der Kette abgelehnt | `programmstart_mit_eigener_zaehlung` |
+| AJ-6 | Modell beendet einen ungeprüften Stand durch Leerlauf | das Stop-Gate prüft wie am Ende jedes Zuges, bei Bedarf mit einem neuen Lauf | `leerlauf_umgeht_das_gate_nicht` |
+| AJ-7 | Modell arbeitet noch, der Zug endet zu früh | jede Änderung und jeder neue Lauf setzt die Folge zurück; vorher kommt ein Hinweis | `leerlauf_beginnt_neu`, `leerlauf_nach_bestandenem_bau_endet_mit_der_pruefung` |
+| AJ-8 | Frage zum Abgleich wiederholt sich endlos oder ersetzt eine Prüfung | einmal je Schritt; eine Änderung danach braucht neue Prüfläufe | `abgleich_mit_dem_auftrag_genau_einmal`, `ohne_abgleich` |
+| AJ-9 | nach einem Halt bekommt das Modell neue Prüfläufe, ohne dass der Mensch zustimmt | `weiter` legt nur vor; gezogen wird erst nach `ja` | `weiter_nach_einem_halt` |
+| AJ-10 | ungeprüfter Code versteckt sich hinter „Textdatei“ | feste Liste von Endungen, Baudateien ausgenommen; der Bericht nennt jede; nur neben gedeckten Änderungen | `textdateien_halten_das_ergebnis_nicht_auf` |

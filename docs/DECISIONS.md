@@ -2479,3 +2479,52 @@ nicht anders angegeben.
   GCC), `planform::tests`, `tests/auftrag.rs`. Lokal (Linux): Kern 502 bestanden, 0 fehlgeschlagen, 3 ignoriert; Anbindung 587
   bestanden, 0 fehlgeschlagen, 4 ignoriert; Format und Clippy PASS, Clippy auch für Windows. `start.h` mit MinGW gebaut und
   unter Wine ausgeführt: PASS. NOT_EXECUTED: Start im echten AppContainer (AUFTRAG-13 in der Windows-CI), echtes Modell.
+
+## ADR-043: Ende im Leerlauf, eigene Programmstarts, Abgleich mit dem Auftrag, Textdateien
+
+- **Status:** Freigegeben am 28.12.2026, 21:11 (Karte „Vier Korrekturen, danach K3“). Umgesetzt, noch nicht abgenommen.
+  ADR-042 ist für einen anderen Zweig vergeben.
+- **Kontext:** Praxisprobe vom 28.12.2026, 20:42 bis 21:07 (Stand `547e57c`, echtes Modell, echter Broker): 3 von 4 Aufträgen
+  inhaltlich richtig, 9 Entscheidungen des Menschen (Ziel höchstens 8). 182 von 365 Werkzeugaufrufen riefen nur ein bekanntes
+  Ergebnis noch einmal ab, bei Auftrag 1 rund 150 von 200 Sekunden. Bei Auftrag 3 hielt der Proxy an, weil Programmstarts die
+  8 Prüfläufe mit verbraucht hatten. Auftrag 1 war gebaut und getestet und trotzdem falsch: `20.0 C = 68.0 F` statt `68.0 F`,
+  und `abc C` ergab `0.0 C = 32.0 F` mit Exit-Code 0. Die erste Ausgabe hatte das Modell gesehen und nicht mit dem Auftrag
+  verglichen, mit einer falschen Zahl hatte es das Programm nie gestartet. Auftrag 4 war richtig, hieß aber „nicht
+  geprüft“, weil sich seine Beschreibung nicht übersetzen lässt.
+- **Entscheidung (Leerlauf):** `ohne_lauf` zählt Antworten ohne neuen Lauf auf `build` (bestanden) und `start` (gleicher Start)
+  in Folge. Die Folge beginnt neu, sobald eine Datei geändert, ein Lauf gezogen, der Zug am Stop-Gate geprüft oder ein anderer
+  Plan freigegeben ist. Ab dem dritten Mal fragt die Antwort nach dem, was laut Auftrag fehlt. Beim sechsten Mal prüft das
+  Stop-Gate, als hätte das Modell den Zug beendet. Über „fertig“ entscheidet also weiter nur das Stop-Gate.
+- **Entscheidung (Programmstarts):** Ein Prüfplan darf `max_starts` nennen, mit denselben Grenzen wie `max_laeufe`: 8 je Schritt,
+  32 je Freigabe. `draw_program_start` durchläuft dieselben Wächter wie `draw_check_run_for`, zählt aber für sich. Ein Start
+  verbraucht keinen Prüflauf und keine Freigabe, und seine Ziehung (`start: true` in `approval.drawn`) ist nie ein Nachweis,
+  weder für einen Schritt noch für den Auftrag. Sie trägt nur einen Lauf mit einem einzelnen Testprogramm. `plan vorlegen`
+  setzt das Feld, wenn der Plan einen Start erlaubt, und die Frage an den Menschen nennt die Zahl. Ohne das Feld ist alles wie
+  bisher, auch der Hash.
+- **Entscheidung (`weiter` nach einem Halt):** Die erste Wahl ist jetzt `weiter`. Der Proxy legt denselben Auftrag ohne
+  Modellaufruf und ohne Frage nach einem Grund wieder als einen Schritt vor, der bei den vorhandenen Dateien beginnt. Neue
+  Prüfläufe gibt es weiter erst mit `ja` zu diesem Plan. `neu` (Modell teilt auf), `abbrechen` und `pause` bleiben.
+- **Entscheidung (Abgleich):** Hat der letzte offene Schritt alles bestanden, stellt das Stop-Gate einmal eine Frage
+  (`ABGLEICH`, Modul `abgleich`): Auftrag, geänderte Dateien und Ausgaben der letzten Starts nebeneinander, jedes Beispiel und
+  jede falsche Eingabe vergleichen. Die Antwort belegt nichts und nimmt keinen Nachweis weg. Die Frage entfällt ohne
+  `max_starts`, ohne Änderung am Programm, wenn kein Prüflauf für eine Korrektur übrig ist, und wenn das Modell zuletzt einen
+  Aufruf nur als Text schrieb (der Bericht nennt ihn sonst nicht mehr).
+- **Entscheidung (Textdateien):** Geänderte Dateien mit den Endungen `.md`, `.markdown`, `.txt`, `.rst`, `.adoc` halten das
+  Ergebnis nicht mehr auf, wenn der Prüflauf daneben Geändertes gedeckt hat. Der Bericht nennt sie und bittet, sie anzusehen.
+  Der Task endet wie bisher mit `COMPLETED_WITH_WARNINGS`. `CMakeLists.txt` und `requirements*` sind keine Textdateien. Hat das
+  Modell nur Texte geändert, bleibt es bei „nicht geprüft“.
+- **Folgen:** Je Freigabe laufen bis zu 32 Programme mehr in der Sandbox, jedes mit den bisherigen Grenzen. Der Abgleich kostet
+  einen Modellaufruf und oft einige Starts. Ob er Fehler wie in Auftrag 1 findet, hängt vom Modell ab. In den Messungen K2 und
+  K3 nennen Regeln und Pläne weder Start noch `max_starts`; dort wirkt nur die Regel zum Leerlauf.
+- **Verworfen:** Ausgaben durch den Proxy mit Beispielen vergleichen lassen (er müsste den Auftrag verstehen), den Zug nach dem
+  ersten wiederholten `build` beenden (das Modell liest danach oft noch und schreibt weiter), `max_laeufe` erhöhen (Starts
+  könnten der Prüfung am Ende weiter die Läufe nehmen), neue Prüfläufe ohne Zustimmung.
+- **Nicht geändert:** Goose und seine Patches, Broker, Isolation, Richtlinie, Regeln der Projekte, Abhängigkeiten, Aufgabenpaket
+  und Messvorlagen. Erweitert sind `proxy-tasks` (zweite Zählung) und in `proxy-sandbox` nur das Format des Prüfplans und die
+  Wahl der Ziehung.
+- **Nachweis:** `crates/proxy-tasks/tests/program_starts.rs`, `max_starts_nur_mit_testprogrammen` und
+  `programmstart_mit_eigener_zaehlung` in `proxy-sandbox`, `tests/abgleich.rs` der Anbindung. Lokal (Linux): Kern
+  509 bestanden, 0 fehlgeschlagen, 3 ignoriert; Anbindung 596 bestanden, 0 fehlgeschlagen, 4 ignoriert; Format und Clippy
+  PASS, Clippy auch für Windows. 15 Gegenproben mit eingebauten Fehlern: 14 lassen einen Test scheitern, bei der letzten
+  (Frage ohne Grenze) endet er nicht. NOT_EXECUTED: echter AppContainer (Windows-CI), echtes Modell (Wiederholung der
+  Aufträge 1 und 3).
