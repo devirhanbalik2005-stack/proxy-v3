@@ -52,9 +52,11 @@ pub const MAX_WIEDERHOLT: usize = 3;
 /// Bei so vielen Ablehnungen ohne möglichen Lauf endet der Zug.
 pub const MAX_ABGELEHNT: usize = 2;
 /// Ab so vielen Aufrufen in Folge, die nichts Neues zeigen, fragt die Antwort nach dem, was fehlt.
-pub const LEERLAUF_HINWEIS: usize = 3;
-/// Bei so vielen prüft das Stop-Gate den Zug.
-pub const LEERLAUF_ENDE: usize = 6;
+/// Kleiner als [`LEERLAUF_ENDE`], damit der Hinweis vor dem Ende kommt.
+pub const LEERLAUF_HINWEIS: usize = 2;
+/// Bei so vielen prüft das Stop-Gate den Zug (ADR-044; bis dahin 6).
+pub const LEERLAUF_ENDE: usize = 3;
+const _: () = assert!(LEERLAUF_HINWEIS < LEERLAUF_ENDE);
 /// Höchstens so viele geänderte Dateien nennt die Antwort.
 const MAX_GENANNT: usize = 8;
 

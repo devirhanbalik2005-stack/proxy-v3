@@ -924,8 +924,8 @@
   vorgelegt. Das Rezept der Tests liest auch `app`, darum laufen die Tests auch nach einer Änderung nur dort.
 - Bericht nach gescheiterten Tests (ADR-042): Ein Absturz heißt Absturz, mit Art und Test. Zeilen bestandener Tests fehlen,
   die Zeilen im Code um die gemeldeten Stellen stehen dabei. `alle.c` neuer Projekte nennt jedes Testprogramm.
-- ADR-043: Ruft das Modell sechsmal in Folge nur bekannte Ergebnisse ab, prüft das Stop-Gate wie am Ende des Zuges. Vorher
-  liefen solche Schleifen bis zur Grenze der Runden.
+- ADR-043, ADR-044: Ruft das Modell dreimal in Folge nur bekannte Ergebnisse ab, prüft das Stop-Gate wie am Ende des
+  Zuges. Vorher liefen solche Schleifen bis zur Grenze der Runden.
 
 ### Behoben
 - Event Store: Eine Verbindung wartet nicht mehr vergeblich, während eine andere ohne Pause schreibt („database

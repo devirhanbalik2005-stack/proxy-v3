@@ -2531,6 +2531,7 @@ nicht anders angegeben.
   in Folge. Die Folge beginnt neu, sobald eine Datei geändert, ein Lauf gezogen, der Zug am Stop-Gate geprüft oder ein anderer
   Plan freigegeben ist. Ab dem dritten Mal fragt die Antwort nach dem, was laut Auftrag fehlt. Beim sechsten Mal prüft das
   Stop-Gate, als hätte das Modell den Zug beendet. Über „fertig“ entscheidet also weiter nur das Stop-Gate.
+  **Zahlen geändert durch ADR-044:** Hinweis beim zweiten, Prüfung beim dritten Mal.
 - **Entscheidung (Programmstarts):** Ein Prüfplan darf `max_starts` nennen, mit denselben Grenzen wie `max_laeufe`: 8 je Schritt,
   32 je Freigabe. `draw_program_start` durchläuft dieselben Wächter wie `draw_check_run_for`, zählt aber für sich. Ein Start
   verbraucht keinen Prüflauf und keine Freigabe, und seine Ziehung (`start: true` in `approval.drawn`) ist nie ein Nachweis,
@@ -2564,3 +2565,28 @@ nicht anders angegeben.
   PASS, Clippy auch für Windows. 15 Gegenproben mit eingebauten Fehlern: 14 lassen einen Test scheitern, bei der letzten
   (Frage ohne Grenze) endet er nicht. NOT_EXECUTED: echter AppContainer (Windows-CI), echtes Modell (Wiederholung der
   Aufträge 1 und 3).
+
+## ADR-044: Leerlauf endet beim dritten statt beim sechsten Mal
+
+- **Status:** Freigegeben am 29.12.2026, 21:25 (Karte „Leerlauf früher beenden“). Umgesetzt, noch nicht abgenommen.
+- **Kontext:** Messung K3 vom 29.12.2026 (Stand `79d207e`, ein Durchgang): 9 von 30 gelöst, 10 Läufe über der Tokengrenze, fünf
+  davon mit richtiger Lösung. In 15 Läufen war die Prüfung am endgültigen Dateistand bestanden; danach folgten im Mittel noch
+  6,3 Modellaufrufe und 107.000 Tokens. Nachgerechnet an den gespeicherten Verläufen, nicht gemessen: Mit einem Ende beim
+  dritten Mal wären A04, A07 und B05 mit denselben Dateien unter 400.000 Tokens geblieben (12 statt 9 von 30).
+- **Entscheidung:** `LEERLAUF_ENDE` ist 3 (bisher 6). `LEERLAUF_HINWEIS` ist 2 (bisher 3), damit die Antwort weiter vor dem Ende
+  nach dem fragt, was fehlt. Dass der Hinweis kleiner ist, prüft der Compiler. Was eine Folge neu beginnt und was das Stop-Gate
+  danach entscheidet, bleibt wie in ADR-043.
+- **Folgen:** In K3 und in der Praxisprobe vom 28.12.2026, 23:37 erreichten zwölf Folgen das dritte Mal. In keiner änderte das
+  Modell danach und vor der Entscheidung des Gate noch eine Datei oder startete das Programm mit neuen Angaben. Beim zweiten Mal
+  war das in A04 und B05 anders, darum endet der Zug dort noch nicht. Zählen heißt weiter: Aufrufe in Folge, auch gleiche
+  `build` verschiedener Rezepte und gleiche `start`. Wer mehr als zwei bekannte Ergebnisse nacheinander noch einmal abruft, wird
+  also früher geprüft als bisher.
+- **Verworfen:** Ende beim zweiten Mal (siehe Folgen); Ende beim dritten Mal ohne früheren Hinweis (das Modell erführe nie, dass
+  es im Kreis läuft).
+- **Nicht geändert:** Goose, Broker, Isolation, Richtlinie, Entscheidungen des Stop-Gate, Prüfpläne, Abhängigkeiten.
+- **Nachweis:** `leerlauf_endet_beim_dritten_mal` (neu, mit festen Zahlen), `leerlauf_nach_bestandenem_bau_endet_mit_der_pruefung`,
+  `leerlauf_umgeht_das_gate_nicht`, `leerlauf_beginnt_neu`, `modell_in_der_schleife_wird_fertig` in `tests/abgleich.rs`.
+  Angepasst: `bestanden_und_unveraendert_zieht_keinen_lauf` in `tests/ohne_lauf.rs` ruft weiter viermal auf und erwartet beim
+  dritten Mal die Prüfung. Lokal (Linux): Anbindung 608 bestanden, 0 fehlgeschlagen, 4 ignoriert; Format und Clippy PASS,
+  Clippy auch für Windows. Gegenproben: mit Grenze 6 scheitert der neue Test, mit Hinweis 3 übersetzt das Programm nicht.
+  NOT_EXECUTED: Windows-CI, echtes Modell.

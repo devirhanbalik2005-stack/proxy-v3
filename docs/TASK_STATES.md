@@ -107,7 +107,8 @@ Freigegeben am 11.12.2026 (F-E1 bis F-E4). Code: `crates/proxy-tasks/src/check_p
    `COMPLETED_WITH_WARNINGS`.
    ADR-043: Nennt der Plan `max_starts` und ist es der letzte offene Schritt, fragt das Gate nach bestandener
    Prüfung einmal nach dem Vergleich mit dem Auftrag (`ABGLEICH`); der Zug geht weiter, die Nachweise bleiben.
-   Ruft das Modell sechsmal in Folge nur bekannte Ergebnisse ab, prüft das Gate, als hätte es den Zug beendet.
+   Ruft das Modell dreimal in Folge nur bekannte Ergebnisse ab (ADR-044, vorher sechsmal), prüft das Gate, als hätte
+   es den Zug beendet.
 7. Context Engine (AP 4.H, H-V5, `proxy-goose-bridge::kontext`): Folgen drei Verdichtungen
    eines Task in `RUNNING` aufeinander, ohne dass sich dazwischen der Dateistand oder die letzte
    Entscheidung des Stop-Gate geändert hat, führt das System den Task mit derselben Funktion wie

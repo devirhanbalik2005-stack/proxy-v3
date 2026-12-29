@@ -11,11 +11,13 @@ use gemeinsam::pruefaufbau::{
     schreiben, version_fuer, Aufbau,
 };
 use gemeinsam::torlauf::{
-    ende, ereignisse, nachweis_not_verified, runde, runde_mit, stand_von, zugende_mit, zustand,
-    Ausgang,
+    ende, ereignisse, nachweis_not_verified, runde, runde_mit, stand_von, weiter, zugende_mit,
+    zustand, Ausgang,
 };
 use goose::conversation::message::Message;
-use proxy_goose_bridge::ohne_lauf::{EREIGNIS_OHNE_LAUF, MAX_ABGELEHNT, MAX_WIEDERHOLT};
+use proxy_goose_bridge::ohne_lauf::{
+    EREIGNIS_OHNE_LAUF, LEERLAUF_ENDE, MAX_ABGELEHNT, MAX_WIEDERHOLT,
+};
 use proxy_goose_bridge::pruefung::{Pruefung, EREIGNIS_TOR, STILLSTAND_LAEUFE};
 use proxy_policy::fs::FakeFs;
 use proxy_sandbox::harness::SandboxDienst;
@@ -129,7 +131,7 @@ async fn bestanden_und_unveraendert_zieht_keinen_lauf() {
     let c = client().await;
     let r = bau!(c, a);
     assert!(r.text.starts_with("PASS: recipe 'lib' built"), "{}", r.text);
-    // weniger als LEERLAUF_ENDE Mal: der Zug geht weiter (ADR-043)
+    // Beim LEERLAUF_ENDE-ten Mal prüft das Gate, sonst geht der Zug weiter (ADR-043, ADR-044)
     for i in 1..=MAX_WIEDERHOLT + 1 {
         let r = bau!(c, a);
         assert!(!r.fehler, "{}", r.text);
@@ -157,10 +159,15 @@ async fn bestanden_und_unveraendert_zieht_keinen_lauf() {
                 &json!("PASS"),
                 &json!("t1.pruef-1"),
                 &json!(i),
-                &json!(false)
+                &json!(i == LEERLAUF_ENDE)
             )
         );
-        assert!(matches!(runde_mit(&a, nach_build()).await, Ausgang::Nicht));
+        let nach = runde_mit(&a, nach_build()).await;
+        if i == LEERLAUF_ENDE {
+            assert!(weiter(nach).contains("no file was changed in this task"));
+        } else {
+            assert!(matches!(nach, Ausgang::Nicht), "{i}");
+        }
     }
     assert_eq!(kinder(&a), vec![(s("t1.pruef-1"), TaskState::Completed)]);
     assert!(ende(runde(&a).await).starts_with("Proxy check passed"));

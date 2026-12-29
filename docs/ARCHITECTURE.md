@@ -228,15 +228,16 @@ laufen; das Programm ruft `vorlagen/projekt/start.h` auf, eine Beigabe des freig
 ADR-043 schließt den Kreis nach einem Halt und am Ende:
 
 ```
-Schritt ──► nur noch bekannte Ergebnisse (6 in Folge) ──► Stop-Gate ◄── Modell will enden
+Schritt ──► nur noch bekannte Ergebnisse (3 in Folge) ──► Stop-Gate ◄── Modell will enden
    ▲                                                         │ bestanden, letzter offener Schritt
    ├──────────── einmal: Auftrag und Ausgaben vergleichen ◄──┤
    │                                                         ├──► fertig
    └── `ja` ◄── derselbe Auftrag als ein Schritt ◄── `weiter` ◄── nicht verifiziert
 ```
 
-`src/abgleich.rs` stellt die Frage am Ende, `src/ohne_lauf.rs` zählt den Leerlauf. Programmstarts haben mit `max_starts` im
-Prüfplan eine eigene Zählung in `proxy-tasks`; der Broker sieht weiter nur GCC-Ketten und Prüflinge.
+`src/abgleich.rs` stellt die Frage am Ende, `src/ohne_lauf.rs` zählt den Leerlauf (Grenze seit ADR-044: 3).
+Programmstarts haben mit `max_starts` im Prüfplan eine eigene Zählung in `proxy-tasks`; der Broker sieht weiter nur
+GCC-Ketten und Prüflinge.
 
 ## proxy-diagnostics (AP 4.L, ADR-032)
 

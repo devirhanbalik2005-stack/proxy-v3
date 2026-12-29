@@ -116,7 +116,7 @@ fn mitten_im_zug(werkzeug: &str, geschrieben: &str) -> Vec<Message> {
 // Leerlauf
 
 /// Auftrag 1 der Probe: 57 `build` am Stück nach einem bestandenen Lauf. Jetzt fragt die Antwort beim
-/// dritten Mal nach dem, was fehlt, und beim sechsten prüft das Gate. Es prüft wirklich: Das Rezept
+/// zweiten Mal nach dem, was fehlt, und beim dritten prüft das Gate. Es prüft wirklich: Das Rezept
 /// `tests` war noch offen.
 #[tokio::test]
 async fn leerlauf_nach_bestandenem_bau_endet_mit_der_pruefung() {
@@ -151,6 +151,30 @@ async fn leerlauf_nach_bestandenem_bau_endet_mit_der_pruefung() {
     let tore = ereignisse(&f.a, EREIGNIS_TOR);
     assert_eq!(tore.len(), 1);
     assert_eq!(tore[0]["ergebnis"], "PASS");
+}
+
+/// ADR-044, Messung K3: Beim zweiten Mal kommt der Hinweis, beim dritten prüft das Gate. Die Zahlen stehen
+/// hier fest, damit eine andere Grenze auffällt.
+#[tokio::test]
+async fn leerlauf_endet_beim_dritten_mal() {
+    let f = Fall::neu("leer-drei", None);
+    let c = client().await;
+    f.bau(&c).await;
+    // Die geschriebene Datei festhalten, sonst beginnt die Folge mit der nächsten Runde neu
+    let n = runde_mit(&f.a, mitten_im_zug("read", "src/a.c")).await;
+    assert!(matches!(n, Ausgang::Nicht), "{n:?}");
+    let r = f.bau(&c).await;
+    assert!(!r.text.contains("in a row"), "{}", r.text);
+    let r = f.bau(&c).await;
+    assert!(r.text.contains("call number 2 in a row"), "{}", r.text);
+    assert!(r.text.contains("write it now"), "{}", r.text);
+    let n = runde_mit(&f.a, mitten_im_zug(BAUEN_VOLL, "src/a.c")).await;
+    assert!(matches!(n, Ausgang::Nicht), "{n:?}");
+    let r = f.bau(&c).await;
+    assert!(r.text.contains("call number 3 in a row"), "{}", r.text);
+    assert!(r.text.contains("The turn ends here"), "{}", r.text);
+    let t = ende(runde_mit(&f.a, mitten_im_zug(BAUEN_VOLL, "src/a.c")).await);
+    assert!(t.starts_with("Proxy check passed"), "{t}");
 }
 
 /// Das Ende eines Leerlaufs ist keine Abkürzung: Hat das Modell nichts geändert, gilt die Rückfrage wie
