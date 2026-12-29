@@ -61,6 +61,25 @@ PROXY_REGEN_DOCS=1 cargo test -p proxy-tasks --test tasks doc_table
 PROXY_REGEN_DOCS=1 cargo test -p proxy-policy --test attack_cases doc_table
 ```
 
+## Kontextbilder
+
+`goose-bridge/crates/proxy-goose-bridge/tests/kontextbild.rs` vergleicht in sechs Lagen eines
+Auftrags die ganze Anfrage an das Modell mit den Dateien in `tests/daten/kontextbild/`: neuer
+Auftrag, Baufehler, Absturz im Test, Formfehler, Verdichtung, `weiter`. Systemtext und Werkzeugliste
+sind überall gleich und liegen je einmal ab. Platzhalter stehen nur für den Ordner des Tests,
+Kennungen, SHA-256, Zeiten und den Namen des Betriebssystems.
+
+Schlägt der Test fehl, nennt er die erste abweichende Zeile. War die Änderung nicht gewollt, liegt der
+Fehler im Programm. War sie gewollt, die Bilder erneuern, in `goose-bridge/`:
+
+```sh
+PROXY_KONTEXTBILD_NEU=1 cargo test --locked -p proxy-goose-bridge --test kontextbild
+git diff -- crates/proxy-goose-bridge/tests/daten/kontextbild
+```
+
+Den Unterschied wie Code durchsehen und mit der Änderung zusammen einchecken. Ist `CI` gesetzt, lehnt
+der Test das Erneuern ab.
+
 ## Prüfstufen der CI
 
 Entwickelt und abgenommen wird für Windows (ADR-034). Welche Prüfungen ein Push braucht, wählt der
