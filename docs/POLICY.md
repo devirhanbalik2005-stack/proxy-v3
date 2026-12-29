@@ -138,6 +138,11 @@ sie je Auftrag außerhalb des Projekts ab:
   Arbeitsplan einreichen (nur beim Planen), einen neuen Plan verlangen (nur im
   Schritt). Alles andere ist ohne Regel verboten.
 
+**Beispiele zu jeder Regel.** `goose-bridge/crates/proxy-goose-bridge/tests/regelbeispiele.rs`
+hat zu jeder Regel einen Fall, der sie trifft, und einen, der sie knapp verfehlt, mit und ohne
+Zugriff auf die Laufwerke. Eine neue Regel braucht dort neue Beispiele, sonst schlägt der Test fehl.
+Selbst geschriebene Dateien für `--regeln` prüft er nicht; dafür gibt es `proxy policy check`.
+
 ### Löschen und Starten (ADR-041)
 
 `proxy_files__delete` braucht das Recht zum Schreiben auf genau diesen Pfad. Danach
