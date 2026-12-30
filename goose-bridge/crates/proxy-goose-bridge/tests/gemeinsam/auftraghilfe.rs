@@ -96,6 +96,10 @@ impl Gespraech {
 // ---------------------------------------------------------------------------------------------
 // Broker
 
+/// Ausgabe eines Laufs, in dem `tests/test_mal.c` abstürzt.
+const ABSTURZ_AUSGABE: &[u8] = b"[ RUN  ] tests/test_beispiel.c\n[  OK  ] tests/test_beispiel.c\n\
+[ RUN  ] tests/test_mal.c\n";
+
 /// Testbroker je Start neu aus dem Journal des vorigen, mit GCC-Modell und ausführbarem Prüfling.
 #[derive(Default)]
 pub struct Journalquelle {
@@ -149,6 +153,10 @@ impl Journalquelle {
         let inhalt = ablage.inhalt();
         broker.einzellauf = Some(Box::new(move |_| {
             let prog = inhalt.lock().expect("ablage").clone().unwrap_or_default();
+            // CX-B: Absturz wie in Windows (0xC0000005), mit den Zeilen des Gerüsts `alle.c` davor
+            if String::from_utf8_lossy(&prog).contains("TEST_ABSTURZ") {
+                return (0xC000_0005, ABSTURZ_AUSGABE.to_vec());
+            }
             match pruefling_modell(&prog) {
                 (0, _) => (0, b"test programs passed: 2\n".to_vec()),
                 rot => rot,
