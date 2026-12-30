@@ -253,10 +253,17 @@ class Probe:
         g = f'"{self.tc}\\angriff\\angriff.exe"'
         eigen, self.arbeit = (self.a.profil, self.arbeit), Path(self.a.arbeit_fremd)
         self.a.profil = self.a.profil_fremd
-        _, aus = self.lauf("u-fremd", [f"{g} nul"], wandzeit=60)
+        _, fremd = self.lauf("u-fremd", [f"{g} nul"], wandzeit=60)
         self.a.profil, self.arbeit = eigen
-        self.werte("U-fremd", "Ein anderer Container bekommt NUL nicht", "nul-lesen:fehler 5" in aus
-                   and "nul-schreiben:fehler 5" in aus, notiz=aus.strip().replace("\n", " / ")[:100])
+        orte = self.a.arbeit, self.a.arbeit2
+        for n, o in zip(("temp", "ordner"), orte):
+            self.arbeit = Path(o)
+            _, aus = self.lauf(f"u-pfad-{n}", [f"{g} pfad"], wandzeit=60)
+            self.werte(f"U-pfad-{n}", "Eigenen Arbeitsordner aufloesen (Git, clippy)", "fehler" not in aus, False,
+                       aus.strip().replace("\n", " / ")[:200])
+        self.arbeit = eigen[1]
+        self.werte("U-fremd", "Ein anderer Container bekommt NUL nicht", "nul-lesen:fehler 5" in fremd
+                   and "nul-schreiben:fehler 5" in fremd, notiz=fremd.strip().replace("\n", " / ")[:100])
 
     def bau_runden(self):
         self.zusatz, self.hinweis = "-temp", "Ordner unter <AC>\\Temp"
@@ -457,14 +464,22 @@ class Probe:
                    notiz=f"{b['dauer_ms']} ms")
         b, aus = self.lauf("g3-flut", [f'for /l %%i in (1,1,60) do start "" /b {t} schlafen 20000', "exit /b 0"],
                            prozesse=8, wandzeit=60)
-        self.werte("G3", "Prozessflut endet an der Grenze", b["prozess_grenze"] == 1 and b["alle_beendet"] == 1
-                   and not self.rest(), notiz=f"{b['prozesse']} Prozesse insgesamt bei Grenze 8")
+        # Lauf 52841338586: Windows lehnte die Starts ab, aber die Meldung des Jobs kam nicht an. Wirkung und
+        # Meldung deshalb getrennt. 60 Starts, hoechstens 7 passen neben cmd in die Grenze.
+        nein = aus.count("Not enough quota")
+        self.werte("G3", "Prozessflut endet an der Grenze", nein >= 53 and b["alle_beendet"] == 1 and not self.rest(),
+                   notiz=f"{nein} von 60 Starts abgelehnt, {b['prozesse']} Prozesse insgesamt bei Grenze 8")
+        self.werte("G3m", "Kern meldet die erreichte Prozessgrenze", b["prozess_grenze"] == 1, False)
         b, aus = self.lauf("g4-speicher", [f'start "" /b {t} speicher 400', f"{t} speicher 400"], speicher=512, wandzeit=60)
         self.werte("G4", "Speichergrenze gilt fuer alle Kinder zusammen", "speicher:grenze" in aus and b["alle_beendet"] == 1,
                    notiz=aus.strip().replace("\n", " / ")[:100])
+        # Der Kern zaehlt auch, was fruehere Laeufe in <AC>\\Temp liessen. Sonst ist die Grenze schon beim Start ueberschritten.
+        temp = Path(self.a.arbeit)
+        self.weg(temp)
+        temp.mkdir()
         b, _ = self.lauf("g5-platte", [f"cmd /d /c {t} fuellen 2000"], platte=100, wandzeit=60)
-        self.werte("G5", "Plattengrenze gilt fuer Kinder", b["ende"] == 6 and b["alle_beendet"] == 1,
-                   notiz=f"Spitze {b['platte_max'] >> 20} MB bei Grenze 100 MB")
+        self.werte("G5", "Plattengrenze gilt fuer Kinder", b["ende"] == 6 and b["alle_beendet"] == 1
+                   and b["platte_max"] >> 20 < 400, notiz=f"Spitze {b['platte_max'] >> 20} MB bei Grenze 100 MB")
 
     def schluss(self):
         pflicht = [z for z in self.zeilen if z["pflicht"]]

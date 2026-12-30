@@ -15,6 +15,7 @@
  *   ereignis <name>  oeffnet ein benanntes Ereignis eines Prozesses ausserhalb (G-20)
  *   breakaway-job    Gegenprobe zu ausbruch: dasselbe in einem Job, der das Loesen erlaubt
  *   warte <ms>       wartet
+ *   pfad             loest den Arbeitsordner auf den Wegen auf, die Git und Rust (canonicalize) benutzen
  *   frei <exe> ...   startet das Programm losgeloest (DETACHED_PROCESS, eigene Gruppe) und wartet nicht
  */
 #ifndef WIN32_LEAN_AND_MEAN
@@ -155,6 +156,31 @@ static int BreakawayJob(const wchar_t *selbst)
     return Meldung("breakaway-job", e == 0, e);
 }
 
+static int Pfad(void)
+{
+    wchar_t ort[MAX_PATH], lang[MAX_PATH];
+    HANDLE h;
+    DWORD n = GetCurrentDirectoryW(MAX_PATH, ort);
+    if (n == 0 || n >= MAX_PATH) {
+        return Meldung("ort", 0, GetLastError());
+    }
+    n = GetLongPathNameW(ort, lang, MAX_PATH);
+    Meldung("langer-name", n != 0, GetLastError());
+    h = CreateFileW(ort, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL, OPEN_EXISTING,
+                    FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return Meldung("ordner-oeffnen", 0, GetLastError());
+    }
+    n = GetFinalPathNameByHandleW(h, lang, MAX_PATH, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    Meldung("endpfad-dos", n != 0, GetLastError());
+    n = GetFinalPathNameByHandleW(h, lang, MAX_PATH, FILE_NAME_OPENED | VOLUME_NAME_DOS);
+    Meldung("endpfad-dos-geoeffnet", n != 0, GetLastError());
+    n = GetFinalPathNameByHandleW(h, lang, MAX_PATH, FILE_NAME_NORMALIZED | VOLUME_NAME_NT);
+    Meldung("endpfad-nt", n != 0, GetLastError());
+    CloseHandle(h);
+    return 0;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     wchar_t zeile[2048], selbst[MAX_PATH];
@@ -224,6 +250,9 @@ int wmain(int argc, wchar_t **argv)
             return 2;
         }
         return BreakawayJob(selbst);
+    }
+    if (argc == 2 && wcscmp(argv[1], L"pfad") == 0) {
+        return Pfad();
     }
     if (argc == 3 && wcscmp(argv[1], L"warte") == 0) {
         Sleep(wcstoul(argv[2], NULL, 10));
