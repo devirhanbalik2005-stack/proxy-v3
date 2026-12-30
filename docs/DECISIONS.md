@@ -2482,7 +2482,8 @@ nicht anders angegeben.
 
 ## ADR-042: Verständliche Rückmeldungen und Formprüfung nach jeder Änderung
 
-- **Status:** Plan freigegeben am 28.12.2026, 21:08 (Karte „Ja, mit Projektvorlage“). Umgesetzt, noch nicht abgenommen.
+- **Status:** Plan freigegeben am 28.12.2026, 21:08 (Karte „Ja, mit Projektvorlage“). Umgesetzt,
+  abgenommen am 30.12.2026, 22:57 (Nachricht „alles freigeben“).
 - **Kontext:** In der Messung K2b stürzte in 12 von 52 gescheiterten Testläufen das Testprogramm ab. Der Bericht sagte dazu
   nur `exit 0xC0000005, normal`; das Modell suchte den Fehler teils in der Umgebung. Die Berichte bestanden fast ganz aus
   Zeilen bestandener Tests (1.880 Zeilen in 47 Berichten). Fünfmal schrieb das Modell ungültiges JSON und erfuhr es erst
