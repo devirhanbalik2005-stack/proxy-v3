@@ -42,6 +42,7 @@ extern "C" {
 #define SB_ZEILE_ZEICHEN    32767                      /* Befehlszeile: Grenze von CreateProcessW (AP 4) */
 #define SB_UMGEBUNG_ZEICHEN 4096                       /* Umgebungsblock, wie im PoC */
 #define SB_NAME_ZEICHEN     64                         /* AppContainer-Name, ohne Nullzeichen */
+#define SB_CARGO_WERT_ZEICHEN 128                      /* T-1b: CARGO_PKG_VERSION, CARGO_MANIFEST_DIR */
 
 /* Worauf das Warten endet (Paket 2). Beide Modi beenden am Ende ALLE Prozesse des Jobs. */
 typedef enum {
@@ -92,6 +93,10 @@ typedef struct {
     int kinder_erlaubt_nur_test;
     /* SB-5: Grenze fuer die Belegung von Arbeitsordner + <AC>\Temp in Bytes; 0 = keine (nur Tests). */
     unsigned long long platte;
+    /* T-1b (ADR-046): CARGO_PKG_VERSION und CARGO_MANIFEST_DIR fuer rustc. Beide gesetzt oder beide NULL
+     * (dann bleibt der Umgebungsblock wie bisher). Regeln: sb_umgebung_bauen_rust. */
+    const wchar_t *cargo_pkg_version;
+    const wchar_t *cargo_manifest_dir;
 } sb_auftrag;
 
 typedef struct {
@@ -153,6 +158,11 @@ int sb_umgebungswerte_ermitteln(sb_kontext *k);
 
 /* Umgebungsblock (UTF-16, sortiert, doppelt nullterminiert). n in Zeichen. 1 = in Ordnung. */
 int sb_umgebung_bauen(const sb_kontext *k, wchar_t *block, size_t n, const wchar_t *ordner, int modus);
+
+/* T-1b (ADR-046): Block von Modus 0, davor CARGO_MANIFEST_DIR und CARGO_PKG_VERSION. Die Namen stehen fest
+ * im Code. Werte: 1..128 Zeichen [A-Za-z0-9._+/-], ohne "..", nicht mit '/' am Anfang; sonst 0. */
+int sb_umgebung_bauen_rust(const sb_kontext *k, wchar_t *block, size_t n, const wchar_t *cargo_pkg_version,
+                           const wchar_t *cargo_manifest_dir);
 
 /* Haengt ein Argument so an eine Befehlszeile an, dass CommandLineToArgvW und die C-Laufzeit es
  * unveraendert zuruecklesen (Paket 2, B-3). Leere Argumente und Argumente mit Leerzeichen, Tab,

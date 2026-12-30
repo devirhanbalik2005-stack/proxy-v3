@@ -2627,3 +2627,42 @@ nicht anders angegeben.
   Clippy PASS (auch für Windows); D01 bis D05 weiter 25 von 25. 16 Gegenproben mit eingebauten Fehlern: alle erkannt.
   Am Endstand der Messaufgabe C05 findet `callers` von `from_str` 13 Aufrufe und 3 in Makros, das sind alle 16; vorher 0.
   NOT_EXECUTED: Windows-CI, `rustc` im Container, echtes Modell.
+
+## ADR-046: Rust-Kette im Broker (Broker 0.6.0)
+
+- **Status:** Freigegeben am 30.12.2026, 15:10 (Karte „Schritt 1 wie geplant freigeben“, Schritt 1 von T-1b). Umgesetzt, noch
+  nicht abgenommen.
+- **Kontext:** Die Probe aus ADR-045 hat gezeigt, dass `rustc` im vorhandenen Container ohne Kindprozess und ohne neue Rechte
+  übersetzt. Über den Broker geht das bisher nicht: Eine Kette nimmt nur C-Quellen an (`.rs` und `.rmeta` sind verboten), und
+  Programme aus dem Projektordner selbst brauchen zwei Werte, die sonst `cargo` setzt. In der Nachstellung mit den Messaufgaben
+  wurden mit diesen zwei Werten 27 von 27 Baufehlern gefunden, ohne sie 21.
+- **Entscheidung:**
+  1. **Eigene Art statt gemeinsamer Liste:** `kette_oeffnen` nimmt optional `"art":"rust"`. Ohne Angabe gilt alles wie in 0.5.0.
+     Jede Art hat eine eigene Liste von Dateiendungen: C wie bisher, Rust nur `.rs` als Eingabe und `.rmeta` als Ergebnis.
+  2. **Programm und Kette gehören zusammen:** `rustc` startet nur in der Rust-Kette, dort startet nichts anderes. Der Name ist
+     fest, die Datei dahinter bestimmt wie bisher die Konfiguration.
+  3. **Zwei feste Umgebungswerte:** `start` nimmt optional `umgebung` mit genau `CARGO_MANIFEST_DIR` und `CARGO_PKG_VERSION`, nur
+     in der Rust-Kette. Werte haben 1 bis 128 Zeichen aus einer festen Liste, ohne `..` und nicht mit `/` am Anfang. Ein Laufwerk
+     oder absoluter Pfad ist damit nicht darstellbar. Der Wert `.` steht für ein Paket direkt im Kettenordner.
+  4. **Doppelt geprüft:** Ob Programm, Werte und Art der Kette zusammenpassen, prüfen der Protokollteil und vor dem Start noch
+     einmal das Windows-Backend; die Zeichen der Werte prüfen der Protokollteil und der Kern, der den Umgebungsblock baut. Den
+     Ordner prüft das Backend vor jedem Schritt.
+- **Folgen:** Broker-Version 0.6.0 mit eigener Garantietabelle (ADR-016); G-21 und G-22 nennen die neuen Belege. Pläne nennen die
+  Version des Brokers; mit einem neuen Broker müssen sie neu vorgelegt werden. Das Protokoll bleibt psb/2: Ein älterer Broker
+  lehnt die neuen Felder ab, ein älteres Harness bemerkt keinen Unterschied. Das Journal ist unverändert und nennt weder Art noch
+  Werte. Der Broker prüft die Argumente von `rustc` nicht, wie bei `gcc`; was `rustc` darf, begrenzt der Container.
+- **Verworfen:** `.rs` und `.rmeta` in die vorhandene Liste aufnehmen (ein C-Schritt fände dann Rust-Dateien und umgekehrt);
+  beliebige Umgebungsvariablen (`RUSTC_WRAPPER`, `RUSTC_BOOTSTRAP`, `PATH` würden zu Angriffswegen); die zwei Werte fest
+  vorgeben (die Aufgaben brauchen den Ordner und die Version des jeweiligen Pakets); `cargo` im Container (startet Kindprozesse).
+- **Nicht geändert:** Goose, Richtlinie, Freigaben, Stop-Gate, Prüfpläne, Rezepte, Isolation, Rechte, Grenzen, Abhängigkeiten.
+  Der Proxy nutzt die Rust-Kette noch nicht; Rezept und Prüfplan wären Schritt 2 mit eigener Freigabe.
+- **Nachweis:** P-11 in `test_psb.c`, W-09 in `test_psb_win.c`, `test_umgebung_rust` in `test_kern.c`, K10 in `test_appcontainer.c`,
+  `anfragen_der_rust_kette_byte_gleich` und `werte_und_namen_der_rust_kette` in `proxy-sandbox`, `rustkette_e2e` in
+  `tests/e2e.rs`; dazu 5 gültige und 38 ungültige Beispielanfragen. Lokal (Linux): Protokolltest mit 27.678 Prüfungen ohne Fehler,
+  auch mit Speicher- und UB-Prüfung; der unveränderte Test des Standes davor besteht mit dem neuen Broker. Windows-Bau
+  (MinGW) ohne Warnungen, W-09 und die Umgebungstests unter Wine bestanden; dort scheitern dieselben Prüfungen wie ohne die
+  Änderung (Links und Container-Profil kennt Wine nicht). Kern 539 bestanden, 0 fehlgeschlagen, 4 ignoriert; Anbindung 609
+  bestanden, 0 fehlgeschlagen, 4 ignoriert; Format und Clippy PASS (Kern auch für Windows). 47 Gegenproben mit eingebauten
+  Fehlern: alle erkannt. Geänderte vorhandene Tests, nur die Versionsangabe: `gegenstelle_aus_hello`, `garantien_des_clients`,
+  `t4_gate_lehnt_ohne_mindestgarantie_ab` (die unbekannte Version heißt dort jetzt 9.9.9) und `tests/e2e_gcc.rs`.
+  NOT_EXECUTED: Windows-CI (K10, `rustkette_e2e`, GCC-Ketten mit 0.6.0), echtes `rustc` über den Broker.

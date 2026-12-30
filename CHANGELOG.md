@@ -854,8 +854,14 @@
 - ADR-043 (freigegeben am 28.12.2026, 21:11): Prüfpläne dürfen `max_starts` nennen; Programmstarts zählen dann für sich, höchstens
   8 je Schritt, und verbrauchen keine Prüfläufe. Am Ende vergleicht das Modell einmal jedes Beispiel des Auftrags mit der
   echten Ausgabe. Nach einem Halt genügen `weiter` und `ja`, um am selben Auftrag mit neuen Prüfläufen weiterzuarbeiten.
+- ADR-046 (freigegeben am 30.12.2026, 15:10): Broker 0.6.0 kennt eine eigene Kette für `rustc` (`"art":"rust"`, nur `.rs` und
+  `.rmeta`) mit zwei festen Umgebungswerten (`CARGO_MANIFEST_DIR`, `CARGO_PKG_VERSION`). In `proxy-sandbox` neu:
+  `kette_oeffnen_rust`, `datei_schreiben_rust`, `start_rust`, Garantietabelle für 0.6.0. Der Proxy nutzt die Kette noch nicht;
+  Rezepte und Prüfpläne gibt es weiter nur für C.
 
 ### Sicherheit
+- ADR-046: `rustc` startet nur in der Rust-Kette, dort startet nichts anderes. Beide Arten haben getrennte Listen erlaubter
+  Dateien; `.rs` und `.rmeta` bleiben in der C-Kette verboten. Andere Umgebungsvariablen nimmt der Broker nicht an.
 - Schritt 6b: Der Proxy selbst, Windows, installierte Programme, `AppData` und Zugangsdaten sind auch zum Lesen gesperrt, auf
   jedem Laufwerk und gegen jede Zustimmung (AH-1 bis AH-13).
 - Schritt 6: feste Sperre in eigenen Projekten, in jeder Tiefe und durch keine Regel aufzuheben: `.git`, Dateien mit
@@ -952,6 +958,8 @@
   (ADR-043). Der Bericht nennt sie weiter.
 
 ### CI
+- `rustkette_e2e` im Job `broker-e2e` (ADR-046): Rust-Kette mit echtem Broker und Container, mit dem Testprogramm unter dem
+  Namen `rustc`. K10 in den Jobs `broker-msvc` und `broker-mingw`: Umgebungswerte im Container.
 - Format und Clippy der Anbindung laufen als eigener Job `bridge-lint` neben den Tests; die Tests übersetzen mit
   Zeilennummern statt vollen Debuginfos. „Auftrag E2E“ prüft zusätzlich AUFTRAG-05 bis -08 mit echtem Broker.
 - Neuer Schritt „Auftrag E2E“ im Job `gcc-einzelschritte` (Schritt 5).

@@ -190,6 +190,64 @@ static void test_umgebung(void)
     sb_kontext_frei(&k);
 }
 
+/* --- sb_umgebung_bauen_rust (T-1b, ADR-046) ------------------------------------------------ */
+static void test_umgebung_rust(void)
+{
+    static const wchar_t *const schlecht[] = {
+        L"", L"..", L"a/..", L"../a", L"1..2", L"/a", L"C:/x", L"a:b", L"a\\b", L"a b", L"a=b", L"a;b", L"%A%", L"a\nb",
+        L"\x00e4"};
+    sb_kontext k;
+    wchar_t block[SB_UMGEBUNG_ZEICHEN], grund[SB_UMGEBUNG_ZEICHEN], lang[SB_CARGO_WERT_ZEICHEN + 2];
+    const wchar_t *e[16];
+    size_t n, i, laenge, grundlaenge = 0;
+    PRUEFE(sb_kontext_init(&k, L"proxy.sandbox.test", L"T:\\tool", NULL, NULL) == 1);
+    /* ohne abgeleitete Werte abgelehnt wie Modus 0 */
+    PRUEFE(sb_umgebung_bauen_rust(&k, block, SB_UMGEBUNG_ZEICHEN, L"0.1.0", L"crates/a") == 0);
+    wcscpy(k.acordner, L"L:\\lokal\\Packages\\proxy.sandbox.test\\AC");
+    wcscpy(k.lokal, L"L:\\lokal");
+    wcscpy(k.actemp, L"L:\\lokal\\Packages\\proxy.sandbox.test\\AC\\Temp");
+    PRUEFE(sb_umgebung_bauen(&k, grund, SB_UMGEBUNG_ZEICHEN, L"W:\\arbeit", 0) == 1);
+    PRUEFE(sb_umgebung_bauen_rust(&k, block, SB_UMGEBUNG_ZEICHEN, L"0.1.0", L"crates/a") == 1);
+    n = eintraege_zaehlen(block, e, 16);
+    PRUEFE(n == 7);
+    if (n == 7) {
+        PRUEFE(wcscmp(e[0], L"CARGO_MANIFEST_DIR=crates/a") == 0);
+        PRUEFE(wcscmp(e[1], L"CARGO_PKG_VERSION=0.1.0") == 0);
+        for (i = 1; i < n; ++i) {
+            PRUEFE(_wcsicmp(e[i - 1], e[i]) < 0);           /* sortiert, ohne Gross/klein */
+        }
+        /* dahinter genau der Block von Modus 0, Zeichen fuer Zeichen samt Ende */
+        while (grund[grundlaenge] != L'\0') {
+            grundlaenge += wcslen(grund + grundlaenge) + 1;
+        }
+        PRUEFE(memcmp(e[2], grund, (grundlaenge + 1) * sizeof(wchar_t)) == 0);
+        laenge = (size_t)(e[2] - block) + grundlaenge + 1;
+        /* jeder zu kleine Puffer wird abgelehnt, der genau passende nicht */
+        for (i = 0; i < laenge; ++i) {
+            if (sb_umgebung_bauen_rust(&k, block, i, L"0.1.0", L"crates/a") != 0) {
+                break;
+            }
+        }
+        PRUEFE(i == laenge);
+        PRUEFE(sb_umgebung_bauen_rust(&k, block, laenge, L"0.1.0", L"crates/a") == 1);
+    }
+    /* Werte: dieselbe Regel wie im Protokoll, hier noch einmal */
+    for (i = 0; i < sizeof schlecht / sizeof schlecht[0]; ++i) {
+        PRUEFE(sb_umgebung_bauen_rust(&k, block, SB_UMGEBUNG_ZEICHEN, schlecht[i], L"crates/a") == 0);
+        PRUEFE(sb_umgebung_bauen_rust(&k, block, SB_UMGEBUNG_ZEICHEN, L"0.1.0", schlecht[i]) == 0);
+    }
+    PRUEFE(sb_umgebung_bauen_rust(&k, block, SB_UMGEBUNG_ZEICHEN, NULL, L"crates/a") == 0);
+    PRUEFE(sb_umgebung_bauen_rust(&k, block, SB_UMGEBUNG_ZEICHEN, L"0.1.0", NULL) == 0);
+    for (i = 0; i <= SB_CARGO_WERT_ZEICHEN; ++i) {
+        lang[i] = L'a';
+    }
+    lang[SB_CARGO_WERT_ZEICHEN + 1] = L'\0';
+    PRUEFE(sb_umgebung_bauen_rust(&k, block, SB_UMGEBUNG_ZEICHEN, L"0.1.0", lang) == 0);
+    lang[SB_CARGO_WERT_ZEICHEN] = L'\0';
+    PRUEFE(sb_umgebung_bauen_rust(&k, block, SB_UMGEBUNG_ZEICHEN, L"0.1.0", lang) == 1);
+    sb_kontext_frei(&k);
+}
+
 /* --- sb_kontext_init --------------------------------------------------------------------- */
 static void test_kontext(void)
 {
@@ -272,6 +330,7 @@ int main(void)
     test_arg_an();
     test_arg_zufall();
     test_umgebung();
+    test_umgebung_rust();
     test_kontext();
     test_job();
     test_sid();

@@ -448,6 +448,45 @@ pub(crate) struct IntegritaetMeldenArgs<'a> {
     pub befund_sha256: &'a Sha256Hex,
 }
 
+/// Umgebungswerte fuer `rustc` in der Rust-Kette (Broker ab 0.6.0, ADR-046). Es gibt nur diese zwei
+/// Namen, und nur zusammen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RustUmgebung {
+    #[serde(rename = "CARGO_MANIFEST_DIR")]
+    cargo_manifest_dir: String,
+    #[serde(rename = "CARGO_PKG_VERSION")]
+    cargo_pkg_version: String,
+}
+
+impl RustUmgebung {
+    /// `cargo_manifest_dir`: Ordner des Pakets, relativ zum Kettenordner.
+    pub fn neu(cargo_manifest_dir: &str, cargo_pkg_version: &str) -> Result<Self, ProtokollFehler> {
+        for (name, wert) in [
+            ("CARGO_MANIFEST_DIR", cargo_manifest_dir),
+            ("CARGO_PKG_VERSION", cargo_pkg_version),
+        ] {
+            if !umgebungswert_gueltig(wert) {
+                return Err(fehler(format!("{name}: Wert unzulaessig")));
+            }
+        }
+        Ok(Self {
+            cargo_manifest_dir: cargo_manifest_dir.into(),
+            cargo_pkg_version: cargo_pkg_version.into(),
+        })
+    }
+}
+
+/// Wie `psb_umgebungswert_gueltig` im Broker: 1..128 Zeichen `[A-Za-z0-9._+/-]`, ohne `..`, nicht
+/// mit `/` am Anfang.
+fn umgebungswert_gueltig(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 128
+        && !s.starts_with('/')
+        && !s.contains("..")
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'/' | b'-'))
+}
+
 #[derive(Serialize)]
 struct StartArgs<'a> {
     job_id: &'a JobId,
@@ -459,6 +498,8 @@ struct StartArgs<'a> {
     warten: Warten,
     #[serde(skip_serializing_if = "Option::is_none")]
     kette_id: Option<&'a JobId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    umgebung: Option<&'a RustUmgebung>,
 }
 
 #[derive(Serialize)]
@@ -516,6 +557,15 @@ pub(crate) fn anfrage<A: Serialize>(
 }
 
 pub(crate) fn start_anfrage(id: u64, a: &StartAuftrag) -> Result<Vec<u8>, ProtokollFehler> {
+    start_anfrage_rust(id, a, None)
+}
+
+/// `start` mit den Umgebungswerten der Rust-Kette (ADR-046).
+pub(crate) fn start_anfrage_rust(
+    id: u64,
+    a: &StartAuftrag,
+    umgebung: Option<&RustUmgebung>,
+) -> Result<Vec<u8>, ProtokollFehler> {
     if a.argv.len() > MAX_ARGV {
         return Err(fehler(format!("mehr als {MAX_ARGV} Argumente")));
     }
@@ -542,6 +592,7 @@ pub(crate) fn start_anfrage(id: u64, a: &StartAuftrag) -> Result<Vec<u8>, Protok
             grenzen: a.grenzen.as_ref(),
             warten: a.warten,
             kette_id: a.kette_id.as_ref(),
+            umgebung,
         },
     )
 }
@@ -591,20 +642,44 @@ pub const ENDUNGEN_EINGABE: &[&str] = &[
 /// Name einer Eingabedatei (wie `psb_eingabename_gueltig`): [`dateiname_gueltig`], Zwischenordner
 /// ohne `.`, Endung aus [`ENDUNGEN_EINGABE`] (Gross-/Kleinschreibung egal).
 pub fn eingabename_gueltig(name: &str) -> bool {
+    eingabename_mit(name, ENDUNGEN_EINGABE)
+}
+
+/// Endungen fuer Eingaben einer Rust-Kette (ADR-046): nur Rust-Quellen.
+pub const ENDUNGEN_RUST: &[&str] = &[".rs"];
+
+/// Name einer Eingabedatei der Rust-Kette: Regeln wie [`eingabename_gueltig`], Endung aus
+/// [`ENDUNGEN_RUST`].
+pub fn eingabename_rust_gueltig(name: &str) -> bool {
+    eingabename_mit(name, ENDUNGEN_RUST)
+}
+
+fn eingabename_mit(name: &str, endungen: &[&str]) -> bool {
     if !dateiname_gueltig(name, MAX_NAME_SEGMENTE) {
         return false;
     }
     let (ordner, letztes) = name.rsplit_once('/').unwrap_or(("", name));
     let l = letztes.to_ascii_lowercase();
-    !ordner.contains('.')
-        && ENDUNGEN_EINGABE
-            .iter()
-            .any(|e| l.len() > e.len() && l.ends_with(e))
+    !ordner.contains('.') && endungen.iter().any(|e| l.len() > e.len() && l.ends_with(e))
 }
 
 #[derive(Serialize)]
 pub(crate) struct KetteArgs<'a> {
     pub kette_id: &'a JobId,
+}
+
+/// Art einer Kette; ohne Angabe im Protokoll ist es eine C-Kette.
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum KettenArt {
+    Rust,
+}
+
+/// `kette_oeffnen` fuer eine Rust-Kette (Broker ab 0.6.0, ADR-046).
+#[derive(Serialize)]
+pub(crate) struct KetteArtArgs<'a> {
+    pub kette_id: &'a JobId,
+    pub art: KettenArt,
 }
 
 #[derive(Serialize)]
@@ -1449,6 +1524,144 @@ mod tests {
                 String::from_utf8_lossy(&soll),
                 "{name}"
             );
+        }
+    }
+
+    /// Dasselbe fuer die Rust-Kette (Broker ab 0.6.0, ADR-046): eigener Ordner, eigene Erzeuger.
+    #[test]
+    fn anfragen_der_rust_kette_byte_gleich() {
+        let kette = JobId::neu(KETTE).expect("kette");
+        let rustc = StartAuftrag {
+            job_id: job(),
+            approval_id: "17".into(),
+            programm: Programmname::neu("rustc").expect("ok"),
+            argv: [
+                "--crate-name",
+                "proxy_index",
+                "--edition=2021",
+                "crates/proxy-index/src/lib.rs",
+            ]
+            .iter()
+            .map(|x| x.to_string())
+            .collect(),
+            grenzen: None,
+            warten: Warten::Hauptprozess,
+            kette_id: Some(kette.clone()),
+        };
+        let u = RustUmgebung::neu("crates/proxy-index", "0.1.0").expect("Werte");
+        let grenze = RustUmgebung::neu(&"a".repeat(128), "1.2.3-rc.1+Build_7").expect("Werte");
+        let erzeugt = std::collections::BTreeMap::from([
+            (
+                "datei_schreiben.json",
+                anfrage(
+                    2,
+                    "datei_schreiben",
+                    DateiSchreibenArgs {
+                        kette_id: &kette,
+                        name: "crates/proxy-index/src/lib.rs",
+                        offset: 0,
+                        daten_b64: "SGFsbG8=",
+                    },
+                ),
+            ),
+            (
+                "kette_oeffnen.json",
+                anfrage(
+                    2,
+                    "kette_oeffnen",
+                    KetteArtArgs {
+                        kette_id: &kette,
+                        art: KettenArt::Rust,
+                    },
+                ),
+            ),
+            ("start.json", start_anfrage_rust(2, &rustc, None)),
+            (
+                "start_umgebung.json",
+                start_anfrage_rust(2, &rustc, Some(&u)),
+            ),
+            (
+                "start_umgebung_grenze.json",
+                start_anfrage_rust(2, &rustc, Some(&grenze)),
+            ),
+        ]);
+        let dateien = dateien("anfragen/gueltig_rust");
+        assert_eq!(
+            dateien.iter().map(|(n, _)| n.as_str()).collect::<Vec<_>>(),
+            erzeugt.keys().copied().collect::<Vec<_>>(),
+            "jede Datei hat einen Erzeuger"
+        );
+        for (name, soll) in dateien {
+            let ist = erzeugt[name.as_str()].as_ref().expect("serialisierbar");
+            assert_eq!(
+                String::from_utf8_lossy(ist),
+                String::from_utf8_lossy(&soll),
+                "{name}"
+            );
+        }
+    }
+
+    /// Dieselben Regeln wie im Broker (`psb_umgebungswert_gueltig`, `psb_eingabename_art`).
+    #[test]
+    fn werte_und_namen_der_rust_kette() {
+        for gut in [
+            "0.1.0",
+            "1.2.3-rc.1+Build_7",
+            "crates/proxy-index",
+            ".",
+            "a",
+            "a.b/c.d",
+        ] {
+            assert!(RustUmgebung::neu(gut, "1").is_ok(), "{gut:?}");
+            assert!(RustUmgebung::neu("a", gut).is_ok(), "{gut:?}");
+        }
+        let lang = "a".repeat(129);
+        for schlecht in [
+            "",
+            "..",
+            "a/..",
+            "../a",
+            "1..2",
+            "/",
+            "/a",
+            "//server/x",
+            "C:",
+            "C:/x",
+            "a\\b",
+            "a b",
+            "a=b",
+            "a;b",
+            "%A%",
+            "a\"b",
+            "a\nb",
+            "a\0b",
+            "\u{e4}",
+            &lang,
+        ] {
+            assert!(RustUmgebung::neu(schlecht, "1").is_err(), "{schlecht:?}");
+            assert!(RustUmgebung::neu("a", schlecht).is_err(), "{schlecht:?}");
+        }
+        for gut in ["lib.rs", "crates/a/src/lib.rs", "X.RS"] {
+            assert!(eingabename_rust_gueltig(gut), "{gut}");
+            assert!(!eingabename_gueltig(gut), "{gut}");
+        }
+        for schlecht in [
+            "a.c",
+            "a.h",
+            "a.o",
+            "liba.rmeta",
+            "liba.rlib",
+            "a.dll",
+            "a.rs.dll",
+            "Cargo.toml",
+            "x.dll/a.rs",
+            "../a.rs",
+            "a/b/c/d/e.rs",
+            "NUL.rs",
+            ".rs",
+            "rs",
+        ] {
+            assert!(!eingabename_rust_gueltig(schlecht), "{schlecht}");
         }
     }
 

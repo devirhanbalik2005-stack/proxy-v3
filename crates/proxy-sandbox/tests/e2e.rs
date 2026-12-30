@@ -14,6 +14,8 @@
 //! * `PSB_ERHOEHT_ERLAUBT=ci`: der CI-Runner laeuft erhoeht
 //! * `PSB_E2E_TESTPROG`: Pfad von `psb_testprog.exe` fuer die Gegenproben ausserhalb des Containers
 //!   (SB-1 bis SB-3); die CI-Konfiguration setzt `platte_mb = 64` (SB-5)
+//! * `PSB_E2E_RUST_KONFIG`: wie `PSB_E2E_KONFIG`, zusaetzlich `programm.rustc` (Kopie von
+//!   psb_testprog.exe) und ein eigener Zustandsordner, fuer `rustkette_e2e` (T-1b, ADR-046)
 //!
 //! Fehlt `PSB_E2E_BROKER`, meldet jeder Test "NICHT AUSGEFUEHRT" und endet ohne Pruefung; die CI
 //! prueft deshalb ausdruecklich, dass die letzte Kennung ausgegeben wurde. Alle Faelle laufen
@@ -35,8 +37,8 @@ use proxy_sandbox::client::{Client, SandboxFehler};
 use proxy_sandbox::harness::{im_sandbox_ausfuehren, BrokerInfo, HarnessFehler, Lauf};
 use proxy_sandbox::launcher::{Broker, BrokerStart, PipeTransport};
 use proxy_sandbox::protokoll::{
-    Abbruch, Befund, Ende, FehlerCode, Grenzen, JobId, Modus, Programmname, Sha256Hex,
-    StartAuftrag, Warten, Zustand, ZustandErgebnis,
+    Abbruch, Befund, Ende, FehlerCode, Grenzen, JobId, Modus, Programmname, RustUmgebung,
+    Sha256Hex, StartAuftrag, Warten, Zustand, ZustandErgebnis,
 };
 use proxy_store::Store;
 use proxy_tasks::{Principal, TaskManager, TaskState, TransitionInput};
@@ -1039,4 +1041,180 @@ fn bis_ready(m: &mut TaskManager, id: &str) {
         &sys,
     )
     .expect("ready");
+}
+
+/// Auftrag fuer ein Programm der Allowlist, mit oder ohne Kette.
+fn schritt(programm: &str, argv: &[&str], kette: Option<&JobId>) -> StartAuftrag {
+    let mut a = auftrag(argv, None, Warten::Hauptprozess);
+    a.programm = Programmname::neu(programm).expect("name");
+    a.kette_id = kette.cloned();
+    a
+}
+
+/// Wartet auf das Ende eines gestarteten Auftrags, liest die Ausgabe und gibt frei.
+fn zu_ende(c: &mut Client<PipeTransport>, a: &StartAuftrag) -> (u32, String) {
+    let erg = bis_beendet(c, &a.job_id, 60).ergebnis.expect("ergebnis");
+    assert_eq!(erg.ende, Ende::Normal);
+    let aus = c.ausgabe(&a.job_id).expect("ausgabe");
+    c.release(&a.job_id).expect("release");
+    (erg.exit_code, String::from_utf8(aus.daten).expect("utf-8"))
+}
+
+fn zeilen(text: &str) -> Vec<String> {
+    let mut v: Vec<String> = text.lines().map(|z| z.trim_end().to_string()).collect();
+    v.sort();
+    v
+}
+
+/// T-1b, Schritt 1 (ADR-046): Rust-Kette mit echtem Broker und Container. Unter dem Namen `rustc`
+/// steht das Testprogramm in der Allowlist: geprueft werden die Regeln des Brokers, nicht der
+/// Compiler (den prueft die Rust-Probe).
+#[test]
+#[ignore = "nur Windows-CI mit Wegwerf-AppContainer (Job broker-e2e)"]
+fn rustkette_e2e() {
+    let Some((mut start, _)) = umgebung() else {
+        println!("NICHT AUSGEFUEHRT - PSB_E2E_BROKER nicht gesetzt");
+        return;
+    };
+    start.konfig =
+        PathBuf::from(std::env::var_os("PSB_E2E_RUST_KONFIG").expect("PSB_E2E_RUST_KONFIG fehlt"));
+    let d = tempfile::tempdir().expect("tempdir");
+    let mut tm = TaskManager::new(Store::open(&d.path().join("t.db")).expect("store")).expect("tm");
+    let broker = Broker::starten(&start).expect("Broker startet");
+    let mut c = broker.verbinden_ohne_hello().expect("verbinden");
+    let Lage::OhneJournal {
+        befund,
+        befund_sha256,
+    } = verbinden(&mut tm, &mut c, broker.token()).expect("Abgleich")
+    else {
+        panic!("ohne Journal erwartet");
+    };
+    let aid = erteilen(
+        &mut tm,
+        &befund,
+        &befund_sha256,
+        FreigabeArt::JournalGenesis,
+    );
+    assert_eq!(
+        journal_anlegen(&mut tm, &mut c, aid).expect("Genesis"),
+        Lage::Bereit
+    );
+    let werte = RustUmgebung::neu("crates/a", "0.1.0").expect("Werte");
+    let neu = || JobId::zufaellig().expect("zufall");
+
+    // --- E2E-RK-1: Umgebung im Container: genau zwei Namen mehr als sonst, und nur auf Wunsch ----
+    let a = schritt("testprog", &["umgebung"], None);
+    c.start(&a).expect("start");
+    let (exit, grund) = zu_ende(&mut c, &a);
+    assert_eq!(exit, 0);
+    let grund = zeilen(&grund);
+    assert!(!grund.iter().any(|z| z.starts_with("CARGO")), "{grund:?}");
+    let k = neu();
+    c.kette_oeffnen_rust(&k).expect("Rust-Kette");
+    c.datei_schreiben_rust(&k, "crates/a/src/lib.rs", b"pub fn a() {}")
+        .expect("Quelle");
+    let a = schritt("rustc", &["umgebung"], Some(&k));
+    c.start_rust(&a, &werte).expect("start");
+    let (exit, text) = zu_ende(&mut c, &a);
+    assert_eq!(exit, 0);
+    let mut soll = grund.clone();
+    soll.extend([
+        "CARGO_MANIFEST_DIR=crates/a".to_string(),
+        "CARGO_PKG_VERSION=0.1.0".to_string(),
+    ]);
+    soll.sort();
+    assert_eq!(zeilen(&text), soll);
+    // naechster Schritt ohne Werte: nichts bleibt uebrig
+    let a = schritt("rustc", &["umgebung"], Some(&k));
+    c.start(&a).expect("start");
+    assert_eq!(zeilen(&zu_ende(&mut c, &a).1), grund);
+    // auch hier kein Kindprozess (ADR-012)
+    let a = schritt("rustc", &["kind"], Some(&k));
+    c.start_rust(&a, &werte).expect("start");
+    let (_, text) = zu_ende(&mut c, &a);
+    assert!(text.starts_with("kind:fehler 367"), "{text}");
+    println!("E2E-RK-1 ok: genau zwei Umgebungswerte, kein Kindprozess");
+
+    // --- E2E-RK-2: rustc nur in der Rust-Kette, dort nichts anderes; keine Dateien der anderen Art --
+    let abgelehnt = |e: SandboxFehler, soll: FehlerCode| assert_eq!(code(&e), Some(soll), "{e}");
+    let e = c.start(&schritt("testprog", &["echo", "x"], Some(&k)));
+    abgelehnt(e.expect_err("testprog"), FehlerCode::Path);
+    let e = c.start_rust(&schritt("testprog", &["echo", "x"], Some(&k)), &werte);
+    abgelehnt(e.expect_err("testprog"), FehlerCode::Path);
+    c.kette_schliessen(&k).expect("schliessen");
+    let e = c.start(&schritt("rustc", &["echo", "x"], None));
+    abgelehnt(e.expect_err("rustc ohne Kette"), FehlerCode::Path);
+    let e = c.start_rust(&schritt("testprog", &["echo", "x"], None), &werte);
+    abgelehnt(e.expect_err("Werte ohne Kette"), FehlerCode::State);
+    let k = neu();
+    c.kette_oeffnen(&k).expect("C-Kette");
+    let e = c.datei_schreiben_rust(&k, "lib.rs", b"x");
+    abgelehnt(e.expect_err(".rs in der C-Kette"), FehlerCode::Path);
+    let e = c.start(&schritt("rustc", &["echo", "x"], Some(&k)));
+    abgelehnt(e.expect_err("rustc in der C-Kette"), FehlerCode::Path);
+    let e = c.start_rust(&schritt("testprog", &["echo", "x"], Some(&k)), &werte);
+    abgelehnt(e.expect_err("Werte in der C-Kette"), FehlerCode::State);
+    c.kette_schliessen(&k).expect("schliessen");
+    let k = neu();
+    c.kette_oeffnen_rust(&k).expect("Rust-Kette");
+    for name in ["a.c", "a.h"] {
+        let e = c.datei_schreiben(&k, name, b"x");
+        abgelehnt(e.expect_err("C-Datei in der Rust-Kette"), FehlerCode::Path);
+    }
+    c.kette_schliessen(&k).expect("schliessen");
+    println!("E2E-RK-2 ok: rustc nur in der Rust-Kette, dort kein anderes Programm");
+
+    // --- E2E-RK-3: was ein Schritt hinterlaesst, entscheidet ueber den naechsten -----------------
+    for (rust, datei, erlaubt) in [
+        (true, "liba.rmeta", true),
+        (true, "b.rs", true),
+        (true, "a.dll", false),
+        (true, "rustc.exe", false),
+        (true, "a.o", false),
+        (true, "a.c", false),
+        (true, "liba.rlib", false),
+        (false, "a.o", true),
+        (false, "liba.rmeta", false),
+        (false, "a.rs", false),
+        (false, "a.dll", false),
+    ] {
+        let programm = if rust { "rustc" } else { "testprog" };
+        let k = neu();
+        if rust {
+            c.kette_oeffnen_rust(&k).expect("Rust-Kette");
+        } else {
+            c.kette_oeffnen(&k).expect("C-Kette");
+        }
+        let a = schritt(programm, &["schreiben", datei], Some(&k));
+        c.start(&a).expect("start");
+        assert_eq!(zu_ende(&mut c, &a).1.trim_end(), "schreiben:ok", "{datei}");
+        let a = schritt(programm, &["echo", "weiter"], Some(&k));
+        match (c.start(&a), erlaubt) {
+            (Ok(_), true) => assert_eq!(zu_ende(&mut c, &a).1.trim_end(), "weiter"),
+            (Err(e), false) => abgelehnt(e, FehlerCode::Setup),
+            (r, _) => panic!("{datei} (rust: {rust}): {r:?}"),
+        }
+        c.kette_schliessen(&k).expect("schliessen");
+    }
+    println!("E2E-RK-3 ok: Kettenordner vor jedem Schritt nach Art der Kette geprueft");
+
+    // --- E2E-RK-4: neue Verbindung erbt die Rust-Kette nicht -------------------------------------
+    let k = neu();
+    c.kette_oeffnen_rust(&k).expect("Rust-Kette");
+    drop(c);
+    let mut c = roh(&broker, &tm);
+    let e = c.start(&schritt("rustc", &["echo", "x"], Some(&k)));
+    abgelehnt(e.expect_err("verwaiste Kette"), FehlerCode::State);
+    let e = c.start(&schritt("rustc", &["echo", "x"], None));
+    abgelehnt(e.expect_err("rustc ohne Kette"), FehlerCode::Path);
+    let a = schritt("testprog", &["echo", "frei"], None);
+    c.start(&a).expect("start");
+    assert_eq!(zu_ende(&mut c, &a).1.trim_end(), "frei");
+    drop(c);
+    let status = broker
+        .beenden(Duration::from_secs(10))
+        .expect("geordnetes Ende");
+    assert!(status.success(), "Broker endet mit 0: {status:?}");
+    println!("E2E-RK-4 ok: verwaiste Rust-Kette verworfen");
+    println!("E2E-RK-ENDE ok");
 }

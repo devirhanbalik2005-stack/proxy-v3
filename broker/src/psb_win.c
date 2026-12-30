@@ -719,7 +719,7 @@ static int KettenPfad(const psb_win *w, const char *name, size_t bis, wchar_t *a
     return sb_pfad_gueltig(aus);
 }
 
-static int KetteBaumPruefen(const wchar_t *ordner, int tiefe, char *f, size_t fn)
+static int KetteBaumPruefen(const wchar_t *ordner, int tiefe, psb_kettenart art, char *f, size_t fn)
 {
     wchar_t muster[MAX_PATH + 4], kind[MAX_PATH];
     WIN32_FIND_DATAW d;
@@ -768,14 +768,14 @@ static int KetteBaumPruefen(const wchar_t *ordner, int tiefe, char *f, size_t fn
         }
         if ((d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0) {
             if (swprintf(kind, MAX_PATH, L"%ls\\%ls", ordner, d.cFileName) < 0 ||
-                !KetteBaumPruefen(kind, tiefe + 1, f, fn)) {
+                !KetteBaumPruefen(kind, tiefe + 1, art, f, fn)) {
                 if (f[0] == '\0') {
                     Meldung(f, fn, "Pfad zu lang");
                 }
                 ok = 0;
                 break;
             }
-        } else if (!psb_endung_kette(a, n)) {
+        } else if (!psb_endung_kette_art(art, a, n)) {
             Meldung(f, fn, "unzulaessige Datei im Kettenordner: %.60s", a);
             ok = 0;
             break;
@@ -787,6 +787,11 @@ static int KetteBaumPruefen(const wchar_t *ordner, int tiefe, char *f, size_t fn
 
 int psb_win_kette_pruefen(psb_win *w, char *f, size_t fn)
 {
+    return psb_win_kette_pruefen_art(w, PSB_KETTE_C, f, fn);
+}
+
+int psb_win_kette_pruefen_art(psb_win *w, psb_kettenart art, char *f, size_t fn)
+{
     if (f != NULL && fn > 0) {
         f[0] = '\0';
     }
@@ -794,7 +799,7 @@ int psb_win_kette_pruefen(psb_win *w, char *f, size_t fn)
         Meldung(f, fn, "keine Kette offen");
         return 0;
     }
-    return KetteBaumPruefen(w->kette_ordner, 0, f, fn);
+    return KetteBaumPruefen(w->kette_ordner, 0, art, f, fn);
 }
 
 static psb_code B_KetteOeffnen(void *ctx, const char *kette_id, uint32_t *win32, char *detail, size_t dn)
@@ -1039,7 +1044,7 @@ static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
 {
     psb_win *w = (psb_win *)ctx;
     wchar_t name[SB_PROGRAMMNAME_ZEICHEN + 1], ordner[MAX_PATH], *zeile = NULL;
-    wchar_t *argv_w[PSB_MAX_ARGV];
+    wchar_t *argv_w[PSB_MAX_ARGV], *version_w = NULL, *manifest_w = NULL;
     HANDLE programm = INVALID_HANDLE_VALUE;
     sb_auftrag a;
     char f[256];
@@ -1058,6 +1063,16 @@ static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
     if (l == 0 || l > SB_PROGRAMMNAME_ZEICHEN || s->argc < 0 || s->argc >= SB_MAX_ARGUMENTE) {
         Meldung(detail, dn, "Auftrag ungueltig");
         return PSB_E_LIMIT;
+    }
+    /* T-1b: hier noch einmal, unabhaengig von der Sitzungslogik (fail closed) */
+    if (!psb_programm_passt(s->kette_id != NULL, s->kettenart, s->programm)) {
+        Meldung(detail, dn, "rustc und Rust-Kette gehoeren zusammen");
+        return PSB_E_PATH;
+    }
+    if ((s->cargo_pkg_version != NULL) != (s->cargo_manifest_dir != NULL) ||
+        (s->cargo_pkg_version != NULL && (s->kette_id == NULL || s->kettenart != PSB_KETTE_RUST))) {
+        Meldung(detail, dn, "Umgebungswerte nur zu zweit und nur in der Rust-Kette");
+        return PSB_E_SETUP;
     }
     for (i = 0; i <= (int)l; ++i) {
         name[i] = (wchar_t)(unsigned char)s->programm[i];
@@ -1086,6 +1101,17 @@ static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
         a.argumente[i] = argv_w[i];
     }
     a.argumente[s->argc] = NULL;
+    if (s->cargo_pkg_version != NULL) {
+        version_w = Breit(s->cargo_pkg_version);
+        manifest_w = Breit(s->cargo_manifest_dir);
+        if (version_w == NULL || manifest_w == NULL) {
+            Meldung(detail, dn, "Umgebungswert nicht umwandelbar");
+            c = PSB_E_SETUP;
+            goto ende;
+        }
+        a.cargo_pkg_version = version_w;
+        a.cargo_manifest_dir = manifest_w;
+    }
     a.wandzeit_ms = s->wandzeit_ms;
     a.cpu_ms = s->cpu_ms;
     a.prozesse = s->prozesse;
@@ -1120,8 +1146,9 @@ static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
     }
     if (s->kette_id != NULL) {
         /* AP 4: Schritt einer Kette laeuft im Ordner der Kette. P-1: vorher pruefen, dass dort nur Quellen,
-         * Header, .s und .o liegen (keine DLL, die cc1 aus dem aktuellen Verzeichnis laden wuerde). */
-        if (!psb_win_kette_pruefen(w, f, sizeof f)) {
+         * Header, .s und .o liegen (keine DLL, die cc1 aus dem aktuellen Verzeichnis laden wuerde); in der
+         * Rust-Kette nur .rs und .rmeta (T-1b). */
+        if (!psb_win_kette_pruefen_art(w, s->kettenart, f, sizeof f)) {
             Meldung(detail, dn, "Kettenordner: %s", f);
             c = PSB_E_SETUP;
             goto ende;
@@ -1185,6 +1212,8 @@ ende:
     for (i = 0; i < PSB_MAX_ARGV; ++i) {
         free(argv_w[i]);
     }
+    free(version_w);
+    free(manifest_w);
     free(zeile);
     return c;
 }

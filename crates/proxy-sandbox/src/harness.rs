@@ -939,8 +939,8 @@ pub(crate) mod tests {
                 "Garantie SpeicherJob: NOT_SUPPORTED (Test)",
             ),
             (
-                garantien::garantien(BACKEND_WINDOWS, 2, "0.6.0"),
-                "Tabelle kennt Broker 0.6.0/psb 2 nicht",
+                garantien::garantien(BACKEND_WINDOWS, 2, "9.9.9"),
+                "Tabelle kennt Broker 9.9.9/psb 2 nicht",
             ),
             (
                 garantien::garantien(garantien::BACKEND_KEINS, 2, "0.5.0"),
@@ -1004,7 +1004,7 @@ pub(crate) mod tests {
             .contains("nicht verbunden"));
         c.hello("00", None).expect("hello");
         let g = SandboxDienst::garantien(&c);
-        assert_eq!((g.proto, g.broker.as_str()), (2, "0.5.0"));
+        assert_eq!((g.proto, g.broker.as_str()), (2, "0.6.0"));
         if cfg!(windows) {
             assert_eq!(g.tabelle_version, 1);
             assert_eq!(garantien::pruefen(&g, MINDESTGARANTIEN), Ok(()));

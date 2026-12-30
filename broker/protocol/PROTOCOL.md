@@ -3,7 +3,8 @@
 Stand: AP 3, S3-1 (psb/2). psb/2 ersetzt psb/1 vollstaendig; ein psb/1-Client wird mit `E_VERSION`
 abgelehnt (kein Downgrade). Verbindlich sind diese Beschreibung und die Beispieldateien unter
 `beispiele/`; beide Seiten (C-Broker und Rust-Crate `proxy-sandbox`) pruefen sich in ihren Tests
-gegen dieselben Dateien. `psb-v2.schema.json` beschreibt dieselben Regeln als JSON Schema
+gegen dieselben Dateien (Anfragen der Rust-Kette in `beispiele/anfragen/gueltig_rust/`).
+`psb-v2.schema.json` beschreibt dieselben Regeln als JSON Schema
 (Dokumentation; die Durchsetzung geschieht im Code, siehe unten).
 
 ## 1. Transport
@@ -176,7 +177,7 @@ Gemeinsame Formate:
 ```json
 "args":{"proto_min":2,"proto_max":2,"client":"proxy-sandbox/0.2.0","token":"<64 Hex, klein>",
         "anker":{"broker_id":"<32 Hex>","n":7,"sha256":"<64 Hex>"}}
-"result":{"proto":2,"broker":"0.5.0","konfig_sha256":"<64 Hex>","modus":"abgleich","broker_id":"<32 Hex>",
+"result":{"proto":2,"broker":"0.6.0","konfig_sha256":"<64 Hex>","modus":"abgleich","broker_id":"<32 Hex>",
           "befund":{...},"befund_sha256":"<64 Hex>","programme":["hallo"]}
 ```
 
@@ -262,6 +263,7 @@ Gemeinsame Formate:
 * `programm`: Name aus der Allowlist (`[a-z0-9_-]`, 1..32). Kein Pfad.
 * `kette_id` (optional, ab Broker 0.5.0): Schritt der offenen Kette (Abschnitt 8a); der Auftrag laeuft im
   Ordner der Kette statt in einem neuen Laufordner.
+* `umgebung` (optional, ab Broker 0.6.0): zwei Werte fuer `rustc`, nur in der Rust-Kette (Abschnitt 8b).
 * `argv`: 0..128 Texte (bis Broker 0.4.0: 24), je 0..4096 Bytes; Befehlszeile hoechstens 32767 Zeichen. Steuerzeichen sind hier erlaubt (ausser `\u0000`).
   Der Broker setzt sie nach den Regeln von `CommandLineToArgvW` zusammen und startet nie eine Shell.
 * `grenzen` (optional, jedes Feld optional): `wandzeit_ms`, `cpu_ms`, `prozesse`,
@@ -272,13 +274,15 @@ Gemeinsame Formate:
 * Reihenfolge im Broker: Slot frei? (`BUSY`/`E_RECOVERY`) -> `job_id` neu? (`E_DUPLICATE`) ->
   verwaiste Kette verwerfen (`E_SETUP`) -> `kette_id` passt zur offenen Kette, ohne `kette_id` ist keine
   Kette offen (`E_STATE`) ->
-  Programm in Allowlist? (`E_PATH`) -> Grenzen (`E_LIMIT`) -> Journal `start` (sonst `E_INTERNAL`,
+  Programm in Allowlist? (`E_PATH`) -> Programm passt zur Art der Kette (`E_PATH`, 8b) -> `umgebung` nur in
+  der Rust-Kette (`E_STATE`) -> Grenzen (`E_LIMIT`) -> Journal `start` (sonst `E_INTERNAL`,
   Broker endet) -> Programmpruefung, Befehlszeile, Laufordner und Start (`E_PATH`, `E_LIMIT`,
   `E_SETUP`, `E_START`; dann Journal `ende` mit `startfehler` + `release`, Slot frei, `job_id` bleibt
   gesperrt).
   Mit `kette_id` prueft der Broker vor dem Start den Kettenordner ohne Linkverfolgung (P-1): erlaubt
   sind nur Ordner und Dateien mit Endungen der Eingaben sowie `.s` und `.o`; jede andere Datei (`.dll`,
   `.exe`, `.local`, `.manifest` ...) und jeder Reparse Point ergeben `E_SETUP` (Journal `startfehler`).
+  In der Rust-Kette gelten stattdessen die Endungen aus Abschnitt 8b.
 
 ### status / wait / cancel / release
 
@@ -372,6 +376,48 @@ kette_schliessen "args":{"kette_id":"..."}               "result":{"kette_id":".
   der offenen Kette; andere `lauf_*`- und `kette_*`-Eintraege werden entfernt, jeder andere Eintrag ist
   ein Rest (`E_SETUP`).
 
+## 8b. Rust-Kette (Broker 0.6.0; ADR-046)
+
+Eine Kette mit eigener Art, damit der Rust-Compiler Quelltext pruefen kann (`rustc --emit=metadata`, dabei
+entsteht kein ausfuehrbarer Code). Alles aus Abschnitt 8a gilt weiter; ohne `art` und ohne `umgebung`
+verhaelt sich der Broker wie 0.5.0. Ein aelterer Broker lehnt beide Felder mit `E_SCHEMA` ab.
+
+```json
+kette_oeffnen    "args":{"kette_id":"<UUID>","art":"rust"}      "result":{"kette_id":"...","phase":"bereitstellen"}
+start            "args":{...,"programm":"rustc","kette_id":"<UUID>",
+                         "umgebung":{"CARGO_MANIFEST_DIR":"crates/a","CARGO_PKG_VERSION":"0.1.0"}}
+```
+
+* `art`: einziger Wert ist `rust`; jeder andere ist `E_SCHEMA`. Die Art gilt bis zum Ende der Kette, die
+  Antworten nennen sie nicht.
+
+| | Kette ohne `art` (C) | Rust-Kette |
+|---|---|---|
+| Programme | Allowlist ohne `rustc` | nur `rustc` |
+| Eingaben (`datei_schreiben`) | `.c .h .cc .cpp .cxx .hh .hpp .hxx .inc` | nur `.rs` |
+| dazu im Ordner vor einem Schritt | `.s .o` | nur `.rmeta` |
+| `umgebung` | nie (`E_STATE`) | erlaubt |
+
+* Programm: `rustc` ist der feste Name eines Eintrags der Allowlist. Ohne diesen Eintrag gibt es keine Schritte
+  in der Rust-Kette (`E_PATH`). `rustc` ausserhalb der Rust-Kette und jedes andere Programm in ihr: `E_PATH`,
+  ohne Journalzeile. Welche Datei hinter dem Namen steht, legt wie bisher die Konfiguration fest.
+* Eine andere Endung bei `datei_schreiben` ist `E_PATH`, eine andere Datei im Ordner vor einem Schritt
+  `E_SETUP`. `.rlib`, `.dll`, `.exe`, `.o` und alle C-Dateien sind in der Rust-Kette also verboten, `.rs` und
+  `.rmeta` in der C-Kette.
+* `umgebung`: genau die zwei Namen `CARGO_MANIFEST_DIR` und `CARGO_PKG_VERSION`, beide Pflicht; ein weiterer,
+  fehlender oder doppelter Name ist `E_SCHEMA`. Der Broker setzt sie zusaetzlich zu seiner festen Umgebung,
+  nur fuer diesen einen Schritt.
+* Wert: 1..128 Zeichen aus `A-Z a-z 0-9 . _ + - /`, nicht mit `/` am Anfang und ohne `..` (`E_SCHEMA`). Damit
+  sind Laufwerke, absolute Pfade, UNC-Pfade, Steuerzeichen und `%` ausgeschlossen. `.` steht fuer den Ordner
+  der Kette.
+* Der Broker prueft Programm und Werte im Protokollteil und unmittelbar vor dem Start noch einmal, den Ordner
+  vor jedem Schritt.
+* Die Argumente prueft der Broker wie in der C-Kette nicht. Schreibt `rustc` etwas anderes als `.rmeta`,
+  scheitert der naechste Schritt; Kindprozesse (also auch ein Linker) bleiben gesperrt. `datei_lesen` ist
+  unveraendert.
+* Journal: unveraendert. Die Zeile `start` nennt `rustc`; Art und Werte stehen dort nicht, sie gehoeren in den
+  Event Store des Harness.
+
 ## 9. Verbindungsverlust (PE-2)
 
 Trennt der Client die Verbindung (oder schreibt der Broker vergeblich), waehrend ein Auftrag laeuft,
@@ -384,8 +430,8 @@ Datei `<zustand_basis>\jobs.log`, nur Anhaengen. Eine Zeile je Ereignis, kompakt
 Zeilenende `\n`:
 
 ```json
-{"n":1,"vor":"000...000","zeit":"2026-12-08T00:00:00.000Z","art":"genesis","proto":2,"broker_id":"<32 Hex>","approval_id":"9","nonce":"<32 Hex>","befund_sha256":"...","konfig_sha256":"...","broker":"0.5.0","vorgaenger_n":0,"vorgaenger_sha256":"000...000"}
-{"n":2,"vor":"<sha256 der Zeile 1>","zeit":"...","art":"oeffnen","konfig_sha256":"...","broker":"0.5.0"}
+{"n":1,"vor":"000...000","zeit":"2026-12-08T00:00:00.000Z","art":"genesis","proto":2,"broker_id":"<32 Hex>","approval_id":"9","nonce":"<32 Hex>","befund_sha256":"...","konfig_sha256":"...","broker":"0.6.0","vorgaenger_n":0,"vorgaenger_sha256":"000...000"}
+{"n":2,"vor":"<sha256 der Zeile 1>","zeit":"...","art":"oeffnen","konfig_sha256":"...","broker":"0.6.0"}
 {"n":3,"vor":"...","zeit":"...","art":"start","job_id":"...","approval_id":"17","programm":"hallo","warten":"hauptprozess"}
 {"n":4,"vor":"...","zeit":"...","art":"ende","job_id":"...","ende":"normal","abbruch":"keiner","exit_code":0,"ausgabe_sha256":"..."}
 {"n":5,"vor":"...","zeit":"...","art":"release","job_id":"..."}

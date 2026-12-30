@@ -24,7 +24,7 @@ extern "C" {
 #endif
 
 #define PSB_VERSION            2
-#define PSB_BROKER_VERSION     "0.5.0"
+#define PSB_BROKER_VERSION     "0.6.0"
 #define PSB_MIN_NACHRICHT      2u
 #define PSB_MAX_NACHRICHT      65536u
 #define PSB_MAX_ARGV           128     /* AP 4: ld braucht ca. 40-60 */
@@ -53,6 +53,12 @@ extern "C" {
 #define PSB_KETTE_MAX_DATEIEN  256u
 #define PSB_KETTE_MAX_BYTES    ((uint64_t)64 * 1024 * 1024)
 #define PSB_DATEI_MAX_BYTES    ((uint64_t)64 * 1024 * 1024)
+/* T-1b (ADR-046): Rust-Kette. Nur dieses Programm startet dort, und es startet nur dort. */
+#define PSB_PROGRAMM_RUST      "rustc"
+#define PSB_UMGEBUNGSWERT_BYTES 128u
+
+/* Art einer Kette. Sie bestimmt Dateiarten und Programm; ohne Angabe gilt C (GCC-Einzelschritte). */
+typedef enum { PSB_KETTE_C = 0, PSB_KETTE_RUST = 1 } psb_kettenart;
 
 typedef enum {
     PSB_OP_HELLO = 1,
@@ -151,6 +157,11 @@ typedef struct {
     uint64_t datei_offset;
     unsigned char *daten;             /* datei_schreiben: dekodierte Bytes (malloc), gehoert der Anfrage */
     size_t daten_n;
+    /* T-1b: kette_oeffnen.art (optional) und start.umgebung (optional, dann beide Werte) */
+    psb_kettenart kettenart;
+    int umgebung_gesetzt;
+    char cargo_pkg_version[PSB_UMGEBUNGSWERT_BYTES + 1];
+    char cargo_manifest_dir[PSB_UMGEBUNGSWERT_BYTES + 1];
 } psb_anfrage;
 
 /* Liest eine Anfrage (Inhalt eines Rahmens). PSB_OK oder PSB_E_SCHEMA / PSB_E_VERSION; dann steht in
@@ -279,6 +290,18 @@ int psb_endung_eingabe(const char *seg, size_t n);
 int psb_endung_kette(const char *seg, size_t n);
 /* psb_dateiname_gueltig mit allen Segmenten, Zwischenordner ohne '.', Endung nach psb_endung_eingabe */
 int psb_eingabename_gueltig(const char *s, size_t n);
+/* T-1b: dieselben drei Pruefungen je Kettenart. C wie oben. Rust: Eingabe nur .rs, im Kettenordner
+ * zusaetzlich .rmeta; keine C-Dateien, keine Objektdatei, keine DLL, kein Programm. Eine unbekannte Art
+ * erlaubt nichts. */
+int psb_endung_eingabe_art(psb_kettenart art, const char *seg, size_t n);
+int psb_endung_kette_art(psb_kettenart art, const char *seg, size_t n);
+int psb_eingabename_art(psb_kettenart art, const char *s, size_t n);
+/* T-1b: Programm darf in dieser Kette starten (kette 0 = Auftrag ohne Kette): rustc nur in der
+ * Rust-Kette, dort nichts anderes. Die Allowlist gilt zusaetzlich. */
+int psb_programm_passt(int kette, psb_kettenart art, const char *programm);
+/* T-1b: Wert von CARGO_PKG_VERSION und CARGO_MANIFEST_DIR: 1..128 Zeichen [A-Za-z0-9._+/-], ohne "..",
+ * nicht mit '/' am Anfang (kein Laufwerk, kein absoluter Pfad, kein Backslash, kein Trennzeichen). */
+int psb_umgebungswert_gueltig(const char *s, size_t n);
 
 /* ------------------------------------------------------------------------------------------ */
 /* Broker: Sitzung, Slot, Journal                                                             */
@@ -291,6 +314,9 @@ typedef struct {
     uint32_t wandzeit_ms, cpu_ms, prozesse, speicher_prozess_mb, speicher_job_mb;   /* wirksam */
     int warten_job;
     const char *kette_id;             /* NULL = eigener Laufordner; sonst Ordner der offenen Kette */
+    psb_kettenart kettenart;          /* T-1b: Art der offenen Kette (nur mit kette_id) */
+    const char *cargo_pkg_version;    /* T-1b: beide gesetzt oder beide NULL; nur in der Rust-Kette */
+    const char *cargo_manifest_dir;
 } psb_start_auftrag;
 
 typedef struct psb_broker psb_broker;

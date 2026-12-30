@@ -4,6 +4,7 @@
 Aufruf:  python3 -I erzeugen.py   (schreibt neben diese Datei; vorhandene Vektoren werden ueberschrieben)
 
 anfragen/gueltig/<name>.json            Broker muss annehmen; Rust erzeugt dieselben Bytes
+anfragen/gueltig_rust/<name>.json       dasselbe fuer die Rust-Kette (ab Broker 0.6.0, PROTOCOL.md 8b)
 anfragen/ungueltig/<CODE>__<name>.json  Broker muss mit CODE ablehnen
 antworten/gueltig/<op>__<name>.json     Broker erzeugt dieselben Bytes; Rust muss annehmen
 antworten/ungueltig/<op>__<name>.json   Rust muss ablehnen
@@ -48,7 +49,7 @@ ERGEBNIS = {
 
 
 def main():
-    for d in ("anfragen/gueltig", "anfragen/ungueltig", "antworten/gueltig", "antworten/ungueltig"):
+    for d in ("anfragen/gueltig", "anfragen/gueltig_rust", "anfragen/ungueltig", "antworten/gueltig", "antworten/ungueltig"):
         p = os.path.join(HIER, d)
         if os.path.isdir(p):
             shutil.rmtree(p)
@@ -94,6 +95,21 @@ def main():
                                                         "laenge": 32768}))
     schreiben(g, "kette_schliessen", anfrage("kette_schliessen", {"kette_id": KETTE}))
 
+    # ---------------- gueltige Anfragen der Rust-Kette (T-1b, ADR-046) ----------------
+    r = "anfragen/gueltig_rust"
+    umgebung_ok = {"CARGO_MANIFEST_DIR": "crates/proxy-index", "CARGO_PKG_VERSION": "0.1.0"}
+    rustc = {"job_id": JOB, "approval_id": "17", "programm": "rustc",
+             "argv": ["--crate-name", "proxy_index", "--edition=2021", "crates/proxy-index/src/lib.rs"],
+             "warten": "hauptprozess", "kette_id": KETTE}
+    schreiben(r, "kette_oeffnen", anfrage("kette_oeffnen", {"kette_id": KETTE, "art": "rust"}))
+    schreiben(r, "datei_schreiben", anfrage("datei_schreiben", {"kette_id": KETTE,
+                                                                "name": "crates/proxy-index/src/lib.rs", "offset": 0,
+                                                                "daten_b64": "SGFsbG8="}))
+    schreiben(r, "start", anfrage("start", rustc))
+    schreiben(r, "start_umgebung", anfrage("start", dict(rustc, umgebung=umgebung_ok)))
+    schreiben(r, "start_umgebung_grenze", anfrage("start", dict(rustc, umgebung={
+        "CARGO_MANIFEST_DIR": "a" * 128, "CARGO_PKG_VERSION": "1.2.3-rc.1+Build_7"})))
+
     # ---------------- ungueltige Anfragen ----------------
     u = "anfragen/ungueltig"
     hello_ok = kompakt(anfrage("hello", {"proto_min": 2, "proto_max": 2, "client": "c", "token": TOKEN}, 1))
@@ -106,6 +122,7 @@ def main():
                                                          "warten": "hauptprozess"}, **kw)))
     schreib = lambda **kw: kompakt(anfrage("datei_schreiben", dict({"kette_id": KETTE, "name": "a.c",  # noqa: E731
                                                                      "offset": 0, "daten_b64": "SGFsbG8="}, **kw)))
+    umgebung = lambda **kw: start(programm="rustc", kette_id=KETTE, umgebung=dict(umgebung_ok, **kw))  # noqa: E731
     faelle = {
         "E_SCHEMA__doppelter_schluessel_huelle": b'{"v":2,"id":2,"id":3,"op":"status","args":{"job_id":"' + JOB.encode() + b'"}}',
         "E_SCHEMA__doppelter_schluessel_args": b'{"v":2,"id":2,"op":"status","args":{"job_id":"' + JOB.encode() + b'","job_id":"' + JOB.encode() + b'"}}',
@@ -220,6 +237,48 @@ def main():
                                                                             "offset": 0, "laenge": 0})),
         "E_SCHEMA__datei_lesen_laenge_gross": kompakt(anfrage("datei_lesen", {"kette_id": KETTE, "name": "a.o",
                                                                              "offset": 0, "laenge": 32769})),
+        # T-1b: Art der Kette und Umgebungswerte (ADR-046)
+        "E_SCHEMA__kette_art_unbekannt": kompakt(anfrage("kette_oeffnen", {"kette_id": KETTE, "art": "c"})),
+        "E_SCHEMA__kette_art_gross": kompakt(anfrage("kette_oeffnen", {"kette_id": KETTE, "art": "Rust"})),
+        "E_SCHEMA__kette_art_laenger": kompakt(anfrage("kette_oeffnen", {"kette_id": KETTE, "art": "rust2"})),
+        "E_SCHEMA__kette_art_leer": kompakt(anfrage("kette_oeffnen", {"kette_id": KETTE, "art": ""})),
+        "E_SCHEMA__kette_art_null": kompakt(anfrage("kette_oeffnen", {"kette_id": KETTE, "art": None})),
+        "E_SCHEMA__kette_art_liste": kompakt(anfrage("kette_oeffnen", {"kette_id": KETTE, "art": ["rust"]})),
+        "E_SCHEMA__kette_art_doppelt": kompakt(anfrage("kette_oeffnen", {"kette_id": KETTE, "art": "rust"})).replace(
+            b'"art":"rust"', b'"art":"rust","art":"rust"'),
+        "E_SCHEMA__kette_art_beim_schliessen": kompakt(anfrage("kette_schliessen", {"kette_id": KETTE, "art": "rust"})),
+        "E_SCHEMA__start_art": start(kette_id=KETTE, art="rust"),
+        "E_SCHEMA__umgebung_null": start(kette_id=KETTE, umgebung=None),
+        "E_SCHEMA__umgebung_leer": start(kette_id=KETTE, umgebung={}),
+        "E_SCHEMA__umgebung_liste": start(kette_id=KETTE, umgebung=["CARGO_PKG_VERSION=1"]),
+        "E_SCHEMA__umgebung_nur_version": start(kette_id=KETTE, umgebung={"CARGO_PKG_VERSION": "0.1.0"}),
+        "E_SCHEMA__umgebung_nur_ordner": start(kette_id=KETTE, umgebung={"CARGO_MANIFEST_DIR": "a"}),
+        "E_SCHEMA__umgebung_doppelt": umgebung(CARGO_PKG_VERSION="1").replace(
+            b'"CARGO_PKG_VERSION":"1"', b'"CARGO_PKG_VERSION":"1","CARGO_PKG_VERSION":"2"'),
+        "E_SCHEMA__umgebung_fremder_name": umgebung(RUSTC_WRAPPER="x"),
+        "E_SCHEMA__umgebung_path": umgebung(PATH="x"),
+        "E_SCHEMA__umgebung_rustflags": umgebung(RUSTFLAGS="x"),
+        "E_SCHEMA__umgebung_name_klein": start(kette_id=KETTE, umgebung={"cargo_manifest_dir": "a",
+                                                                       "cargo_pkg_version": "1"}),
+        "E_SCHEMA__umgebung_name_mit_wert": umgebung(**{"CARGO_PKG_VERSION=1": "x"}),
+        "E_SCHEMA__umgebung_zahl": umgebung(CARGO_PKG_VERSION=1),
+        "E_SCHEMA__umgebung_wert_leer": umgebung(CARGO_MANIFEST_DIR=""),
+        "E_SCHEMA__umgebung_wert_129": umgebung(CARGO_MANIFEST_DIR="a" * 129),
+        "E_SCHEMA__umgebung_punkte": umgebung(CARGO_MANIFEST_DIR="crates/../../geheim"),
+        "E_SCHEMA__umgebung_punkte_allein": umgebung(CARGO_MANIFEST_DIR=".."),
+        "E_SCHEMA__umgebung_punkte_version": umgebung(CARGO_PKG_VERSION="1..2"),
+        "E_SCHEMA__umgebung_laufwerk": umgebung(CARGO_MANIFEST_DIR="C:/Windows"),
+        "E_SCHEMA__umgebung_laufwerk_relativ": umgebung(CARGO_MANIFEST_DIR="C:a"),
+        "E_SCHEMA__umgebung_absolut": umgebung(CARGO_MANIFEST_DIR="/Windows"),
+        "E_SCHEMA__umgebung_unc": umgebung(CARGO_MANIFEST_DIR="\\\\server\\x"),
+        "E_SCHEMA__umgebung_backslash": umgebung(CARGO_MANIFEST_DIR="crates\\a"),
+        "E_SCHEMA__umgebung_leerzeichen": umgebung(CARGO_MANIFEST_DIR="a b"),
+        "E_SCHEMA__umgebung_gleichheitszeichen": umgebung(CARGO_PKG_VERSION="1=PATH"),
+        "E_SCHEMA__umgebung_prozent": umgebung(CARGO_MANIFEST_DIR="%USERPROFILE%"),
+        "E_SCHEMA__umgebung_semikolon": umgebung(CARGO_MANIFEST_DIR="a;b"),
+        "E_SCHEMA__umgebung_zeilenumbruch": umgebung(CARGO_PKG_VERSION="1\nPATH"),
+        "E_SCHEMA__umgebung_nullzeichen": umgebung(CARGO_PKG_VERSION="1@PATH").replace(b"1@PATH", b"1\\u0000PATH"),
+        "E_SCHEMA__umgebung_umlaut": umgebung(CARGO_MANIFEST_DIR="\u00e4"),
         # Downgrade-Schutz: psb/1 wird nie gesprochen (Huelle und Protokollbereich)
         "E_VERSION__v_1": kompakt({"v": 1, "id": 2, "op": "status", "args": {"job_id": JOB}}),
         "E_VERSION__v_1_hello": kompakt({"v": 1, "id": 1, "op": "hello", "args": {"proto_min": 1, "proto_max": 1,
@@ -257,7 +316,7 @@ def main():
         return r
 
     def hello_r(m, programme, **kw):
-        r = {"proto": 2, "broker": "0.5.0", "konfig_sha256": SHA_LEER}
+        r = {"proto": 2, "broker": "0.6.0", "konfig_sha256": SHA_LEER}
         r.update(modus(m, **kw))
         r["programme"] = programme
         return r

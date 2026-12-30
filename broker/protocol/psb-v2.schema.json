@@ -267,7 +267,7 @@
           "then": {
             "properties": {
               "args": {
-                "$ref": "#/$defs/args_kette"
+                "$ref": "#/$defs/args_kette_oeffnen"
               }
             }
           }
@@ -424,6 +424,9 @@
         },
         "kette_id": {
           "$ref": "#/$defs/job_id"
+        },
+        "umgebung": {
+          "$ref": "#/$defs/umgebung"
         }
       }
     },
@@ -1217,6 +1220,43 @@
           "$ref": "#/$defs/job_id"
         }
       }
+    },
+    "args_kette_oeffnen": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kette_id"
+      ],
+      "properties": {
+        "kette_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "art": {
+          "const": "rust"
+        }
+      }
+    },
+    "umgebung": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "CARGO_MANIFEST_DIR",
+        "CARGO_PKG_VERSION"
+      ],
+      "properties": {
+        "CARGO_MANIFEST_DIR": {
+          "$ref": "#/$defs/umgebungswert"
+        },
+        "CARGO_PKG_VERSION": {
+          "$ref": "#/$defs/umgebungswert"
+        }
+      }
+    },
+    "umgebungswert": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128,
+      "pattern": "^(?!.*\\.\\.)[A-Za-z0-9._+-][A-Za-z0-9._+/-]*$"
     },
     "args_datei_schreiben": {
       "type": "object",

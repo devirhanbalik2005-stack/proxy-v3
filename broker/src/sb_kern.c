@@ -439,6 +439,45 @@ int sb_umgebung_bauen(const sb_kontext *k, wchar_t *block, size_t n, const wchar
     return 1;
 }
 
+/* Gleiche Regel wie psb_umgebungswert_gueltig im Protokoll; hier unabhaengig davon (fail closed). Ohne '='
+ * und ohne Nullzeichen kann ein Wert keinen weiteren Eintrag im Block erzeugen. */
+static int CargoWertGueltig(const wchar_t *s)
+{
+    size_t i;
+    if (s == NULL || s[0] == L'\0' || s[0] == L'/') {
+        return 0;
+    }
+    for (i = 0; s[i] != L'\0'; ++i) {
+        wchar_t c = s[i];
+        if (i >= SB_CARGO_WERT_ZEICHEN ||
+            !((c >= L'a' && c <= L'z') || (c >= L'A' && c <= L'Z') || (c >= L'0' && c <= L'9') || c == L'.' ||
+              c == L'_' || c == L'+' || c == L'/' || c == L'-') ||
+            (c == L'.' && i > 0 && s[i - 1] == L'.')) {
+            return 0;
+        }
+    }
+    return 1;
+}
+
+int sb_umgebung_bauen_rust(const sb_kontext *k, wchar_t *block, size_t n, const wchar_t *cargo_pkg_version,
+                           const wchar_t *cargo_manifest_dir)
+{
+    int a, b;
+    if (n == 0 || !CargoWertGueltig(cargo_pkg_version) || !CargoWertGueltig(cargo_manifest_dir)) {
+        return 0;
+    }
+    /* sortiert: CARGO_M < CARGO_P < LOCALAPPDATA (erster Eintrag von Modus 0) */
+    a = swprintf(block, n, L"CARGO_MANIFEST_DIR=%ls", cargo_manifest_dir);
+    if (a < 0 || (size_t)a + 1 >= n) {
+        return 0;
+    }
+    b = swprintf(block + a + 1, n - (size_t)a - 1, L"CARGO_PKG_VERSION=%ls", cargo_pkg_version);
+    if (b < 0 || (size_t)a + (size_t)b + 2 >= n) {
+        return 0;
+    }
+    return sb_umgebung_bauen(k, block + a + b + 2, n - (size_t)a - (size_t)b - 2, NULL, 0);
+}
+
 void sb_auftrag_grundwerte(sb_auftrag *a, const wchar_t *ordner)
 {
     memset(a, 0, sizeof *a);
@@ -520,7 +559,13 @@ static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE j
         goto ende;
     }
     *stelle = "Umgebungsblock (eigener Code, kein Windows-Aufruf)";
-    if (!sb_umgebung_bauen(k, umgebung, SB_UMGEBUNG_ZEICHEN, a->ordner, a->umgebung)) {
+    if (a->cargo_pkg_version == NULL && a->cargo_manifest_dir == NULL) {
+        i = sb_umgebung_bauen(k, umgebung, SB_UMGEBUNG_ZEICHEN, a->ordner, a->umgebung);
+    } else {
+        i = a->umgebung == 0 && sb_umgebung_bauen_rust(k, umgebung, SB_UMGEBUNG_ZEICHEN, a->cargo_pkg_version,
+                                                       a->cargo_manifest_dir);
+    }
+    if (!i) {
         *fehler = ERROR_ENVVAR_NOT_FOUND;
         goto ende;
     }

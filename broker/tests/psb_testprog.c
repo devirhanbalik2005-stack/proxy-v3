@@ -26,6 +26,8 @@
  *   lesen <pfad>        oeffnet <pfad> lesend und liest bis 64 KiB: lesen:ok <bytes> / lesen:fehler <code>
  *   speicher <mb>       belegt bis zu <mb> MiB (je 1 MiB committen und beschreiben):
  *                       speicher:ok <mb> / speicher:grenze <erreichte mb>
+ * T-1b (ADR-046):
+ *   umgebung            je Umgebungsvariable eine Zeile: der Name; bei CARGO_* mit =<Wert>
  */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
@@ -472,6 +474,35 @@ static int Kernel(unsigned long ms)
     return 0;
 }
 
+/* T-1b: nur Namen, Werte nur bei CARGO_* (die anderen enthalten Pfade des Rechners) */
+static int Umgebung(void)
+{
+    wchar_t *block = GetEnvironmentStringsW(), *e;
+    if (block == NULL) {
+        return 3;
+    }
+    for (e = block; *e != L'\0'; e += wcslen(e) + 1) {
+        wchar_t zeile[512];
+        const wchar_t *gleich = wcschr(e + 1, L'=');
+        size_t n = gleich != NULL ? (size_t)(gleich - e) : wcslen(e);
+        if (e[0] == L'=') {
+            continue;   /* von Windows selbst gefuehrte Laufwerksordner (=C:) */
+        }
+        if (wcsncmp(e, L"CARGO", 5) == 0) {
+            n = wcslen(e);
+        }
+        if (n >= 512) {
+            n = 511;
+        }
+        memcpy(zeile, e, n * sizeof(wchar_t));
+        zeile[n] = L'\0';
+        Utf8(zeile);
+        Text("\n");
+    }
+    FreeEnvironmentStringsW(block);
+    return 0;
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     int i;
@@ -603,6 +634,9 @@ int wmain(int argc, wchar_t **argv)
     }
     if (wcscmp(argv[1], L"speicher") == 0 && argc == 3) {
         return Speicher(wcstoul(argv[2], NULL, 10));
+    }
+    if (wcscmp(argv[1], L"umgebung") == 0 && argc == 2) {
+        return Umgebung();
     }
     Text("psb_testprog: unbekannter Modus\n");
     return 2;

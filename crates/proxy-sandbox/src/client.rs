@@ -7,15 +7,16 @@
 
 use std::time::Duration;
 
-use serde::de::DeserializeOwned;
+use serde::{de::DeserializeOwned, Serialize};
 
 use crate::protokoll::{
     self, antwort_lesen_pos, approval_id_gueltig, base64_lesen, base64_schreiben,
-    dateiname_gueltig, eingabename_gueltig, AbgleichEndeArgs, Anker, Bindung, BrokerFehler,
-    DateiErgebnis, DateiLesenArgs, DateiSchreibenArgs, FehlerCode, GeschriebenErgebnis, HelloArgs,
-    HelloErgebnis, IntegritaetMeldenArgs, JobArgs, JobId, JournalLesenArgs, JournalPos, KetteArgs,
-    KetteErgebnis, KettenPhase, ModusErgebnis, OutputArgs, OutputErgebnis, ProtokollFehler,
-    Pruefen, RecoverArgs, RecoverErgebnis, Sha256Hex, StartAuftrag, WaitArgs, ZeilenErgebnis,
+    dateiname_gueltig, eingabename_gueltig, eingabename_rust_gueltig, AbgleichEndeArgs, Anker,
+    Bindung, BrokerFehler, DateiErgebnis, DateiLesenArgs, DateiSchreibenArgs, FehlerCode,
+    GeschriebenErgebnis, HelloArgs, HelloErgebnis, IntegritaetMeldenArgs, JobArgs, JobId,
+    JournalLesenArgs, JournalPos, KetteArgs, KetteArtArgs, KetteErgebnis, KettenArt, KettenPhase,
+    ModusErgebnis, OutputArgs, OutputErgebnis, ProtokollFehler, Pruefen, RecoverArgs,
+    RecoverErgebnis, RustUmgebung, Sha256Hex, StartAuftrag, WaitArgs, ZeilenErgebnis,
     ZustandErgebnis, MAX_DATEI_BYTES, MAX_NACHRICHT, MAX_STUECK, MAX_WARTEN_MS, MIN_NACHRICHT,
 };
 
@@ -352,8 +353,27 @@ impl<T: Transport> Client<T> {
 
     pub fn start(&mut self, auftrag: &StartAuftrag) -> Result<ZustandErgebnis, SandboxFehler> {
         let id = self.id();
-        let r: ZustandErgebnis =
-            self.austausch(protokoll::start_anfrage(id, auftrag), id, ANTWORT_FRIST)?;
+        self.gestartet(protokoll::start_anfrage(id, auftrag), id, auftrag)
+    }
+
+    /// Schritt einer Rust-Kette mit den zwei Umgebungswerten (Broker ab 0.6.0, ADR-046).
+    pub fn start_rust(
+        &mut self,
+        auftrag: &StartAuftrag,
+        umgebung: &RustUmgebung,
+    ) -> Result<ZustandErgebnis, SandboxFehler> {
+        let id = self.id();
+        let anfrage = protokoll::start_anfrage_rust(id, auftrag, Some(umgebung));
+        self.gestartet(anfrage, id, auftrag)
+    }
+
+    fn gestartet(
+        &mut self,
+        anfrage: Result<Vec<u8>, ProtokollFehler>,
+        id: u64,
+        auftrag: &StartAuftrag,
+    ) -> Result<ZustandErgebnis, SandboxFehler> {
+        let r: ZustandErgebnis = self.austausch(anfrage, id, ANTWORT_FRIST)?;
         self.gleicher_job(&r.job_id, &auftrag.job_id)?;
         Ok(r)
     }
@@ -465,18 +485,16 @@ impl<T: Transport> Client<T> {
         Ok(())
     }
 
-    fn kette_op(
+    fn kette_op<A: Serialize>(
         &mut self,
         op: &str,
         kette: &JobId,
+        args: A,
         phase: KettenPhase,
     ) -> Result<KetteErgebnis, SandboxFehler> {
         let id = self.id();
-        let r: KetteErgebnis = self.austausch(
-            protokoll::anfrage(id, op, KetteArgs { kette_id: kette }),
-            id,
-            ANTWORT_FRIST,
-        )?;
+        let r: KetteErgebnis =
+            self.austausch(protokoll::anfrage(id, op, args), id, ANTWORT_FRIST)?;
         self.gleiche_kette(&r.kette_id, kette)?;
         if r.phase != phase {
             self.trennen();
@@ -487,12 +505,36 @@ impl<T: Transport> Client<T> {
 
     /// Oeffnet eine Kette (Broker raeumt auf und legt den Ordner neu an).
     pub fn kette_oeffnen(&mut self, kette: &JobId) -> Result<KetteErgebnis, SandboxFehler> {
-        self.kette_op("kette_oeffnen", kette, KettenPhase::Bereitstellen)
+        self.kette_op(
+            "kette_oeffnen",
+            kette,
+            KetteArgs { kette_id: kette },
+            KettenPhase::Bereitstellen,
+        )
+    }
+
+    /// Oeffnet eine Rust-Kette (Broker ab 0.6.0, ADR-046): nur `.rs` als Eingabe, nur `rustc` als
+    /// Programm. Ein aelterer Broker lehnt die Anfrage ab.
+    pub fn kette_oeffnen_rust(&mut self, kette: &JobId) -> Result<KetteErgebnis, SandboxFehler> {
+        self.kette_op(
+            "kette_oeffnen",
+            kette,
+            KetteArtArgs {
+                kette_id: kette,
+                art: KettenArt::Rust,
+            },
+            KettenPhase::Bereitstellen,
+        )
     }
 
     /// Schliesst die Kette (Broker loescht den Ordner).
     pub fn kette_schliessen(&mut self, kette: &JobId) -> Result<KetteErgebnis, SandboxFehler> {
-        self.kette_op("kette_schliessen", kette, KettenPhase::Geschlossen)
+        self.kette_op(
+            "kette_schliessen",
+            kette,
+            KetteArgs { kette_id: kette },
+            KettenPhase::Geschlossen,
+        )
     }
 
     /// Schreibt eine ganze Datei in Stuecken (nur vor dem ersten Schritt).
@@ -502,7 +544,27 @@ impl<T: Transport> Client<T> {
         name: &str,
         daten: &[u8],
     ) -> Result<(), SandboxFehler> {
-        if !eingabename_gueltig(name) || daten.is_empty() || daten.len() as u64 > MAX_DATEI_BYTES {
+        self.datei_stuecke(eingabename_gueltig(name), kette, name, daten)
+    }
+
+    /// Schreibt eine Rust-Quelle in eine Rust-Kette (nur vor dem ersten Schritt).
+    pub fn datei_schreiben_rust(
+        &mut self,
+        kette: &JobId,
+        name: &str,
+        daten: &[u8],
+    ) -> Result<(), SandboxFehler> {
+        self.datei_stuecke(eingabename_rust_gueltig(name), kette, name, daten)
+    }
+
+    fn datei_stuecke(
+        &mut self,
+        name_gueltig: bool,
+        kette: &JobId,
+        name: &str,
+        daten: &[u8],
+    ) -> Result<(), SandboxFehler> {
+        if !name_gueltig || daten.is_empty() || daten.len() as u64 > MAX_DATEI_BYTES {
             return Err(SandboxFehler::Lokal(format!(
                 "Datei {name}: Name ungueltig, leer oder zu gross"
             )));
@@ -746,7 +808,7 @@ pub(crate) mod tests {
         let mut c = Client::neu(Attrappe::neu(&[&hello_text()]));
         assert_eq!(c.gegenstelle(), None);
         c.hello("00", None).expect("hello");
-        assert_eq!(c.gegenstelle(), Some((2, "0.5.0")));
+        assert_eq!(c.gegenstelle(), Some((2, "0.6.0")));
         // keine Antwort mehr: Verbindung verloren
         let job = JobId::neu(JOB).expect("ok");
         assert!(c.status(&job).is_err());

@@ -69,6 +69,9 @@ gcc::kette_ausfuehren                              Kette (hoechstens eine)
 
 ## 4. Broker-Schnittstelle (psb/2, additiv, Broker 0.5.0)
 
+Seit Broker 0.6.0 gibt es daneben eine Kette fuer `rustc` mit eigenen Regeln (`PROTOCOL.md` 8b, ADR-046). Fuer
+die Kette dieses Dokuments aendert sich dadurch nichts; `rustc` startet darin nicht.
+
 Alle neuen Operationen sind nur im Modus `bereit` erlaubt (sonst wie bisher `E_MODUS`,
 `E_INTEGRITAET`, `E_RECOVERY`). Eine Kette ist an den Broker-Prozess gebunden, nicht an das Journal.
 

@@ -17,6 +17,8 @@
  *        Ketten werden entfernt, fremde Eintraege fail closed; Junction, harter Link und Symlink im
  *        Kettenordner werden beim Lesen und Schreiben abgelehnt, das Ziel bleibt unberuehrt; der offene
  *        Ordner ist nicht umbenennbar; Aufraeumen bei offener Kette laesst nur sie stehen
+ *   W-09 Rust-Kette (T-1b, ADR-046): vor jedem Schritt nur .rs und .rmeta im Ordner, dieselben Dateien
+ *        sperren eine C-Kette und umgekehrt; der Start prueft Art, Programm und Umgebungswerte selbst
  *   W-06 Elternpruefung: eigene PID ist nicht der Elternprozess; der echte Elternprozess besteht
  */
 #include "psb_win.h"
@@ -603,6 +605,128 @@ static void TestKette(const wchar_t *ordner)
     printf("W-08 Kette geprueft\n");
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* W-09 Rust-Kette (T-1b)                                                                     */
+/* ------------------------------------------------------------------------------------------ */
+static void TestRustKette(const wchar_t *ordner)
+{
+    static const wchar_t *const boese[] = {
+        L"a.dll", L"crates\\a\\src\\rustc_driver.DLL", L"p.exe", L"liba.rlib", L"a.o", L"a.s", L"a.c", L"a.h", L"a.lib",
+        L"a.pdb", L"a.rs.dll", L"a.rmeta.exe", L"Cargo.toml", L"rustc-ice-1.txt", L"args.rsp", L"rustc.exe.local",
+        L"x.manifest", L"ohne_endung"};
+    static sb_konfig k;
+    static sb_kontext kx;
+    wchar_t arbeit[MAX_PATH], kette[MAX_PATH], p[MAX_PATH], prog[MAX_PATH], kid_w[40];
+    psb_win *w;
+    psb_backend b;
+    psb_start_auftrag s;
+    HANDLE h = INVALID_HANDLE_VALUE;
+    char d[256];
+    uint32_t w32 = 0;
+    uint64_t groesse = 0;
+    size_t i, n;
+    memset(&k, 0, sizeof k);
+    memset(&kx, 0, sizeof kx);
+    swprintf(arbeit, MAX_PATH, L"%ls\\arbeit", ordner);
+    swprintf(prog, MAX_PATH, L"%ls\\rustc.exe", ordner);
+    PRUEFE(CreateDirectoryW(arbeit, NULL) && Schreiben(prog, "MZ kein echtes Programm"));
+    wcscpy(k.arbeit_basis, arbeit);
+    k.wandzeit_ms = 1000;
+    k.cpu_ms = 1000;
+    k.prozesse = 1;
+    k.speicher_prozess = SB_MB;
+    k.speicher_job = SB_MB;
+    k.platte = SB_MB;
+    k.programme_n = 2;
+    wcscpy(k.programm_name[0], L"rustc");
+    wcscpy(k.programm_pfad[0], prog);
+    wcscpy(k.programm_name[1], L"cc1");
+    wcscpy(k.programm_pfad[1], prog);
+    w = psb_win_neu(&k, &kx, INVALID_HANDLE_VALUE, NULL);
+    PRUEFE(w != NULL);
+    if (w == NULL) {
+        return;
+    }
+    b = psb_win_backend(w);
+    PRUEFE(psb_win_kette_pruefen_art(w, PSB_KETTE_RUST, d, sizeof d) == 0);   /* keine Kette offen */
+    PRUEFE(b.kette_oeffnen(b.ctx, KID, &w32, d, sizeof d) == PSB_OK);
+    for (n = 0; n <= strlen(KID); ++n) {
+        kid_w[n] = (wchar_t)(unsigned char)KID[n];
+    }
+    swprintf(kette, MAX_PATH, L"%ls\\kette_%ls", arbeit, kid_w);
+    PRUEFE(b.datei_schreiben(b.ctx, "crates/a/src/lib.rs", 0, (const unsigned char *)"fn a(){}", 8, &groesse, &w32, d,
+                             sizeof d) == PSB_OK);
+    swprintf(p, MAX_PATH, L"%ls\\liba.rmeta", kette);
+    PRUEFE(Schreiben(p, "META"));
+    /* Ordnerpruefung: jede Kette nur mit ihren Dateiarten */
+    PRUEFE(psb_win_kette_pruefen_art(w, PSB_KETTE_RUST, d, sizeof d) == 1);
+    PRUEFE(psb_win_kette_pruefen_art(w, PSB_KETTE_C, d, sizeof d) == 0);
+    PRUEFE(psb_win_kette_pruefen(w, d, sizeof d) == 0);
+    PRUEFE(psb_win_kette_pruefen_art(w, (psb_kettenart)7, d, sizeof d) == 0);
+    for (i = 0; i < sizeof boese / sizeof boese[0]; ++i) {
+        swprintf(p, MAX_PATH, L"%ls\\%ls", kette, boese[i]);
+        PRUEFE(Schreiben(p, "MZ"));
+        PRUEFE(psb_win_kette_pruefen_art(w, PSB_KETTE_RUST, d, sizeof d) == 0);
+        PRUEFE(DeleteFileW(p));
+    }
+    PRUEFE(psb_win_kette_pruefen_art(w, PSB_KETTE_RUST, d, sizeof d) == 1);
+    /* Start: Art, Programm und Umgebungswerte, unabhaengig von der Sitzungslogik */
+    memset(&s, 0, sizeof s);
+    s.job_id = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f";
+    s.programm = "rustc";
+    s.wandzeit_ms = 1000;
+    s.cpu_ms = 1000;
+    s.prozesse = 1;
+    s.speicher_prozess_mb = 1;
+    s.speicher_job_mb = 1;
+    s.kette_id = KID;
+    s.kettenart = PSB_KETTE_C;
+    PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_PATH && strstr(d, "Rust-Kette") != NULL);
+    s.kette_id = NULL;
+    PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_PATH && strstr(d, "Rust-Kette") != NULL);
+    s.kettenart = PSB_KETTE_RUST;
+    PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_PATH && strstr(d, "Rust-Kette") != NULL);
+    s.kette_id = KID;
+    s.programm = "cc1";
+    PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_PATH && strstr(d, "Rust-Kette") != NULL);
+    s.kettenart = PSB_KETTE_C;
+    s.cargo_pkg_version = "0.1.0";
+    s.cargo_manifest_dir = "crates/a";
+    PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_SETUP && strstr(d, "Umgebungswerte") != NULL);
+    s.kette_id = NULL;
+    PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_SETUP && strstr(d, "Umgebungswerte") != NULL);
+    s.kette_id = KID;
+    s.kettenart = PSB_KETTE_RUST;
+    s.programm = "rustc";
+    s.cargo_manifest_dir = NULL;
+    PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_SETUP && strstr(d, "Umgebungswerte") != NULL);
+    s.cargo_manifest_dir = "crates/a";
+    if (psb_win_programm_oeffnen(prog, NULL, &h, d, sizeof d)) {
+        CloseHandle(h);
+        /* sauberer Ordner: der Start kommt bis zum Container (hier ohne Profil, also E_START) */
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_START);
+        /* eine DLL neben den Quellen sperrt den Start vorher */
+        swprintf(p, MAX_PATH, L"%ls\\a.dll", kette);
+        PRUEFE(Schreiben(p, "MZ"));
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_SETUP && strstr(d, "a.dll") != NULL);
+        PRUEFE(DeleteFileW(p));
+        /* dieselben Rust-Dateien sperren einen C-Schritt */
+        s.programm = "cc1";
+        s.kettenart = PSB_KETTE_C;
+        s.cargo_pkg_version = NULL;
+        s.cargo_manifest_dir = NULL;
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_SETUP && strstr(d, "Kettenordner") != NULL);
+    } else {
+        printf("W-09 Start NICHT AUSGEFUEHRT - %s\n", d);
+    }
+    PRUEFE(b.kette_schliessen(b.ctx, &w32, d, sizeof d) == PSB_OK);
+    PRUEFE(!Existiert(kette));
+    psb_win_frei(w);
+    PRUEFE(sb_baum_leeren(arbeit, NULL, 1, d, sizeof d) == 1);
+    PRUEFE(DeleteFileW(prog));
+    printf("W-09 Rust-Kette geprueft\n");
+}
+
 static void TestEltern(void)
 {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0), h;
@@ -643,6 +767,7 @@ int main(void)
         TestJournal(ordner);
         TestBaum(ordner);
         TestKette(ordner);
+        TestRustKette(ordner);
         PRUEFE(RemoveDirectoryW(ordner));
     } else {
         printf("W-04/W-05 NICHT AUSGEFUEHRT - Temp-Ordner nicht nutzbar\n");

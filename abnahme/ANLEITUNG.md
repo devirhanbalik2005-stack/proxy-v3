@@ -10,7 +10,7 @@ der CI ist **kein** Ergebnis auf deinem Rechner.
 | Datei | Zweck |
 |---|---|
 | `abnahme.exe` | Abnahmelauf (Rust, statische Laufzeit). Startet Broker und Testprogramm nur über den Harness |
-| `proxy-sandbox-broker.exe` | Broker 0.5.0 (C, statische Laufzeit) |
+| `proxy-sandbox-broker.exe` | Broker 0.6.0 (C, statische Laufzeit) |
 | `psb_testprog.exe` | Testprogramm, läuft im Container (T3–T10, SB-5, SB-7) und für Gegenproben außerhalb |
 | `Start-Abnahme.ps1` | Startskript: prüft Rechte und Hashes, legt Testkonfigurationen an, startet den Lauf |
 | `SHA256SUMS.txt` | Commit, CI-Lauf und SHA-256 aller Paketdateien |
@@ -69,7 +69,7 @@ powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Start-Abnahme.ps1 `
 
 | Test | Prüft | Erwartung (PASS) | Auf deinem Rechner |
 |---|---|---|---|
-| T0-a | Broker startet mit Testkonfiguration ohne Erhöhung | Broker 0.5.0 bereit | läuft automatisch |
+| T0-a | Broker startet mit Testkonfiguration ohne Erhöhung | Broker 0.6.0 bereit | läuft automatisch |
 | T0-b | Start mit Administratorrechten wird abgelehnt | Ablehnung | **NOT_EXECUTED** (keine Administratorrechte); Beleg nur aus der CI |
 | T0-c | Konfiguration ohne `platte_mb` wird abgelehnt | Ablehnung mit „platte_mb“ | läuft automatisch |
 | T0-d | Programm, auf das der Container schreiben darf, wird abgelehnt | Broker startet nicht: „Programm: AppContainer haben Rechte“ (DACL-Prüfung von Programm und Programmordner) | **NOT_EXECUTED** (der Test vergibt eine ACL und läuft deshalb nur in der CI); Beleg CI-Lauf 48197875684: PASS mit Gegenprobe |

@@ -452,6 +452,16 @@ jobs:
           ) -join "`n"
           [IO.File]::WriteAllText($konfig, $text + "`n", [Text.UTF8Encoding]::new($false))
           Get-Content $konfig
+          # T-1b (ADR-046): dieselbe Konfiguration mit programm.rustc (Kopie des Testprogramms) und
+          # eigenem Zustandsordner; geprueft werden die Regeln der Rust-Kette, nicht der Compiler
+          Copy-Item "$rel\psb_testprog.exe" "$prog\rustc.exe"
+          $zustandRust = Join-Path $env:RUNNER_TEMP "psb-zustand-rust"
+          New-Item -ItemType Directory -Force $zustandRust | Out-Null
+          $konfigRust = Join-Path $env:RUNNER_TEMP "psb-e2e-rust.conf"
+          $textRust = $text.Replace("zustand_basis = $zustand", "zustand_basis = $zustandRust") + "`nprogramm.rustc = $prog\rustc.exe"
+          [IO.File]::WriteAllText($konfigRust, $textRust + "`n", [Text.UTF8Encoding]::new($false))
+          Get-Content $konfigRust
+          "PSB_E2E_RUST_KONFIG=$konfigRust" >> $env:GITHUB_ENV
           "PSB_E2E_BROKER=$((Resolve-Path "$rel\proxy-sandbox-broker.exe").Path)" >> $env:GITHUB_ENV
           "PSB_E2E_KONFIG=$konfig" >> $env:GITHUB_ENV
           "PSB_E2E_ZUSTAND=$zustand" >> $env:GITHUB_ENV
@@ -461,6 +471,7 @@ jobs:
           cargo test -p proxy-sandbox --test e2e --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($aus | Select-String 'E2E-14 ok')) { throw "E2E nicht vollstaendig ausgefuehrt" }
+          if (-not ($aus | Select-String 'E2E-RK-ENDE ok')) { throw "Rust-Kette (ADR-046) nicht vollstaendig ausgefuehrt" }
           # B-2 T-5 (ADR-016): jeder E2E-Beleg der Garantietabelle in diesem Lauf bestanden
           $skript = '.\crates\proxy-sandbox\garantien\Belege-Pruefen.ps1'
           & $skript -Art e2e -Ausgabe $aus
@@ -487,7 +498,7 @@ jobs:
           & "build-broker\Release\psb_ci_profil.exe" entfernen $env:PROFIL
           Remove-Item -Recurse -Force "C:\Program Files\proxy-psb-ci" -ErrorAction SilentlyContinue
 
-  # GCC-Einzelschritt-Controller (AP 4, ADR-015): Rust-Harness -> Broker 0.5.0 -> AppContainer mit
+  # GCC-Einzelschritt-Controller (AP 4, ADR-015): Rust-Harness -> Broker 0.6.0 -> AppContainer mit
   # Kind-Richtlinie (ADR-012) -> GCC 15.2.0 (MSYS2 UCRT64, signiert aus dem MSYS2-Archiv). Jeder
   # Compiler-, Assembler- und Linker-Aufruf ist ein eigener Broker-Auftrag. Wegwerfprofil, eigener
   # Wegwerf-Zustandsordner; keine ACL-Aenderung (Toolchain als Kopie unter "C:\Program Files").

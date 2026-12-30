@@ -13,6 +13,8 @@
  *   P-09 psb/2 (S3-1): Genesis nur mit Freigabe, Anker und Integritaet (X1-X4), Abgleich, gebundene
  *        Freigaben (Befund, Nonce, kein Replay), psb/1-Journal nur ueber neu beginnen, Downgrade
  *        einer Nachricht, die nicht dem Schema entspricht
+ *   P-11 Rust-Kette (T-1b, ADR-046): Dateiarten je Kette, rustc nur dort und nichts anderes, zwei feste
+ *        Umgebungswerte, Art und Werte ueberleben weder Schritt, Kette noch Verbindung
  *
  * Aufruf: test_psb <Ordner broker/protocol/beispiele>
  */
@@ -368,6 +370,8 @@ typedef struct {
     char kette_id[PSB_JOB_ID_ZEICHEN + 1];
     char start_kette[PSB_JOB_ID_ZEICHEN + 1];   /* kette_id des letzten Starts, "" = keine */
     psb_code oeffnen_code, schliessen_code;
+    /* T-1b: Umgebungswerte des letzten Starts, "" = keine */
+    char start_version[PSB_UMGEBUNGSWERT_BYTES + 1], start_ordner[PSB_UMGEBUNGSWERT_BYTES + 1];
     char dnamen[8][PSB_NAME_BYTES + 1];
     unsigned char *ddaten[8];
     size_t dn[8];
@@ -457,6 +461,8 @@ static psb_code A_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
     a->letzter = *s;
     snprintf(a->start_kette, sizeof a->start_kette, "%s", s->kette_id != NULL ? s->kette_id : "");
     a->letzte_argc = s->argc;
+    snprintf(a->start_version, sizeof a->start_version, "%s", s->cargo_pkg_version != NULL ? s->cargo_pkg_version : "");
+    snprintf(a->start_ordner, sizeof a->start_ordner, "%s", s->cargo_manifest_dir != NULL ? s->cargo_manifest_dir : "");
     if (a->start_code != PSB_OK) {
         *win32 = 5;
         snprintf(detail, dn, "Attrappe");
@@ -635,6 +641,8 @@ static psb_backend Backend(Attrappe *a)
     return b;
 }
 
+static int g_mit_rustc = 0;   /* T-1b: 1 = Allowlist zusaetzlich mit rustc */
+
 static psb_broker_konfig Konfig(void)
 {
     psb_broker_konfig k;
@@ -652,6 +660,9 @@ static psb_broker_konfig Konfig(void)
     k.programme_n = 2;
     strcpy(k.programme[0], "hallo");
     strcpy(k.programme[1], "gcc");
+    if (g_mit_rustc) {
+        strcpy(k.programme[k.programme_n++], PSB_PROGRAMM_RUST);
+    }
     return k;
 }
 
@@ -1790,6 +1801,316 @@ static void TestKette(void)
     printf("P-10: Kette geprueft\n");
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* P-11 Rust-Kette (T-1b, ADR-046): Art, Dateiarten, Bindung an rustc, zwei Umgebungswerte     */
+/* ------------------------------------------------------------------------------------------ */
+static int g_rust_vektoren = 0;
+
+static void AnfrageGueltigRust(const char *ordner, const char *name)
+{
+    size_t n = 0;
+    unsigned char *d = Lesen(ordner, name, &n);
+    psb_anfrage a;
+    char detail[256];
+    psb_code c;
+    PRUEFE(d != NULL);
+    if (d == NULL) {
+        return;
+    }
+    c = psb_anfrage_lesen(d, n, &a, detail, sizeof detail);
+    if (c != PSB_OK) {
+        fprintf(stderr, "  %s: %s (%s)\n", name, psb_code_name(c), detail);
+    }
+    PRUEFE(c == PSB_OK);
+    if (strcmp(name, "kette_oeffnen.json") == 0) {
+        PRUEFE(a.op == PSB_OP_KETTE_OEFFNEN && a.kettenart == PSB_KETTE_RUST && !a.umgebung_gesetzt);
+        ++g_rust_vektoren;
+    } else if (strcmp(name, "datei_schreiben.json") == 0) {
+        PRUEFE(psb_eingabename_art(PSB_KETTE_RUST, a.name, strlen(a.name)) == 1);
+        PRUEFE(psb_eingabename_gueltig(a.name, strlen(a.name)) == 0);
+        ++g_rust_vektoren;
+    } else if (strcmp(name, "start.json") == 0) {
+        PRUEFE(a.op == PSB_OP_START && a.kette_gesetzt && !a.umgebung_gesetzt && a.cargo_pkg_version[0] == '\0');
+        ++g_rust_vektoren;
+    } else if (strcmp(name, "start_umgebung.json") == 0) {
+        PRUEFE(a.umgebung_gesetzt && strcmp(a.cargo_pkg_version, "0.1.0") == 0 &&
+               strcmp(a.cargo_manifest_dir, "crates/proxy-index") == 0);
+        ++g_rust_vektoren;
+    } else if (strcmp(name, "start_umgebung_grenze.json") == 0) {
+        PRUEFE(a.umgebung_gesetzt && strlen(a.cargo_manifest_dir) == 128 &&
+               strcmp(a.cargo_pkg_version, "1.2.3-rc.1+Build_7") == 0);
+        ++g_rust_vektoren;
+    }
+    psb_anfrage_frei(&a);
+    free(d);
+}
+
+/* Ungueltige Vektoren der Rust-Kette: die Ablehnung nennt das Feld, um das es geht (nicht irgendeinen
+ * anderen Fehler der Anfrage). */
+static void AnfrageUngueltigRust(const char *ordner, const char *name)
+{
+    int umgebung = strncmp(name, "E_SCHEMA__umgebung_", 19) == 0;
+    int art = strncmp(name, "E_SCHEMA__kette_art_", 20) == 0;
+    size_t n = 0;
+    unsigned char *d;
+    psb_anfrage a;
+    char detail[256];
+    if ((!umgebung && !art) || Enthaelt(name, "_doppelt") || Enthaelt(name, "_nullzeichen") ||
+        Enthaelt(name, "_beim_schliessen")) {
+        return;   /* diese lehnt schon das JSON-Lesen bzw. die Feldliste ab */
+    }
+    d = Lesen(ordner, name, &n);
+    PRUEFE(d != NULL);
+    if (d == NULL) {
+        return;
+    }
+    PRUEFE(psb_anfrage_lesen(d, n, &a, detail, sizeof detail) == PSB_E_SCHEMA);
+    if (!Enthaelt(detail, umgebung ? "umgebung" : "art")) {
+        fprintf(stderr, "  %s: %s\n", name, detail);
+    }
+    PRUEFE(Enthaelt(detail, umgebung ? "umgebung" : "art"));
+    ++g_rust_vektoren;
+    free(d);
+}
+
+static const char KETTE3[] = "aaaaaaaa-bbbb-4ccc-8ddd-000000000003";
+static const char KETTE4[] = "aaaaaaaa-bbbb-4ccc-8ddd-000000000004";
+static const char J6[] = "66666666-6666-4666-8666-666666666666";
+static const char J7[] = "77777777-7777-4777-8777-777777777777";
+static const char J8[] = "88888888-8888-4888-8888-888888888888";
+static const char UMGEBUNG[] = ",\"umgebung\":{\"CARGO_MANIFEST_DIR\":\"crates/a\",\"CARGO_PKG_VERSION\":\"0.1.0\"}";
+
+static const char *KStart(int id, const char *job, const char *programm, const char *kette, const char *mehr)
+{
+    char extra[256];
+    snprintf(extra, sizeof extra, "%s%s%s%s", kette != NULL ? ",\"kette_id\":\"" : "", kette != NULL ? kette : "",
+             kette != NULL ? "\"" : "", mehr);
+    return Start(id, job, programm, extra);
+}
+
+static void Beenden(psb_broker *br, Attrappe *a, int *id, const char *job, char *ant, size_t an)
+{
+    a->fertig_bei_warten = 1;
+    a->ende = PSB_ENDE_NORMAL;
+    PRUEFE(Senden(br, Op((*id)++, "wait", job, ",\"timeout_ms\":10"), ant, an) == 0 && Enthaelt(ant, "beendet"));
+    PRUEFE(Senden(br, Op((*id)++, "release", job, ""), ant, an) == 0 && Enthaelt(ant, "freigegeben"));
+}
+
+static void TestRustRegeln(void)
+{
+    /* Dateiarten: jede Kette kennt nur ihre eigenen, eine unbekannte Art kennt keine */
+    static const struct {
+        const char *name;
+        int c_ein, c_kette, rust_ein, rust_kette;
+    } arten[] = {
+        {"lib.rs", 0, 0, 1, 1},      {"LIB.RS", 0, 0, 1, 1},       {"liba.rmeta", 0, 0, 0, 1}, {"A.RMETA", 0, 0, 0, 1},
+        {"a.c", 1, 1, 0, 0},         {"a.h", 1, 1, 0, 0},          {"a.cpp", 1, 1, 0, 0},      {"a.inc", 1, 1, 0, 0},
+        {"a.s", 0, 1, 0, 0},         {"a.o", 0, 1, 0, 0},          {"a.dll", 0, 0, 0, 0},      {"a.exe", 0, 0, 0, 0},
+        {"a.rs.dll", 0, 0, 0, 0},    {"a.rs.exe", 0, 0, 0, 0},     {"a.rmeta.dll", 0, 0, 0, 0}, {"liba.rlib", 0, 0, 0, 0},
+        {"a.so", 0, 0, 0, 0},        {"a.lib", 0, 0, 0, 0},        {"a.pdb", 0, 0, 0, 0},      {"a.d", 0, 0, 0, 0},
+        {"a.ll", 0, 0, 0, 0},        {"a.bc", 0, 0, 0, 0},         {"a.obj", 0, 0, 0, 0},      {"Cargo.toml", 0, 0, 0, 0},
+        {"config.toml", 0, 0, 0, 0}, {"x.json", 0, 0, 0, 0},       {"rustc-ice-1.txt", 0, 0, 0, 0}, {"args.rsp", 0, 0, 0, 0},
+        {"x.manifest", 0, 0, 0, 0},  {"rustc.exe.local", 0, 0, 0, 0}, {".rs", 0, 0, 0, 0},     {"rs", 0, 0, 0, 0},
+        {".rmeta", 0, 0, 0, 0},      {"ars", 0, 0, 0, 0},          {"a.rs2", 0, 0, 0, 0},      {"a.crs", 0, 0, 0, 0}};
+    /* rustc nur in der Rust-Kette, dort nichts anderes */
+    static const char *const andere[] = {"gcc", "g++", "cc1", "cc1plus", "as", "ld", "hallo", "cargo", "rustdoc",
+                                         "clippy-driver", "rust", "rustc2", "rustc-1", "prueflingrustc", ""};
+    static const char *const gut[] = {"0.1.0", "1.2.3-rc.1+Build_7", "crates/proxy-index", ".", "a", "a.b/c.d", "./a", "a/"};
+    static const char *const schlecht[] = {"", "..", "a/..", "../a", "a/../b", "1..2", "/", "/a", "//server/x", "C:", "C:/x",
+                                           "a:b", "a\\b", "\\\\s\\x", "a b", "a=b", "a;b", "%A%", "a\"b", "a\nb", "\xc3\xa4"};
+    const psb_kettenart fremd = (psb_kettenart)7;
+    char lang[130];
+    size_t i;
+    int c;
+    for (i = 0; i < sizeof arten / sizeof arten[0]; ++i) {
+        const char *s = arten[i].name;
+        size_t n = strlen(s);
+        if (psb_endung_eingabe_art(PSB_KETTE_RUST, s, n) != arten[i].rust_ein ||
+            psb_endung_kette_art(PSB_KETTE_RUST, s, n) != arten[i].rust_kette) {
+            fprintf(stderr, "  Dateiart %s\n", s);
+        }
+        PRUEFE(psb_endung_eingabe_art(PSB_KETTE_RUST, s, n) == arten[i].rust_ein);
+        PRUEFE(psb_endung_kette_art(PSB_KETTE_RUST, s, n) == arten[i].rust_kette);
+        PRUEFE(psb_endung_eingabe_art(PSB_KETTE_C, s, n) == arten[i].c_ein && psb_endung_eingabe(s, n) == arten[i].c_ein);
+        PRUEFE(psb_endung_kette_art(PSB_KETTE_C, s, n) == arten[i].c_kette && psb_endung_kette(s, n) == arten[i].c_kette);
+        PRUEFE(psb_endung_eingabe_art(fremd, s, n) == 0 && psb_endung_kette_art(fremd, s, n) == 0);
+    }
+    PRUEFE(psb_endung_kette_art(PSB_KETTE_RUST, NULL, 0) == 0 && psb_endung_eingabe_art(PSB_KETTE_RUST, NULL, 0) == 0);
+    /* Name mit Ordnern: dieselben Regeln wie bisher, nur die Endung haengt an der Art */
+    PRUEFE(psb_eingabename_art(PSB_KETTE_RUST, "crates/a/src/lib.rs", 19) == 1);
+    PRUEFE(psb_eingabename_art(PSB_KETTE_C, "crates/a/src/lib.rs", 19) == 0);
+    PRUEFE(psb_eingabename_art(PSB_KETTE_RUST, "crates/a/src/lib.c", 18) == 0);
+    PRUEFE(psb_eingabename_art(PSB_KETTE_RUST, "x.dll/lib.rs", 12) == 0);
+    PRUEFE(psb_eingabename_art(PSB_KETTE_RUST, "../lib.rs", 9) == 0);
+    PRUEFE(psb_eingabename_art(PSB_KETTE_RUST, "a/b/c/d/lib.rs", 14) == 0);
+    PRUEFE(psb_eingabename_art(PSB_KETTE_RUST, "NUL.rs", 6) == 0);
+    PRUEFE(psb_eingabename_art(PSB_KETTE_RUST, "liba.rmeta", 10) == 0);
+    PRUEFE(psb_eingabename_art(fremd, "lib.rs", 6) == 0 && psb_eingabename_art(fremd, "a.c", 3) == 0);
+    /* Programm und Art */
+    PRUEFE(psb_programm_passt(1, PSB_KETTE_RUST, "rustc") == 1);
+    PRUEFE(psb_programm_passt(1, PSB_KETTE_C, "rustc") == 0);
+    PRUEFE(psb_programm_passt(0, PSB_KETTE_C, "rustc") == 0);
+    PRUEFE(psb_programm_passt(0, PSB_KETTE_RUST, "rustc") == 0);
+    PRUEFE(psb_programm_passt(1, fremd, "rustc") == 0);
+    PRUEFE(psb_programm_passt(1, PSB_KETTE_RUST, NULL) == 0 && psb_programm_passt(0, PSB_KETTE_C, NULL) == 0);
+    for (i = 0; i < sizeof andere / sizeof andere[0]; ++i) {
+        PRUEFE(psb_programm_passt(1, PSB_KETTE_RUST, andere[i]) == 0);
+        PRUEFE(psb_programm_passt(1, PSB_KETTE_C, andere[i]) == 1 && psb_programm_passt(0, PSB_KETTE_C, andere[i]) == 1);
+    }
+    /* Umgebungswerte */
+    for (i = 0; i < sizeof gut / sizeof gut[0]; ++i) {
+        PRUEFE(psb_umgebungswert_gueltig(gut[i], strlen(gut[i])) == 1);
+    }
+    for (i = 0; i < sizeof schlecht / sizeof schlecht[0]; ++i) {
+        PRUEFE(psb_umgebungswert_gueltig(schlecht[i], strlen(schlecht[i])) == 0);
+    }
+    memset(lang, 'a', sizeof lang);
+    PRUEFE(psb_umgebungswert_gueltig(lang, 128) == 1 && psb_umgebungswert_gueltig(lang, 129) == 0);
+    PRUEFE(psb_umgebungswert_gueltig("a\0b", 3) == 0 && psb_umgebungswert_gueltig(NULL, 1) == 0);
+    for (c = 0; c < 256; ++c) {
+        char s[3];
+        int soll = (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '.' || c == '_' ||
+                   c == '+' || c == '-' || c == '/';
+        s[0] = 'a';
+        s[1] = (char)c;
+        s[2] = 'b';
+        PRUEFE(psb_umgebungswert_gueltig(s, 3) == soll);
+    }
+}
+
+static void TestRustKette(void)
+{
+    static const char *const verboten[] = {"a.c", "a.h", "a.s", "a.o", "liba.rmeta", "liba.rlib", "a.dll", "rustc.exe",
+                                           "a.rs.dll", "Cargo.toml", "build.toml", "a.json", "x.dll/a.rs"};
+    static const char *const fremde[] = {"hallo", "gcc"};
+    static Attrappe a;
+    char ant[8192];
+    const char *letzte;
+    psb_broker *br;
+    int id = 1, zeilen, dateien;
+    size_t i;
+    memset(&a, 0, sizeof a);
+    g_mit_rustc = 1;
+    br = Betrieb(&a, &id);
+    PRUEFE(br != NULL);
+    if (br == NULL) {
+        g_mit_rustc = 0;
+        return;
+    }
+    zeilen = a.zeilen;
+
+    /* ohne Kette: rustc startet nicht, Umgebungswerte gibt es nicht; kein Start, keine Journalzeile */
+    PRUEFE(Senden(br, KStart(id++, J3, "rustc", NULL, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH") &&
+           Enthaelt(ant, "nur in der Rust-Kette"));
+    PRUEFE(Senden(br, KStart(id++, J3, "rustc", NULL, UMGEBUNG), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
+    PRUEFE(Senden(br, KStart(id++, J3, "hallo", NULL, UMGEBUNG), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE") &&
+           Enthaelt(ant, "umgebung"));
+    PRUEFE(a.gestartet == 0 && a.zeilen == zeilen);
+
+    /* C-Kette (ohne art, wie bisher): keine Rust-Dateien, kein rustc, keine Umgebungswerte */
+    PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "bereitstellen"));
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE, "src/lib.rs", 0, "SGFs"), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE, "liba.rmeta", 0, "SGFs"), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE, "a.c", 0, "SGFs"), ant, sizeof ant) == 0 && Enthaelt(ant, "\"groesse\":3"));
+    PRUEFE(Senden(br, KStart(id++, J3, "rustc", KETTE, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
+    PRUEFE(Senden(br, KStart(id++, J3, "rustc", KETTE, UMGEBUNG), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
+    PRUEFE(Senden(br, KStart(id++, J3, "gcc", KETTE, UMGEBUNG), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE(a.gestartet == 0 && a.zeilen == zeilen);
+    PRUEFE(Senden(br, KStart(id++, J3, "gcc", KETTE, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
+    PRUEFE(a.letzter.kettenart == PSB_KETTE_C && a.start_version[0] == '\0' && a.start_ordner[0] == '\0');
+    Beenden(br, &a, &id, J3, ant, sizeof ant);
+    PRUEFE(Senden(br, KOp(id++, "kette_schliessen", KETTE, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "geschlossen"));
+
+    /* Rust-Kette: nur .rs als Eingabe */
+    PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE2, ",\"art\":\"rust\""), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "\"phase\":\"bereitstellen\""));
+    dateien = a.dateien;
+    for (i = 0; i < sizeof verboten / sizeof verboten[0]; ++i) {
+        PRUEFE(Senden(br, KSchreiben(id++, KETTE2, verboten[i], 0, "SGFs"), ant, sizeof ant) == 0 &&
+               Enthaelt(ant, "E_PATH"));
+    }
+    PRUEFE(a.dateien == dateien);
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE2, "crates/a/src/lib.rs", 0, "SGFs"), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "\"groesse\":3"));
+    /* kein anderes Programm, auch nicht mit Umgebungswerten; die Kette bleibt vor dem ersten Schritt */
+    zeilen = a.zeilen;
+    for (i = 0; i < sizeof fremde / sizeof fremde[0]; ++i) {
+        PRUEFE(Senden(br, KStart(id++, J4, fremde[i], KETTE2, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH") &&
+               Enthaelt(ant, "nur rustc"));
+        PRUEFE(Senden(br, KStart(id++, J4, fremde[i], KETTE2, UMGEBUNG), ant, sizeof ant) == 0 &&
+               Enthaelt(ant, "E_PATH"));
+    }
+    PRUEFE(Senden(br, KStart(id++, J4, "cargo", KETTE2, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "Allowlist"));
+    PRUEFE(Senden(br, KStart(id++, J4, "rustc", NULL, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE(Senden(br, KStart(id++, J4, "rustc", KETTE, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE(a.gestartet == 1 && a.zeilen == zeilen);
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE2, "crates/a/src/b.rs", 0, "SGFs"), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "\"groesse\":3"));
+    /* rustc mit beiden Werten, danach ohne: nichts bleibt vom vorigen Schritt */
+    PRUEFE(Senden(br, KStart(id++, J4, "rustc", KETTE2, UMGEBUNG), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
+    PRUEFE(a.letzter.kettenart == PSB_KETTE_RUST && strcmp(a.start_kette, KETTE2) == 0);
+    PRUEFE(strcmp(a.start_version, "0.1.0") == 0 && strcmp(a.start_ordner, "crates/a") == 0);
+    Beenden(br, &a, &id, J4, ant, sizeof ant);
+    /* Journalzeile wie bei jedem Auftrag: keine Art, keine Werte */
+    a.journal[a.journal_n < sizeof a.journal ? a.journal_n : sizeof a.journal - 1] = '\0';
+    letzte = strstr(a.journal, J4);
+    PRUEFE(letzte != NULL && Enthaelt(letzte, "\"programm\":\"rustc\",\"warten\":\"hauptprozess\"}\n"));
+    PRUEFE(!Enthaelt(a.journal, "CARGO") && !Enthaelt(a.journal, "umgebung") && !Enthaelt(a.journal, "crates/a"));
+    PRUEFE(Senden(br, KStart(id++, J5, "rustc", KETTE2, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
+    PRUEFE(a.letzter.kettenart == PSB_KETTE_RUST && a.start_version[0] == '\0' && a.start_ordner[0] == '\0');
+    Beenden(br, &a, &id, J5, ant, sizeof ant);
+    /* nach dem ersten Schritt keine Eingaben mehr, auch keine .rs */
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE2, "c.rs", 0, "SGFs"), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+
+    /* verwaiste Rust-Kette: die neue Verbindung erbt nichts, rustc startet nicht mehr */
+    Wiederverbinden(br, &a, &id, ant, sizeof ant);
+    PRUEFE(Senden(br, KStart(id++, J6, "rustc", KETTE2, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE(Senden(br, KStart(id++, J6, "rustc", NULL, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
+    PRUEFE(a.gestartet == 3);
+    /* die Art der verworfenen Kette geht auch an keinen Auftrag ohne Kette mit */
+    PRUEFE(Senden(br, KStart(id++, J8, "hallo", NULL, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
+    PRUEFE(a.letzter.kettenart == PSB_KETTE_C && a.start_kette[0] == '\0');
+    Beenden(br, &a, &id, J8, ant, sizeof ant);
+    /* die naechste Kette ohne art ist wieder eine C-Kette */
+    PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE3, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "bereitstellen"));
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE3, "lib.rs", 0, "SGFs"), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
+    PRUEFE(Senden(br, KSchreiben(id++, KETTE3, "a.c", 0, "SGFs"), ant, sizeof ant) == 0 && Enthaelt(ant, "\"groesse\":3"));
+    PRUEFE(Senden(br, KStart(id++, J6, "rustc", KETTE3, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
+    PRUEFE(Senden(br, KStart(id++, J6, "gcc", KETTE3, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
+    Beenden(br, &a, &id, J6, ant, sizeof ant);
+    PRUEFE(Senden(br, KOp(id++, "kette_schliessen", KETTE3, ""), ant, sizeof ant) == 0);
+    /* Oeffnen scheitert: es bleibt keine halbe Rust-Kette uebrig */
+    a.oeffnen_code = PSB_E_SETUP;
+    PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE4, ",\"art\":\"rust\""), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "E_SETUP"));
+    a.oeffnen_code = PSB_OK;
+    PRUEFE(Senden(br, KStart(id++, J7, "rustc", KETTE4, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE(Senden(br, KStart(id++, J7, "rustc", NULL, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
+    PRUEFE(Senden(br, KStart(id++, J7, "hallo", NULL, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
+    Beenden(br, &a, &id, J7, ant, sizeof ant);
+    /* art gehoert nur zum Oeffnen; eine falsche Art trennt */
+    PRUEFE((Senden(br, KOp(id++, "kette_oeffnen", KETTE4, ",\"art\":\"c\""), ant, sizeof ant) & PSB_F_TRENNEN) != 0 &&
+           Enthaelt(ant, "E_SCHEMA"));
+    psb_broker_frei(br);
+    DateienFrei(&a);
+
+    /* ohne rustc in der Allowlist startet in der Rust-Kette nichts */
+    g_mit_rustc = 0;
+    memset(&a, 0, sizeof a);
+    br = Betrieb(&a, &id);
+    PRUEFE(br != NULL);
+    if (br != NULL) {
+        PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE, ",\"art\":\"rust\""), ant, sizeof ant) == 0);
+        PRUEFE(Senden(br, KStart(id++, J3, "rustc", KETTE, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH") &&
+               Enthaelt(ant, "Allowlist"));
+        PRUEFE(Senden(br, KStart(id++, J3, "gcc", KETTE, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_PATH"));
+        PRUEFE(a.gestartet == 0);
+        psb_broker_frei(br);
+    }
+    DateienFrei(&a);
+    printf("P-11: Rust-Kette geprueft\n");
+}
+
 int main(int argc, char **argv)
 {
     char ordner[1024];
@@ -1813,6 +2134,17 @@ int main(int argc, char **argv)
     printf("P-01: %d Antworten byte-gleich\n", n);
     PRUEFE(n >= 15);
 
+    PRUEFE(Pfad(ordner, sizeof ordner, argv[1], "/anfragen/gueltig_rust", ""));
+    n = OrdnerDurchlaufen(ordner, AnfrageGueltigRust);
+    printf("P-11: %d gueltige Anfragen der Rust-Kette\n", n);
+    PRUEFE(n == 5 && g_rust_vektoren == 5);
+    PRUEFE(OrdnerDurchlaufen(ordner, VektorMerken) == 5);
+    PRUEFE(Pfad(ordner, sizeof ordner, argv[1], "/anfragen/ungueltig", ""));
+    g_rust_vektoren = 0;
+    OrdnerDurchlaufen(ordner, AnfrageUngueltigRust);
+    printf("P-11: %d ungueltige Anfragen der Rust-Kette nennen das Feld\n", g_rust_vektoren);
+    PRUEFE(g_rust_vektoren >= 30);
+
     TestGrundlagen();
     TestSitzung();
     TestSlot();
@@ -1820,6 +2152,8 @@ int main(int argc, char **argv)
     TestJournalKaputt();
     TestIntegritaet();
     TestKette();
+    TestRustRegeln();
+    TestRustKette();
     TestMutationen(200000);
 
     printf("%d Pruefungen, %d Fehler\n", g_geprueft, g_fehler);

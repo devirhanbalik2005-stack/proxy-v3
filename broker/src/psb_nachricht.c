@@ -278,18 +278,78 @@ static int EndungIn(const char *seg, size_t n, const char *const *liste)
 
 static const char *const ENDUNGEN_EINGABE[] = {".c", ".h", ".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx", ".inc", NULL};
 static const char *const ENDUNGEN_ERZEUGT[] = {".s", ".o", NULL};
+/* T-1b (ADR-046): eigene Listen, nie mit den Listen fuer C vereinigt */
+static const char *const ENDUNGEN_RUST_EINGABE[] = {".rs", NULL};
+static const char *const ENDUNGEN_RUST_ERZEUGT[] = {".rmeta", NULL};
+
+int psb_endung_eingabe_art(psb_kettenart art, const char *seg, size_t n)
+{
+    if (seg == NULL) {
+        return 0;
+    }
+    switch (art) {
+    case PSB_KETTE_C: return EndungIn(seg, n, ENDUNGEN_EINGABE);
+    case PSB_KETTE_RUST: return EndungIn(seg, n, ENDUNGEN_RUST_EINGABE);
+    }
+    return 0;
+}
+
+int psb_endung_kette_art(psb_kettenart art, const char *seg, size_t n)
+{
+    if (psb_endung_eingabe_art(art, seg, n)) {
+        return 1;
+    }
+    if (seg == NULL) {
+        return 0;
+    }
+    switch (art) {
+    case PSB_KETTE_C: return EndungIn(seg, n, ENDUNGEN_ERZEUGT);
+    case PSB_KETTE_RUST: return EndungIn(seg, n, ENDUNGEN_RUST_ERZEUGT);
+    }
+    return 0;
+}
 
 int psb_endung_eingabe(const char *seg, size_t n)
 {
-    return seg != NULL && EndungIn(seg, n, ENDUNGEN_EINGABE);
+    return psb_endung_eingabe_art(PSB_KETTE_C, seg, n);
 }
 
 int psb_endung_kette(const char *seg, size_t n)
 {
-    return seg != NULL && (EndungIn(seg, n, ENDUNGEN_EINGABE) || EndungIn(seg, n, ENDUNGEN_ERZEUGT));
+    return psb_endung_kette_art(PSB_KETTE_C, seg, n);
+}
+
+int psb_programm_passt(int kette, psb_kettenart art, const char *programm)
+{
+    int rust = programm != NULL && strcmp(programm, PSB_PROGRAMM_RUST) == 0;
+    return programm != NULL && rust == (kette && art == PSB_KETTE_RUST);
+}
+
+int psb_umgebungswert_gueltig(const char *s, size_t n)
+{
+    size_t i;
+    if (s == NULL || n == 0 || n > PSB_UMGEBUNGSWERT_BYTES || s[0] == '/') {
+        return 0;
+    }
+    for (i = 0; i < n; ++i) {
+        char c = s[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '.' || c == '_' ||
+              c == '+' || c == '/' || c == '-')) {
+            return 0;
+        }
+        if (c == '.' && i > 0 && s[i - 1] == '.') {
+            return 0;
+        }
+    }
+    return 1;
 }
 
 int psb_eingabename_gueltig(const char *s, size_t n)
+{
+    return psb_eingabename_art(PSB_KETTE_C, s, n);
+}
+
+int psb_eingabename_art(psb_kettenart art, const char *s, size_t n)
 {
     size_t i, letztes = 0;
     if (!psb_dateiname_gueltig(s, n, PSB_NAME_SEGMENTE)) {
@@ -305,7 +365,7 @@ int psb_eingabename_gueltig(const char *s, size_t n)
             return 0;   /* Zwischenordner ohne Punkt (kein "x.dll" als Ordner) */
         }
     }
-    return psb_endung_eingabe(s + letztes, n - letztes);
+    return psb_endung_eingabe_art(art, s + letztes, n - letztes);
 }
 
 static int B64Wert(char c)
@@ -651,19 +711,52 @@ static int Grenze(json_t *g, const char *name, uint32_t max, psb_opt *aus, char 
 
 static int KetteId(json_t *o, psb_anfrage *a, char *d, size_t dn);
 
+/* T-1b: ein Wert von args.umgebung */
+static int Umgebungswert(json_t *u, const char *name, char ziel[PSB_UMGEBUNGSWERT_BYTES + 1], char *d, size_t dn)
+{
+    const char *s = NULL;
+    size_t n = 0;
+    if (!Text(u, name, &s, &n, "args.umgebung", d, dn)) {
+        return 0;
+    }
+    if (!psb_umgebungswert_gueltig(s, n)) {
+        Detail(d, dn, "args.umgebung.%s: 1..%u Zeichen [A-Za-z0-9._+/-], relativ, ohne ..", name,
+               PSB_UMGEBUNGSWERT_BYTES);
+        return 0;
+    }
+    memcpy(ziel, s, n + 1);
+    return 1;
+}
+
+/* T-1b: genau diese zwei Namen, beide Pflicht; jeder andere Name ist ein Schemafehler. */
+static int Umgebung(json_t *u, psb_anfrage *a, char *d, size_t dn)
+{
+    static const Feld f[] = {{"CARGO_MANIFEST_DIR", 1}, {"CARGO_PKG_VERSION", 1}};
+    if (!FelderPruefen(u, f, 2, "args.umgebung", d, dn) ||
+        !Umgebungswert(u, "CARGO_MANIFEST_DIR", a->cargo_manifest_dir, d, dn) ||
+        !Umgebungswert(u, "CARGO_PKG_VERSION", a->cargo_pkg_version, d, dn)) {
+        return 0;
+    }
+    a->umgebung_gesetzt = 1;
+    return 1;
+}
+
 static int ArgsStart(json_t *o, psb_anfrage *a, char *d, size_t dn)
 {
     static const Feld f[] = {{"job_id", 1}, {"approval_id", 1}, {"programm", 1}, {"argv", 1},
-                             {"grenzen", 0}, {"warten", 1},      {"kette_id", 0}};
+                             {"grenzen", 0}, {"warten", 1},      {"kette_id", 0}, {"umgebung", 0}};
     static const Feld fg[] = {{"wandzeit_ms", 0}, {"cpu_ms", 0}, {"prozesse", 0}, {"speicher_prozess_mb", 0},
                               {"speicher_job_mb", 0}};
     const char *s = NULL;
     size_t n = 0, i;
     json_t *argv, *g, *el;
-    if (!FelderPruefen(o, f, 7, "args", d, dn) || !JobId(o, a, d, dn)) {
+    if (!FelderPruefen(o, f, 8, "args", d, dn) || !JobId(o, a, d, dn)) {
         return 0;
     }
     if (json_object_get(o, "kette_id") != NULL && !KetteId(o, a, d, dn)) {
+        return 0;
+    }
+    if (json_object_get(o, "umgebung") != NULL && !Umgebung(json_object_get(o, "umgebung"), a, d, dn)) {
         return 0;
     }
     if (!Text(o, "approval_id", &s, &n, "args", d, dn)) {
@@ -837,6 +930,29 @@ static int ArgsKette(json_t *o, psb_anfrage *a, char *d, size_t dn)
     return FelderPruefen(o, f, 1, "args", d, dn) && KetteId(o, a, d, dn);
 }
 
+/* T-1b: kette_oeffnen mit optionaler Art. Nur "rust"; ohne Angabe gilt C wie bisher. */
+static int ArgsKetteOeffnen(json_t *o, psb_anfrage *a, char *d, size_t dn)
+{
+    static const Feld f[] = {{"kette_id", 1}, {"art", 0}};
+    const char *s = NULL;
+    size_t n = 0;
+    if (!FelderPruefen(o, f, 2, "args", d, dn) || !KetteId(o, a, d, dn)) {
+        return 0;
+    }
+    if (json_object_get(o, "art") == NULL) {
+        return 1;
+    }
+    if (!Text(o, "art", &s, &n, "args", d, dn)) {
+        return 0;
+    }
+    if (n != 4 || memcmp(s, "rust", 4) != 0) {
+        Detail(d, dn, "args.art: unbekannt");
+        return 0;
+    }
+    a->kettenart = PSB_KETTE_RUST;
+    return 1;
+}
+
 static int ArgsDateiSchreiben(json_t *o, psb_anfrage *a, char *d, size_t dn)
 {
     static const Feld f[] = {{"kette_id", 1}, {"name", 1}, {"offset", 1}, {"daten_b64", 1}};
@@ -979,7 +1095,7 @@ psb_code psb_anfrage_lesen(const unsigned char *daten, size_t n, psb_anfrage *a,
     case PSB_OP_INTEGRITAET_MELDEN: ok = ArgsIntegritaetMelden(args, a, d, dn); break;
     case PSB_OP_JOURNAL_ANLEGEN:
     case PSB_OP_INTEGRITAET_AUFHEBEN: ok = ArgsBindung(args, a, d, dn); break;
-    case PSB_OP_KETTE_OEFFNEN:
+    case PSB_OP_KETTE_OEFFNEN: ok = ArgsKetteOeffnen(args, a, d, dn); break;
     case PSB_OP_KETTE_SCHLIESSEN: ok = ArgsKette(args, a, d, dn); break;
     case PSB_OP_DATEI_SCHREIBEN: ok = ArgsDateiSchreiben(args, a, d, dn); break;
     case PSB_OP_DATEI_LESEN: ok = ArgsDateiLesen(args, a, d, dn); break;

@@ -64,6 +64,7 @@ struct psb_broker {
     int kette;                               /* 0 = keine, 1 = bereitstellen, 2 = schritte */
     int kette_verwaist;                      /* aus einer frueheren Verbindung: vor jeder Nutzung verwerfen */
     char kette_id[PSB_JOB_ID_ZEICHEN + 1];
+    psb_kettenart kettenart;                 /* T-1b: Art der offenen Kette, ohne Kette PSB_KETTE_C */
     char (*ketten)[PSB_JOB_ID_ZEICHEN + 1];  /* alle je geoeffneten kette_id (dieser Prozess) */
     size_t ketten_n, ketten_kap;
     uint32_t kette_dateien;
@@ -901,6 +902,15 @@ static int OpStart(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned cha
     if (!bekannt) {
         return Fehl(f, PSB_E_PATH, "Programm nicht in der Allowlist");
     }
+    /* T-1b (ADR-046): rustc startet nur in der Rust-Kette, dort startet nichts anderes; die zwei
+     * Umgebungswerte gibt es nur dort. */
+    if (!psb_programm_passt(a->kette_gesetzt, br->kettenart, a->programm)) {
+        return Fehl(f, PSB_E_PATH, br->kettenart == PSB_KETTE_RUST ? "in der Rust-Kette startet nur rustc"
+                                                                   : "rustc startet nur in der Rust-Kette");
+    }
+    if (a->umgebung_gesetzt && (!a->kette_gesetzt || br->kettenart != PSB_KETTE_RUST)) {
+        return Fehl(f, PSB_E_STATE, "umgebung nur in der Rust-Kette");
+    }
     memset(&s, 0, sizeof s);
     if (!Wirksam(&a->grenzen.wandzeit_ms, br->k.max_wandzeit_ms, &s.wandzeit_ms) ||
         !Wirksam(&a->grenzen.cpu_ms, br->k.max_cpu_ms, &s.cpu_ms) ||
@@ -918,6 +928,11 @@ static int OpStart(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned cha
     s.argv = a->argv;
     s.warten_job = a->warten_job;
     s.kette_id = a->kette_gesetzt ? br->kette_id : NULL;
+    s.kettenart = br->kettenart;
+    if (a->umgebung_gesetzt) {
+        s.cargo_pkg_version = a->cargo_pkg_version;
+        s.cargo_manifest_dir = a->cargo_manifest_dir;
+    }
 
     /* Zuerst das Journal: ein Absturz ab hier fuehrt beim naechsten Start in den Modus recovery. */
     z = ZeileNeu(br, "start");
@@ -1392,6 +1407,7 @@ static void KetteVergessen(psb_broker *br)
     br->kette = 0;
     br->kette_verwaist = 0;
     br->kette_id[0] = '\0';
+    br->kettenart = PSB_KETTE_C;
     br->kette_dateien = 0;
     br->kette_bytes = 0;
 }
@@ -1469,6 +1485,7 @@ static int OpKetteOeffnen(psb_broker *br, const psb_anfrage *a, Fehler *f, unsig
     }
     KetteVergessen(br);
     br->kette = 1;
+    br->kettenart = a->kettenart;
     memcpy(br->kette_id, a->kette_id, sizeof br->kette_id);
     j = JPos(br);
     if (!psb_antwort_kette(a->id, &j, br->kette_id, "bereitstellen", aus, aus_n)) {
@@ -1488,8 +1505,10 @@ static int OpDateiSchreiben(psb_broker *br, const psb_anfrage *a, Fehler *f, uns
     if (br->kette != 1) {
         return Fehl(f, PSB_E_STATE, "Dateien nur vor dem ersten Schritt");
     }
-    if (!psb_eingabename_gueltig(a->name, strlen(a->name))) {
-        return Fehl(f, PSB_E_PATH, "nur Quellen und Header (.c .h .cc .cpp .cxx .hh .hpp .hxx .inc)");
+    if (!psb_eingabename_art(br->kettenart, a->name, strlen(a->name))) {
+        return Fehl(f, PSB_E_PATH, br->kettenart == PSB_KETTE_RUST
+                                       ? "in der Rust-Kette nur Rust-Quellen (.rs)"
+                                       : "nur Quellen und Header (.c .h .cc .cpp .cxx .hh .hpp .hxx .inc)");
     }
     if (a->datei_offset == 0 && br->kette_dateien >= PSB_KETTE_MAX_DATEIEN) {
         return Fehl(f, PSB_E_LIMIT, "zu viele Dateien in der Kette");

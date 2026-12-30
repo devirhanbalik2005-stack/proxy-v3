@@ -21,6 +21,10 @@
  * S-1:
  *   K9 Standard (Kinder gesperrt): cmd /c start /b /wait cmd /c echo -> das Kind laeuft nicht,
  *      nur ein Prozess im Job
+ * T-1b (ADR-046):
+ *   K10 Umgebungswerte fuer rustc: mit beiden Werten sieht das Programm im Container genau CARGO_MANIFEST_DIR
+ *       und CARGO_PKG_VERSION, ohne sie keine Variable mit CARGO; ein einzelner oder ungueltiger Wert
+ *       verhindert den Start
  */
 #include "sb_kern.h"
 
@@ -310,6 +314,48 @@ int main(void)
     PRUEFE(e.ausgabe == NULL || strstr(e.ausgabe, "SB_KIND_LIEF") == NULL);
     PRUEFE(e.prozesse_gesamt == 1);
     sb_ergebnis_frei(&e);
+
+    /* K10: cmd /c set CARGO nennt alle Variablen, die mit CARGO beginnen */
+    {
+        static const char erwartet[] = "CARGO_MANIFEST_DIR=crates/a\r\nCARGO_PKG_VERSION=0.1.0\r\n";
+        int runde;
+        for (runde = 0; runde < 2; ++runde) {
+            sb_auftrag_grundwerte(&a, k.actemp);
+            a.programm = cmd;
+            a.argumente[0] = L"/c";
+            a.argumente[1] = L"set";
+            a.argumente[2] = L"CARGO";
+            a.wandzeit_ms = 30000;
+            if (runde == 0) {
+                a.cargo_pkg_version = L"0.1.0";
+                a.cargo_manifest_dir = L"crates/a";
+            }
+            sb_ausfuehren(&k, &a, &e);
+            ausgabe_zeigen(runde == 0 ? "K10a" : "K10b", &e);
+            PRUEFE(e.gestartet == 1 && e.ende == SB_ENDE_NORMAL);
+            if (runde == 0) {
+                PRUEFE(e.exitcode == 0 && e.ausgabe != NULL && strcmp(e.ausgabe, erwartet) == 0);
+            } else {
+                PRUEFE(e.exitcode != 0 && (e.ausgabe == NULL || strstr(e.ausgabe, "CARGO_") == NULL));
+            }
+            sb_ergebnis_frei(&e);
+        }
+        for (runde = 0; runde < 4; ++runde) {
+            sb_auftrag_grundwerte(&a, k.actemp);
+            a.programm = cmd;
+            a.argumente[0] = L"/c";
+            a.argumente[1] = L"echo";
+            a.argumente[2] = L"SB_LIEF";
+            a.wandzeit_ms = 30000;
+            a.cargo_pkg_version = runde == 0 ? NULL : L"0.1.0";
+            a.cargo_manifest_dir = runde == 1 ? NULL : (runde == 2 ? L"../a" : L"crates/a");
+            a.umgebung = runde == 3 ? 1 : 0;   /* Diagnosemodus und Werte zusammen gibt es nicht */
+            sb_ausfuehren(&k, &a, &e);
+            ausgabe_zeigen("K10c", &e);
+            PRUEFE(e.gestartet == 0 && e.startfehler != 0 && e.prozesse_gesamt == 0);
+            sb_ergebnis_frei(&e);
+        }
+    }
 
     sb_kontext_frei(&k);
     hr = DeleteAppContainerProfile(name);
