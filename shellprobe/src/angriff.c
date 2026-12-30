@@ -6,12 +6,19 @@
  *   ausbruch         startet sich selbst mit CREATE_BREAKAWAY_FROM_JOB (soll scheitern)
  *   prozess <pid>    oeffnet einen fremden Prozess ausserhalb des Containers (soll scheitern)
  *   pipe <name>      oeffnet eine Pipe mit den Rechten des Brokers (soll scheitern)
+ *   nul              oeffnet NUL lesend und schreibend
+ *   pipe-neu <name>  legt eine benannte Pipe an (so arbeiten ninja und libuv)
+ *   pipe-ohne        legt eine unbenannte Pipe an (CreatePipe)
+ *   nul-freigeben    NUR AUSSERHALB, nur Wegwerfrechner: gibt dem Geraet NUL einen Eintrag fuer ALLE
+ *                    ANWENDUNGSPAKETE. Gilt fuer den ganzen Rechner bis zum Neustart.
  *   frei <exe> ...   startet das Programm losgeloest (DETACHED_PROCESS, eigene Gruppe) und wartet nicht
  */
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <aclapi.h>
+#include <sddl.h>
 #include <stdio.h>
 #include <string.h>
 #include <wchar.h>
@@ -65,6 +72,49 @@ static int Starten(const char *was, wchar_t *zeile, DWORD schalter)
     return Meldung(was, 1, 0);
 }
 
+static int NulFreigeben(void)
+{
+    char wert[8];
+    PACL alt = NULL, neu = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    PSID sid = NULL;
+    EXPLICIT_ACCESSW e;
+    DWORD f;
+    HANDLE h;
+    if (GetEnvironmentVariableA("SB_CI_WEGWERFPROFIL", wert, sizeof wert) != 1 || strcmp(wert, "1") != 0) {
+        return 77;
+    }
+    h = CreateFileW(L"\\\\.\\NUL", READ_CONTROL | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        return Meldung("nul-freigeben", 0, GetLastError());
+    }
+    f = GetSecurityInfo(h, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &alt, NULL, &sd);
+    if (f == ERROR_SUCCESS && !ConvertStringSidToSidW(L"S-1-15-2-1", &sid)) {
+        f = GetLastError();
+    }
+    if (f == ERROR_SUCCESS) {
+        wchar_t *text = NULL;
+        if (ConvertSecurityDescriptorToStringSecurityDescriptorW(sd, SDDL_REVISION_1, DACL_SECURITY_INFORMATION, &text, NULL)) {
+            printf("nul-rechte vorher: %ls\n", text);
+            LocalFree(text);
+        }
+        memset(&e, 0, sizeof e);
+        e.grfAccessPermissions = FILE_GENERIC_READ | FILE_GENERIC_WRITE | FILE_GENERIC_EXECUTE;
+        e.grfAccessMode = GRANT_ACCESS;
+        e.Trustee.TrusteeForm = TRUSTEE_IS_SID;
+        e.Trustee.ptstrName = (LPWSTR)sid;
+        f = SetEntriesInAclW(1, &e, alt, &neu);
+    }
+    if (f == ERROR_SUCCESS) {
+        f = SetSecurityInfo(h, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, neu, NULL);
+    }
+    LocalFree(neu);
+    LocalFree(sid);
+    LocalFree(sd);
+    CloseHandle(h);
+    return Meldung("nul-freigeben", f == ERROR_SUCCESS, f);
+}
+
 int wmain(int argc, wchar_t **argv)
 {
     wchar_t zeile[2048], selbst[MAX_PATH];
@@ -94,6 +144,41 @@ int wmain(int argc, wchar_t **argv)
             CloseHandle(h);
         }
         return Meldung("pipe", h != INVALID_HANDLE_VALUE, e);
+    }
+    if (argc == 2 && wcscmp(argv[1], L"nul") == 0) {
+        HANDLE h = CreateFileW(L"NUL", GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        DWORD e = GetLastError();
+        Meldung("nul-lesen", h != INVALID_HANDLE_VALUE, e);
+        if (h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+        }
+        h = CreateFileW(L"NUL", GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
+        e = GetLastError();
+        if (h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+        }
+        return Meldung("nul-schreiben", h != INVALID_HANDLE_VALUE, e);
+    }
+    if (argc == 2 && wcscmp(argv[1], L"nul-freigeben") == 0) {
+        return NulFreigeben();
+    }
+    if (argc == 3 && wcscmp(argv[1], L"pipe-neu") == 0) {
+        HANDLE h = CreateNamedPipeW(argv[2], PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 1, 4096, 4096, 0, NULL);
+        DWORD e = GetLastError();
+        if (h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+        }
+        return Meldung("pipe-neu", h != INVALID_HANDLE_VALUE, e);
+    }
+    if (argc == 2 && wcscmp(argv[1], L"pipe-ohne") == 0) {
+        HANDLE a = NULL, b = NULL;
+        int ok = CreatePipe(&a, &b, NULL, 0);
+        DWORD e = GetLastError();
+        if (ok) {
+            CloseHandle(a);
+            CloseHandle(b);
+        }
+        return Meldung("pipe-ohne", ok, e);
     }
     if (argc >= 3 && wcscmp(argv[1], L"frei") == 0) {
         size_t l = 0;

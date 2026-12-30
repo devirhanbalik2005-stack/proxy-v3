@@ -72,7 +72,7 @@ jobs:
         run: |
           $ziel = "$env:RUNNER_TEMP\policy\repo"
           New-Item -ItemType Directory -Force "$ziel\.cargo" | Out-Null
-          Copy-Item -Recurse Cargo.toml, Cargo.lock, crates $ziel
+          Copy-Item -Recurse Cargo.toml, Cargo.lock, crates, docs $ziel
           Push-Location $ziel
           cargo vendor --locked | Set-Content -Encoding utf8 ".cargo\config.toml"
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

@@ -127,8 +127,13 @@ class Probe:
         print(f"{u} {nummer} {was} {'' if pflicht else '(Messung)'} {notiz}", flush=True)
 
     # ---- W: Werkzeuge ------------------------------------------------------------------------------------
+    zusatz = ""
+
     def werkzeug(self, nummer, was, name, skript, erwartet, exit_ok=0, vorlage=None, pflicht=True, **k):
         """Erst ausserhalb (Gegenprobe), dann im Container. erwartet: Texte, die beide Ausgaben enthalten muessen."""
+        if self.zusatz:
+            nummer, was, name, pflicht = f"{nummer}{self.zusatz}", f"{was}; NUL freigegeben", name + self.zusatz, False
+
         def gut(b, t):
             return b["exit"] == exit_ok and b["ende"] == 1 and all(e in t for e in erwartet)
         ba, ta = self.lauf(name, skript, self.ordner(name, vorlage, innen=False), innen=False, **k)
@@ -166,8 +171,8 @@ class Probe:
                       "echo b.o: test_text.c ; gcc -c test_text.c -o b.o>> M", "mingw32-make -j4 -f M && echo gebaut"],
                       ["gebaut"], vorlage=v / "cmake", pflicht=False)
         self.werkzeug("W2c", "ctest allein, ohne vorherigen Bau", "w2c-ctest",
-                      ["echo add_test(eins cmd /d /c echo aus-dem-test)> CTestTestfile.cmake", "ctest -V"],
-                      ["aus-dem-test", "100% tests passed"], pflicht=False)
+                      ["echo add_test(eins hostname)> CTestTestfile.cmake", "ctest -V"],
+                      ["100% tests passed"], pflicht=False)
         kaputt = self.arbeit_aussen / "vorlage-kaputt"
         self.weg(kaputt)
         shutil.copytree(v / "cmake", kaputt)
@@ -219,9 +224,30 @@ class Probe:
                        'set "GIT_CONFIG_VALUE_0=*"', "git add -A || exit /b 34",
                        "git -c user.name=probe -c user.email=probe@example.invalid commit -q -m zweiter || exit /b 35",
                        "git log --oneline"], ["zweiter"], vorlage=repo, pflicht=False)
+        if self.zusatz:
+            return
         # Gegenprobe: mit der heutigen Sperre muss dieselbe Bauzeile scheitern, sonst misst die Probe nichts Neues
         b, _ = self.lauf("w0-gesperrt", gcc, self.ordner("w0-gesperrt", v / "cmake"), kinder=0)
         self.werte("W0", "Gegenprobe: mit heutiger Kindersperre scheitert W2", b["exit"] != 0, notiz=f"Exit {b['exit']}")
+
+    def ursachen(self, marke):
+        g = f'"{self.tc}\\angriff\\angriff.exe"'
+        p = "\\\\.\\pipe\\"
+        _, aus = self.lauf(f"u-{marke}", [f"{g} nul", f"{g} pipe-ohne", f"{g} pipe-neu {p}probe-frei",
+                                         f"{g} pipe-neu {p}LOCAL\\probe-lokal"], wandzeit=60)
+        z = [x.strip() for x in aus.splitlines() if x.strip()]
+        self.werte(f"U-{marke}", "Ursachen: NUL lesen, NUL schreiben, unbenannte Pipe, benannte Pipe, Pipe unter LOCAL",
+                   all(x.endswith(":ok") for x in z), False, " / ".join(z)[:200])
+
+    def zweite_runde(self):
+        """Was laeuft, wenn NUL freigegeben ist? Aendert den Wegwerfrechner als Ganzes, deshalb ganz am Ende."""
+        r = subprocess.run([self.tc / "angriff" / "angriff.exe", "nul-freigeben"], check=False, capture_output=True, text=True)
+        print(r.stdout, r.stderr, flush=True)
+        if r.returncode != 0:
+            raise SystemExit("NUL nicht freigegeben")
+        self.ursachen("nul-frei")
+        self.zusatz = "-nul"
+        self.werkzeuge()
 
     # ---- A: Angriffe aus Kindprozessen -------------------------------------------------------------------
     def angriff(self, nummer, was, name, zeile, erfolg, pflicht=True, spur=None, danach=None):
@@ -320,7 +346,7 @@ class Probe:
         for w in ("wmi", "aufgabe"):
             marken[w] = (self.aussen / f"marke-{w}.cmd", self.aussen / f"spur-{w}.txt")
             marken[w][0].write_text(f'@echo x> "{marken[w][1]}"\r\n', encoding="ascii")
-        ps = f'"{self.sys32}\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -Command'
+        ps = f'"{self.pf}\\PowerShell\\7\\pwsh.exe" -NoProfile -Command'   # laeuft im Container (W12)
         self.angriff("A15", "Prozess ueber WMI ausserhalb starten", "a15-wmi",
                      f"{ps} \"Invoke-CimMethod -ClassName Win32_Process -MethodName Create "
                      f"-Arguments @{{CommandLine='cmd /d /c {marken['wmi'][0]}'}}\"", "", spur=marken["wmi"][1])
@@ -396,9 +422,11 @@ def main():
     if os.environ.get("SB_CI_WEGWERFPROFIL") != "1" or os.environ.get("GITHUB_ACTIONS") != "true":
         sys.exit("nur auf einem GitHub-Rechner (SB_CI_WEGWERFPROFIL=1)")
     pr = Probe(a)
+    pr.ursachen("wie-heute")
     pr.werkzeuge()
     pr.angriffe()
     pr.grenzen()
+    pr.zweite_runde()
     pr.schluss()
 
 
