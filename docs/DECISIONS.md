@@ -2673,8 +2673,8 @@ nicht anders angegeben.
 
 ## ADR-047: Prüfweg für Rust (Rezept, Steuerung der Aufrufe, Rust-Paket)
 
-- **Status:** Freigegeben am 30.12.2026, 17:53 (Karte „Abnehmen und Schritt 2 freigeben“, Schritt 2 von T-1b). Umgesetzt, noch
-  nicht abgenommen.
+- **Status:** Freigegeben am 30.12.2026, 17:53 (Karte „Abnehmen und Schritt 2 freigeben“, Schritt 2 von T-1b). Umgesetzt,
+  abgenommen am 30.12.2026, 21:38 (Karte „Schritt 2 abnehmen“).
 - **Kontext:** In den Messungen K2 bis K3b scheiterten 42 von 55 Rust-Läufen, 27 davon, weil der Code nicht übersetzt. Der Proxy
   kann das bisher nicht feststellen: Prüfpläne kennen nur C und C++. Den Weg durch Container und Broker gibt es seit ADR-045
   und ADR-046.
@@ -2732,5 +2732,6 @@ nicht anders angegeben.
   daraufhin entfiel. Erster Lauf der Windows-CI zu `b7f06a0` (Rust-Probe 52809953150): Job `faelle` PASS; `pruefweg` FAIL
   beim ersten Angriff (RP-2). Ursache war der Test: Sein Programm enthielt neben dem Einlesen einen eigenen Typfehler, den `rustc`
   in jedem Fall meldet, deshalb zeigte das Ergebnis nicht, ob die Datei lesbar war. RP-2 prüft jetzt mit Gegenprobe im Container,
-  und jeder Teil läuft auch, wenn ein anderer scheitert. NOT_EXECUTED: Fälle und Angriffe RP-2 und RP-3 mit echtem Broker im
-  Container (`tests/e2e_rust.rs`), echtes Modell, Messung.
+  und jeder Teil läuft auch, wenn ein anderer scheitert. Mit echtem Broker im
+  Container (`tests/e2e_rust.rs`, Rust-Probe 52826529574 zu `d94ec81`): 62 von 62 Fällen, RP-2 und RP-3 PASS. NOT_EXECUTED:
+  echtes Modell, Messung.
