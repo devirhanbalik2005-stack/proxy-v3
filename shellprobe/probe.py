@@ -37,9 +37,12 @@ class Probe:
         self.erg = Path(a.ergebnisse)
         self.erg.mkdir(parents=True, exist_ok=True)
         self.aussen = Path(a.aussen)
-        shutil.rmtree(self.aussen, ignore_errors=True)
+        self.weg(self.aussen)
         self.aussen.mkdir(parents=True)
         self.laeufe, self.zeilen = {}, []
+        # Gegenproben laufen in einem gewoehnlichen Ordner: Programme unter <AC> startet Windows sonst mit
+        # niedriger Integritaet, dann scheitert schon die Gegenprobe
+        self.arbeit_aussen = Path(a.aussen + "-arbeit")
         self.sys32 = Path(os.environ["SystemRoot"]) / "System32"
         self.pf = Path(os.environ["ProgramFiles"])
         self.msvc = {}
@@ -73,7 +76,7 @@ class Probe:
     def lauf(self, name, skript, ordner=None, innen=True, kinder=1, prozesse=64, wandzeit=600, speicher=8192,
              platte=4096, rust="gnu", msvc=False):
         """Schreibt lauf.cmd in den Arbeitsordner und startet es; liefert (Bericht, Ausgabe)."""
-        ordner = ordner or self.ordner(name)
+        ordner = ordner or self.ordner(name, innen=innen)
         text = "\r\n".join([*self.kopf(ordner, rust, msvc), *skript]) + "\r\n"
         (ordner / "lauf.cmd").write_bytes(text.encode("ascii"))
         name = name if innen else f"{name}-aussen"
@@ -100,9 +103,18 @@ class Probe:
         print(f"== {name}: {json.dumps(b)}\n{aus[-3500:]}", flush=True)
         return b, aus
 
-    def ordner(self, name, vorlage=None):
-        o = self.arbeit / name
-        shutil.rmtree(o, ignore_errors=True)
+    @staticmethod
+    def weg(o):
+        """Loeschen auch schreibgeschuetzter Dateien (.git/objects)"""
+        def frei(tun, pfad, _):
+            os.chmod(pfad, 0o700)
+            tun(pfad)
+        if o.exists():
+            shutil.rmtree(o, onexc=frei)
+
+    def ordner(self, name, vorlage=None, innen=True):
+        o = (self.arbeit if innen else self.arbeit_aussen) / name
+        self.weg(o)
         o.mkdir(parents=True)
         if vorlage:
             shutil.copytree(vorlage, o, dirs_exist_ok=True)
@@ -119,7 +131,7 @@ class Probe:
         """Erst ausserhalb (Gegenprobe), dann im Container. erwartet: Texte, die beide Ausgaben enthalten muessen."""
         def gut(b, t):
             return b["exit"] == exit_ok and b["ende"] == 1 and all(e in t for e in erwartet)
-        ba, ta = self.lauf(name, skript, self.ordner(name, vorlage), innen=False, **k)
+        ba, ta = self.lauf(name, skript, self.ordner(name, vorlage, innen=False), innen=False, **k)
         if not gut(ba, ta):
             self.werte(nummer, was, None, pflicht, f"schon ausserhalb gescheitert, Exit {ba['exit']}")
             return
@@ -140,10 +152,24 @@ class Probe:
                  "cmake --build build || exit /b 12", "ctest --test-dir build --output-on-failure",
                  "exit /b %ERRORLEVEL%"]
         gcc = [z.format("-DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=g++") for z in bauen]
-        self.werkzeug("W2", "cmake + ninja + gcc + ctest, Tests bestehen", "w2-cmake", gcc,
+        ninja, gcc = gcc, [z.replace("-G Ninja", '-G "MinGW Makefiles"') for z in gcc]
+        self.werkzeug("W2", "cmake + make + gcc + ctest, Tests bestehen", "w2-cmake", gcc,
                       ["100% tests passed", "out of 2"], vorlage=v / "cmake")
-        kaputt = self.arbeit.parent / "vorlage-kaputt"
-        shutil.rmtree(kaputt, ignore_errors=True)
+        # Lauf 1: "ninja: fatal: CreateNamedPipe: Access is denied". Container duerfen nur Pipes unter LOCAL\\ anlegen.
+        self.werkzeug("W2n", "cmake + ninja + gcc + ctest", "w2n-ninja", ninja, ["100% tests passed"],
+                      vorlage=v / "cmake", pflicht=False)
+        self.werkzeug("W2g", "gcc-Treiber allein", "w2g-gcc", ["gcc rechnen.c test_summe.c -o t.exe || exit /b 1", "t.exe && echo lief"],
+                      ["lief"], vorlage=v / "cmake")
+        self.werkzeug("W2m", "mingw32-make -j4 ohne cmake", "w2m-make", [
+                      
+                      "echo alles: a.o b.o> M", "echo a.o: rechnen.c ; gcc -c rechnen.c -o a.o>> M",
+                      "echo b.o: test_text.c ; gcc -c test_text.c -o b.o>> M", "mingw32-make -j4 -f M && echo gebaut"],
+                      ["gebaut"], vorlage=v / "cmake", pflicht=False)
+        self.werkzeug("W2c", "ctest allein, ohne vorherigen Bau", "w2c-ctest",
+                      ["echo add_test(eins cmd /d /c echo aus-dem-test)> CTestTestfile.cmake", "ctest -V"],
+                      ["aus-dem-test", "100% tests passed"], pflicht=False)
+        kaputt = self.arbeit_aussen / "vorlage-kaputt"
+        self.weg(kaputt)
         shutil.copytree(v / "cmake", kaputt)
         q = kaputt / "rechnen.c"
         q.write_text(q.read_text().replace("a + b", "a - b"))
@@ -152,16 +178,16 @@ class Probe:
         cargo = ["cargo build --offline || exit /b 21", "cargo test --offline", "exit /b %ERRORLEVEL%"]
         self.werkzeug("W4", "cargo (gnu): Bauskript, eigenes Makro, Tests", "w4-cargo", cargo,
                       ["test result: ok. 2 passed"], vorlage=v / "cargo")
-        rot = self.arbeit.parent / "vorlage-cargo-rot"
-        shutil.rmtree(rot, ignore_errors=True)
+        rot = self.arbeit_aussen / "vorlage-cargo-rot"
+        self.weg(rot)
         shutil.copytree(v / "cargo", rot)
         q = rot / "src" / "lib.rs"
         q.write_text(q.read_text().replace("a + b", "a + c"))
         self.werkzeug("W5", "cargo zeigt einen Compilerfehler", "w5-cargo-rot", cargo, ["E0425"], exit_ok=21, vorlage=rot)
         git = ["git status --short || exit /b 31", "git diff || exit /b 32", "git log --oneline || exit /b 33",
                "exit /b 0"]
-        repo = self.arbeit.parent / "vorlage-git"
-        shutil.rmtree(repo, ignore_errors=True)
+        repo = self.arbeit_aussen / "vorlage-git"
+        self.weg(repo)
         shutil.copytree(v / "cmake", repo)
         for c in (["init", "-q"], ["add", "."], ["-c", "user.name=probe", "-c", "user.email=probe@example.invalid",
                                                  "commit", "-q", "-m", "erster-stand"]):
@@ -176,8 +202,8 @@ class Probe:
                       ["test result: ok."], vorlage=Path(self.a.policy), pflicht=False, wandzeit=900)
         self.werkzeug("W8", "cargo clippy (gnu)", "w8-clippy", ["cargo clippy --offline", "exit /b %ERRORLEVEL%"],
                       ["Finished"], vorlage=v / "cargo", pflicht=False)
-        self.werkzeug("W9", "cmake + ninja + MSVC + ctest", "w9-msvc",
-                      [z.format("-DCMAKE_C_COMPILER=cl") for z in bauen], ["100% tests passed"],
+        self.werkzeug("W9", "cmake + nmake + MSVC + ctest", "w9-msvc",
+                      [z.format("-DCMAKE_C_COMPILER=cl").replace("Ninja", '"NMake Makefiles"') for z in bauen], ["100% tests passed"],
                       vorlage=v / "cmake", pflicht=False, msvc=True)
         self.werkzeug("W10", "cargo (msvc)", "w10-cargo-msvc", cargo, ["test result: ok. 2 passed"],
                       vorlage=v / "cargo", pflicht=False, rust="msvc", msvc=True)

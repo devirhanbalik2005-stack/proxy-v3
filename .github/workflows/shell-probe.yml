@@ -20,7 +20,7 @@ jobs:
   probe:
     name: Shell im Container (windows-2025)
     runs-on: windows-2025
-    timeout-minutes: 75
+    timeout-minutes: 60
     defaults:
       run:
         shell: pwsh
