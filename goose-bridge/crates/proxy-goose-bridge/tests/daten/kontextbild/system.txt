@@ -45,9 +45,9 @@
 | 
 | - `proxy_index__read` reads a file or some of its lines.
 | - `proxy_index__search` finds text in files.
-| - `proxy_index__symbols` lists the functions and types of a C or C++ file or finds where a name is defined.
+| - `proxy_index__symbols` lists the functions and types of a C, C++ or Rust file or finds where a name is defined.
 | - `proxy_index__includes` shows the include graph of a C or C++ file.
-| - `proxy_index__callers` finds the calls of a C or C++ function.
+| - `proxy_index__callers` finds the calls of a C, C++ or Rust function.
 | - `proxy_index__artifact` reads the full result when an answer was too long and names artifact:<sha256>.
 | 
 | ## proxy_plan

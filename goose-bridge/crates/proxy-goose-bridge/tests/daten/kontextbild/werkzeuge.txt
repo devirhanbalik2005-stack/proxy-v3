@@ -85,7 +85,7 @@
     "type": "function",
     "function": {
       "name": "proxy_index__callers",
-      "description": "Find the calls of a C/C++ function: file, line, the calling function and the line of code. name: the function name. path: optional directory or file to search, relative to the working directory (default: the whole working directory).",
+      "description": "Find the calls of a C, C++ or Rust function: file, line, the calling function and the line of code. name: the function name. path: optional directory or file to search, relative to the working directory (default: the whole working directory). Files in other languages are not covered: use search there.",
       "parameters": {
         "type": "object",
         "properties": {
@@ -196,13 +196,13 @@
     "type": "function",
     "function": {
       "name": "proxy_index__symbols",
-      "description": "List the functions, types and macros of C or C++ code with their lines. path: a C/C++ file or a directory, relative to the working directory. name: optional, a function, type or macro name: shows the files and lines where it is defined and declared (below path, default the whole working directory). Give path, name or both.",
+      "description": "List the functions, types and macros of C, C++ or Rust code with their lines. path: a C, C++ or Rust file or a directory, relative to the working directory. name: optional, a function, type or macro name: shows the files and lines where it is defined and declared (below path, default the whole working directory). Give path, name or both. Files in other languages are not covered: use search there.",
       "parameters": {
         "type": "object",
         "properties": {
           "path": {
             "type": "string",
-            "description": "C/C++ file or directory, relative to the working directory."
+            "description": "C, C++ or Rust file, or directory, relative to the working directory."
           },
           "name": {
             "type": "string",
