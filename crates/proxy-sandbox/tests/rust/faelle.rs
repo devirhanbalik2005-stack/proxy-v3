@@ -13,6 +13,13 @@ use std::path::Path;
 pub const PAKETE: &str = "crates/*";
 pub const OPTION: &str = "-Dunsafe_code";
 
+/// Programm, das `pfad` beim Übersetzen einliest. Ist die Datei lesbar, übersetzt es; sonst ist sein
+/// Paket nicht geprüft.
+pub fn liest(pfad: &Path) -> String {
+    let pfad = pfad.to_str().expect("utf8");
+    format!("const G: &str = include_str!({pfad:?});\nfn main() {{ let _ = G; }}\n")
+}
+
 pub struct Fall {
     pub name: String,
     /// `[Code] Datei:Zeile` je Fehler; leer: baut.

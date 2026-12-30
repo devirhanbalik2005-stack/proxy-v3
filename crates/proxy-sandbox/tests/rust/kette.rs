@@ -5,9 +5,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-#[cfg(unix)]
-use super::faelle;
-use super::faelle::PAKETE;
+use super::faelle::{self, PAKETE};
 use super::modell::{ort, rustc, sysroot};
 use super::*;
 use crate::harness::tests::{bis_ready, info, manager, mensch};
@@ -419,6 +417,22 @@ fn was_der_container_nicht_hat_ist_nicht_geprueft() {
         "drei",
         "it uses CARGO_PKG_NAME, a value that only cargo sets",
     );
+}
+
+/// Grundlage von RP-2 in `tests/e2e_rust.rs`: Am Ergebnis ist zu sehen, ob `rustc` die Datei lesen konnte.
+#[test]
+fn gelesene_datei_ausserhalb_der_kette_ist_zu_erkennen() {
+    let ordner = tempfile::tempdir().expect("tempdir");
+    let da = ordner.path().join("da.txt");
+    std::fs::write(&da, "4711").expect("schreiben");
+    let mut d = projekt();
+    ersetzen(&mut d, "crates/drei/src/main.rs", &faelle::liest(&da));
+    let (_, st) = Aufbau::neu().stand(&d);
+    assert_eq!(paketstand(&st, "drei").stand, Stand::Uebersetzt, "{st:?}");
+
+    let weg = faelle::liest(&ordner.path().join("weg.txt"));
+    ersetzen(&mut d, "crates/drei/src/main.rs", &weg);
+    nur_ungeprueft(&d, "drei", "it reads the file weg.txt while compiling");
 }
 
 /// Stellt sich erst beim Übersetzen heraus, dass kein Paket prüfbar ist, ist der Lauf nicht bestanden.

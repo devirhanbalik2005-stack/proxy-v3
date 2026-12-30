@@ -211,7 +211,7 @@ jobs:
         run: |
           cargo test -p proxy-sandbox --test e2e_rust --locked -- --ignored --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          foreach ($z in 'RP-2 ok', 'RP-3 ok', "RUST-PRUEFWEG ok: Teil $env:PSB_RUST_TEIL") {
+          foreach ($z in 'RP-1 ok', 'RP-2 ok', 'RP-3 ok', "RUST-PRUEFWEG ok: Teil $env:PSB_RUST_TEIL") {
             if (-not ($aus | Select-String -SimpleMatch $z)) { throw "nicht vollstaendig ausgefuehrt: $z" }
           }
           $aus | Select-String -SimpleMatch 'RP-', 'RUST-PRUEFWEG' | ForEach-Object { "- $_" } >> $env:GITHUB_STEP_SUMMARY
