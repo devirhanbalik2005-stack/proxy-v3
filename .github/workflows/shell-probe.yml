@@ -85,8 +85,15 @@ jobs:
           $ac = ($aus | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value
           $arbeit = Join-Path $ac "Temp\p"
           New-Item -ItemType Directory -Force $arbeit | Out-Null
+          # eigener Ordner fuer die dritte Runde: Rechte nur auf diesen neuen Ordner
+          $sid = ($aus | Select-String '^SID=(.+)$').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Force C:\psw\arbeit | Out-Null
+          icacls C:\psw /grant "*S-1-15-2-1:(RX)" | Out-Null
+          icacls C:\psw\arbeit /grant "*${sid}:(OI)(CI)(F)" | Out-Null
+          icacls C:\
+          icacls C:\psw\arbeit
           python -u shellprobe\probe.py --probe "build-shell\Release\shellprobe.exe" --profil $env:PROFIL `
-            --toolchain $env:TC --arbeit $arbeit --aussen "$env:RUNNER_TEMP\aussen" `
+            --toolchain $env:TC --arbeit $arbeit --aussen "$env:RUNNER_TEMP\aussen" --arbeit2 C:\psw\arbeit `
             --ergebnisse "$env:RUNNER_TEMP\shellprobe" --policy "$env:RUNNER_TEMP\policy" --msvc "$env:RUNNER_TEMP\msvc.txt"
           exit $LASTEXITCODE
       - name: Zusammenfassung

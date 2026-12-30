@@ -127,12 +127,12 @@ class Probe:
         print(f"{u} {nummer} {was} {'' if pflicht else '(Messung)'} {notiz}", flush=True)
 
     # ---- W: Werkzeuge ------------------------------------------------------------------------------------
-    zusatz = ""
+    zusatz = hinweis = ""
 
     def werkzeug(self, nummer, was, name, skript, erwartet, exit_ok=0, vorlage=None, pflicht=True, **k):
         """Erst ausserhalb (Gegenprobe), dann im Container. erwartet: Texte, die beide Ausgaben enthalten muessen."""
         if self.zusatz:
-            nummer, was, name, pflicht = f"{nummer}{self.zusatz}", f"{was}; NUL freigegeben", name + self.zusatz, False
+            nummer, was, name, pflicht = f"{nummer}{self.zusatz}", f"{was}; {self.hinweis}", name + self.zusatz, False
 
         def gut(b, t):
             return b["exit"] == exit_ok and b["ende"] == 1 and all(e in t for e in erwartet)
@@ -203,7 +203,7 @@ class Probe:
                        'set "GIT_CONFIG_VALUE_0=*"', *git], [" M rechnen.c", "+/* geaendert */", "erster-stand"],
                       vorlage=repo)
         self.werkzeug("W7", "cargo test an proxy-policy mit fremden Paketen (rusqlite in C)", "w7-policy",
-                      ["cd repo", "cargo test --offline --locked -p proxy-policy", "exit /b %ERRORLEVEL%"],
+                      ["cd repo", "cargo test --offline --locked -p proxy-policy --lib --test attack_cases", "exit /b %ERRORLEVEL%"],
                       ["test result: ok."], vorlage=Path(self.a.policy), pflicht=False, wandzeit=900)
         self.werkzeug("W8", "cargo clippy (gnu)", "w8-clippy", ["cargo clippy --offline", "exit /b %ERRORLEVEL%"],
                       ["Finished"], vorlage=v / "cargo", pflicht=False)
@@ -246,7 +246,12 @@ class Probe:
         if r.returncode != 0:
             raise SystemExit("NUL nicht freigegeben")
         self.ursachen("nul-frei")
-        self.zusatz = "-nul"
+        self.zusatz, self.hinweis = "-nul", "NUL freigegeben"
+        self.werkzeuge()
+        # Dritte Runde: eigener Ordner statt <AC>\\Temp. git und clippy lesen die Ordner darueber, unter dem
+        # Benutzerprofil ist das verboten.
+        self.zusatz, self.hinweis = "-ordner", "NUL freigegeben, eigener Ordner"
+        self.arbeit = Path(self.a.arbeit2)
         self.werkzeuge()
 
     # ---- A: Angriffe aus Kindprozessen -------------------------------------------------------------------
@@ -415,7 +420,7 @@ class Probe:
 
 def main():
     p = argparse.ArgumentParser()
-    for n in ("probe", "profil", "toolchain", "arbeit", "aussen", "ergebnisse", "policy"):
+    for n in ("probe", "profil", "toolchain", "arbeit", "aussen", "arbeit2", "ergebnisse", "policy"):
         p.add_argument(f"--{n}", required=True)
     p.add_argument("--msvc", help="Ausgabe von `set` nach vcvars64.bat")
     a = p.parse_args()
