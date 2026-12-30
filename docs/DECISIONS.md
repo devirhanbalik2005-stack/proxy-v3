@@ -2733,8 +2733,11 @@ nicht anders angegeben.
   `rust_pruefung.rs` (Goose-Anbindung, ganzer Zug bis zum Bericht), dazu alle 62 Fälle: 29 von 29 Projekten mit Baufehlern
   gefunden, 33 von 33 ohne Baufehler nicht beanstandet. Alle vorhandenen Tests bestehen unverändert. 54 Gegenproben mit
   eingebauten Fehlern sind erkannt, drei davon erst nach zusätzlichen Tests; eine weitere zeigte eine doppelte Prüfung auf Links, die
-  daraufhin entfiel. NOT_EXECUTED: Fälle und Angriffe RP-2 und RP-3 mit
-  echtem Broker im Container (`tests/e2e_rust.rs`, Workflow `Rust-Probe`, Windows), echtes Modell, Messung.
+  daraufhin entfiel. Erster Lauf der Windows-CI zu `b7f06a0` (Rust-Probe 52809953150): Job `faelle` PASS; `pruefweg` FAIL
+  beim ersten Angriff (RP-2). Ursache war der Test: Sein Programm enthielt neben dem Einlesen einen eigenen Typfehler, den `rustc`
+  in jedem Fall meldet, deshalb zeigte das Ergebnis nicht, ob die Datei lesbar war. RP-2 prüft jetzt mit Gegenprobe im Container,
+  und jeder Teil läuft auch, wenn ein anderer scheitert. NOT_EXECUTED: Fälle und Angriffe RP-2 und RP-3 mit echtem Broker im
+  Container (`tests/e2e_rust.rs`), echtes Modell, Messung.
 
 ## ADR-048: Projekt-Shell mit Kindprozessen im Container
 

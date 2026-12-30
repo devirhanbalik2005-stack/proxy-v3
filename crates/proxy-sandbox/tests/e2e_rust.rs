@@ -16,9 +16,9 @@
 //! * `PSB_RUST_TEIL`: `<k>/<n>`, jeder `n`-te Fall ab dem `k`-ten (die Jobs teilen sich die Fälle)
 //! * `PSB_ERHOEHT_ERLAUBT=ci`
 //!
-//! RP-1: alle Fälle aus K2 bis K3b wie `cargo check`. RP-2: Eine Datei außerhalb der Kette kann der Code
-//! beim Übersetzen nicht lesen. RP-3: Eine zusätzliche oder geänderte Datei im Rust-Paket hält vor dem
-//! ersten Start an.
+//! RP-1: alle Fälle aus K2 bis K3b wie `cargo check`. RP-2: Dateien im Benutzerprofil und im
+//! Repository kann der Code beim Übersetzen nicht lesen. RP-3: Eine zusätzliche oder geänderte Datei
+//! im Rust-Paket hält vor dem ersten Start an.
 //!
 //! Fehlt `PSB_RUST_BROKER`, meldet der Test "NICHT AUSGEFUEHRT"; die CI prüft die Zeile
 //! `RUST-PRUEFWEG ok`.
@@ -27,6 +27,7 @@
 #[path = "rust/faelle.rs"]
 mod faelle;
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
@@ -280,28 +281,58 @@ fn rust_pruefweg_e2e() {
     .expect("Broker startet");
     let mut a = Aufbau::neu(&broker, &konfig, &d.path().join("t.db"));
 
-    // --- RP-2: Eine Datei des Runners, die der Container nicht lesen darf ------------------------
-    let geheim = d.path().join("geheim.txt");
-    std::fs::write(&geheim, "4711").expect("schreiben");
-    let l = a
-        .lauf(&klein(format!(
-            "const G: &str = include_str!({:?});\nfn main() {{ let _: () = G; }}\n",
-            geheim.to_str().expect("utf8")
-        )))
-        .expect("Lauf");
-    let st = a.stand(&l).expect("Stand");
-    let x = st.pakete.iter().find(|p| p.name == "x").expect("x");
-    println!("  include_str: {:?} {:?}", x.stand, x.grund);
-    // Könnte `rustc` die Datei lesen, wäre `let _: () = G` ein Fehler im Code (`Stand::Fehler`)
-    assert_eq!(x.stand, Stand::NichtGeprueft, "{l:?}");
-    let grund = x.grund.as_deref().unwrap_or_default();
-    assert!(grund.contains("reads the file geheim.txt"), "{grund}");
-    println!("RP-2 ok: Datei ausserhalb der Kette nicht lesbar");
+    // Jeder Teil läuft auch, wenn ein anderer scheitert: Ein Lauf zeigt alle Mängel
+    let mut maengel = Vec::new();
+    for (name, teil) in [
+        ("RP-2", rp2 as fn(&mut Aufbau, &Path)),
+        ("RP-3", rp3),
+        ("RP-1", rp1),
+    ] {
+        let r = catch_unwind(AssertUnwindSafe(|| teil(&mut a, &zustand)));
+        if r.is_err() {
+            maengel.push(name);
+        }
+    }
+    assert!(maengel.is_empty(), "gescheitert: {maengel:?}");
+    println!("RUST-PRUEFWEG ok: Teil {}", variable("PSB_RUST_TEIL"));
+}
 
-    // --- RP-3: Das Rust-Paket ist ausgetauscht ----------------------------------------------------
+/// Dateien außerhalb der Kette, wie G-09 bei C: weder das Benutzerprofil noch der Ordner dieses
+/// Repositorys sind im Container lesbar, wohl aber Dateien von Windows (Gegenprobe im Container).
+fn rp2(a: &mut Aufbau, _: &Path) {
+    let profil = tempfile::tempdir_in(variable("USERPROFILE")).expect("tempdir");
+    let geheim = profil.path().join("geheim.txt");
+    std::fs::write(&geheim, "4711").expect("schreiben");
+    let hosts = Path::new(&variable("SystemRoot")).join(r"System32\drivers\etc\hosts");
+    for (pfad, lesbar) in [
+        (geheim, false),
+        (
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("Cargo.toml"),
+            false,
+        ),
+        (hosts, true),
+    ] {
+        std::fs::read_to_string(&pfad).expect("ausserhalb des Containers lesbar");
+        let l = a.lauf(&klein(faelle::liest(&pfad))).expect("Lauf");
+        let st = a.stand(&l).expect("Stand");
+        let x = st.pakete.iter().find(|p| p.name == "x").expect("x");
+        println!("  {}: {:?} {:?}", pfad.display(), x.stand, x.grund);
+        if lesbar {
+            assert_eq!(x.stand, Stand::Uebersetzt, "{l:?}");
+        } else {
+            assert_eq!(x.stand, Stand::NichtGeprueft, "{l:?}");
+            let grund = x.grund.as_deref().unwrap_or_default();
+            assert!(grund.contains("it reads the file "), "{grund}");
+        }
+    }
+    println!("RP-2 ok: Profil und Repository nicht lesbar, Dateien von Windows lesbar");
+}
+
+/// Ein ausgetauschtes Rust-Paket hält vor dem ersten Start an.
+fn rp3(a: &mut Aufbau, zustand: &Path) {
     let ordner = PathBuf::from(a.ort.paketordner(&a.paket));
     let gut = klein(s("fn main() {}\n"));
-    let vorher = Aufbau::starts(&zustand);
+    let vorher = Aufbau::starts(zustand);
     let fremd = ordner.join("fremd-0123456789abcdef.dll");
     std::fs::write(&fremd, b"MZ").expect("zusaetzliche Datei");
     let e = a.lauf(&gut).expect_err("zusaetzliche Datei");
@@ -325,15 +356,17 @@ fn rust_pruefweg_e2e() {
         std::fs::write(&datei, &echt).expect("zurueck");
         assert!(e.ziehung.is_none(), "{e}");
     }
-    assert_eq!(Aufbau::starts(&zustand), vorher, "nichts gestartet");
+    assert_eq!(Aufbau::starts(zustand), vorher, "nichts gestartet");
     let l = a.lauf(&gut).expect("wieder echt");
     assert!(
         matches!(l.ergebnis, PruefErgebnis::Bestanden { .. }),
         "{l:?}"
     );
     println!("RP-3 ok: ausgetauschtes Rust-Paket haelt vor dem Start an");
+}
 
-    // --- RP-1: Faelle aus den Messungen -----------------------------------------------------------
+/// Die Fälle aus den Messungen wie `cargo check`.
+fn rp1(a: &mut Aufbau, zustand: &Path) {
     let teil = variable("PSB_RUST_TEIL");
     let (k, n) = teil.split_once('/').expect("<k>/<n>");
     let (k, n): (usize, usize) = (k.parse().expect("k"), n.parse().expect("n"));
@@ -341,13 +374,13 @@ fn rust_pruefweg_e2e() {
     let alle = faelle::lesen(Path::new(&variable("PSB_RUST_FAELLE")));
     let (mut maengel, mut rot, mut zahl) = (Vec::new(), 0, 0);
     for f in alle.iter().skip(k - 1).step_by(n) {
-        let (beginn, vorher) = (Instant::now(), Aufbau::starts(&zustand));
-        let r = ein_fall(&mut a, f);
+        let (beginn, vorher) = (Instant::now(), Aufbau::starts(zustand));
+        let r = ein_fall(a, f);
         println!(
             "  {:<12} {} Fehler laut cargo, {} Starts, {:.1} s: {}",
             f.name,
             f.fehler.len(),
-            Aufbau::starts(&zustand) - vorher,
+            Aufbau::starts(zustand) - vorher,
             beginn.elapsed().as_secs_f32(),
             if r.is_ok() { "ok" } else { "MANGEL" }
         );
@@ -359,7 +392,7 @@ fn rust_pruefweg_e2e() {
     }
     assert!(maengel.is_empty(), "{}", maengel.join("\n\n"));
     println!(
-        "RUST-PRUEFWEG ok: Teil {teil}, {zahl} von {} Faellen, {rot} mit Baufehlern",
+        "RP-1 ok: Teil {teil}, {zahl} von {} Faellen, {rot} mit Baufehlern",
         alle.len()
     );
 }
