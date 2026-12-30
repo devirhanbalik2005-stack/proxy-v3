@@ -856,10 +856,16 @@
   echten Ausgabe. Nach einem Halt genügen `weiter` und `ja`, um am selben Auftrag mit neuen Prüfläufen weiterzuarbeiten.
 - ADR-046 (freigegeben am 30.12.2026, 15:10): Broker 0.6.0 kennt eine eigene Kette für `rustc` (`"art":"rust"`, nur `.rs` und
   `.rmeta`) mit zwei festen Umgebungswerten (`CARGO_MANIFEST_DIR`, `CARGO_PKG_VERSION`). In `proxy-sandbox` neu:
-  `kette_oeffnen_rust`, `datei_schreiben_rust`, `start_rust`, Garantietabelle für 0.6.0. Der Proxy nutzt die Kette noch nicht;
-  Rezepte und Prüfpläne gibt es weiter nur für C.
+  `kette_oeffnen_rust`, `datei_schreiben_rust`, `start_rust`, Garantietabelle für 0.6.0.
+- ADR-047 (freigegeben am 30.12.2026, 17:53): Prüfpläne dürfen Rust übersetzen (Planversion 6, Rezept mit Paketordnern und dem Hash
+  eines Rust-Pakets). Der Proxy ruft `rustc` je Paket über die Rust-Kette auf, ohne `cargo` und Bauskripte, und meldet Fehler mit
+  Datei, Zeile und Vorschlag. Tests und Clippy laufen nicht: Ein Auftrag endet höchstens mit Warnung, der Bericht schreibt
+  „übersetzt, Tests nicht ausgeführt“. Fremde Pakete baut `rustprobe/paket.py` einmal vorab. Eine Vorlage für den Einsatz fehlt noch.
 
 ### Sicherheit
+- ADR-047: Fremde Pakete und ihre Makros kommen nur aus einem Rust-Paket, dessen Hash im freigegebenen Prüfplan steht; vor jeder
+  Kette prüft der Proxy jede Datei darin. Eigene Bauskripte und Makro-Pakete laufen nie, ein Rezept kann keine Schalter nennen, die
+  etwas laden oder ausführen, und Links im Projekt halten vor dem Lauf an.
 - ADR-046: `rustc` startet nur in der Rust-Kette, dort startet nichts anderes. Beide Arten haben getrennte Listen erlaubter
   Dateien; `.rs` und `.rmeta` bleiben in der C-Kette verboten. Andere Umgebungsvariablen nimmt der Broker nicht an.
 - Schritt 6b: Der Proxy selbst, Windows, installierte Programme, `AppData` und Zugangsdaten sind auch zum Lesen gesperrt, auf
@@ -958,6 +964,8 @@
   (ADR-043). Der Bericht nennt sie weiter.
 
 ### CI
+- Workflow `Rust-Probe` (ADR-047): `faelle` prüft die 62 Rust-Fälle aus K2 bis K3b hinter dem Modellbroker unter Linux, `pruefweg` in
+  drei Teilen mit echtem Broker im Container, dazu ausgetauschtes Rust-Paket und Lesen außerhalb der Kette.
 - `rustkette_e2e` im Job `broker-e2e` (ADR-046): Rust-Kette mit echtem Broker und Container, mit dem Testprogramm unter dem
   Namen `rustc`. K10 in den Jobs `broker-msvc` und `broker-mingw`: Umgebungswerte im Container.
 - Format und Clippy der Anbindung laufen als eigener Job `bridge-lint` neben den Tests; die Tests übersetzen mit

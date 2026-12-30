@@ -1332,9 +1332,17 @@ impl Fuehrung<'_> {
         };
         if nachher > vorher {
             let (_, zeit) = ortszeit(lesend(&self.e.event_store)?.store().now_ms())?;
-            self.sagen(&format!(
-                "{nachher} von {gesamt} Schritten fertig, Bau und Tests bestanden ({zeit} Uhr)."
-            ))?;
+            let rust = crate::uebersetzt::nur_uebersetzt(&lesend(&self.e.event_store)?, wf)?;
+            self.sagen(&if rust {
+                format!(
+                    "{nachher} von {gesamt} Schritten abgeschlossen: Der Code ist übersetzt, Tests \
+                     liefen nicht ({zeit} Uhr)."
+                )
+            } else {
+                format!(
+                    "{nachher} von {gesamt} Schritten fertig, Bau und Tests bestanden ({zeit} Uhr)."
+                )
+            })?;
             return Ok(true);
         }
         if !matches!(neu["zustand"].as_str(), Some("READY" | "RUNNING")) {
@@ -1576,6 +1584,19 @@ fn pruefplan_text(p: &Pruefplan) -> Result<String, String> {
         p.arbeitsordner, p.max_laeufe
     );
     for r in &p.rezepte {
+        if let Some(rust) = r.sprache.rust() {
+            t.push_str(&format!(
+                "\n  Rezept {}: übersetzt die Rust-Pakete {} mit rustc in der Sandbox und führt nichts \
+                 davon aus.\n    Tests und Clippy laufen nicht.\n    Optionen: {}",
+                r.name,
+                rust.pakete.join(", "),
+                r.optionen.join(" "),
+            ));
+            if let Some(sha) = &rust.rust_paket {
+                t.push_str(&format!("\n    Fremde Pakete aus dem Rust-Paket {sha}"));
+            }
+            continue;
+        }
         let ziel = match &r.ziel {
             PlanZiel::Programm(n) => n.as_str(),
             PlanZiel::Objekte(_) => "Objektdateien",
@@ -1616,4 +1637,34 @@ fn pruefplan_text(p: &Pruefplan) -> Result<String, String> {
     }
     t.push_str(&format!("\nSHA-256: {}", p.sha256().as_str()));
     Ok(t)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// T-1b: Wer zustimmt, liest, dass nur übersetzt wird und woher fremde Pakete kommen.
+    #[test]
+    fn pruefplan_fuer_rust_in_worten() {
+        let sha = "a".repeat(64);
+        let plan = format!(
+            r#"{{ "version": 6, "projekt": "p", "arbeitsordner": "/w/p", "max_laeufe": 8,
+                 "gueltig_bis_ms": 1765400000000, "tabelle_version": 1,
+                 "broker": {{ "version": "0.6.0", "konfig_sha256": "{sha}" }},
+                 "rezepte": [{{ "name": "rust", "dateien": [], "quellen": [],
+                   "sprache": {{ "rust": {{ "pakete": ["crates/*", "tools/x"], "rust_paket": "{sha}" }} }},
+                   "optionen": ["-Dunsafe_code"], "link_optionen": [], "ziel": {{ "objekte": true }} }}] }}"#
+        );
+        let t = pruefplan_text(&Pruefplan::aus_json(&plan).expect("plan")).expect("text");
+        for teil in [
+            "Rezept rust: übersetzt die Rust-Pakete crates/*, tools/x mit rustc in der Sandbox und führt \
+             nichts davon aus.",
+            "Tests und Clippy laufen nicht.",
+            "Optionen: -Dunsafe_code",
+            &format!("Fremde Pakete aus dem Rust-Paket {sha}"),
+        ] {
+            assert!(t.contains(teil), "{teil:?} fehlt in {t}");
+        }
+        assert!(!t.contains("baut") && !t.contains("AUS"), "{t}");
+    }
 }

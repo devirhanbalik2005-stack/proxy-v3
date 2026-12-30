@@ -1,0 +1,141 @@
+{
+ "k2-C01-1": [
+  "[E0433] crates/proxy-cli/tests/cli.rs:75"
+ ],
+ "k2-C01-2": [],
+ "k2-C01-3": [],
+ "k2-C02-1": [],
+ "k2-C02-2": [
+  "[E0061] crates/proxy-tasks/tests/endzustaende.rs:144",
+  "[E0061] crates/proxy-tasks/tests/endzustaende.rs:21",
+  "[E0599] crates/proxy-tasks/tests/endzustaende.rs:13",
+  "[E0599] crates/proxy-tasks/tests/endzustaende.rs:139"
+ ],
+ "k2-C02-3": [],
+ "k2-C03-1": [
+  "[E0433] crates/proxy-cli/src/lib.rs:108"
+ ],
+ "k2-C03-2": [],
+ "k2-C03-3": [
+  "[E0433] crates/proxy-cli/src/lib.rs:80"
+ ],
+ "k2-C04-1": [],
+ "k2-C04-2": [],
+ "k2-C04-3": [],
+ "k2-C05-1": [
+  "[E0599] crates/proxy-cli/src/lib.rs:117"
+ ],
+ "k2-C05-2": [
+  "[E0599] crates/proxy-cli/src/lib.rs:118"
+ ],
+ "k2-C05-3": [
+  "[E0599] crates/proxy-cli/src/lib.rs:117",
+  "[E0600] crates/proxy-policy/src/path.rs:303"
+ ],
+ "k2-C06-1": [],
+ "k2-C06-2": [],
+ "k2-C06-3": [],
+ "k2-F02-1": [
+  "[E0433] crates/proxy-cli/src/lib.rs:230",
+  "[E0433] crates/proxy-cli/src/lib.rs:234",
+  "[E0599] crates/proxy-cli/src/lib.rs:177"
+ ],
+ "k2-F02-2": [
+  "[E0433] crates/proxy-cli/src/lib.rs:182",
+  "[E0433] crates/proxy-cli/src/lib.rs:222",
+  "[E0433] crates/proxy-cli/src/lib.rs:226",
+  "[E0433] crates/proxy-cli/src/lib.rs:239",
+  "[E0433] crates/proxy-cli/src/lib.rs:287",
+  "[E0433] crates/proxy-cli/src/lib.rs:327"
+ ],
+ "k2-F02-3": [],
+ "k2b-C01-1": [
+  "[E0308] crates/proxy-cli/tests/cli.rs:76"
+ ],
+ "k2b-C01-2": [
+  "[E0599] crates/proxy-cli/src/lib.rs:95"
+ ],
+ "k2b-C01-3": [],
+ "k2b-C02-1": [
+  "[E0599] crates/proxy-tasks/tests/endzustaende.rs:59"
+ ],
+ "k2b-C02-2": [],
+ "k2b-C02-3": [],
+ "k2b-C03-1": [
+  "[E0433] crates/proxy-cli/src/lib.rs:109"
+ ],
+ "k2b-C03-2": [
+  "[E0433] crates/proxy-cli/src/lib.rs:108"
+ ],
+ "k2b-C03-3": [
+  "[E0308] crates/proxy-cli/src/lib.rs:141"
+ ],
+ "k2b-C04-1": [],
+ "k2b-C04-2": [],
+ "k2b-C04-3": [],
+ "k2b-C05-1": [],
+ "k2b-C05-2": [
+  "[E0599] crates/proxy-cli/src/lib.rs:117"
+ ],
+ "k2b-C05-3": [
+  "[E0599] crates/proxy-cli/src/lib.rs:118"
+ ],
+ "k2b-C06-1": [
+  "[E0423] crates/proxy-cli/tests/cli.rs:128",
+  "[E0425] crates/proxy-cli/tests/cli.rs:128"
+ ],
+ "k2b-C06-2": [],
+ "k2b-C06-3": [],
+ "k2b-F02-1": [
+  "[E0425] crates/proxy-cli/src/lib.rs:78",
+  "[E0425] crates/proxy-cli/src/lib.rs:79",
+  "[E0425] crates/proxy-cli/src/lib.rs:80"
+ ],
+ "k2b-F02-2": [],
+ "k3-C01-1": [
+  "[E0061] crates/proxy-cli/tests/cli.rs:100"
+ ],
+ "k3-C02-1": [
+  "[E0308] crates/proxy-tasks/tests/endzustaende.rs:26"
+ ],
+ "k3-C03-1": [
+  "[E0308] crates/proxy-cli/src/lib.rs:132"
+ ],
+ "k3-C04-1": [],
+ "k3-C05-1": [
+  "[E0599] crates/proxy-cli/src/lib.rs:117"
+ ],
+ "k3-C06-1": [],
+ "k3-F02-1": [
+  "[E0277] crates/proxy-cli/tests/cli.rs:132",
+  "[E0277] crates/proxy-cli/tests/cli.rs:146"
+ ],
+ "k3b-C01-1": [
+  "[E0061] crates/proxy-cli/tests/cli.rs:76"
+ ],
+ "k3b-C02-1": [
+  "[E0061] crates/proxy-tasks/tests/endzustaende.rs:62",
+  "[E0599] crates/proxy-tasks/tests/endzustaende.rs:55"
+ ],
+ "k3b-C03-1": [
+  "[E0433] crates/proxy-cli/src/lib.rs:78"
+ ],
+ "k3b-C04-1": [],
+ "k3b-C05-1": [
+  "[E0428] crates/proxy-policy/src/path.rs:272",
+  "[E0599] crates/proxy-cli/src/lib.rs:117"
+ ],
+ "k3b-C06-1": [],
+ "k3b-F02-1": [
+  "[E0599] crates/proxy-cli/src/lib.rs:186",
+  "[E0599] crates/proxy-cli/src/lib.rs:224",
+  "[E0599] crates/proxy-cli/src/lib.rs:321"
+ ],
+ "ref-C01": [],
+ "ref-C02": [],
+ "ref-C03": [],
+ "ref-C04": [],
+ "ref-C05": [],
+ "ref-C06": [],
+ "ref-F02": []
+}

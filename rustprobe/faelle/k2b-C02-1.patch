@@ -1,0 +1,115 @@
+diff --git a/crates/proxy-tasks/tests/endzustaende.rs b/crates/proxy-tasks/tests/endzustaende.rs
+new file mode 100644
+index 0000000..ce230eb
+--- /dev/null
++++ b/crates/proxy-tasks/tests/endzustaende.rs
+@@ -0,0 +1,108 @@
++//! Integration test for final task states to ensure they are truly final.
++
++use proxy_tasks::{TaskManager, TaskState, ALL_STATES};
++use proxy_store::Store;
++use std::collections::HashSet;
++
++#[test]
++fn test_final_states_are_truly_final() {
++    // Test that all final states have empty allowed_targets and can_transition_to returns false
++    // for all other states
++    let final_states = [
++        TaskState::Completed,
++        TaskState::CompletedWithWarnings,
++        TaskState::Failed,
++        TaskState::Cancelled,
++    ];
++    
++    for &final_state in &final_states {
++        // Check that is_final() returns true for these states
++        assert!(final_state.is_final(), "Final state {:?} should return true for is_final()", final_state);
++        
++        // Check that allowed_targets() is empty for final states
++        assert!(
++            final_state.allowed_targets().is_empty(),
++            "Final state {:?} should have empty allowed_targets()",
++            final_state
++        );
++        
++        // Check that can_transition_to returns false for all other states
++        for &other_state in &ALL_STATES {
++            assert!(
++                !final_state.can_transition_to(other_state),
++                "Final state {:?} should not be able to transition to any state, but can transition to {:?}",
++                final_state,
++                other_state
++            );
++        }
++    }
++    
++    // Test that non-final states are NOT final
++    let non_final_states: Vec<TaskState> = ALL_STATES
++        .iter()
++        .cloned()
++        .filter(|&state| !final_states.contains(&state))
++        .collect();
++    
++    for &non_final_state in &non_final_states {
++        assert!(
++            !non_final_state.is_final(),
++            "Non-final state {:?} should return false for is_final()",
++            non_final_state
++        );
++    }
++}
++
++#[test]
++fn test_transition_from_cancelled_fails() {
++    // Test that transitions from CANCELLED fail through the TaskManager
++    let store = Store::new_memory();
++    let mut task_manager = TaskManager::new(store).unwrap();
++    
++    // Create a task and transition it to CANCELLED
++    let task_id = "test_task";
++    let principal = proxy_tasks::Principal::System;
++    
++    task_manager.create(task_id, "Test Task", None, &[], &principal).unwrap();
++    
++    // Transition to CANCELLED state
++    let input = proxy_tasks::TransitionInput {
++        reason: "Cancelled by system".to_string(),
++        evidence: vec![],
++        warnings: vec![],
++        approval_id: None,
++    };
++    
++    task_manager.transition(task_id, TaskState::Cancelled, input, &principal).unwrap();
++    
++    // Verify the task is in CANCELLED state
++    let task = task_manager.get(task_id).unwrap();
++    assert_eq!(task.state, TaskState::Cancelled);
++    
++    // Try to transition from CANCELLED to any other state - this should fail
++    let states_to_try = [
++        TaskState::Created,
++        TaskState::Analyzing,
++        TaskState::Planning,
++        TaskState::Completed,
++        TaskState::Failed,
++    ];
++    
++    for &to_state in &states_to_try {
++        let result = task_manager.transition(task_id, to_state, input.clone(), &principal);
++        assert!(
++            result.is_err(),
++            "Transition from CANCELLED to {:?} should fail, but succeeded",
++            to_state
++        );
++        
++        // Verify it's a transition not allowed error
++        match result {
++            Err(proxy_tasks::TaskError::TransitionNotAllowed { from, to }) => {
++                assert_eq!(from, TaskState::Cancelled);
++                assert_eq!(to, to_state);
++            }
++            _ => panic!("Expected TransitionNotAllowed error, got {:?}", result),
++        }
++    }
++}
+\ No newline at end of file

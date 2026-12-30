@@ -1,0 +1,111 @@
+diff --git a/crates/proxy-tasks/tests/endzustaende.rs b/crates/proxy-tasks/tests/endzustaende.rs
+new file mode 100644
+index 0000000..8ba75b4
+--- /dev/null
++++ b/crates/proxy-tasks/tests/endzustaende.rs
+@@ -0,0 +1,104 @@
++//! Integration test for final task states.
++//!
++//! This test ensures that final states are truly final:
++//! - For each final state, `allowed_targets()` is empty and `can_transition_to`
++//!   returns false for all states in `ALL_STATES`;
++//! - `is_final()` is true exactly for COMPLETED, COMPLETED_WITH_WARNINGS, FAILED and CANCELLED;
++//! - Transitioning from a CANCELLED task fails via the TaskManager.
++
++use proxy_tasks::{TaskManager, TaskState, ALL_STATES};
++use proxy_store::Store;
++use serde_json::json;
++
++#[test]
++fn final_states_are_truly_final() {
++    // Test that is_final() returns true only for the expected states
++    let expected_final = [
++        TaskState::Completed,
++        TaskState::CompletedWithWarnings,
++        TaskState::Failed,
++        TaskState::Cancelled,
++    ];
++    
++    for state in ALL_STATES {
++        let is_final = state.is_final();
++        let is_expected_final = expected_final.contains(&state);
++        assert_eq!(
++            is_final, is_expected_final,
++            "is_final() for {:?} should be {}, but got {}",
++            state, is_expected_final, is_final
++        );
++    }
++
++    // Test that final states have empty allowed_targets()
++    for final_state in expected_final {
++        assert!(
++            final_state.allowed_targets().is_empty(),
++            "allowed_targets() for final state {:?} should be empty",
++            final_state
++        );
++        
++        // Test that can_transition_to returns false for all states
++        for target in ALL_STATES {
++            assert!(
++                !final_state.can_transition_to(target),
++                "can_transition_to() for final state {:?} to {:?} should be false",
++                final_state, target
++            );
++        }
++    }
++}
++
++#[test]
++fn cancelled_task_cannot_transition() {
++    // Create a store and task manager
++    let store = Store::new_memory().unwrap();
++    let mut tm = TaskManager::new(store).unwrap();
++    
++    // Create a task and transition it to CANCELLED
++    let task_id = "test-task";
++    let principal = proxy_tasks::Principal::System;
++    
++    tm.create(task_id, "Test Task", &principal).unwrap();
++    
++    // Transition to CANCELLED
++    let cancelled_task = tm.transition(
++        task_id,
++        TaskState::Cancelled,
++        Default::default(),
++        &principal,
++    ).unwrap();
++    
++    assert_eq!(cancelled_task.state, TaskState::Cancelled);
++    
++    // Try to transition from CANCELLED to any other state - this should fail
++    for target_state in ALL_STATES {
++        if target_state != TaskState::Cancelled {
++            let result = tm.transition(
++                task_id,
++                target_state,
++                Default::default(),
++                &principal,
++            );
++            
++            assert!(
++                result.is_err(),
++                "Transition from CANCELLED to {:?} should fail, but got: {:?}",
++                target_state,
++                result
++            );
++            
++            // Verify it's the right kind of error
++            let err = result.unwrap_err();
++            match err {
++                proxy_tasks::TaskError::TransitionNotAllowed { .. } => {
++                    // This is expected
++                }
++                _ => panic!(
++                    "Expected TransitionNotAllowed error when transitioning from CANCELLED to {:?}, but got: {:?}",
++                    target_state, err
++                ),
++            }
++        }
++    }
++}
+\ No newline at end of file

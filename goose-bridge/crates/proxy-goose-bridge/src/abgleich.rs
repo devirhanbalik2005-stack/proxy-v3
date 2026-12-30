@@ -72,7 +72,7 @@ pub(crate) fn frage(
         dateien.push("…");
     }
     Ok(Some(format!(
-        "{TOR_PRAEFIX} The current files build and the tests pass. Before the task ends, compare the \
+        "{TOR_PRAEFIX} The current files build and the tests {}pass. Before the task ends, compare the \
          program with the task. You are asked this only once.\n\nThe task:\n{text}\n\nFiles you \
          changed: {}\n\n{}\n\n\
          1. Is there every file, function and case that the task names? If not, write it now.\n\
@@ -82,6 +82,12 @@ pub(crate) fn frage(
          3. Start it with wrong input too: a text where a number belongs, a value that the task does \
          not allow, and no input. A made-up result with exit code 0 is an error.\n\
          If something differs, fix the code and call `{}`. If everything is right, finish.",
+        // T-1b: Tests in Rust liefen nicht
+        if crate::uebersetzt::im_plan(&frei.plan) {
+            "of the C program "
+        } else {
+            ""
+        },
         dateien.join(", "),
         bisherige_starts(tm, task)?,
         start::WERKZEUG_VOLL,

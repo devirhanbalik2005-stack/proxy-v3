@@ -2568,7 +2568,9 @@ nicht anders angegeben.
 
 ## ADR-044: Leerlauf endet beim dritten statt beim sechsten Mal
 
-- **Status:** Freigegeben am 29.12.2026, 21:25 (Karte „Leerlauf früher beenden“). Umgesetzt, noch nicht abgenommen.
+- **Status:** Freigegeben am 29.12.2026, 21:25 (Karte „Leerlauf früher beenden“). Abgenommen am 30.12.2026, 00:25 (Karte
+  „Abnehmen, zwei Punkte vermerken“): Der Hinweis erscheint auch, wenn nur ein einzelnes Testprogramm bestand und die ganze
+  Prüfung rot ist; ohne Prüflauf für Rust lief eine Aufgabe im Kreis (dazu ADR-047).
 - **Kontext:** Messung K3 vom 29.12.2026 (Stand `79d207e`, ein Durchgang): 9 von 30 gelöst, 10 Läufe über der Tokengrenze, fünf
   davon mit richtiger Lösung. In 15 Läufen war die Prüfung am endgültigen Dateistand bestanden; danach folgten im Mittel noch
   6,3 Modellaufrufe und 107.000 Tokens. Nachgerechnet an den gespeicherten Verläufen, nicht gemessen: Mit einem Ende beim
@@ -2593,7 +2595,8 @@ nicht anders angegeben.
 
 ## ADR-045: Rust im Projektindex, Meldungen des Rust-Compilers, Probe für `rustc` im Container
 
-- **Status:** Freigegeben am 30.12.2026, 00:58 (Karte „T-1a: Rust verstehen“). Umgesetzt, noch nicht abgenommen.
+- **Status:** Freigegeben am 30.12.2026, 00:58 (Karte „T-1a: Rust verstehen“). Abgenommen am 30.12.2026, 14:47 (Karte
+  „Abnehmen, Plan für T-1b“; Grundlage: CI-Lauf 52734627090 und Rust-Probe 52734627170 zu `785bda8`).
 - **Kontext:** `symbols` und `callers` lesen seit ADR-021 nur C und C++. Bei Rust antworteten sie „0 calls“ in 0 Dateien,
   ohne zu sagen, dass sie die Sprache nicht kennen; in den Messungen K2b, K3 und K3b war `callers` bei den
   Rust-Aufgaben in 49 von 49 Aufrufen leer. Meldungen von `rustc` liest `diagnose.rs` nicht, und ob `rustc` im vorhandenen
@@ -2630,8 +2633,9 @@ nicht anders angegeben.
 
 ## ADR-046: Rust-Kette im Broker (Broker 0.6.0)
 
-- **Status:** Freigegeben am 30.12.2026, 15:10 (Karte „Schritt 1 wie geplant freigeben“, Schritt 1 von T-1b). Umgesetzt, noch
-  nicht abgenommen.
+- **Status:** Freigegeben am 30.12.2026, 15:10 (Karte „Schritt 1 wie geplant freigeben“, Schritt 1 von T-1b). Abgenommen am
+  30.12.2026, 17:53 (Karte „Abnehmen und Schritt 2 freigeben“; Grundlage: CI-Lauf 52773753913 zu `5df97f1`, 17 von 17
+  Aufträgen PASS, darin K10, W-09, `rustkette_e2e` und die GCC-Ketten mit 0.6.0).
 - **Kontext:** Die Probe aus ADR-045 hat gezeigt, dass `rustc` im vorhandenen Container ohne Kindprozess und ohne neue Rechte
   übersetzt. Über den Broker geht das bisher nicht: Eine Kette nimmt nur C-Quellen an (`.rs` und `.rmeta` sind verboten), und
   Programme aus dem Projektordner selbst brauchen zwei Werte, die sonst `cargo` setzt. In der Nachstellung mit den Messaufgaben
@@ -2666,3 +2670,64 @@ nicht anders angegeben.
   Fehlern: alle erkannt. Geänderte vorhandene Tests, nur die Versionsangabe: `gegenstelle_aus_hello`, `garantien_des_clients`,
   `t4_gate_lehnt_ohne_mindestgarantie_ab` (die unbekannte Version heißt dort jetzt 9.9.9) und `tests/e2e_gcc.rs`.
   NOT_EXECUTED: Windows-CI (K10, `rustkette_e2e`, GCC-Ketten mit 0.6.0), echtes `rustc` über den Broker.
+
+## ADR-047: Prüfweg für Rust (Rezept, Steuerung der Aufrufe, Rust-Paket)
+
+- **Status:** Freigegeben am 30.12.2026, 17:53 (Karte „Abnehmen und Schritt 2 freigeben“, Schritt 2 von T-1b). Umgesetzt, noch
+  nicht abgenommen.
+- **Kontext:** In den Messungen K2 bis K3b scheiterten 42 von 55 Rust-Läufen, 27 davon, weil der Code nicht übersetzt. Der Proxy
+  kann das bisher nicht feststellen: Prüfpläne kennen nur C und C++. Den Weg durch Container und Broker gibt es seit ADR-045
+  und ADR-046.
+- **Entscheidung:**
+  1. **Rezept für Rust im Prüfplan, Planversion 6.** Als Sprache steht dort `{"rust": {"pakete": ["crates/*"], "rust_paket":
+     "<sha256>"}}`. Der Plan nennt Ordner von Paketen, Hinweisstufen des Compilers (`-D`, `-W`, `-A`, `-F`) und den Hash des
+     Rust-Pakets, sonst nichts. Ein Mensch gibt ihn wie bisher über seinen Hash frei. Vorhandene Pläne behalten Form, Version und
+     Hash; ein Plan hat genau dann Version 6, wenn er ein Rezept für Rust enthält.
+  2. **Der Kern wertet das Projekt aus, nicht `cargo`** (`rustprojekt.rs`). Aus jeder `Cargo.toml` liest er Name, Version, Ausgabe
+     der Sprache, Ziele und die Namen der benötigten Pakete. Daraus entstehen je Paket ein Aufruf von `rustc` für Bibliothek und
+     Programme und je einer mit `--test` für Tests im Quelltext und Testdateien, in der Reihenfolge der Abhängigkeiten. Alle
+     Schalter entstehen an einer Stelle (`Aufrufbau`). `cargo`, Bauskripte und Tests laufen nie.
+  3. **Rust-Paket für fremde Pakete** (`rustpaket.rs`, `rustprobe/paket.py`). Die CI baut die fremden Pakete aus `Cargo.lock` einmal
+     vorab. Metadaten und Makros liegen danach im Rust-Ordner unter `rust-pakete/<sha256>`, den der Container nur lesen darf. Der
+     Ordner heißt wie der Hash seiner Liste, und denselben Hash nennt der Prüfplan. Vor jeder Kette prüft der Kern die Liste, jede
+     Datei und dass nichts Weiteres im Ordner liegt, danach mit `rustc -vV`, dass genau dieser Compiler das Paket gebaut hat.
+  4. **Drei Ausgänge je Paket** (`rustkette.rs`): übersetzt, Fehler, nicht prüfbar. Ein Fehler in einem Paket hält nur die an, die es
+     brauchen. Meldungen gehen mit Datei, Zeile und Vorschlag an das Modell (Auswertung aus ADR-045), jede einmal. Nicht prüfbar
+     ist weder Fehler noch Bestehen; der Grund steht in Antwort, Warnung und Bericht. Ist kein Paket prüfbar, ist der Lauf nicht
+     bestanden.
+  5. **„Übersetzt“ ist nie „fertig“.** Ein bestandener Lauf trägt immer die Warnung, dass Tests und Clippy nicht liefen. Ein Auftrag
+     endet damit höchstens mit `COMPLETED_WITH_WARNINGS`. Der Bericht schreibt „übersetzt, Tests nicht ausgeführt“, nennt geänderte
+     Dateien, die `rustc` nicht gelesen hat, und `proxy-goose auftrag` endet wie bei einem ungeprüften Ergebnis. Die Entscheidungen des
+     Stop-Gate bleiben.
+- **Grenzen (nicht prüfbar, mit Grund genannt):** Pakete mit Bauskript, eigene Makro-Pakete, eingeschaltete Vorgabe-Funktionen
+  (`default`) oder Funktionen eigener Pakete, fremde Pakete ohne passende Version oder Funktion im Rust-Paket, Quellen aus `git`
+  oder einem anderen Register, Code, der beim Übersetzen andere Dateien einliest (`include_str!`) oder Werte braucht, die nur
+  `cargo` setzt, Bedingungen für Abhängigkeiten außer Windows und Unix, Ordner tiefer als zwei Ebenen unter dem Paket. Ein
+  Rezept nimmt höchstens 256 Dateien. `examples` und `benches` liest es nicht. Clippy und die Ausführung von Tests sind in dieser
+  Stufe nicht geplant.
+- **Sicherheit (Angriff und Test):** eigenes Bauskript und eigenes Makro (`angriff_bauskript_und_eigenes_makro_laufen_nie`), Schalter im
+  Plan (`angriff_nur_hinweise_des_compilers_als_option`, `angriff_v6_verbotene_felder`), ausgetauschte, zusätzliche oder verlinkte Datei im
+  Rust-Paket (`angriff_ausgetauschtes_rust_paket_haelt_vor_dem_start_an`, RP-3), Auftrag neben dem Plan oder ohne Ziehung
+  (`angriff_auftrag_neben_dem_plan_startet_nicht`), Link im Projekt (`angriff_ein_link_haelt_vor_der_ziehung_an`), Lesen außerhalb der Kette
+  beim Übersetzen (RP-2, im echten Container), Name einer Abhängigkeit als Schalter und Pfad aus dem Arbeitsordner
+  (`nicht_pruefbar_mit_grund`). Programme im Kettenordner, zweite Prozesse, Umgebungswerte und Grenzen sichert der Broker (ADR-046).
+  Makros sind Programmcode, den `rustc` lädt; sie kommen nur aus dem freigegebenen Rust-Paket und laufen im Container.
+- **Übernommen und wiederverwendet:** `toml` (MIT oder Apache-2.0) liest `Cargo.toml`; das Paket stand schon in beiden `Cargo.lock`, neu ist
+  nur, dass `proxy-sandbox` es nutzt. Meldungen lesen weiter die Typen aus `cargo_metadata`. Rust-Paket der Testfälle: 39 fremde
+  Pakete (Linux), Lizenzen MIT, Apache-2.0, Zlib oder Unlicense, je Paket in der Liste genannt; es liegt nicht im Repository.
+- **Testdaten:** `rustprobe/faelle` enthält die Patches der 55 Rust-Läufe aus K2, K2b, K3 und K3b, nur `.rs` und `Cargo.toml`, ohne
+  Gespräche und Protokolle. Zusammen mit den 7 Musterlösungen sind es 62 Fälle. Soll ist das Urteil von `cargo check --workspace
+  --all-targets` je Fall: 29 mit Baufehlern (die 27 gescheiterten Läufe und 2 abgebrochene), 33 ohne; für Linux und für Windows gleich.
+- **Folgen:** Ein Prüfplan mit Rust braucht Broker 0.6.0 mit `programm.rustc` und den Rust-Ordner. Beides gibt es auf keinem Rechner des
+  Nutzers; Vorlage, Anleitung und angepasste Beschreibungen der Werkzeuge wären Schritt 3 mit eigener Freigabe. Bis dahin ist der Weg
+  vorhanden, aber nicht in Gebrauch.
+- **Verworfen:** `cargo` im Container (startet Kindprozesse, führt Bauskripte aus); eigenes Feld für Rust neben der Sprache (jeder
+  vorhandene Test, der ein Rezept baut, hätte sich geändert); nicht prüfbare Pakete als Fehler melden (das Modell könnte sie nicht
+  beheben); Rust-Paket ins Repository legen (54 MB, je Compiler und Ziel neu).
+- **Nicht geändert:** Goose, Broker, Container, Richtlinie, Freigaben, Prüfwege für C und C++, Stop-Gate, Erkennung von Stillstand.
+- **Nachweis:** lokal (Linux) `rustprojekt.rs`, `rustpaket.rs`, `tests/rust/` (Kern, mit echtem `rustc` hinter dem Modellbroker) und
+  `rust_pruefung.rs` (Goose-Anbindung, ganzer Zug bis zum Bericht), dazu alle 62 Fälle: 29 von 29 Projekten mit Baufehlern
+  gefunden, 33 von 33 ohne Baufehler nicht beanstandet. Alle vorhandenen Tests bestehen unverändert. 54 Gegenproben mit
+  eingebauten Fehlern sind erkannt, drei davon erst nach zusätzlichen Tests; eine weitere zeigte eine doppelte Prüfung auf Links, die
+  daraufhin entfiel. NOT_EXECUTED: Fälle und Angriffe RP-2 und RP-3 mit
+  echtem Broker im Container (`tests/e2e_rust.rs`, Workflow `Rust-Probe`, Windows), echtes Modell, Messung.

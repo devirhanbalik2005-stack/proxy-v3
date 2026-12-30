@@ -31,8 +31,8 @@ use crate::client::{Ausgabe, Client, SandboxFehler, Transport};
 use crate::garantien::{self, Garantie, Garantien, MINDESTGARANTIEN};
 use crate::protokoll::{
     Abbruch, Anker, Bindung, BrokerFehler, Ende, Ergebnis, FehlerCode, Grenzen, HelloErgebnis,
-    JobId, JournalPos, ModusErgebnis, Programmname, RecoverErgebnis, Sha256Hex, StartAuftrag,
-    Warten, Zustand, ZustandErgebnis, MAX_WARTEN_MS,
+    JobId, JournalPos, ModusErgebnis, Programmname, RecoverErgebnis, RustUmgebung, Sha256Hex,
+    StartAuftrag, Warten, Zustand, ZustandErgebnis, MAX_WARTEN_MS,
 };
 
 /// Was das Harness vom Broker braucht (der echte Client oder eine Attrappe in Tests).
@@ -71,9 +71,32 @@ pub trait SandboxDienst {
         name: &str,
     ) -> Result<(Vec<u8>, Sha256Hex), SandboxFehler>;
     fn kette_schliessen(&mut self, kette: &JobId) -> Result<(), SandboxFehler>;
+    /// Rust-Kette (Broker 0.6.0, ADR-046). Ein Dienst ohne sie lehnt alle drei Operationen ab.
+    fn kette_oeffnen_rust(&mut self, _kette: &JobId) -> Result<(), SandboxFehler> {
+        Err(ohne_rust())
+    }
+    fn datei_schreiben_rust(
+        &mut self,
+        _kette: &JobId,
+        _name: &str,
+        _daten: &[u8],
+    ) -> Result<(), SandboxFehler> {
+        Err(ohne_rust())
+    }
+    fn start_rust(
+        &mut self,
+        _a: &StartAuftrag,
+        _umgebung: &RustUmgebung,
+    ) -> Result<ZustandErgebnis, SandboxFehler> {
+        Err(ohne_rust())
+    }
     /// B-2 (ADR-016): Garantietabelle fuer die verbundene Gegenstelle. Ohne Verbindung,
     /// ohne Backend oder bei unbekannter Version ist alles `NOT_SUPPORTED` (fail closed).
     fn garantien(&self) -> Garantien;
+}
+
+fn ohne_rust() -> SandboxFehler {
+    SandboxFehler::Lokal("dieser Dienst hat keine Rust-Kette".into())
 }
 
 impl<T: Transport> SandboxDienst for Client<T> {
@@ -145,6 +168,24 @@ impl<T: Transport> SandboxDienst for Client<T> {
     }
     fn kette_schliessen(&mut self, kette: &JobId) -> Result<(), SandboxFehler> {
         Client::kette_schliessen(self, kette).map(|_| ())
+    }
+    fn kette_oeffnen_rust(&mut self, kette: &JobId) -> Result<(), SandboxFehler> {
+        Client::kette_oeffnen_rust(self, kette).map(|_| ())
+    }
+    fn datei_schreiben_rust(
+        &mut self,
+        kette: &JobId,
+        name: &str,
+        daten: &[u8],
+    ) -> Result<(), SandboxFehler> {
+        Client::datei_schreiben_rust(self, kette, name, daten)
+    }
+    fn start_rust(
+        &mut self,
+        a: &StartAuftrag,
+        umgebung: &RustUmgebung,
+    ) -> Result<ZustandErgebnis, SandboxFehler> {
+        Client::start_rust(self, a, umgebung)
     }
     fn garantien(&self) -> Garantien {
         let backend = garantien::backend_aktuell();
@@ -429,15 +470,18 @@ pub(crate) fn ende_name(e: Ende) -> &'static str {
     ende_text(e)
 }
 
-/// Ein Auftrag von `start` bis `release` mit Ankern (gemeinsam fuer Einzellauf und GCC-Kette).
+/// Ein Auftrag von `start` bis `release` mit Ankern (gemeinsam fuer Einzellauf, GCC- und Rust-Kette).
+/// `umgebung`: nur fuer einen Schritt der Rust-Kette (ADR-046).
 /// `ab.job` muss `auftrag.job_id` sein; `sandbox.angefordert` hat der Aufrufer bereits festgehalten.
 /// Lehnt der Broker ab, geht die Aufgabe nach `BLOCKED`/`FAILED` (mit `bei_ablehnung` in derselben
 /// Transaktion). Nach dem Ende entscheidet `bei_ende(ergebnis, ausgabe, abgebrochen)` ueber Uebergang und
 /// Zusatzereignisse. Rueckgabe: Ergebnis, Ausgabe, abgebrochen.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn auftrag_ausfuehren(
     ab: &mut Ablauf<'_>,
     dienst: &mut dyn SandboxDienst,
     auftrag: &StartAuftrag,
+    umgebung: Option<&RustUmgebung>,
     max_dauer: Duration,
     abbruch: &AtomicBool,
     bei_ablehnung: &dyn Fn(&BrokerFehler, TaskState) -> Zusatz,
@@ -445,7 +489,11 @@ pub(crate) fn auftrag_ausfuehren(
 ) -> Result<(Ergebnis, Ausgabe, bool), HarnessFehler> {
     let job = auftrag.job_id.clone();
     // Start
-    match dienst.start(auftrag) {
+    let gestartet = match umgebung {
+        None => dienst.start(auftrag),
+        Some(u) => dienst.start_rust(auftrag, u),
+    };
+    match gestartet {
         Ok(r) if r.zustand == Zustand::Laeuft => {
             ab.verankern(dienst, "gestartet", json!({}), None, Vec::new())?;
         }
@@ -679,6 +727,7 @@ fn lauf_mit_freigabe(
         &mut ab,
         dienst,
         &auftrag,
+        None,
         lauf.max_dauer,
         abbruch,
         &|_, _| Vec::new(),

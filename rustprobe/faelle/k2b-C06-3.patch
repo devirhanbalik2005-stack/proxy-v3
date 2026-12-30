@@ -1,0 +1,40 @@
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..e2f6c93 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -35,7 +35,11 @@ fn options<'a>(args: &'a [String], known: &[&str]) -> Result<Vec<(&'a str, &'a s
+         let name = k
+             .strip_prefix("--")
+             .filter(|n| known.contains(n))
+-            .ok_or_else(|| format!("unknown argument {k:?}"))?;
++            .ok_or_else(|| {
++                // Create a more helpful error message with allowed options
++                let allowed = known.join(", ");
++                format!("unknown argument {k:?} (allowed: {allowed})")
++            })?;
+         let v = it.next().ok_or_else(|| format!("--{name} needs a value"))?;
+         if out.iter().any(|(n, _)| *n == name) {
+             return Err(format!("--{name} given twice"));
+diff --git a/crates/proxy-cli/tests/cli.rs b/crates/proxy-cli/tests/cli.rs
+index 47945c2..a7f9e7f 100644
+--- a/crates/proxy-cli/tests/cli.rs
++++ b/crates/proxy-cli/tests/cli.rs
+@@ -22,6 +22,9 @@ fn version_help_and_usage_errors() {
+     assert_eq!(call(&[]).0, 1);
+     assert_eq!(call(&["status"]).0, 1);
+     assert_eq!(call(&["status", "--db"]).0, 1);
++    let (_, _, err) = call(&["status", "--bogus", "x"]);
++    assert!(err.contains("unknown argument \"--bogus\""));
++    assert!(err.contains("(allowed: db)"));
+     assert_eq!(call(&["status", "--bogus", "x"]).0, 1);
+ }
+ 
+@@ -112,4 +115,8 @@ fn policy_check_exit_codes() {
+         call(&["policy", "check", "--rules", &r, "--action", &allow, "--flavor", "dos"]).0,
+         1
+     );
++    // Test for unknown option in policy check
++    let (_, _, err) = call(&["policy", "check", "--rules", &r, "--action", &allow, "--bogus"]);
++    assert!(err.contains("unknown argument \"--bogus\""));
++    assert!(err.contains("(allowed: rules, action, flavor)"));
+ }

@@ -1,0 +1,595 @@
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..93b228d 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -3,9 +3,14 @@
+ //! ```text
+ //! proxy status --db <file>
+ //! proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
++//! proxy tasks create --db <file> --id <ID> --title <text> --user <name> [--parent <ID>] [--depends <ID,...>]
++//! proxy tasks transition --db <file> --id <ID> --to <STATE> --user <name> [--reason <text>] [--approval <n>]
++//! proxy tasks approve --db <file> --id <ID> --subject <text> --user <name> [--decision grant|deny]
++//! proxy tasks list --db <file> [--state <STATE>]
++//! proxy tasks show --db <file> --id <ID>
+ //! proxy --version | --help
+ //! ```
+-//!
++
+ //! Exit codes: 0 success / allow, 1 usage or runtime error, 2 require
+ //! approval, 3 deny, 4 store inconsistent.
+ 
+@@ -16,12 +21,17 @@ use proxy_policy::fs::RealFs;
+ use proxy_policy::path::PathFlavor;
+ use proxy_policy::{Action, Effect, Engine, Policy};
+ use proxy_store::Store;
+-use proxy_tasks::TaskManager;
++use proxy_tasks::{TaskManager, TaskState, Principal, TransitionInput, ApprovalStatus};
+ 
+ pub const USAGE: &str = "\
+ usage:
+   proxy status --db <file>
+   proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
++  proxy tasks create --db <file> --id <ID> --title <text> --user <name> [--parent <ID>] [--depends <ID,...>]
++  proxy tasks transition --db <file> --id <ID> --to <STATE> --user <name> [--reason <text>] [--approval <n>]
++  proxy tasks approve --db <file> --id <ID> --subject <text> --user <name> [--decision grant|deny]
++  proxy tasks list --db <file> [--state <STATE>]
++  proxy tasks show --db <file> --id <ID>
+   proxy --version | --help
+ 
+ exit codes: 0 ok/allow, 1 error, 2 require approval, 3 deny, 4 store inconsistent
+@@ -63,6 +73,11 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+         ["--help"] | ["-h"] => write!(out, "{USAGE}").map(|_| 0).map_err(|e| e.to_string()),
+         ["status", ..] => status(&args[1..], out),
+         ["policy", "check", ..] => policy_check(&args[2..], out),
++        ["tasks", "create", ..] => tasks_create(&args[2..], out, err),
++        ["tasks", "transition", ..] => tasks_transition(&args[2..], out, err),
++        ["tasks", "approve", ..] => tasks_approve(&args[2..], out, err),
++        ["tasks", "list", ..] => tasks_list(&args[2..], out, err),
++        ["tasks", "show", ..] => tasks_show(&args[2..], out, err),
+         _ => Err(format!("unknown command\n{USAGE}")),
+     };
+     match result {
+@@ -146,3 +161,237 @@ fn policy_check(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+         Effect::Deny => 3,
+     })
+ }
++
++fn tasks_create(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "title", "user", "parent", "depends"])?;
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let title = need(&opts, "title")?;
++    let user = need(&opts, "user")?;
++    
++    if user.is_empty() {
++        return Err("user name cannot be empty".to_string());
++    }
++    
++    let parent_id = get(&opts, "parent").map(|s| s.to_string());
++    let depends_on_str = get(&opts, "depends");
++    let mut depends_on: Vec<&str> = Vec::new();
++    if let Some(d) = depends_on_str {
++        depends_on = d.split(',').collect();
++    }
++    
++    // Create database if it doesn't exist (only for create command)
++    let store = match Store::open(Path::new(db)) {
++        Ok(store) => store,
++        Err(_) => Store::create(Path::new(db)).map_err(|e| e.to_string())?,
++    };
++    let mut tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    let principal = Principal::User(user.to_string());
++    
++    let task = tm.create(id, title, parent_id.as_deref(), &depends_on, &principal)
++        .map_err(|e| e.to_string())?;
++    
++    let json_task = serde_json::json!({
++        "id": task.id,
++        "title": task.title,
++        "state": task.state.as_str(),
++        "parent_id": task.parent_id,
++        "depends_on": task.depends_on
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&json_task).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
++
++fn tasks_transition(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "to", "user", "reason", "approval"])?;
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let to_str = need(&opts, "to")?;
++    let user = need(&opts, "user")?;
++    
++    if user.is_empty() {
++        return Err("user name cannot be empty".to_string());
++    }
++    
++    let to = TaskState::parse(to_str).map_err(|e| format!("invalid state: {e}"))?;
++    
++    let reason = get(&opts, "reason").unwrap_or("").to_string();
++    let approval_id = get(&opts, "approval").and_then(|s| s.parse::<i64>().ok());
++    
++    // Only create database if it doesn't exist (transition command)
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let mut tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    let principal = Principal::User(user.to_string());
++    
++    let input = TransitionInput {
++        reason,
++        approval_id,
++        ..Default::default()
++    };
++    
++    let task = tm.transition(id, to, input, &principal)
++        .map_err(|e| e.to_string())?;
++    
++    let json_task = serde_json::json!({
++        "id": task.id,
++        "title": task.title,
++        "state": task.state.as_str(),
++        "parent_id": task.parent_id,
++        "depends_on": task.depends_on
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&json_task).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
++
++fn tasks_approve(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "subject", "user", "decision"])?;
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let subject = need(&opts, "subject")?;
++    let user = need(&opts, "user")?;
++    
++    if user.is_empty() {
++        return Err("user name cannot be empty".to_string());
++    }
++    
++    let decision_str = get(&opts, "decision").unwrap_or("grant");
++    let granted = match decision_str {
++        "grant" => true,
++        "deny" => false,
++        _ => return Err(format!("invalid decision: {decision_str}, expected grant or deny"))
++    };
++    
++    // Only create database if it doesn't exist (approve command)
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let mut tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    let principal = Principal::User(user.to_string());
++    
++    // Request approval first
++    let approval = tm.request_approval(id, subject, &principal)
++        .map_err(|e| e.to_string())?;
++    
++    // Immediately decide it (as the same user)
++    let decision = tm.decide(approval.id, granted, &principal)
++        .map_err(|e| e.to_string())?;
++    
++    let json_approval = serde_json::json!({
++        "approval_id": decision.id,
++        "task_id": decision.task_id,
++        "subject": decision.subject,
++        "status": decision.status.as_str()
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&json_approval).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
++
++fn tasks_list(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "state"])?;
++    let db = need(&opts, "db")?;
++    
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    let state_filter = get(&opts, "state");
++    
++    let tasks: Vec<serde_json::Value> = if let Some(state_str) = state_filter {
++        let state = TaskState::parse(state_str).map_err(|e| format!("invalid state: {e}"))?;
++        tm.list()
++            .map_err(|e| e.to_string())?
++            .into_iter()
++            .filter(|t| t.state == state)
++            .map(|t| serde_json::json!({
++                "id": t.id,
++                "title": t.title,
++                "state": t.state.as_str(),
++                "parent_id": t.parent_id,
++                "depends_on": t.depends_on
++            }))
++            .collect()
++    } else {
++        tm.list()
++            .map_err(|e| e.to_string())?
++            .into_iter()
++            .map(|t| serde_json::json!({
++                "id": t.id,
++                "title": t.title,
++                "state": t.state.as_str(),
++                "parent_id": t.parent_id,
++                "depends_on": t.depends_on
++            }))
++            .collect()
++    };
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&tasks).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
++
++fn tasks_show(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id"])?;
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    let task = tm.get(id).map_err(|e| e.to_string())?;
++    
++    // Get events for this task
++    let events: Vec<serde_json::Value> = tm.store()
++        .task_events(id)
++        .map_err(|e| e.to_string())?
++        .into_iter()
++        .map(|e| serde_json::json!({
++            "seq": e.seq,
++            "kind": e.kind,
++            "payload": e.payload
++        }))
++        .collect();
++    
++    let json_task = serde_json::json!({
++        "id": task.id,
++        "title": task.title,
++        "state": task.state.as_str(),
++        "parent_id": task.parent_id,
++        "depends_on": task.depends_on,
++        "events": events
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&json_task).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
+\ No newline at end of file
+diff --git a/crates/proxy-cli/tests/cli.rs b/crates/proxy-cli/tests/cli.rs
+index 47945c2..b5c15fc 100644
+--- a/crates/proxy-cli/tests/cli.rs
++++ b/crates/proxy-cli/tests/cli.rs
+@@ -113,3 +113,300 @@ fn policy_check_exit_codes() {
+         1
+     );
+ }
++
++#[test]
++fn tasks_create() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("t.db");
++    
++    // Test successful creation
++    let (code, out, err) = call(&[
++        "tasks", "create",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task",
++        "--title", "Test Task",
++        "--user", "testuser"
++    ]);
++    
++    assert_eq!(code, 0, "Create command should succeed: {err}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
++    assert_eq!(v["id"], "test-task");
++    assert_eq!(v["title"], "Test Task");
++    assert_eq!(v["state"], "CREATED");
++    assert_eq!(v["parent_id"], serde_json::Value::Null);
++    assert_eq!(v["depends_on"].as_array().unwrap().len(), 0);
++    
++    // Test creation with parent
++    let (code, out, err) = call(&[
++        "tasks", "create",
++        "--db", &db.to_string_lossy(),
++        "--id", "child-task",
++        "--title", "Child Task",
++        "--user", "testuser",
++        "--parent", "test-task"
++    ]);
++    
++    assert_eq!(code, 0, "Create command with parent should succeed: {err}");
++    
++    // Test creation with dependencies
++    let (code, out, err) = call(&[
++        "tasks", "create",
++        "--db", &db.to_string_lossy(),
++        "--id", "dep-task",
++        "--title", "Dep Task",
++        "--user", "testuser",
++        "--depends", "test-task,child-task"
++    ]);
++    
++    assert_eq!(code, 0, "Create command with dependencies should succeed: {err}");
++    
++    // Test error cases
++    let (code, _, err) = call(&[
++        "tasks", "create",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task",
++        "--title", "Test Task",
++        "--user", ""
++    ]);
++    assert_eq!(code, 1);
++    assert!(err.contains("user name cannot be empty"));
++    
++    let (code, _, err) = call(&[
++        "tasks", "create",
++        "--db", &db.to_string_lossy(),
++        "--id", "",
++        "--title", "Test Task",
++        "--user", "testuser"
++    ]);
++    assert_eq!(code, 1);
++    assert!(err.contains("invalid id"));
++}
++
++#[test]
++fn tasks_transition() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("t.db");
++    
++    // Create a task first
++    let (code, _, err) = call(&[
++        "tasks", "create",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task",
++        "--title", "Test Task",
++        "--user", "testuser"
++    ]);
++    assert_eq!(code, 0, "Create command should succeed: {err}");
++    
++    // Test successful transition
++    let (code, out, err) = call(&[
++        "tasks", "transition",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task",
++        "--to", "READY",
++        "--user", "testuser"
++    ]);
++    
++    assert_eq!(code, 0, "Transition command should succeed: {err}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
++    assert_eq!(v["id"], "test-task");
++    assert_eq!(v["state"], "READY");
++    
++    // Test transition with reason and approval
++    let (code, out, err) = call(&[
++        "tasks", "transition",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task",
++        "--to", "COMPLETED",
++        "--user", "testuser",
++        "--reason", "Task completed successfully",
++        "--approval", "123"
++    ]);
++    
++    assert_eq!(code, 0, "Transition command with reason and approval should succeed: {err}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
++    assert_eq!(v["id"], "test-task");
++    assert_eq!(v["state"], "COMPLETED");
++    
++    // Test error case - invalid state
++    let (code, _, err) = call(&[
++        "tasks", "transition",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task",
++        "--to", "INVALID_STATE",
++        "--user", "testuser"
++    ]);
++    assert_eq!(code, 1);
++    assert!(err.contains("invalid state"));
++    
++    // Test error case - empty user
++    let (code, _, err) = call(&[
++        "tasks", "transition",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task",
++        "--to", "READY",
++        "--user", ""
++    ]);
++    assert_eq!(code, 1);
++    assert!(err.contains("user name cannot be empty"));
++}
++
++#[test]
++fn tasks_approve() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("t.db");
++    
++    // Create a task first
++    let (code, _, err) = call(&[
++        "tasks", "create",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task",
++        "--title", "Test Task",
++        "--user", "testuser"
++    ]);
++    assert_eq!(code, 0, "Create command should succeed: {err}");
++    
++    // Test successful approval
++    let (code, out, err) = call(&[
++        "tasks", "approve",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task",
++        "--subject", "Approve task",
++        "--user", "testuser"
++    ]);
++    
++    assert_eq!(code, 0, "Approve command should succeed: {err}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
++    assert_eq!(v["task_id"], "test-task");
++    assert_eq!(v["status"], "GRANTED");
++    
++    // Test approval with decision deny
++    let (code, out, err) = call(&[
++        "tasks", "approve",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task",
++        "--subject", "Deny task",
++        "--user", "testuser",
++        "--decision", "deny"
++    ]);
++    
++    assert_eq!(code, 0, "Approve command with deny should succeed: {err}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
++    assert_eq!(v["task_id"], "test-task");
++    assert_eq!(v["status"], "DENIED");
++    
++    // Test error case - invalid decision
++    let (code, _, err) = call(&[
++        "tasks", "approve",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task",
++        "--subject", "Approve task",
++        "--user", "testuser",
++        "--decision", "invalid"
++    ]);
++    assert_eq!(code, 1);
++    assert!(err.contains("invalid decision"));
++    
++    // Test error case - empty user
++    let (code, _, err) = call(&[
++        "tasks", "approve",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task",
++        "--subject", "Approve task",
++        "--user", ""
++    ]);
++    assert_eq!(code, 1);
++    assert!(err.contains("user name cannot be empty"));
++}
++
++#[test]
++fn tasks_list() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("t.db");
++    
++    // Create some tasks
++    let (code, _, err) = call(&[
++        "tasks", "create",
++        "--db", &db.to_string_lossy(),
++        "--id", "task1",
++        "--title", "Task 1",
++        "--user", "testuser"
++    ]);
++    assert_eq!(code, 0, "Create command should succeed: {err}");
++    
++    let (code, _, err) = call(&[
++        "tasks", "create",
++        "--db", &db.to_string_lossy(),
++        "--id", "task2",
++        "--title", "Task 2",
++        "--user", "testuser"
++    ]);
++    assert_eq!(code, 0, "Create command should succeed: {err}");
++    
++    // Test list all tasks
++    let (code, out, err) = call(&[
++        "tasks", "list",
++        "--db", &db.to_string_lossy()
++    ]);
++    
++    assert_eq!(code, 0, "List command should succeed: {err}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
++    assert_eq!(v.as_array().unwrap().len(), 2);
++    
++    // Test list with state filter
++    let (code, out, err) = call(&[
++        "tasks", "list",
++        "--db", &db.to_string_lossy(),
++        "--state", "CREATED"
++    ]);
++    
++    assert_eq!(code, 0, "List command with state should succeed: {err}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
++    assert_eq!(v.as_array().unwrap().len(), 2);
++    
++    // Test list with invalid state
++    let (code, _, err) = call(&[
++        "tasks", "list",
++        "--db", &db.to_string_lossy(),
++        "--state", "INVALID_STATE"
++    ]);
++    assert_eq!(code, 1);
++    assert!(err.contains("invalid state"));
++}
++
++#[test]
++fn tasks_show() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("t.db");
++    
++    // Create a task first
++    let (code, _, err) = call(&[
++        "tasks", "create",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task",
++        "--title", "Test Task",
++        "--user", "testuser"
++    ]);
++    assert_eq!(code, 0, "Create command should succeed: {err}");
++    
++    // Test show task
++    let (code, out, err) = call(&[
++        "tasks", "show",
++        "--db", &db.to_string_lossy(),
++        "--id", "test-task"
++    ]);
++    
++    assert_eq!(code, 0, "Show command should succeed: {err}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid JSON");
++    assert_eq!(v["id"], "test-task");
++    assert_eq!(v["title"], "Test Task");
++    assert_eq!(v["state"], "CREATED");
++    
++    // Test error case - non-existent task
++    let (code, _, err) = call(&[
++        "tasks", "show",
++        "--db", &db.to_string_lossy(),
++        "--id", "non-existent"
++    ]);
++    assert_eq!(code, 1);
++    // Error message may vary based on implementation but should be an error
++}

@@ -17,6 +17,11 @@
 //! - [`pruefling`]: Ablage des Prüflings für Testschritte (AP 4.E-b, F-B1): Datei mit
 //!   Hash-Bindung, Garantien eines Testlaufs.
 //! - [`diagnose`]: Diagnosen aus der Ausgabe von GCC, `as` und `ld` für das Modell (AP 4.E).
+//! - [`rustmeldung`]: Meldungen von `rustc` im JSON-Format (T-1a, ADR-045).
+//! - [`rustprojekt`]: Rust-Rezept, Auswertung der `Cargo.toml` und die Aufrufe von `rustc`
+//!   (T-1b, ADR-047).
+//! - [`rustpaket`]: vorab gebaute fremde Pakete, geprüft gegen den Hash im Prüfplan (T-1b).
+//! - [`rustkette`]: ein Rust-Rezept als eine Kette über den Broker (T-1b).
 //! - [`garantien`]: Garantietabelle (B-2, ADR-016): je Backend, Protokoll- und Broker-Version
 //!   `ENFORCED` mit CI-Beleg oder `NOT_SUPPORTED` mit Grund; Gate vor jedem Lauf (fail closed).
 //! - `launcher` (nur Windows): startet den Broker als Kindprozess (PE-1),
@@ -37,7 +42,10 @@ pub mod protokoll;
 pub mod prueflauf;
 pub mod pruefling;
 pub mod pruefplan;
+pub mod rustkette;
 pub mod rustmeldung;
+pub mod rustpaket;
+pub mod rustprojekt;
 
 /// Modell des Brokers, nur fuer Tests (auch der Goose-Bridge ueber das Feature `testbroker`,
 /// ausschliesslich als dev-dependency).

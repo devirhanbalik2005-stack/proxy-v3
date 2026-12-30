@@ -1,0 +1,56 @@
+diff --git a/crates/proxy-store/src/lib.rs b/crates/proxy-store/src/lib.rs
+index 4aacf18..5a8decf 100644
+--- a/crates/proxy-store/src/lib.rs
++++ b/crates/proxy-store/src/lib.rs
+@@ -307,6 +307,11 @@ impl Store {
+         self.events_where("task_id = ?1", &[&task_id])
+     }
+ 
++    /// All events with the given kind, in sequence order.
++    pub fn events_of_kind(&self, kind: &str) -> Result<Vec<Event>> {
++        self.events_where("kind = ?1", &[&kind])
++    }
++
+     fn events_where(&self, cond: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Event>> {
+         let sql = format!(
+             "SELECT seq, ts_ms, task_id, kind, payload, prev_hash, hash FROM events WHERE {cond} ORDER BY seq"
+diff --git a/crates/proxy-store/tests/store.rs b/crates/proxy-store/tests/store.rs
+index 29ecee2..e427a91 100644
+--- a/crates/proxy-store/tests/store.rs
++++ b/crates/proxy-store/tests/store.rs
+@@ -166,6 +166,35 @@ fn reopen_keeps_chain() {
+     assert_eq!(s.verify_chain().expect("verify"), 2);
+ }
+ 
++#[test]
++fn events_of_kind() {
++    let (_d, p) = tmp_db();
++    let mut s = Store::open(&p).expect("open");
++    
++    // Add some events with different kinds
++    s.append(NewEvent::new(None, "task.created", json!({"name": "test"}))).expect("a");
++    s.append(NewEvent::new(None, "system.note", json!({"msg": "hello"}))).expect("b");
++    s.append(NewEvent::new(Some("t1"), "task.event", json!({"type": "start"}))).expect("c");
++    s.append(NewEvent::new(None, "task.created", json!({"name": "test2"}))).expect("d");
++    s.append(NewEvent::new(Some("t1"), "task.event", json!({"type": "end"}))).expect("e");
++    
++    // Test events of kind "task.created" 
++    let created_events = s.events_of_kind("task.created").expect("query");
++    assert_eq!(created_events.len(), 2);
++    assert_eq!(created_events[0].kind, "task.created");
++    assert_eq!(created_events[1].kind, "task.created");
++    
++    // Test events of kind "task.event" 
++    let task_events = s.events_of_kind("task.event").expect("query");
++    assert_eq!(task_events.len(), 2);
++    assert_eq!(task_events[0].kind, "task.event");
++    assert_eq!(task_events[1].kind, "task.event");
++    
++    // Test events of kind that doesn't exist
++    let empty_events = s.events_of_kind("nonexistent").expect("query");
++    assert_eq!(empty_events.len(), 0);
++}
++
+ const CHILD_ENV: &str = "PROXY_STORE_KILL_TEST_DB";
+ 
+ /// Child half of the kill test: appends events until it is killed.

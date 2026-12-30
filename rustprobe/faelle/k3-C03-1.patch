@@ -1,0 +1,45 @@
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..e825dde 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -101,12 +101,7 @@ fn status(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+         "projection_matches_events": projection,
+         "tasks": tasks,
+     });
+-    writeln!(
+-        out,
+-        "{}",
+-        serde_json::to_string_pretty(&report).map_err(|e| e.to_string())?
+-    )
+-    .map_err(|e| e.to_string())?;
++    write_json(out, &report)?;
+     Ok(if ok { 0 } else { 4 })
+ }
+ 
+@@ -134,15 +129,20 @@ fn policy_check(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+     let action: Action =
+         serde_json::from_str(&action_text).map_err(|e| format!("invalid action: {e}"))?;
+     let decision = Engine::new(policy, RealFs).evaluate(&action);
+-    writeln!(
+-        out,
+-        "{}",
+-        serde_json::to_string_pretty(&decision).map_err(|e| e.to_string())?
+-    )
+-    .map_err(|e| e.to_string())?;
++    write_json(out, &decision)?;
+     Ok(match decision.effect {
+         Effect::Allow => 0,
+         Effect::RequireApproval => 2,
+         Effect::Deny => 3,
+     })
+ }
++
++/// Writes a JSON value to the output with pretty formatting.
++fn write_json(out: &mut dyn Write, value: &serde_json::Value) -> Result<(), String> {
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(value).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())
++}

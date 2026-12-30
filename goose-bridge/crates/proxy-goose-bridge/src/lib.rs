@@ -133,6 +133,7 @@ pub mod steuerung;
 pub mod stopgate;
 pub mod strang;
 pub mod textaufruf;
+pub(crate) mod uebersetzt;
 pub mod umgebung;
 pub mod verdichtung;
 pub mod verknuepfung;

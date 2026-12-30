@@ -45,6 +45,13 @@
 //! dieser Programme bauen ([`Rezept::auftrag_einzeln`]). Er heißt `<rezept>:<datei>` und belegt das
 //! Rezept nie. Ein Plan hat genau dann Version 5, wenn ein Rezept das Feld benutzt.
 //!
+//! **Version 6 (T-1b Schritt 2, freigegeben am 30.12.2026, 17:53; ADR-047):** Ein Rezept darf Rust-Pakete
+//! übersetzen ([`PlanSprache::Rust`] mit [`RustRezept`]: Ordner der Pakete und, für fremde Pakete, der
+//! Hash des Rust-Pakets). `dateien` und `quellen` sind dann leer: Welche Dateien es liest, folgt aus den
+//! Ordnern. Ein Lauf ist eine Kette von `rustc`-Aufrufen ([`crate::rustkette`]); er übersetzt nur und
+//! führt nichts aus. Ein Plan hat genau dann Version 6, wenn er ein solches Rezept hat; Rezepte für C
+//! dürfen daneben stehen.
+//!
 //! Das Einlesen der Dateien aus dem Arbeitsordner (Links, Grenzen beim Lesen) gehört nicht hierher:
 //! der Aufrufer übergibt die gefundenen Dateien, [`Rezept::auftrag`] wählt nach den Mustern aus, und
 //! [`crate::gcc::auftrag_pruefen`] prüft den Auftrag vor jeder Kette wie bisher.
@@ -60,6 +67,9 @@ use crate::gcc::{
 };
 use crate::harness::BrokerInfo;
 use crate::protokoll::{dateiname_gueltig, eingabename_gueltig, Programmname, Sha256Hex};
+use crate::rustkette::RustAuftrag;
+use crate::rustpaket::RustOrt;
+use crate::rustprojekt::RustRezept;
 
 pub use proxy_tasks::{
     CHECK_PLAN_SUBJECT_PREFIX as GEGENSTAND_PRAEFIX,
@@ -76,6 +86,8 @@ pub const PLAN_VERSION_ABBILDUNG: u32 = 3;
 pub const PLAN_VERSION_EINZELDATEI: u32 = 4;
 /// Version des Planformats mit eigenen Testprogrammen (MA-03); alles aus Version 4 bleibt erlaubt.
 pub const PLAN_VERSION_TESTPROGRAMME: u32 = 5;
+/// Version des Planformats mit einem Rezept für Rust (T-1b); alles aus Version 5 bleibt erlaubt.
+pub const PLAN_VERSION_RUST: u32 = 6;
 /// Vom Kern erzeugte Liste der Testprogramme eines Laufs: je Programm eine Zeile
 /// `PROGRAMM(<nummer>, "<name>", "<datei>")`, bei einem Lauf mit nur einem Programm davor
 /// `#define PROGRAMM_EINZELN 1`.
@@ -117,21 +129,38 @@ pub const MAX_PLAN_BYTES: usize = 64 * 1024;
 /// Länge des Arbeitsordners.
 pub const MAX_ORDNER_BYTES: usize = 240;
 
-/// Sprache eines Rezepts (`"c"` oder `"c++"`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Sprache eines Rezepts: `"c"`, `"c++"` oder `{"rust": {"pakete": [...], "rust_paket": "<sha256>"}}`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum PlanSprache {
     #[serde(rename = "c")]
     C,
     #[serde(rename = "c++")]
     Cxx,
+    /// Nur Version 6 (T-1b).
+    #[serde(rename = "rust")]
+    Rust(RustRezept),
 }
 
 impl PlanSprache {
-    pub fn sprache(self) -> Sprache {
+    /// Sprache einer GCC-Kette; `None` bei Rust.
+    pub fn sprache(&self) -> Option<Sprache> {
         match self {
-            PlanSprache::C => Sprache::C,
-            PlanSprache::Cxx => Sprache::Cxx,
+            PlanSprache::C => Some(Sprache::C),
+            PlanSprache::Cxx => Some(Sprache::Cxx),
+            PlanSprache::Rust(_) => None,
         }
+    }
+
+    pub fn rust(&self) -> Option<&RustRezept> {
+        match self {
+            PlanSprache::Rust(r) => Some(r),
+            _ => None,
+        }
+    }
+
+    /// Endungen der Dateien, die übersetzt werden.
+    fn endungen(&self) -> &'static [&'static str] {
+        self.sprache().map_or(&[".rs"], Sprache::endungen)
     }
 }
 
@@ -233,7 +262,7 @@ pub struct Testprogramme {
 }
 
 /// Name der erzeugten Quelle zum Testprogramm `nr`.
-fn programmquelle(sprache: Sprache, nr: usize) -> String {
+fn programmquelle(sprache: &PlanSprache, nr: usize) -> String {
     format!("prog_{nr}{}", sprache.endungen()[0])
 }
 
@@ -500,7 +529,7 @@ impl Rezept {
         self.testprogramme.is_some()
             && (name.eq_ignore_ascii_case(TESTPROGRAMM_LISTE)
                 || (1..=MAX_QUELLEN)
-                    .any(|n| name.eq_ignore_ascii_case(&programmquelle(self.sprache.sprache(), n))))
+                    .any(|n| name.eq_ignore_ascii_case(&programmquelle(&self.sprache, n))))
     }
 
     /// Ist `name` (Name in der Kette) ein eigenes Testprogramm?
@@ -601,22 +630,24 @@ impl Rezept {
     /// dort ist `Src/a.c` dieselbe Datei wie `src/a.c`. Ob der Bau sie auch übersetzt, sagt
     /// [`Rezept::abdeckung`].
     pub fn deckt_pfad(&self, pfad: &str, gross_klein_egal: bool) -> bool {
+        if let Some(r) = self.sprache.rust() {
+            return r.liest(pfad, gross_klein_egal);
+        }
         self.muster_zu(&self.dateien, pfad, gross_klein_egal)
     }
 
     /// Liest das Rezept die Datei nur, oder übersetzt es sie auch (MA-03)? Übersetzt heißt: eine
-    /// Quelle des Rezepts, ein Testprogramm oder in einer Beigabe eingebunden (`"<name>"`).
+    /// Quelle des Rezepts, ein Testprogramm oder in einer Beigabe eingebunden (`"<name>"`). Bei Rust sagt
+    /// erst der Lauf, welche Quellen `rustc` gelesen hat ([`crate::rustkette::RustStand`]).
     pub fn abdeckung(&self, pfad: &str, gross_klein_egal: bool) -> Abdeckung {
         if !self.deckt_pfad(pfad, gross_klein_egal) {
             return Abdeckung::Nicht;
         }
         let klein = pfad.to_ascii_lowercase();
-        let quelle = self
-            .sprache
-            .sprache()
-            .endungen()
-            .iter()
-            .any(|e| klein.ends_with(e));
+        if self.sprache.rust().is_some() {
+            return Abdeckung::Uebersetzt;
+        }
+        let quelle = self.sprache.endungen().iter().any(|e| klein.ends_with(e));
         let programme = self.testprogramme.iter().flat_map(|t| &t.muster);
         let eingebunden = || {
             self.kettenname(pfad, gross_klein_egal).is_some_and(|n| {
@@ -897,7 +928,7 @@ impl Rezept {
             ));
         }
         liste_pruefen("testprogramme.muster", n, &t.muster)?;
-        let endungen = self.sprache.sprache().endungen();
+        let endungen = self.sprache.endungen();
         for m in &t.muster {
             if !endungen.iter().any(|e| m.ends_with(e)) {
                 return Err(format!(
@@ -940,7 +971,7 @@ impl Rezept {
             ));
         }
         let erzeugt = (1..=MAX_QUELLEN)
-            .map(|i| programmquelle(self.sprache.sprache(), i))
+            .map(|i| programmquelle(&self.sprache, i))
             .chain([TESTPROGRAMM_LISTE.to_owned()]);
         for e in erzeugt {
             if let Some(m) = self
@@ -956,15 +987,39 @@ impl Rezept {
         Ok(())
     }
 
+    /// Ein Rust-Rezept (Version 6) nennt nur Ordner, Hinweise des Compilers und das Rust-Paket.
+    fn rust_pruefen(&self, r: &RustRezept) -> Result<(), String> {
+        if !self.dateien.is_empty() || !self.quellen.is_empty() {
+            return Err("dateien und quellen bleiben bei Rust leer (siehe pakete)".into());
+        }
+        if self.erweitert()
+            || self.testprogramme.is_some()
+            || self.test.is_some()
+            || !self.link_optionen.is_empty()
+            || self.ziel != PlanZiel::Objekte(true)
+        {
+            return Err(
+                "bei Rust nur Ziel {\"objekte\": true}, ohne Abbildung, einzelne Dateien, \
+                        Beigaben, Testprogramme, Testschritt und Link-Optionen"
+                    .into(),
+            );
+        }
+        r.pruefen()?;
+        crate::rustprojekt::optionen_pruefen(&self.optionen)
+    }
+
     /// Prüft das Rezept ohne Dateisystem.
     pub fn pruefen(&self) -> Result<(), String> {
         let n = &self.name;
         if !rezeptname_gueltig(n) {
             return Err(format!("Rezeptname {n:?} ungueltig ([a-z0-9_-], 1..32)"));
         }
+        if let Some(r) = self.sprache.rust() {
+            return self.rust_pruefen(r).map_err(|e| format!("Rezept {n}: {e}"));
+        }
         liste_pruefen("dateien", n, &self.dateien)?;
         liste_pruefen("quellen", n, &self.quellen)?;
-        let endungen = self.sprache.sprache().endungen();
+        let endungen = self.sprache.endungen();
         for q in &self.quellen {
             if !endungen.iter().any(|e| q.ends_with(e)) {
                 return Err(format!(
@@ -1030,6 +1085,9 @@ impl Rezept {
         vorhanden: &[(String, Vec<u8>)],
         einzeln: Option<&str>,
     ) -> Result<(Vec<(String, Vec<u8>)>, Vec<String>), String> {
+        if let Some(r) = self.sprache.rust() {
+            return self.rust_auswahl(r, vorhanden, einzeln);
+        }
         let mut namen = BTreeSet::new();
         let mut dateien: Vec<(String, Vec<u8>)> = Vec::new();
         for (name, inhalt) in vorhanden {
@@ -1091,7 +1149,7 @@ impl Rezept {
                     "PROGRAMM({nr}, \"{}\", \"{datei}\")\n",
                     stamm(datei)
                 ));
-                let quelle = programmquelle(self.sprache.sprache(), nr);
+                let quelle = programmquelle(&self.sprache, nr);
                 dateien.push((
                     quelle.clone(),
                     format!(
@@ -1134,7 +1192,7 @@ impl Rezept {
             _ => false,
         };
         if !ziel
-            || self.sprache.sprache() != a.sprache
+            || self.sprache.sprache() != Some(a.sprache)
             || self.optionen != a.optionen
             || self.link_optionen != a.link_optionen
         {
@@ -1181,9 +1239,13 @@ impl Rezept {
         max_dauer_kette: Option<Duration>,
     ) -> Result<GccAuftrag, String> {
         self.pruefen()?;
+        let sprache = self
+            .sprache
+            .sprache()
+            .ok_or_else(|| format!("Rezept {} ist kein Rezept fuer GCC", self.name))?;
         let (dateien, quellen) = self.auswahl_fuer(vorhanden, einzeln)?;
         Ok(GccAuftrag {
-            sprache: self.sprache.sprache(),
+            sprache,
             dateien,
             quellen,
             optionen: self.optionen.clone(),
@@ -1198,6 +1260,77 @@ impl Rezept {
             gcc_version: None,
         })
     }
+
+    /// Dateien und Quellen eines Rust-Rezepts unter `vorhanden` (Namen im Arbeitsordner), beide nach
+    /// Namen sortiert.
+    #[allow(clippy::type_complexity)]
+    fn rust_auswahl(
+        &self,
+        r: &RustRezept,
+        vorhanden: &[(String, Vec<u8>)],
+        einzeln: Option<&str>,
+    ) -> Result<(Vec<(String, Vec<u8>)>, Vec<String>), String> {
+        if einzeln.is_some() {
+            return Err(format!("Rezept {} hat keine Testprogramme", self.name));
+        }
+        let mut namen = BTreeSet::new();
+        let mut dateien = Vec::new();
+        for (name, inhalt) in vorhanden {
+            if !namen.insert(name.as_str()) {
+                return Err(format!("Datei {name} doppelt"));
+            }
+            if r.liest(name, false) {
+                dateien.push((name.clone(), inhalt.clone()));
+            }
+        }
+        dateien.sort_by(|a, b| a.0.cmp(&b.0));
+        let quellen: Vec<String> = dateien
+            .iter()
+            .filter(|(n, _)| n.ends_with(".rs"))
+            .map(|(n, _)| n.clone())
+            .collect();
+        if quellen.is_empty() {
+            return Err(format!(
+                "Rezept {}: keine Quelle gefunden ({})",
+                self.name,
+                r.pakete.join(" ")
+            ));
+        }
+        Ok((dateien, quellen))
+    }
+
+    /// Auftrag für eine Rust-Kette aus den gefundenen Dateien; `ort`: Ordner der Rust-Werkzeuge.
+    pub fn rust_auftrag(
+        &self,
+        vorhanden: &[(String, Vec<u8>)],
+        ort: &RustOrt,
+        max_dauer_schritt: Duration,
+        max_dauer_kette: Option<Duration>,
+    ) -> Result<RustAuftrag, String> {
+        self.pruefen()?;
+        let r = self
+            .sprache
+            .rust()
+            .ok_or_else(|| format!("Rezept {} ist kein Rezept fuer Rust", self.name))?;
+        Ok(RustAuftrag {
+            rezept: r.clone(),
+            optionen: self.optionen.clone(),
+            dateien: self.rust_auswahl(r, vorhanden, None)?.0,
+            ort: ort.clone(),
+            grenzen: None,
+            max_dauer_schritt,
+            max_dauer_kette,
+        })
+    }
+
+    /// Ist der Auftrag genau der, den dieses Rezept aus seinen Dateien erzeugt?
+    pub fn deckt_rust(&self, a: &RustAuftrag) -> bool {
+        self.sprache.rust() == Some(&a.rezept)
+            && self.optionen == a.optionen
+            && self
+                .rust_auswahl(&a.rezept, &a.dateien, None)
+                .is_ok_and(|(d, _)| d == a.dateien)
+    }
 }
 
 fn kopf_pruefen(
@@ -1210,7 +1343,19 @@ fn kopf_pruefen(
     let erweitert = rezepte.iter().any(Rezept::erweitert);
     let einzeln = rezepte.iter().any(|r| !r.einzeldateien.is_empty());
     let programme = rezepte.iter().any(|r| r.testprogramme.is_some());
+    let rust = rezepte.iter().any(|r| r.sprache.rust().is_some());
     match version {
+        PLAN_VERSION..=PLAN_VERSION_TESTPROGRAMME if rust => {
+            return Err(format!(
+                "Rezepte fuer Rust erst ab Planversion {PLAN_VERSION_RUST}"
+            ))
+        }
+        PLAN_VERSION_RUST if !rust => {
+            return Err(format!(
+                "Planversion {PLAN_VERSION_RUST} ist ohne Rezept fuer Rust unbekannt (erwartet \
+                 {PLAN_VERSION} bis {PLAN_VERSION_TESTPROGRAMME})"
+            ))
+        }
         PLAN_VERSION..=PLAN_VERSION_EINZELDATEI if programme => {
             return Err(format!(
                 "testprogramme erst ab Planversion {PLAN_VERSION_TESTPROGRAMME}"
@@ -1255,11 +1400,11 @@ fn kopf_pruefen(
                  (sonst Version {PLAN_VERSION})"
             ))
         }
-        PLAN_VERSION..=PLAN_VERSION_TESTPROGRAMME => {}
+        PLAN_VERSION..=PLAN_VERSION_RUST => {}
         _ => {
             return Err(format!(
                 "Planversion {version} unbekannt (erwartet {PLAN_VERSION} bis \
-                 {PLAN_VERSION_TESTPROGRAMME})"
+                 {PLAN_VERSION_RUST})"
             ))
         }
     }
@@ -1372,13 +1517,17 @@ impl Pruefplan {
     }
 
     /// B-12: Ein Plan mit Testschritt braucht [`PRUEFLING`] in der Allowlist des Brokers (Liste
-    /// aus dem `hello`). Pläne ohne Testschritt brauchen nichts.
+    /// aus dem `hello`). Ein Plan mit einem Rezept für Rust braucht `rustc` und einen Broker mit
+    /// Rust-Kette. Andere Pläne brauchen nichts.
     pub fn programme_pruefen(&self, programme: &[Programmname]) -> Result<(), String> {
         if self.fuehrt_programme_aus() && !programme.iter().any(|p| p.as_str() == PRUEFLING) {
             return Err(format!(
                 "der Broker hat kein Programm {PRUEFLING} in der Allowlist; ein Pruefplan mit \
                  Testschritt ist so nicht ausfuehrbar"
             ));
+        }
+        if self.rezepte.iter().any(|r| r.sprache.rust().is_some()) {
+            crate::rustkette::programm_pruefen(programme, &self.broker.version)?;
         }
         Ok(())
     }
@@ -1399,6 +1548,24 @@ impl Pruefplan {
             self.broker.version
         );
         for r in &self.rezepte {
+            if let Some(x) = r.sprache.rust() {
+                t.push_str(&format!(
+                    "\n- Rezept {}: uebersetzt die Rust-Pakete in {} (nur Uebersetzen: kein Programm, \
+                     Tests und Clippy laufen nicht){}\n  fremde Pakete: {}",
+                    r.name,
+                    x.pakete.join(" "),
+                    if r.optionen.is_empty() {
+                        String::new()
+                    } else {
+                        format!(", Optionen {}", r.optionen.join(" "))
+                    },
+                    x.rust_paket.as_deref().map_or_else(
+                        || "keine (Pakete, die welche brauchen, werden nicht geprueft)".to_owned(),
+                        |h| format!("nur aus dem Rust-Paket mit SHA-256 {h}"),
+                    )
+                ));
+                continue;
+            }
             let ziel = match &r.ziel {
                 PlanZiel::Objekte(_) => "Objektdateien".to_owned(),
                 PlanZiel::Programm(p) => format!("Programm {p}"),
@@ -1535,6 +1702,49 @@ pub fn ziehung_pruefen(
     broker: &BrokerInfo,
     tabelle_version: u32,
 ) -> Result<(String, Sha256Hex), String> {
+    let plan = gezogener_plan(tm, z, broker, tabelle_version)?;
+    let lauf = plan
+        .rezepte
+        .iter()
+        .find_map(|r| r.lauf_zu(a))
+        .ok_or(KEIN_LAUF)?;
+    // ADR-043: die Zählung der Programmstarts trägt keinen Lauf eines ganzen Rezepts
+    if z.start && !lauf.contains(':') {
+        return Err("Ziehung eines Programmstarts fuer ein ganzes Rezept".into());
+    }
+    Ok((lauf, dateistand(&a.dateien)))
+}
+
+/// Wie [`ziehung_pruefen`] für eine Rust-Kette (T-1b): Der Auftrag ist ein Lauf eines Rezepts für Rust.
+pub fn ziehung_pruefen_rust(
+    tm: &TaskManager,
+    z: &CheckDraw,
+    a: &RustAuftrag,
+    broker: &BrokerInfo,
+    tabelle_version: u32,
+) -> Result<(String, Sha256Hex), String> {
+    let plan = gezogener_plan(tm, z, broker, tabelle_version)?;
+    let r = plan
+        .rezepte
+        .iter()
+        .find(|r| r.deckt_rust(a))
+        .ok_or(KEIN_LAUF)?;
+    if z.start {
+        return Err("Ziehung eines Programmstarts fuer ein ganzes Rezept".into());
+    }
+    Ok((r.name.clone(), dateistand(&a.dateien)))
+}
+
+const KEIN_LAUF: &str = "Auftrag ist kein Lauf eines Rezepts des Pruefplans";
+
+/// Der Plan zur Ziehung `z`: der zuletzt vorgelegte des Haupt-Task, mit dem gezogenen Hash, für
+/// diesen Broker und diese Garantietabelle.
+fn gezogener_plan(
+    tm: &TaskManager,
+    z: &CheckDraw,
+    broker: &BrokerInfo,
+    tabelle_version: u32,
+) -> Result<Pruefplan, String> {
     let vorgelegt = tm
         .check_plan(&z.parent_id)
         .map_err(|e| e.to_string())?
@@ -1548,16 +1758,7 @@ pub fn ziehung_pruefen(
         return Err("vorgelegter Pruefplan passt nicht zu seinem Hash".into());
     }
     plan.broker_pruefen(broker, tabelle_version)?;
-    let lauf = plan
-        .rezepte
-        .iter()
-        .find_map(|r| r.lauf_zu(a))
-        .ok_or("Auftrag ist kein Lauf eines Rezepts des Pruefplans")?;
-    // ADR-043: die Zählung der Programmstarts trägt keinen Lauf eines ganzen Rezepts
-    if z.start && !lauf.contains(':') {
-        return Err("Ziehung eines Programmstarts fuer ein ganzes Rezept".into());
-    }
-    Ok((lauf, dateistand(&a.dateien)))
+    Ok(plan)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -3277,5 +3478,216 @@ mod tests {
              file):3:\nlibs/core/tests/unit/test_a.c:9:6: error: x\n\
              FAILED: libs/core/tests/unit/test_b.c"
         );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Version 6 (T-1b, ADR-047)
+
+    fn beispiel_v6_json() -> String {
+        format!(
+            r#"{{
+  "version": 6,
+  "projekt": "proxy",
+  "arbeitsordner": "E:\\work\\proxy",
+  "rezepte": [
+    {{
+      "name": "rust",
+      "sprache": {{ "rust": {{ "pakete": ["crates/*"], "rust_paket": "{KONFIG}" }} }},
+      "dateien": [],
+      "quellen": [],
+      "optionen": ["-Dunsafe_code"],
+      "link_optionen": [],
+      "ziel": {{ "objekte": true }}
+    }}
+  ],
+  "max_laeufe": 8,
+  "gueltig_bis_ms": {},
+  "broker": {{ "version": "0.6.0", "konfig_sha256": "{KONFIG}" }},
+  "tabelle_version": 1
+}}"#,
+            JETZT + STANDARD_GUELTIGKEIT_MS
+        )
+    }
+
+    fn beispiel_v6() -> Pruefplan {
+        Pruefplan::aus_json(&beispiel_v6_json()).expect("Beispiel lesbar")
+    }
+
+    fn rust_teil(p: &mut Pruefplan) -> &mut RustRezept {
+        match &mut p.rezepte[0].sprache {
+            PlanSprache::Rust(r) => r,
+            _ => panic!("Rezept fuer Rust erwartet"),
+        }
+    }
+
+    /// Der Hash ist unabhängig vom Code berechnet (`python3`, `json.dumps(sort_keys=True,
+    /// separators=(",", ":"))`).
+    #[test]
+    fn v6_beispiel_ist_gueltig_und_hat_einen_festen_hash() {
+        let p = beispiel_v6();
+        p.pruefen(JETZT).expect("gueltig");
+        assert_eq!(
+            p.sha256().as_str(),
+            "a3fe958fb53d4603706f51b7b31dd4f0c162de102e85b549ba6b566c38f2e2ee"
+        );
+        let wieder = Pruefplan::aus_json(&serde_json::to_string(&p).expect("json"));
+        assert_eq!(wieder, Ok(p.clone()));
+        let t = p.zusammenfassung();
+        for teil in [
+            "crates/*",
+            "Tests und Clippy laufen nicht",
+            KONFIG,
+            "-Dunsafe_code",
+        ] {
+            assert!(t.contains(teil), "{teil} fehlt in {t}");
+        }
+        assert!(p.programme_pruefen(&programme(&["cc1", "rustc"])).is_ok());
+        assert!(p.programme_pruefen(&programme(&["cc1"])).is_err());
+        let mut alt = p.clone();
+        alt.broker.version = s("0.5.0");
+        assert!(alt.programme_pruefen(&programme(&["rustc"])).is_err());
+    }
+
+    #[test]
+    fn v6_genau_dann_mit_einem_rezept_fuer_rust() {
+        for v in PLAN_VERSION..=PLAN_VERSION_TESTPROGRAMME {
+            let mut p = beispiel_v6();
+            p.version = v;
+            let g = p.pruefen(JETZT).expect_err("alte Version");
+            assert!(g.contains("erst ab Planversion 6"), "{g}");
+        }
+        for mut p in [
+            beispiel(),
+            beispiel_v2(),
+            beispiel_v3(),
+            beispiel_v4(),
+            beispiel_v5(),
+        ] {
+            p.version = PLAN_VERSION_RUST;
+            assert!(p.pruefen(JETZT).is_err());
+        }
+        let mut p = beispiel_v6();
+        p.version = PLAN_VERSION_RUST + 1;
+        let g = p.pruefen(JETZT).expect_err("unbekannt");
+        assert!(g.contains("unbekannt"), "{g}");
+        // Ein Rezept für C mit allem aus Version 5 darf daneben stehen
+        let mut p = beispiel_v6();
+        p.rezepte.push(beispiel_v5().rezepte.remove(0));
+        p.pruefen(JETZT).expect("C neben Rust");
+    }
+
+    /// Ein Mensch gibt einen Hash frei; jede Änderung daran ist ein anderer Plan.
+    #[test]
+    fn v6_jede_aenderung_aendert_den_hash() {
+        let alt = beispiel_v6().sha256();
+        let aenderungen: [fn(&mut Pruefplan); 5] = [
+            |p| rust_teil(p).rust_paket = None,
+            |p| rust_teil(p).rust_paket = Some("a".repeat(64)),
+            |p| rust_teil(p).pakete.push(s("mehr/*")),
+            |p| rust_teil(p).pakete[0] = s("crates/a*"),
+            |p| p.rezepte[0].optionen.clear(),
+        ];
+        for (i, f) in aenderungen.into_iter().enumerate() {
+            let mut p = beispiel_v6();
+            f(&mut p);
+            p.pruefen(JETZT).expect("gueltig");
+            assert_ne!(p.sha256(), alt, "{i}");
+        }
+    }
+
+    /// Ein Rezept für Rust kann nichts ausführen und keine Schalter nennen, die etwas laden.
+    #[test]
+    fn angriff_v6_verbotene_felder() {
+        type Aenderung = fn(&mut Pruefplan);
+        let aenderungen: [(&str, Aenderung); 9] = [
+            ("dateien und quellen", |p| {
+                p.rezepte[0].dateien = vec![s("src/*.rs")]
+            }),
+            ("dateien und quellen", |p| {
+                p.rezepte[0].quellen = vec![s("src/*.rs")]
+            }),
+            ("bei Rust nur Ziel", |p| {
+                p.rezepte[0].ziel = PlanZiel::Programm(s("x.exe"))
+            }),
+            ("bei Rust nur Ziel", |p| {
+                p.rezepte[0].test = Some(Testschritt {
+                    argumente: Vec::new(),
+                    wandzeit_s: 1,
+                })
+            }),
+            ("bei Rust nur Ziel", |p| {
+                p.rezepte[0].link_optionen = vec![s("-s")]
+            }),
+            ("bei Rust nur Ziel", |p| {
+                p.rezepte[0].beigaben = vec![Beigabe {
+                    name: s("a.rs"),
+                    inhalt: s("x"),
+                }]
+            }),
+            ("nicht erlaubt", |p| {
+                p.rezepte[0].optionen = vec![s("-Clinker=x")]
+            }),
+            ("rust.pakete", |p| rust_teil(p).pakete = vec![s("../x")]),
+            ("rust.rust_paket", |p| {
+                rust_teil(p).rust_paket = Some(s("x"))
+            }),
+        ];
+        for (teil, f) in aenderungen {
+            let mut p = beispiel_v6();
+            f(&mut p);
+            let g = p.pruefen(JETZT).expect_err(teil);
+            assert!(g.contains(teil), "{teil:?} fehlt in {g:?}");
+        }
+        for (alt, neu) in [
+            ("\"pakete\"", "\"programm\": \"cargo\", \"pakete\""),
+            ("{ \"rust\": ", "{ \"python\": "),
+        ] {
+            let j = beispiel_v6_json().replace(alt, neu);
+            assert_ne!(j, beispiel_v6_json());
+            assert!(Pruefplan::aus_json(&j).is_err(), "{neu}");
+        }
+    }
+
+    #[test]
+    fn v6_auswahl_folgt_den_ordnern() {
+        let p = beispiel_v6();
+        let r = &p.rezepte[0];
+        let d = |n: &str| (s(n), n.as_bytes().to_vec());
+        let vorhanden = [
+            d("crates/b/src/lib.rs"),
+            d("crates/a/Cargo.toml"),
+            d("Cargo.toml"),
+            d("Cargo.lock"),
+            d("crates/a/src/daten.json"),
+        ];
+        let (dateien, quellen) = r.auswahl(&vorhanden).expect("auswahl");
+        let namen: Vec<&str> = dateien.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            namen,
+            ["Cargo.toml", "crates/a/Cargo.toml", "crates/b/src/lib.rs"]
+        );
+        assert_eq!(quellen, ["crates/b/src/lib.rs"]);
+        assert!(r.auswahl(&vorhanden[1..]).is_err(), "ohne Quelle");
+        assert!(r
+            .auswahl(&[vorhanden[0].clone(), vorhanden[0].clone()])
+            .is_err());
+        assert!(r.auswahl_fuer(&vorhanden, Some("test_a")).is_err());
+        // Der Weg für GCC nimmt es nicht an, und umgekehrt
+        assert!(r.auftrag(&vorhanden, Duration::ZERO, None).is_err());
+        let ort = RustOrt::aus_rustc("/r/bin/rustc").expect("ort");
+        assert!(beispiel().rezepte[0]
+            .rust_auftrag(&vorhanden, &ort, Duration::ZERO, None)
+            .is_err());
+        let mut a = r
+            .rust_auftrag(&vorhanden, &ort, Duration::ZERO, None)
+            .expect("auftrag");
+        assert!(r.deckt_rust(&a));
+        a.optionen.clear();
+        assert!(!r.deckt_rust(&a));
+        assert_eq!(
+            r.abdeckung("crates/a/src/x.rs", false),
+            Abdeckung::Uebersetzt
+        );
+        assert_eq!(r.abdeckung("crates/a/src/x.json", false), Abdeckung::Nicht);
     }
 }

@@ -474,6 +474,14 @@ impl RustUmgebung {
             cargo_pkg_version: cargo_pkg_version.into(),
         })
     }
+
+    /// Namen und Werte, wie `rustc` sie bekommt.
+    pub fn werte(&self) -> [(&'static str, &str); 2] {
+        [
+            ("CARGO_MANIFEST_DIR", &self.cargo_manifest_dir),
+            ("CARGO_PKG_VERSION", &self.cargo_pkg_version),
+        ]
+    }
 }
 
 /// Wie `psb_umgebungswert_gueltig` im Broker: 1..128 Zeichen `[A-Za-z0-9._+/-]`, ohne `..`, nicht

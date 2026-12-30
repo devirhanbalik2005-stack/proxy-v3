@@ -343,6 +343,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "thiserror",
+ "toml",
  "windows-sys",
 ]
 

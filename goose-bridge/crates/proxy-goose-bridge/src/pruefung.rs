@@ -62,6 +62,8 @@ use proxy_sandbox::prueflauf::{
 };
 use proxy_sandbox::pruefling::PrueflingAblage;
 use proxy_sandbox::pruefplan::{dateistand, muster_passt, Abdeckung, Pruefplan, Rezept};
+use proxy_sandbox::rustpaket::RustOrt;
+use proxy_sandbox::rustprojekt::{RustRezept, CARGO_TOML};
 use proxy_tasks::{
     CheckStatus, Evidence, Principal, TaskManager, TaskState, TransitionInput, CHECK_PLAN_EVIDENCE,
     MAX_CHECK_RUNS,
@@ -142,6 +144,26 @@ pub struct Verbindung<'a> {
 /// einmal (S3-1).
 pub trait BrokerZugang: Send {
     fn verbinden(&mut self, tm: &mut TaskManager) -> Result<Verbindung<'_>, String>;
+
+    /// T-1b: Ordner der Rust-Werkzeuge aus der Broker-Konfiguration (`programm.rustc`), nur für
+    /// Rezepte für Rust nötig. `None`: Der Broker hat kein `rustc`.
+    fn rust_ort(&self) -> Result<Option<RustOrt>, String> {
+        Ok(None)
+    }
+}
+
+/// [`BrokerZugang::rust_ort`], wenn eines der Rezepte ihn braucht.
+fn rust_ort<'a>(
+    zugang: &dyn BrokerZugang,
+    rezepte: impl IntoIterator<Item = &'a Rezept>,
+) -> Result<Option<RustOrt>, String> {
+    if !rezepte.into_iter().any(|r| r.sprache.rust().is_some()) {
+        return Ok(None);
+    }
+    let ort = zugang.rust_ort()?;
+    // Das Modell kann es nicht beheben: Der Zug endet, statt weiterzugehen
+    ort.map(Some)
+        .ok_or_else(|| "the configuration of the sandbox broker names no rustc".to_owned())
 }
 
 /// Kein Broker (Linux und macOS, oder unter Windows nicht eingerichtet): jeder Prüflauf wird mit
@@ -308,14 +330,20 @@ fn offener_test(
 fn antwort(l: &Prueflauf, stellen: &str) -> Antwort {
     let z = &l.ziehung;
     let rest = z.rest;
+    // T-1b: Ein Lauf für Rust nennt `rustc <version>` und hat nur übersetzt
+    let rust = matches!(&l.ergebnis, PruefErgebnis::Bestanden { gcc_version, .. }
+        if gcc_version.starts_with("rustc "));
+    let gcc = if rust { "" } else { "GCC " };
     let text = match &l.ergebnis {
         PruefErgebnis::Bestanden {
             gcc_version, test, ..
         } => format!(
-            "PASS: {} {} (check run {} of {}; {} files, {} sources, GCC {gcc_version}).\n{}",
+            "PASS: {} {} (check run {} of {}; {} files, {} sources, {gcc}{gcc_version}).\n{}",
             lauf_text(&l.rezept, l.testprogramm.as_deref()),
             if test.is_some() {
                 "built and its tests passed"
+            } else if rust {
+                "compiled"
             } else {
                 "built"
             },
@@ -439,6 +467,10 @@ pub fn diagnose_zeilen(l: &Prueflauf) -> Vec<String> {
 /// Hier steht nichts im Weg. `dateien` und `quellen` kommen aus [`Rezept::auswahl_fuer`]. Es sind
 /// Regeln von `proxy_sandbox::gcc`, die auch der Compiler nicht erklärt; dort gelten sie weiter.
 fn hindernis(r: &Rezept, dateien: &[(String, Vec<u8>)], quellen: &[String]) -> Option<String> {
+    if r.sprache.rust().is_some() {
+        // Leere Dateien und gleiche Namen in verschiedenen Ordnern sind bei Rust üblich
+        return None;
+    }
     const LOESCHEN: &str = "delete it with proxy_files__delete, if that tool is in your tool list";
     let leer: Vec<String> = dateien
         .iter()
@@ -506,12 +538,15 @@ fn ordner_ohne_link(ordner: &Path, rel: &str) -> Result<Option<PathBuf>, String>
 pub fn dateien_sammeln(
     ordner: &Path,
     rezept: &Rezept,
-    mut pruefen: impl FnMut(&str, &Path) -> Result<(), String>,
+    pruefen: impl FnMut(&str, &Path) -> Result<(), String>,
 ) -> Result<Vec<(String, Vec<u8>)>, String> {
     let ordner_md = std::fs::symlink_metadata(ordner)
         .map_err(|e| format!("working directory not readable: {e}"))?;
     if ordner_md.file_type().is_symlink() || !ordner_md.is_dir() {
         return Err("working directory is a link or not a directory".into());
+    }
+    if let Some(r) = rezept.sprache.rust() {
+        return dateien_lesen(rezept, rust_dateien(ordner, r)?, pruefen);
     }
     // Ordner der Kette -> Ordner im Arbeitsordner
     let unterordner: BTreeMap<&str, String> = rezept
@@ -569,6 +604,110 @@ pub fn dateien_sammeln(
             gefunden.push((rel, e.path()));
         }
     }
+    dateien_lesen(rezept, gefunden, pruefen)
+}
+
+/// T-1b: Die Dateien eines Rezepts für Rust: `Cargo.toml` des Arbeitsordners und der Pakete, `build.rs`
+/// (nur um zu wissen, dass es eines gibt) und jede `.rs` unter `src` und `tests`, auch in
+/// Unterordnern. Ein Link auf diesem Weg lehnt den Lauf ab, wie bei C.
+fn rust_dateien(ordner: &Path, r: &RustRezept) -> Result<Vec<(String, PathBuf)>, String> {
+    let mut gefunden = BTreeMap::new();
+    let mut datei = |rel: String| -> Result<(), String> {
+        let p = ordner.join(&rel);
+        match std::fs::symlink_metadata(&p) {
+            Ok(md) if md.file_type().is_symlink() => return Err(format!("{rel} is a link")),
+            Ok(md) if md.is_file() => {
+                gefunden.insert(rel, p);
+            }
+            Ok(_) => return Err(format!("{rel} is not a regular file")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(format!("{rel} not readable: {e}")),
+        }
+        Ok(())
+    };
+    datei(CARGO_TOML.to_owned())?;
+    let mut pakete = BTreeSet::new();
+    for m in &r.pakete {
+        if m == "." {
+            pakete.insert(String::new());
+        } else if m.contains('*') {
+            let oben = m.rsplit_once('/').map_or("", |(d, _)| d);
+            for (rel, art) in eintraege(ordner, oben)? {
+                if !muster_passt(m, &rel) {
+                    continue;
+                }
+                // Einen Link lehnt `ordner_ohne_link` unten ab
+                if art.is_dir() || art.is_symlink() {
+                    pakete.insert(rel);
+                }
+            }
+        } else {
+            pakete.insert(m.clone());
+        }
+    }
+    for paket in pakete {
+        let mit = |rest: &str| {
+            if paket.is_empty() {
+                rest.to_owned()
+            } else {
+                format!("{paket}/{rest}")
+            }
+        };
+        // Prüft auch jeden Ordner auf dem Weg
+        if ordner_ohne_link(ordner, &paket)?.is_none() {
+            continue;
+        }
+        datei(mit(CARGO_TOML))?;
+        datei(mit("build.rs"))?;
+        let mut offen = vec![mit("src"), mit("tests")];
+        while let Some(o) = offen.pop() {
+            for (rel, art) in eintraege(ordner, &o)? {
+                if rel.ends_with(".rs") {
+                    datei(rel)?;
+                } else if art.is_symlink() {
+                    return Err(format!("{rel} is a link"));
+                } else if art.is_dir() {
+                    offen.push(rel);
+                }
+            }
+            if offen.len() > MAX_KETTE_DATEIEN {
+                return Err(format!("too many folders in {o}"));
+            }
+        }
+    }
+    Ok(gefunden.into_iter().collect())
+}
+
+/// Einträge eines Ordners (ohne Links auf dem Weg dorthin), Namen ab dem Arbeitsordner; leer, wenn er
+/// fehlt.
+fn eintraege(ordner: &Path, rel: &str) -> Result<Vec<(String, std::fs::FileType)>, String> {
+    let Some(p) = ordner_ohne_link(ordner, rel)? else {
+        return Ok(Vec::new());
+    };
+    let was = |e: std::io::Error| format!("directory {rel}: {e}");
+    let mut aus = Vec::new();
+    for e in std::fs::read_dir(&p).map_err(was)? {
+        let e = e.map_err(was)?;
+        let Some(name) = e.file_name().to_str().map(str::to_owned) else {
+            continue;
+        };
+        let voll = if rel.is_empty() {
+            name
+        } else {
+            format!("{rel}/{name}")
+        };
+        aus.push((voll, e.file_type().map_err(was)?));
+    }
+    Ok(aus)
+}
+
+/// Liest gefundene Dateien (Name in der Kette, Pfad) nach Rückfrage bei `pruefen`, innerhalb der
+/// Grenzen von psb/2.
+fn dateien_lesen(
+    rezept: &Rezept,
+    mut gefunden: Vec<(String, PathBuf)>,
+    mut pruefen: impl FnMut(&str, &Path) -> Result<(), String>,
+) -> Result<Vec<(String, Vec<u8>)>, String> {
     gefunden.sort();
     if gefunden.len() > MAX_KETTE_DATEIEN {
         return Err(format!(
@@ -939,6 +1078,11 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         if abbruch.load(Ordering::SeqCst) {
             return Err(vorher(ABGEBROCHEN_VOR_DEM_LAUF));
         }
+        let rust = rust_ort(
+            &**zugang,
+            prueflauf::rezept_waehlen(&frei.plan, wahl.rezept).ok(),
+        )
+        .map_err(|g| vorher(&g))?;
         let v = crate::spur::messen_sync(
             Schritt::neu("pruefung", "verbinden", "pruefung.broker"),
             || zugang.verbinden(tm),
@@ -947,7 +1091,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         let l = crate::spur::messen_sync(
             Schritt::neu("proxy-sandbox", "prueflauf::ausfuehren", "pruefung.lauf"),
             || {
-                prueflauf::ausfuehren(
+                prueflauf::ausfuehren_mit(
                     tm,
                     haupt,
                     frei,
@@ -959,6 +1103,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                     self.fristen,
                     abbruch,
                     v.ablage,
+                    rust.as_ref(),
                 )
             },
         )?;
@@ -1178,6 +1323,10 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
         match self.laufen(tm, haupt, &frei, wahl, &dateien, abbruch) {
             Ok(l) => {
                 let mut a = antwort(&l, &stellen_zu(&l, &r, &dateien));
+                if r.sprache.rust().is_some() {
+                    a.text
+                        .push_str(&crate::uebersetzt::hinweis(tm, &l.ziehung.kind));
+                }
                 // MA-08: Ein bestandener Lauf sagt nichts über Dateien, die das Rezept nicht baut
                 if einzeln.is_none() && matches!(l.ergebnis, PruefErgebnis::Bestanden { .. }) {
                     if let Ok(rest) = crate::ohne_lauf::nicht_geprueft(tm, task, &r) {
@@ -1779,6 +1928,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         let Ok(mut zugang) = self.zugang.lock() else {
             return Err("sandbox broker not available".into());
         };
+        let rust = rust_ort(&**zugang, offen.iter().map(|o| &o.rezept));
         let mut v = match zugang.verbinden(tm) {
             Ok(v) => v,
             Err(g) => {
@@ -1795,7 +1945,19 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             rezept: r, dateien, ..
         } in &offen
         {
-            let lauf = prueflauf::ausfuehren(
+            let rust = match &rust {
+                Ok(o) => o.as_ref(),
+                Err(g) => {
+                    return beenden(
+                        tm,
+                        task,
+                        goose,
+                        &format!("no build is possible ({g})"),
+                        nachweis(CheckStatus::NotExecuted, sha.as_str()),
+                    )
+                }
+            };
+            let lauf = prueflauf::ausfuehren_mit(
                 tm,
                 haupt,
                 &frei,
@@ -1810,6 +1972,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 v.ablage
                     .as_mut()
                     .map(|a| &mut **a as &mut dyn PrueflingAblage),
+                rust,
             );
             match lauf {
                 Ok(l) => match &l.ergebnis {
@@ -1862,6 +2025,8 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
 /// - **Abgleich mit dem Auftrag** (ADR-043, [`crate::abgleich`]): im letzten offenen Schritt einmal.
 /// - **Geänderte Dateien, die kein Rezept liest:** `PASS` mit einer Warnung, die sie nennt.
 /// - **Geänderte Quellen, die ein Rezept zwar liest, aber keines übersetzt** (MA-03): ebenso.
+/// - **Ein Rezept für Rust** (T-1b): immer mit der Warnung, dass Tests und Clippy nicht liefen
+///   ([`crate::uebersetzt`]); der Task endet dadurch höchstens mit `COMPLETED_WITH_WARNINGS`.
 fn bestanden(
     tm: &mut TaskManager,
     task: &str,
@@ -1948,6 +2113,9 @@ fn bestanden(
         }
         warnungen.push(format!("{was}: {}", aufzaehlung(&namen)));
     }
+    warnungen.extend(crate::uebersetzt::warnungen(
+        tm, &inh.haupt, &nachweise, &geaendert,
+    )?);
     festhalten(
         tm,
         task,
@@ -2020,7 +2188,7 @@ pub(crate) fn ungeprueft(
 }
 
 /// Höchstens [`MAX_UNGEPRUEFT`] Namen für eine Meldung.
-fn aufzaehlung(namen: &[impl AsRef<str>]) -> String {
+pub(crate) fn aufzaehlung(namen: &[impl AsRef<str>]) -> String {
     let mut liste = namen
         .iter()
         .take(MAX_UNGEPRUEFT)

@@ -1,0 +1,102 @@
+diff --git a/crates/proxy-store/src/lib.rs b/crates/proxy-store/src/lib.rs
+index 4aacf18..d8d6198 100644
+--- a/crates/proxy-store/src/lib.rs
++++ b/crates/proxy-store/src/lib.rs
+@@ -307,6 +307,14 @@ impl Store {
+         self.events_where("task_id = ?1", &[&task_id])
+     }
+ 
++    /// All events of a specific kind in order.
++    ///
++    /// Returns all events with the specified `kind`, ordered by sequence number.
++    /// If no events of this kind exist, an empty vector is returned.
++    pub fn events_of_kind(&self, kind: &str) -> Result<Vec<Event>> {
++        self.events_where("kind = ?1", &[&kind])
++    }
++
+     fn events_where(&self, cond: &str, args: &[&dyn rusqlite::ToSql]) -> Result<Vec<Event>> {
+         let sql = format!(
+             "SELECT seq, ts_ms, task_id, kind, payload, prev_hash, hash FROM events WHERE {cond} ORDER BY seq"
+diff --git a/crates/proxy-store/tests/store.rs b/crates/proxy-store/tests/store.rs
+index 29ecee2..afdad99 100644
+--- a/crates/proxy-store/tests/store.rs
++++ b/crates/proxy-store/tests/store.rs
+@@ -198,6 +198,40 @@ fn kill_during_writes_keeps_store_consistent() {
+         )
+         .expect("migrate");
+     }
++
++    #[test]
++    fn events_of_kind_returns_correct_events() {
++        let (_d, p) = tmp_db();
++        let mut s = Store::open(&p).expect("open");
++        
++        // Add some events with different kinds
++        s.append(NewEvent::new(None, "task.created", json!({"name": "test"})))
++            .expect("append task.created");
++        s.append(NewEvent::new(None, "system.note", json!({"msg": "hello"})))
++            .expect("append system.note");
++        s.append(NewEvent::new(None, "task.created", json!({"name": "test2"})))
++            .expect("append task.created");
++        s.append(NewEvent::new(None, "policy.decision", json!({"allow": true})))
++            .expect("append policy.decision");
++        s.append(NewEvent::new(None, "task.created", json!({"name": "test3"})))
++            .expect("append task.created");
++        
++        // Test events_of_kind with existing kind
++        let created_events = s.events_of_kind("task.created").expect("events_of_kind");
++        assert_eq!(created_events.len(), 3);
++        assert_eq!(created_events[0].kind, "task.created");
++        assert_eq!(created_events[1].kind, "task.created");
++        assert_eq!(created_events[2].kind, "task.created");
++        
++        // Test events_of_kind with non-existing kind
++        let unknown_events = s.events_of_kind("unknown.kind").expect("events_of_kind");
++        assert_eq!(unknown_events.len(), 0);
++        
++        // Test that the order is preserved (by seq)
++        assert_eq!(created_events[0].seq, 1);
++        assert_eq!(created_events[1].seq, 3);
++        assert_eq!(created_events[2].seq, 5);
++    }
+     let exe = std::env::current_exe().expect("exe");
+     let mut child = Command::new(exe)
+         .args([
+@@ -256,3 +290,37 @@ fn kill_during_writes_keeps_store_consistent() {
+     from_proj.sort_unstable();
+     assert_eq!(from_events, from_proj);
+ }
++
++#[test]
++    fn events_of_kind_returns_correct_events() {
++        let (_d, p) = tmp_db();
++        let mut s = Store::open(&p).expect("open");
++        
++        // Add some events with different kinds
++        s.append(NewEvent::new(None, "task.created", json!({"name": "test"})))
++            .expect("append task.created");
++        s.append(NewEvent::new(None, "system.note", json!({"msg": "hello"})))
++            .expect("append system.note");
++        s.append(NewEvent::new(None, "task.created", json!({"name": "test2"})))
++            .expect("append task.created");
++        s.append(NewEvent::new(None, "policy.decision", json!({"allow": true})))
++            .expect("append policy.decision");
++        s.append(NewEvent::new(None, "task.created", json!({"name": "test3"})))
++            .expect("append task.created");
++        
++        // Test events_of_kind with existing kind
++        let created_events = s.events_of_kind("task.created").expect("events_of_kind");
++        assert_eq!(created_events.len(), 3);
++        assert_eq!(created_events[0].kind, "task.created");
++        assert_eq!(created_events[1].kind, "task.created");
++        assert_eq!(created_events[2].kind, "task.created");
++        
++        // Test events_of_kind with non-existing kind
++        let unknown_events = s.events_of_kind("unknown.kind").expect("events_of_kind");
++        assert_eq!(unknown_events.len(), 0);
++        
++        // Test that the order is preserved (by seq)
++        assert_eq!(created_events[0].seq, 1);
++        assert_eq!(created_events[1].seq, 3);
++        assert_eq!(created_events[2].seq, 5);
++    }

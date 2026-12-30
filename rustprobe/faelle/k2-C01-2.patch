@@ -1,0 +1,111 @@
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..d3c18b9 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -75,7 +75,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+ }
+ 
+ fn status(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+-    let opts = options(args, &["db"])?;
++    let opts = options(args, &["db", "state"])?;
+     let db = need(&opts, "db")?;
+     if !Path::new(db).is_file() {
+         // Never create a new database as a side effect of a status query.
+@@ -86,12 +86,31 @@ fn status(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+     let chain = store.verify_chain();
+     let tm = TaskManager::new(store).map_err(|e| e.to_string())?;
+     let projection = tm.projection_matches_events().map_err(|e| e.to_string())?;
+-    let tasks: Vec<serde_json::Value> = tm
+-        .list()
+-        .map_err(|e| e.to_string())?
+-        .into_iter()
+-        .map(|t| serde_json::json!({ "id": t.id, "state": t.state.as_str(), "title": t.title }))
+-        .collect();
++    
++    // Handle optional --state filter
++    let tasks: Vec<serde_json::Value> = match get(&opts, "state") {
++        Some(state_str) => {
++            // Validate that the state is valid
++            if proxy_tasks::TaskState::parse(state_str).is_none() {
++                return Err(format!("unknown task state {state_str:?}"));
++            }
++            
++            tm.list()
++                .map_err(|e| e.to_string())?
++                .into_iter()
++                .filter(|t| t.state.as_str() == state_str)
++                .map(|t| serde_json::json!({ "id": t.id, "state": t.state.as_str(), "title": t.title }))
++                .collect()
++        },
++        None => {
++            tm.list()
++                .map_err(|e| e.to_string())?
++                .into_iter()
++                .map(|t| serde_json::json!({ "id": t.id, "state": t.state.as_str(), "title": t.title }))
++                .collect()
++        }
++    };
++    
+     let ok = integrity && chain.is_ok() && projection;
+     let report = serde_json::json!({
+         "ok": ok,
+diff --git a/crates/proxy-cli/tests/cli.rs b/crates/proxy-cli/tests/cli.rs
+index 47945c2..52a7562 100644
+--- a/crates/proxy-cli/tests/cli.rs
++++ b/crates/proxy-cli/tests/cli.rs
+@@ -61,6 +61,55 @@ fn status_reports_tasks_and_detects_tampering() {
+     assert_eq!(code, 4, "{out}");
+ }
+ 
++#[test]
++fn status_filter_by_state() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("p.db");
++    {
++        let mut tm = TaskManager::new(Store::open(&db).expect("open")).expect("tm");
++        tm.create("t1", "first", None, &[], &Principal::User("owner".into()))
++            .expect("create");
++        tm.create("t2", "second", None, &[], &Principal::User("owner".into()))
++            .expect("create");
++    }
++    
++    let path = db.to_string_lossy().into_owned();
++    
++    // Test without --state filter (should return all tasks)
++    let (code, out, _) = call(&["status", "--db", &path]);
++    assert_eq!(code, 0, "{out}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
++    assert_eq!(v["tasks"].as_array().unwrap().len(), 2);
++    
++    // Test with --state filter for CREATED tasks
++    let (code, out, _) = call(&["status", "--db", &path, "--state", "CREATED"]);
++    assert_eq!(code, 0, "{out}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
++    assert_eq!(v["tasks"].as_array().unwrap().len(), 2);
++    assert_eq!(v["tasks"][0]["state"], "CREATED");
++    assert_eq!(v["tasks"][1]["state"], "CREATED");
++    
++    // Test with --state filter for non-existent state
++    let (code, _, err) = call(&["status", "--db", &path, "--state", "NONEXISTENT"]);
++    assert_eq!(code, 1);  // Should return error code 1
++    assert!(err.contains("unknown task state"));
++    
++    // Test with --state filter for a specific state (COMPLETED)
++    {
++        let store = Store::open(&db).expect("open");
++        store
++            .conn()
++            .execute("UPDATE tasks SET state = 'COMPLETED'", [])
++            .expect("update state");
++    }
++    let (code, out, _) = call(&["status", "--db", &path, "--state", "COMPLETED"]);
++    assert_eq!(code, 0, "{out}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
++    assert_eq!(v["tasks"].as_array().unwrap().len(), 2);
++    assert_eq!(v["tasks"][0]["state"], "COMPLETED");
++    assert_eq!(v["tasks"][1]["state"], "COMPLETED");
++}
++
+ #[test]
+ fn policy_check_exit_codes() {
+     let dir = tempfile::tempdir().expect("tempdir");

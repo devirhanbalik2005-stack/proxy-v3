@@ -1,0 +1,58 @@
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..5015853 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -114,9 +114,7 @@ fn policy_check(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+     let opts = options(args, &["rules", "action", "flavor"])?;
+     let flavor = match get(&opts, "flavor") {
+         None => PathFlavor::native(),
+-        Some("windows") => PathFlavor::Windows,
+-        Some("posix") => PathFlavor::Posix,
+-        Some(f) => return Err(format!("unknown flavor {f:?}")),
++        Some(f) => PathFlavor::from_str(f).map_err(|e| e.to_string())?,
+     };
+     let rules_path = need(&opts, "rules")?;
+     let rules = std::fs::read_to_string(rules_path).map_err(|e| format!("{rules_path}: {e}"))?;
+diff --git a/crates/proxy-policy/src/path.rs b/crates/proxy-policy/src/path.rs
+index 4b82d27..704aad1 100644
+--- a/crates/proxy-policy/src/path.rs
++++ b/crates/proxy-policy/src/path.rs
+@@ -8,6 +8,7 @@
+ //! links are checked separately against the real file system ([`crate::fs`]).
+ 
+ use std::fmt;
++use std::str::FromStr;
+ 
+ /// Which path syntax to apply.
+ #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+@@ -27,6 +28,18 @@ impl PathFlavor {
+     }
+ }
+ 
++impl FromStr for PathFlavor {
++    type Err = String;
++
++    fn from_str(s: &str) -> Result<Self, Self::Err> {
++        match s {
++            "windows" => Ok(PathFlavor::Windows),
++            "posix" => Ok(PathFlavor::Posix),
++            _ => Err(format!("unknown flavor {s:?}")),
++        }
++    }
++}
++
+ /// Why a path was rejected.
+ #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+ pub enum PathError {
+@@ -282,4 +295,11 @@ mod tests {
+         let p = canonicalize("/a/b", PathFlavor::Posix).expect("canon");
+         assert_eq!(p.prefixes(), vec!["/", "/a", "/a/b"]);
+     }
++
++    #[test]
++    fn from_str() {
++        assert_eq!("windows".parse::<PathFlavor>().unwrap(), PathFlavor::Windows);
++        assert_eq!("posix".parse::<PathFlavor>().unwrap(), PathFlavor::Posix);
++        assert!("unknown".parse::<PathFlavor>().is_err());
++    }
+ }

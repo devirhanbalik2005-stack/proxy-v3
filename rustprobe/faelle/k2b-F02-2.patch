@@ -1,0 +1,473 @@
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..80cef2e 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -16,12 +16,17 @@ use proxy_policy::fs::RealFs;
+ use proxy_policy::path::PathFlavor;
+ use proxy_policy::{Action, Effect, Engine, Policy};
+ use proxy_store::Store;
+-use proxy_tasks::TaskManager;
++use proxy_tasks::{Principal, TaskManager, TaskState, TransitionInput};
+ 
+ pub const USAGE: &str = "\
+ usage:
+   proxy status --db <file>
+   proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
++  proxy tasks create --db <file> --id <ID> --title <text> --user <name> [--parent <ID>] [--depends <ID,...>]
++  proxy tasks transition --db <file> --id <ID> --to <STATE> --user <name> [--reason <text>] [--approval <n>]
++  proxy tasks approve --db <file> --id <ID> --subject <text> --user <name> [--decision grant|deny]
++  proxy tasks list --db <file> [--state <STATE>]
++  proxy tasks show --db <file> --id <ID>
+   proxy --version | --help
+ 
+ exit codes: 0 ok/allow, 1 error, 2 require approval, 3 deny, 4 store inconsistent
+@@ -63,6 +68,11 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+         ["--help"] | ["-h"] => write!(out, "{USAGE}").map(|_| 0).map_err(|e| e.to_string()),
+         ["status", ..] => status(&args[1..], out),
+         ["policy", "check", ..] => policy_check(&args[2..], out),
++        ["tasks", "create", ..] => tasks_create(&args[2..], out),
++        ["tasks", "transition", ..] => tasks_transition(&args[2..], out),
++        ["tasks", "approve", ..] => tasks_approve(&args[2..], out),
++        ["tasks", "list", ..] => tasks_list(&args[2..], out),
++        ["tasks", "show", ..] => tasks_show(&args[2..], out),
+         _ => Err(format!("unknown command\n{USAGE}")),
+     };
+     match result {
+@@ -146,3 +156,254 @@ fn policy_check(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+         Effect::Deny => 3,
+     })
+ }
++
++fn tasks_create(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "title", "user", "parent", "depends"])?;
++    
++    // Required arguments
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let title = need(&opts, "title")?;
++    let user = need(&opts, "user")?;
++    
++    if user.is_empty() {
++        return Err("--user must not be empty".to_string());
++    }
++    
++    // Optional arguments
++    let parent = get(&opts, "parent");
++    let depends_str = get(&opts, "depends");
++    
++    // Parse depends_on list
++    let mut depends_on: Vec<&str> = Vec::new();
++    if let Some(depends) = depends_str {
++        depends_on = depends.split(',').map(|s| s.trim()).filter(|s| !s.is_empty()).collect();
++    }
++    
++    // Create TaskManager and create task
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let mut tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    let principal = Principal::User(user.to_string());
++    let task = tm.create(id, title, parent, &depends_on, &principal).map_err(|e| e.to_string())?;
++    
++    // Format output as JSON
++    let output = serde_json::json!({
++        "id": task.id,
++        "title": task.title,
++        "state": task.state.as_str(),
++        "parent_id": task.parent_id,
++        "depends_on": task.depends_on
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
++
++fn tasks_transition(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "to", "user", "reason", "approval"])?;
++    
++    // Required arguments
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let to_str = need(&opts, "to")?;
++    let user = need(&opts, "user")?;
++    
++    if user.is_empty() {
++        return Err("--user must not be empty".to_string());
++    }
++    
++    // Optional arguments
++    let reason = get(&opts, "reason").unwrap_or("");
++    let approval_str = get(&opts, "approval");
++    
++    // Parse the target state
++    let to = TaskState::parse(to_str)
++        .ok_or_else(|| format!("unknown task state {to_str:?}"))?;
++    
++    // Parse approval ID if provided
++    let approval_id = if let Some(approval) = approval_str {
++        Some(approval.parse::<i64>()
++            .map_err(|_| format!("invalid approval ID {approval:?}"))?)
++    } else {
++        None
++    };
++    
++    // Create TransitionInput
++    let input = TransitionInput {
++        reason: reason.to_string(),
++        evidence: Vec::new(),
++        warnings: Vec::new(),
++        approval_id,
++    };
++    
++    // Create TaskManager and perform transition
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let mut tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    let principal = Principal::User(user.to_string());
++    let task = tm.transition(id, to, input, &principal).map_err(|e| e.to_string())?;
++    
++    // Format output as JSON
++    let output = serde_json::json!({
++        "id": task.id,
++        "title": task.title,
++        "state": task.state.as_str(),
++        "parent_id": task.parent_id,
++        "depends_on": task.depends_on
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
++
++fn tasks_approve(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "subject", "user", "decision"])?;
++    
++    // Required arguments
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let subject = need(&opts, "subject")?;
++    let user = need(&opts, "user")?;
++    
++    if user.is_empty() {
++        return Err("--user must not be empty".to_string());
++    }
++    
++    // Optional arguments
++    let decision_str = get(&opts, "decision").unwrap_or("grant");
++    
++    // Parse the decision
++    let granted = match decision_str {
++        "grant" => true,
++        "deny" => false,
++        _ => return Err(format!("unknown decision {decision_str:?}, expected grant or deny")),
++    };
++    
++    // Create TaskManager 
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let mut tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    let principal = Principal::User(user.to_string());
++    
++    // Request approval first
++    let approval = tm.request_approval(id, subject, &principal).map_err(|e| e.to_string())?;
++    
++    // If decision is to grant immediately, decide it
++    if granted {
++        let _approved = tm.decide(approval.id, true, &principal).map_err(|e| e.to_string())?;
++    }
++    
++    // Return the task that was approved
++    let task = tm.get(id).map_err(|e| e.to_string())?;
++    
++    // Format output as JSON
++    let output = serde_json::json!({
++        "id": task.id,
++        "title": task.title,
++        "state": task.state.as_str(),
++        "parent_id": task.parent_id,
++        "depends_on": task.depends_on
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
++
++fn tasks_list(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "state"])?;
++    
++    // Required arguments
++    let db = need(&opts, "db")?;
++    
++    // Optional arguments
++    let state_str = get(&opts, "state");
++    
++    // Create TaskManager
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    // Get all tasks or filter by state if specified
++    let tasks = tm.list().map_err(|e| e.to_string())?;
++    
++    // Filter by state if provided
++    let filtered_tasks: Vec<_> = if let Some(state_filter) = state_str {
++        let state = TaskState::parse(state_filter)
++            .ok_or_else(|| format!("unknown task state {state_filter:?}"))?;
++        tasks.into_iter().filter(|t| t.state == state).collect()
++    } else {
++        tasks
++    };
++    
++    // Format output as JSON array
++    let output: Vec<serde_json::Value> = filtered_tasks
++        .into_iter()
++        .map(|task| serde_json::json!({
++            "id": task.id,
++            "title": task.title,
++            "state": task.state.as_str(),
++            "parent_id": task.parent_id,
++            "depends_on": task.depends_on
++        }))
++        .collect();
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
++
++fn tasks_show(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id"])?;
++    
++    // Required arguments
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    
++    // Create TaskManager
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    // Get the specific task
++    let task = tm.get(id).map_err(|e| e.to_string())?;
++    
++    // Format output as JSON
++    let output = serde_json::json!({
++        "id": task.id,
++        "title": task.title,
++        "state": task.state.as_str(),
++        "parent_id": task.parent_id,
++        "depends_on": task.depends_on
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
+diff --git a/crates/proxy-cli/tests/cli.rs b/crates/proxy-cli/tests/cli.rs
+index 47945c2..c154558 100644
+--- a/crates/proxy-cli/tests/cli.rs
++++ b/crates/proxy-cli/tests/cli.rs
+@@ -113,3 +113,178 @@ fn policy_check_exit_codes() {
+         1
+     );
+ }
++
++#[test]
++fn tasks_create() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("t.db");
++    let path = db.to_string_lossy().into_owned();
++    
++    // Test successful creation
++    let (code, out, _) = call(&["tasks", "create", "--db", &path, "--id", "test-task", "--title", "Test Task", "--user", "owner"]);
++    assert_eq!(code, 0);
++    
++    // Parse output JSON
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid json");
++    assert_eq!(v["id"], "test-task");
++    assert_eq!(v["title"], "Test Task");
++    assert_eq!(v["state"], "CREATED");
++    assert_eq!(v["parent_id"], serde_json::Value::Null);
++    assert_eq!(v["depends_on"], serde_json::json!([]));
++    
++    // Test that database was created and task exists
++    let (code, out2, _) = call(&["status", "--db", &path]);
++    assert_eq!(code, 0);
++    let v2: serde_json::Value = serde_json::from_str(&out2).expect("valid json");
++    assert_eq!(v2["tasks"].as_array().unwrap().len(), 1);
++    assert_eq!(v2["tasks"][0]["id"], "test-task");
++}
++
++#[test]
++fn tasks_transition() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("t.db");
++    let path = db.to_string_lossy().into_owned();
++    
++    // First create a task
++    let (code, _, _) = call(&["tasks", "create", "--db", &path, "--id", "test-task", "--title", "Test Task", "--user", "owner"]);
++    assert_eq!(code, 0);
++    
++    // Test successful transition
++    let (code, out, _) = call(&["tasks", "transition", "--db", &path, "--id", "test-task", "--to", "ANALYZING", "--user", "owner"]);
++    assert_eq!(code, 0);
++    
++    // Parse output JSON
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid json");
++    assert_eq!(v["id"], "test-task");
++    assert_eq!(v["title"], "Test Task");
++    assert_eq!(v["state"], "ANALYZING");
++    assert_eq!(v["parent_id"], serde_json::Value::Null);
++    assert_eq!(v["depends_on"], serde_json::json!([]));
++}
++
++#[test]
++fn tasks_approve() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("t.db");
++    let path = db.to_string_lossy().into_owned();
++    
++    // First create a task
++    let (code, _, _) = call(&["tasks", "create", "--db", &path, "--id", "test-task", "--title", "Test Task", "--user", "owner"]);
++    assert_eq!(code, 0);
++    
++    // Test successful approval request
++    let (code, out, _) = call(&["tasks", "approve", "--db", &path, "--id", "test-task", "--subject", "Approve task", "--user", "owner"]);
++    assert_eq!(code, 0);
++    
++    // Parse output JSON - should return the task
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid json");
++    assert_eq!(v["id"], "test-task");
++    assert_eq!(v["title"], "Test Task");
++    assert_eq!(v["state"], "CREATED"); // State should remain unchanged as we only requested approval
++    assert_eq!(v["parent_id"], serde_json::Value::Null);
++    assert_eq!(v["depends_on"], serde_json::json!([]));
++}
++
++#[test]
++fn tasks_list() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("t.db");
++    let path = db.to_string_lossy().into_owned();
++    
++    // Create multiple tasks
++    let (code, _, _) = call(&["tasks", "create", "--db", &path, "--id", "task1", "--title", "Task 1", "--user", "owner"]);
++    assert_eq!(code, 0);
++    let (code, _, _) = call(&["tasks", "create", "--db", &path, "--id", "task2", "--title", "Task 2", "--user", "owner"]);
++    assert_eq!(code, 0);
++    
++    // Test listing all tasks
++    let (code, out, _) = call(&["tasks", "list", "--db", &path]);
++    assert_eq!(code, 0);
++    
++    // Parse output JSON array
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid json");
++    assert_eq!(v.as_array().unwrap().len(), 2);
++    
++    // Test listing tasks by state
++    let (code, out, _) = call(&["tasks", "list", "--db", &path, "--state", "CREATED"]);
++    assert_eq!(code, 0);
++    
++    // Parse output JSON array
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid json");
++    assert_eq!(v.as_array().unwrap().len(), 2);
++}
++
++#[test]
++fn tasks_show() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("t.db");
++    let path = db.to_string_lossy().into_owned();
++    
++    // Create a task
++    let (code, _, _) = call(&["tasks", "create", "--db", &path, "--id", "test-task", "--title", "Test Task", "--user", "owner"]);
++    assert_eq!(code, 0);
++    
++    // Test showing specific task
++    let (code, out, _) = call(&["tasks", "show", "--db", &path, "--id", "test-task"]);
++    assert_eq!(code, 0);
++    
++    // Parse output JSON
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid json");
++    assert_eq!(v["id"], "test-task");
++    assert_eq!(v["title"], "Test Task");
++    assert_eq!(v["state"], "CREATED");
++    assert_eq!(v["parent_id"], serde_json::Value::Null);
++    assert_eq!(v["depends_on"], serde_json::json!([]));
++}
++
++#[test]
++fn tasks_create_with_parent_and_depends() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("t.db");
++    let path = db.to_string_lossy().into_owned();
++    
++    // Create a parent task
++    let (code, _, _) = call(&["tasks", "create", "--db", &path, "--id", "parent-task", "--title", "Parent Task", "--user", "owner"]);
++    assert_eq!(code, 0);
++    
++    // Create a child task with parent and dependencies
++    let (code, out, _) = call(&["tasks", "create", "--db", &path, "--id", "child-task", "--title", "Child Task", "--user", "owner", "--parent", "parent-task", "--depends", "parent-task"]);
++    assert_eq!(code, 0);
++    
++    // Parse output JSON
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid json");
++    assert_eq!(v["id"], "child-task");
++    assert_eq!(v["title"], "Child Task");
++    assert_eq!(v["state"], "CREATED");
++    assert_eq!(v["parent_id"], "parent-task");
++    assert_eq!(v["depends_on"].as_array().unwrap().len(), 1);
++    assert_eq!(v["depends_on"][0], "parent-task");
++}
++
++#[test]
++fn tasks_transition_with_approval() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("t.db");
++    let path = db.to_string_lossy().into_owned();
++    
++    // First create a task
++    let (code, _, _) = call(&["tasks", "create", "--db", &path, "--id", "test-task", "--title", "Test Task", "--user", "owner"]);
++    assert_eq!(code, 0);
++    
++    // Request approval first
++    let (code, _, _) = call(&["tasks", "approve", "--db", &path, "--id", "test-task", "--subject", "Approve task", "--user", "owner"]);
++    assert_eq!(code, 0);
++    
++    // Test successful transition with approval ID
++    let (code, out, _) = call(&["tasks", "transition", "--db", &path, "--id", "test-task", "--to", "ANALYZING", "--user", "owner", "--approval", "1"]);
++    assert_eq!(code, 0);
++    
++    // Parse output JSON
++    let v: serde_json::Value = serde_json::from_str(&out).expect("valid json");
++    assert_eq!(v["id"], "test-task");
++    assert_eq!(v["title"], "Test Task");
++    assert_eq!(v["state"], "ANALYZING");
++    assert_eq!(v["parent_id"], serde_json::Value::Null);
++    assert_eq!(v["depends_on"], serde_json::json!([]));
++}

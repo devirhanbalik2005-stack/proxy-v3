@@ -1,0 +1,240 @@
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..9b6570f 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -3,6 +3,11 @@
+ //! ```text
+ //! proxy status --db <file>
+ //! proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
++//! proxy tasks create --db <file> --id <ID> --title <text> --user <name> [--parent <ID>] [--depends <ID,...>]
++//! proxy tasks transition --db <file> --id <ID> --to <STATE> --user <name> [--reason <text>] [--approval <n>]
++//! proxy tasks approve --db <file> --id <ID> --subject <text> --user <name> [--decision grant|deny]
++//! proxy tasks list --db <file> [--state <STATE>]
++//! proxy tasks show --db <file> --id <ID>
+ //! proxy --version | --help
+ //! ```
+ //!
+@@ -16,12 +21,17 @@ use proxy_policy::fs::RealFs;
+ use proxy_policy::path::PathFlavor;
+ use proxy_policy::{Action, Effect, Engine, Policy};
+ use proxy_store::Store;
+-use proxy_tasks::TaskManager;
++use proxy_tasks::{Principal, TaskManager, TaskState};
+ 
+ pub const USAGE: &str = "\
+ usage:
+   proxy status --db <file>
+   proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
++  proxy tasks create --db <file> --id <ID> --title <text> --user <name> [--parent <ID>] [--depends <ID,...>]
++  proxy tasks transition --db <file> --id <ID> --to <STATE> --user <name> [--reason <text>] [--approval <n>]
++  proxy tasks approve --db <file> --id <ID> --subject <text> --user <name> [--decision grant|deny]
++  proxy tasks list --db <file> [--state <STATE>]
++  proxy tasks show --db <file> --id <ID>
+   proxy --version | --help
+ 
+ exit codes: 0 ok/allow, 1 error, 2 require approval, 3 deny, 4 store inconsistent
+@@ -63,6 +73,11 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+         ["--help"] | ["-h"] => write!(out, "{USAGE}").map(|_| 0).map_err(|e| e.to_string()),
+         ["status", ..] => status(&args[1..], out),
+         ["policy", "check", ..] => policy_check(&args[2..], out),
++        ["tasks", "create", ..] => tasks_create(&args[2..], out),
++        ["tasks", "transition", ..] => tasks_transition(&args[2..], out),
++        ["tasks", "approve", ..] => tasks_approve(&args[2..], out),
++        ["tasks", "list", ..] => tasks_list(&args[2..], out),
++        ["tasks", "show", ..] => tasks_show(&args[2..], out),
+         _ => Err(format!("unknown command\n{USAGE}")),
+     };
+     match result {
+@@ -146,3 +161,100 @@ fn policy_check(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+         Effect::Deny => 3,
+     })
+ }
++
++fn tasks_create(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "title", "user", "parent", "depends"])?;
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let title = need(&opts, "title")?;
++    let user = need(&opts, "user")?;
++    
++    if user.is_empty() {
++        return Err("user name must not be empty".to_string());
++    }
++    
++    let parent = get(&opts, "parent").map(|s| s.to_string());
++    let depends_str = get(&opts, "depends");
++    let depends: Vec<&str> = match depends_str {
++        Some(s) => s.split(',').collect(),
++        None => vec![],
++    };
++    
++    // Open the database (this will create it if needed, which is allowed for create)
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let mut tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    let principal = Principal::User(user.to_string());
++    let task = tm.create(id, title, parent.as_deref(), &depends, &principal)
++        .map_err(|e| e.to_string())?;
++    
++    // Output the new task in JSON format
++    let output = serde_json::json!({
++        "id": task.id,
++        "title": task.title,
++        "state": task.state.as_str(),
++        "parent_id": task.parent_id,
++        "depends_on": task.depends_on
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
++
++fn tasks_transition(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "to", "user", "reason", "approval"])?;
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let to_str = need(&opts, "to")?;
++    let user = need(&opts, "user")?;
++    
++    if user.is_empty() {
++        return Err("user name must not be empty".to_string());
++    }
++    
++    // Parse the target state
++    let to = TaskState::parse(to_str)
++        .ok_or_else(|| format!("unknown task state {to_str:?}"))?;
++    
++    let reason = get(&opts, "reason").map(|s| s.to_string()).unwrap_or_default();
++    let approval_id = get(&opts, "approval").and_then(|s| s.parse::<i64>().ok());
++    
++    // Prepare transition input
++    let mut input = proxy_tasks::TransitionInput::default();
++    input.reason = reason;
++    if let Some(approval) = approval_id {
++        input.approval_id = Some(approval);
++    }
++    
++    // Open the database (this requires an existing database)
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let mut tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    let principal = Principal::User(user.to_string());
++    let task = tm.transition(id, to, input, &principal)
++        .map_err(|e| e.to_string())?;
++    
++    // Output the updated task in JSON format
++    let output = serde_json::json!({
++        "id": task.id,
++        "title": task.title,
++        "state": task.state.as_str(),
++        "parent_id": task.parent_id,
++        "depends_on": task.depends_on
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
+diff --git a/crates/proxy-cli/tests/cli.rs b/crates/proxy-cli/tests/cli.rs
+index 47945c2..fde8454 100644
+--- a/crates/proxy-cli/tests/cli.rs
++++ b/crates/proxy-cli/tests/cli.rs
+@@ -113,3 +113,87 @@ fn policy_check_exit_codes() {
+         1
+     );
+ }
++
++#[test]
++fn tasks_create() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("p.db");
++    let path = db.to_string_lossy().into_owned();
++    
++    // Test valid create
++    let (code, out, _) = call(&["tasks", "create", "--db", &path, "--id", "task1", "--title", "Test Task", "--user", "owner"]);
++    assert_eq!(code, 0);
++    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
++    assert_eq!(v["id"], "task1");
++    assert_eq!(v["title"], "Test Task");
++    assert_eq!(v["state"], "CREATED");
++    assert_eq!(v["parent_id"], serde_json::Value::Null);
++    assert_eq!(v["depends_on"].as_array().unwrap().len(), 0);
++    
++    // Test with parent and dependencies
++    let (code, out, _) = call(&["tasks", "create", "--db", &path, "--id", "task2", "--title", "Child Task", "--user", "owner", "--parent", "task1", "--depends", "task1"]);
++    assert_eq!(code, 0);
++    
++    // Test with invalid user name (empty)
++    let (code, _, err) = call(&["tasks", "create", "--db", &path, "--id", "task3", "--title", "Test Task", "--user", ""]);
++    assert_eq!(code, 1);
++    assert!(err.contains("user name must not be empty"));
++    
++    // Test with invalid database path
++    let (code, _, err) = call(&["tasks", "create", "--db", "/nonexistent/path.db", "--id", "task4", "--title", "Test Task", "--user", "owner"]);
++    assert_eq!(code, 1);
++    assert!(err.contains("does not exist"));
++}
++
++#[test]
++fn tasks_transition() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("p.db");
++    let path = db.to_string_lossy().into_owned();
++    
++    // First create a task
++    let (code, _, _) = call(&["tasks", "create", "--db", &path, "--id", "task1", "--title", "Test Task", "--user", "owner"]);
++    assert_eq!(code, 0);
++    
++    // Test valid transition to ANALYZING
++    let (code, out, _) = call(&["tasks", "transition", "--db", &path, "--id", "task1", "--to", "ANALYZING", "--user", "owner"]);
++    assert_eq!(code, 0);
++    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
++    assert_eq!(v["id"], "task1");
++    assert_eq!(v["state"], "ANALYZING");
++    
++    // Test valid transition to READY (needs approval)
++    let (code, out, _) = call(&["tasks", "transition", "--db", &path, "--id", "task1", "--to", "READY", "--user", "owner"]);
++    assert_eq!(code, 1); // Should fail because no approval provided
++    
++    // Test valid transition to READY with approval
++    // First we need to request an approval
++    let (code, _, _) = call(&["tasks", "approve", "--db", &path, "--id", "task1", "--subject", "Need approval for task1", "--user", "owner"]);
++    assert_eq!(code, 0);
++    
++    // Now transition with approval
++    let (code, out, _) = call(&["tasks", "transition", "--db", &path, "--id", "task1", "--to", "READY", "--user", "owner", "--approval", "1"]);
++    assert_eq!(code, 0);
++    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
++    assert_eq!(v["state"], "READY");
++    
++    // Test invalid state transition (should fail)
++    let (code, _, err) = call(&["tasks", "transition", "--db", &path, "--id", "task1", "--to", "COMPLETED", "--user", "owner"]);
++    assert_eq!(code, 1);
++    assert!(err.contains("transition"));
++    
++    // Test invalid user name (empty)
++    let (code, _, err) = call(&["tasks", "transition", "--db", &path, "--id", "task1", "--to", "ANALYZING", "--user", ""]);
++    assert_eq!(code, 1);
++    assert!(err.contains("user name must not be empty"));
++    
++    // Test unknown task state
++    let (code, _, err) = call(&["tasks", "transition", "--db", &path, "--id", "task1", "--to", "UNKNOWN_STATE", "--user", "owner"]);
++    assert_eq!(code, 1);
++    assert!(err.contains("unknown task state"));
++    
++    // Test invalid database path
++    let (code, _, err) = call(&["tasks", "transition", "--db", "/nonexistent/path.db", "--id", "task1", "--to", "ANALYZING", "--user", "owner"]);
++    assert_eq!(code, 1);
++    assert!(err.contains("does not exist"));
++}

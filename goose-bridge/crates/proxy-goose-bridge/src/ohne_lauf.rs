@@ -274,7 +274,8 @@ impl Lage<'_> {
         nachweis: &str,
     ) -> Result<Antwort, String> {
         let kind = nachweis.split_once(':').map_or(nachweis, |(k, _)| k);
-        let rest = nicht_geprueft(tm, self.task, self.rezept)?;
+        let mut rest = nicht_geprueft(tm, self.task, self.rezept)?;
+        rest.push_str(&crate::uebersetzt::hinweis(tm, kind));
         let leerlauf = self.leerlauf(tm, "PASS", kind)?;
         Ok(Antwort {
             text: format!(

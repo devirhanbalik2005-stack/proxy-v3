@@ -24,7 +24,7 @@ use crate::journal::{zeile_lesen, Zeile};
 use crate::protokoll::{
     Abbruch, Anker, Befund, Bindung, BrokerFehler, Ende, Ergebnis, FehlerCode, HelloErgebnis,
     Hex32, JobId, JournalPos, Modus, ModusErgebnis, OffenerZustand, Programmname, RecoverErgebnis,
-    Sha256Hex, StartAuftrag, Warten, Zustand, ZustandErgebnis,
+    RustUmgebung, Sha256Hex, StartAuftrag, Warten, Zustand, ZustandErgebnis,
 };
 
 pub const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
@@ -32,6 +32,8 @@ pub const KONFIG: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca49599
 /// Broker- und Protokollversion, die das Modell in `hello` meldet.
 pub const BROKER: &str = "0.5.0";
 pub const PROTO: u32 = 2;
+/// Version, ab der der Broker die Rust-Kette kennt (T-1b).
+pub const BROKER_RUST: &str = "0.6.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum M {
@@ -58,8 +60,20 @@ pub type Simulator =
 /// Auftrag, liefert Exit-Code und Ausgabe.
 pub type Einzellauf = Box<dyn FnMut(&StartAuftrag) -> (u32, Vec<u8>) + Send>;
 
+/// T-1b: Modell von `rustc` in einer Rust-Kette, dazu mit den Umgebungswerten des Auftrags.
+pub type RustSimulator = Box<
+    dyn FnMut(
+            &StartAuftrag,
+            Option<&RustUmgebung>,
+            &mut BTreeMap<String, Vec<u8>>,
+        ) -> (u32, Vec<u8>)
+        + Send,
+>;
+
 /// Kette im Modell (AP 4).
 pub struct ModellKette {
+    /// T-1b: Rust-Kette.
+    pub rust: bool,
     pub id: JobId,
     pub schritte: bool,
     pub verwaist: bool,
@@ -91,6 +105,10 @@ pub struct TestBroker {
     pub kette: Option<ModellKette>,
     pub ketten: Vec<String>,
     pub simulator: Option<Simulator>,
+    /// T-1b: Modell von `rustc`; ohne Modell scheitert ein Start in der Rust-Kette.
+    pub rust_simulator: Option<RustSimulator>,
+    /// Version aus `hello`.
+    pub version: String,
     /// AP 4.E-b: Modell für Läufe ohne Kette; ohne Modell Exit 0 und `Hallo`.
     pub einzellauf: Option<Einzellauf>,
     /// AP 4.E-b: Ende, das der Broker bei Läufen ohne Kette statt `normal` meldet (der Exit-Code
@@ -152,6 +170,8 @@ impl TestBroker {
             kette: None,
             ketten: Vec::new(),
             simulator: None,
+            rust_simulator: None,
+            version: BROKER.into(),
             einzellauf: None,
             ende_statt_normal: None,
             ende_lauf: None,
@@ -405,6 +425,175 @@ impl TestBroker {
         }
         Ok(())
     }
+
+    /// Startet einen Auftrag wie der Broker; `umgebung` nur in der Rust-Kette (ADR-046).
+    fn starten(
+        &mut self,
+        a: &StartAuftrag,
+        umgebung: Option<&RustUmgebung>,
+    ) -> Result<ZustandErgebnis, SandboxFehler> {
+        if let Err(e) = self.betrieb() {
+            return self.antwort(Err(e));
+        }
+        if self.slot != Slot::Frei {
+            return self.antwort(Err(fehl(FehlerCode::Busy, "Slot belegt")));
+        }
+        if self.jobs.contains(&a.job_id.to_string()) {
+            return self.antwort(Err(fehl(FehlerCode::Duplicate, "job_id")));
+        }
+        self.verwaiste_verwerfen();
+        let passt = match (&a.kette_id, &self.kette) {
+            (None, None) => true,
+            (Some(id), Some(k)) => *id == k.id,
+            _ => false,
+        };
+        if !passt {
+            return self.antwort(Err(fehl(FehlerCode::State, "Kette passt nicht")));
+        }
+        if !self.programme.iter().any(|p| p == a.programm.as_str()) {
+            return self.antwort(Err(fehl(FehlerCode::Path, "Allowlist")));
+        }
+        let in_rust = self.kette.as_ref().is_some_and(|k| k.rust);
+        if in_rust != (a.programm.as_str() == "rustc") {
+            return self.antwort(Err(fehl(FehlerCode::Path, "rustc nur in der Rust-Kette")));
+        }
+        if umgebung.is_some() && !in_rust {
+            return self.antwort(Err(fehl(
+                FehlerCode::State,
+                "umgebung nur in der Rust-Kette",
+            )));
+        }
+        // Wie der Broker vor jedem Schritt: nur Quellen und Metadaten liegen im Ordner
+        let fremd = self.kette.as_ref().is_some_and(|k| {
+            k.rust
+                && k.dateien
+                    .keys()
+                    .any(|n| !n.ends_with(".rs") && !n.ends_with(".rmeta"))
+        });
+        if fremd {
+            return self.antwort(Err(fehl(FehlerCode::Setup, "Datei im Kettenordner")));
+        }
+        self.schreiben(
+            "start",
+            &[
+                ("job_id", a.job_id.as_str().into()),
+                ("approval_id", a.approval_id.as_str().into()),
+                ("programm", a.programm.as_str().into()),
+                (
+                    "warten",
+                    match a.warten {
+                        Warten::Job => "job",
+                        Warten::Hauptprozess => "hauptprozess",
+                    }
+                    .into(),
+                ),
+            ],
+        );
+        self.jobs.push(a.job_id.to_string());
+        if self.start_scheitert {
+            self.schreiben(
+                "ende",
+                &[
+                    ("job_id", a.job_id.as_str().into()),
+                    ("ende", "startfehler".into()),
+                    ("abbruch", "keiner".into()),
+                    ("exit_code", 0.into()),
+                    ("ausgabe_sha256", Sha256Hex::von_bytes(b"").as_str().into()),
+                ],
+            );
+            self.schreiben("release", &[("job_id", a.job_id.as_str().into())]);
+            return self.antwort(Err(fehl(FehlerCode::Start, "Start gescheitert (Modell)")));
+        }
+        self.slot = Slot::Laeuft(a.job_id.clone());
+        self.abbruch = false;
+        self.waits = 0;
+        self.starts += 1;
+        self.ende_lauf = None;
+        // Programm-Modell: laeuft "sofort", das Ergebnis meldet wait
+        self.exit_code = 0;
+        self.ausgabe_daten = b"Hallo".to_vec();
+        self.gekuerzt = self.gekuerzt_bei.as_deref() == Some(a.programm.as_str());
+        if let Some(k) = self.kette.as_mut() {
+            k.schritte = true;
+            if k.rust {
+                let sim = self.rust_simulator.as_mut().expect("Modell von rustc");
+                let (code, aus) = sim(a, umgebung, &mut k.dateien);
+                self.exit_code = code;
+                self.ausgabe_daten = aus;
+            } else if let Some(sim) = self.simulator.as_mut() {
+                let (code, aus) = sim(a, &mut k.dateien);
+                self.exit_code = code;
+                self.ausgabe_daten = aus;
+            }
+        } else {
+            if let Some(lauf) = self.einzellauf.as_mut() {
+                let (code, aus) = lauf(a);
+                self.exit_code = code;
+                self.ausgabe_daten = aus;
+            }
+            self.ende_lauf = self.ende_statt_normal;
+        }
+        if self.verloren_bei_start == Some(self.starts) {
+            return Err(SandboxFehler::BrokerVerloren("Testbroker: Pipe zu".into()));
+        }
+        self.verlust("start")?;
+        let z = self.zustand(&a.job_id);
+        self.antwort(Ok(z))
+    }
+
+    fn oeffnen(&mut self, kette: &JobId, rust: bool) -> Result<(), SandboxFehler> {
+        if let Err(e) = self.betrieb() {
+            return self.antwort(Err(e));
+        }
+        if self.slot != Slot::Frei {
+            return self.antwort(Err(fehl(FehlerCode::Busy, "Slot belegt")));
+        }
+        self.verwaiste_verwerfen();
+        if self.kette.is_some() {
+            return self.antwort(Err(fehl(FehlerCode::State, "Kette offen")));
+        }
+        if self.ketten.contains(&kette.to_string()) {
+            return self.antwort(Err(fehl(FehlerCode::Duplicate, "kette_id")));
+        }
+        self.ketten.push(kette.to_string());
+        self.kette = Some(ModellKette {
+            rust,
+            id: kette.clone(),
+            schritte: false,
+            verwaist: false,
+            dateien: BTreeMap::new(),
+        });
+        self.antwort(Ok(()))
+    }
+
+    fn schreiben_in_kette(
+        &mut self,
+        kette: &JobId,
+        name: &str,
+        daten: &[u8],
+        rust: bool,
+    ) -> Result<(), SandboxFehler> {
+        if let Err(e) = self.kette_pruefen(kette) {
+            return self.antwort(Err(e));
+        }
+        let k = self.kette.as_mut().expect("geprueft");
+        let gueltig = if k.rust {
+            crate::protokoll::eingabename_rust_gueltig(name)
+        } else {
+            crate::protokoll::eingabename_gueltig(name)
+        };
+        if k.rust != rust || !gueltig {
+            return self.antwort(Err(fehl(FehlerCode::Path, "nur Quellen und Header")));
+        }
+        if rust && daten.is_empty() {
+            return self.antwort(Err(fehl(FehlerCode::Limit, "leere Datei")));
+        }
+        if k.schritte || k.dateien.contains_key(name) {
+            return self.antwort(Err(fehl(FehlerCode::State, "nach Schritt oder vorhanden")));
+        }
+        k.dateien.insert(name.to_owned(), daten.to_vec());
+        self.antwort(Ok(()))
+    }
 }
 
 impl SandboxDienst for TestBroker {
@@ -440,7 +629,7 @@ impl SandboxDienst for TestBroker {
         let m = self.modus_ergebnis();
         let h = HelloErgebnis {
             proto: PROTO,
-            broker: BROKER.into(),
+            broker: self.version.clone(),
             konfig_sha256: Sha256Hex::neu(KONFIG).expect("sha"),
             modus: m.modus,
             broker_id: m.broker_id,
@@ -614,88 +803,15 @@ impl SandboxDienst for TestBroker {
     }
 
     fn start(&mut self, a: &StartAuftrag) -> Result<ZustandErgebnis, SandboxFehler> {
-        if let Err(e) = self.betrieb() {
-            return self.antwort(Err(e));
-        }
-        if self.slot != Slot::Frei {
-            return self.antwort(Err(fehl(FehlerCode::Busy, "Slot belegt")));
-        }
-        if self.jobs.contains(&a.job_id.to_string()) {
-            return self.antwort(Err(fehl(FehlerCode::Duplicate, "job_id")));
-        }
-        self.verwaiste_verwerfen();
-        let passt = match (&a.kette_id, &self.kette) {
-            (None, None) => true,
-            (Some(id), Some(k)) => *id == k.id,
-            _ => false,
-        };
-        if !passt {
-            return self.antwort(Err(fehl(FehlerCode::State, "Kette passt nicht")));
-        }
-        if !self.programme.iter().any(|p| p == a.programm.as_str()) {
-            return self.antwort(Err(fehl(FehlerCode::Path, "Allowlist")));
-        }
-        self.schreiben(
-            "start",
-            &[
-                ("job_id", a.job_id.as_str().into()),
-                ("approval_id", a.approval_id.as_str().into()),
-                ("programm", a.programm.as_str().into()),
-                (
-                    "warten",
-                    match a.warten {
-                        Warten::Job => "job",
-                        Warten::Hauptprozess => "hauptprozess",
-                    }
-                    .into(),
-                ),
-            ],
-        );
-        self.jobs.push(a.job_id.to_string());
-        if self.start_scheitert {
-            self.schreiben(
-                "ende",
-                &[
-                    ("job_id", a.job_id.as_str().into()),
-                    ("ende", "startfehler".into()),
-                    ("abbruch", "keiner".into()),
-                    ("exit_code", 0.into()),
-                    ("ausgabe_sha256", Sha256Hex::von_bytes(b"").as_str().into()),
-                ],
-            );
-            self.schreiben("release", &[("job_id", a.job_id.as_str().into())]);
-            return self.antwort(Err(fehl(FehlerCode::Start, "Start gescheitert (Modell)")));
-        }
-        self.slot = Slot::Laeuft(a.job_id.clone());
-        self.abbruch = false;
-        self.waits = 0;
-        self.starts += 1;
-        self.ende_lauf = None;
-        // Programm-Modell: laeuft "sofort", das Ergebnis meldet wait
-        self.exit_code = 0;
-        self.ausgabe_daten = b"Hallo".to_vec();
-        self.gekuerzt = self.gekuerzt_bei.as_deref() == Some(a.programm.as_str());
-        if let Some(k) = self.kette.as_mut() {
-            k.schritte = true;
-            if let Some(sim) = self.simulator.as_mut() {
-                let (code, aus) = sim(a, &mut k.dateien);
-                self.exit_code = code;
-                self.ausgabe_daten = aus;
-            }
-        } else {
-            if let Some(lauf) = self.einzellauf.as_mut() {
-                let (code, aus) = lauf(a);
-                self.exit_code = code;
-                self.ausgabe_daten = aus;
-            }
-            self.ende_lauf = self.ende_statt_normal;
-        }
-        if self.verloren_bei_start == Some(self.starts) {
-            return Err(SandboxFehler::BrokerVerloren("Testbroker: Pipe zu".into()));
-        }
-        self.verlust("start")?;
-        let z = self.zustand(&a.job_id);
-        self.antwort(Ok(z))
+        self.starten(a, None)
+    }
+
+    fn start_rust(
+        &mut self,
+        a: &StartAuftrag,
+        umgebung: &RustUmgebung,
+    ) -> Result<ZustandErgebnis, SandboxFehler> {
+        self.starten(a, Some(umgebung))
     }
 
     fn wait(&mut self, job: &JobId, _timeout_ms: u32) -> Result<ZustandErgebnis, SandboxFehler> {
@@ -773,27 +889,11 @@ impl SandboxDienst for TestBroker {
     }
 
     fn kette_oeffnen(&mut self, kette: &JobId) -> Result<(), SandboxFehler> {
-        if let Err(e) = self.betrieb() {
-            return self.antwort(Err(e));
-        }
-        if self.slot != Slot::Frei {
-            return self.antwort(Err(fehl(FehlerCode::Busy, "Slot belegt")));
-        }
-        self.verwaiste_verwerfen();
-        if self.kette.is_some() {
-            return self.antwort(Err(fehl(FehlerCode::State, "Kette offen")));
-        }
-        if self.ketten.contains(&kette.to_string()) {
-            return self.antwort(Err(fehl(FehlerCode::Duplicate, "kette_id")));
-        }
-        self.ketten.push(kette.to_string());
-        self.kette = Some(ModellKette {
-            id: kette.clone(),
-            schritte: false,
-            verwaist: false,
-            dateien: BTreeMap::new(),
-        });
-        self.antwort(Ok(()))
+        self.oeffnen(kette, false)
+    }
+
+    fn kette_oeffnen_rust(&mut self, kette: &JobId) -> Result<(), SandboxFehler> {
+        self.oeffnen(kette, true)
     }
 
     fn datei_schreiben(
@@ -802,18 +902,16 @@ impl SandboxDienst for TestBroker {
         name: &str,
         daten: &[u8],
     ) -> Result<(), SandboxFehler> {
-        if let Err(e) = self.kette_pruefen(kette) {
-            return self.antwort(Err(e));
-        }
-        if !crate::protokoll::eingabename_gueltig(name) {
-            return self.antwort(Err(fehl(FehlerCode::Path, "nur Quellen und Header")));
-        }
-        let k = self.kette.as_mut().expect("geprueft");
-        if k.schritte || k.dateien.contains_key(name) {
-            return self.antwort(Err(fehl(FehlerCode::State, "nach Schritt oder vorhanden")));
-        }
-        k.dateien.insert(name.to_owned(), daten.to_vec());
-        self.antwort(Ok(()))
+        self.schreiben_in_kette(kette, name, daten, false)
+    }
+
+    fn datei_schreiben_rust(
+        &mut self,
+        kette: &JobId,
+        name: &str,
+        daten: &[u8],
+    ) -> Result<(), SandboxFehler> {
+        self.schreiben_in_kette(kette, name, daten, true)
     }
 
     fn datei_lesen(
@@ -842,9 +940,9 @@ impl SandboxDienst for TestBroker {
     }
 
     fn garantien(&self) -> Garantien {
-        self.garantien
-            .clone()
-            .unwrap_or_else(|| garantien::garantien(garantien::BACKEND_WINDOWS, PROTO, BROKER))
+        self.garantien.clone().unwrap_or_else(|| {
+            garantien::garantien(garantien::BACKEND_WINDOWS, PROTO, &self.version)
+        })
     }
 }
 
@@ -901,6 +999,13 @@ impl TestBroker {
     pub fn mit_gcc(&mut self) {
         self.programme = GCC_PROGRAMME.iter().map(|p| (*p).to_owned()).collect();
         self.simulator = Some(Box::new(gcc_modell));
+    }
+
+    /// T-1b: Broker mit Rust-Kette, `rustc` in der Allowlist und `modell` als Simulator.
+    pub fn mit_rust(&mut self, modell: RustSimulator) {
+        self.version = BROKER_RUST.into();
+        self.programme.push("rustc".into());
+        self.rust_simulator = Some(modell);
     }
 
     /// Allowlist als Programmnamen (wie aus `hello`).

@@ -1,0 +1,171 @@
+diff --git a/crates/proxy-tasks/tests/endzustaende.rs b/crates/proxy-tasks/tests/endzustaende.rs
+new file mode 100644
+index 0000000..adcccc1
+--- /dev/null
++++ b/crates/proxy-tasks/tests/endzustaende.rs
+@@ -0,0 +1,164 @@
++//! Integration tests for final task states.
++//!
++//! This test verifies that final states of the task state machine are truly final:
++//! - For each final state with `is_final()` the `allowed_targets()` is empty and 
++//!   `can_transition_to` returns false for all states in ALL_STATES
++//! - `is_final()` is exactly true for COMPLETED, COMPLETED_WITH_WARNINGS, FAILED and CANCELLED
++//! - Transitions from a CANCELLED task fail via the TaskManager
++
++use proxy_tasks::{TaskError, TaskManager, TaskState, ALL_STATES, Principal};
++use std::collections::HashSet;
++
++fn manager() -> (tempfile::TempDir, TaskManager) {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let store = proxy_store::Store::open(&dir.path().join("tasks.db")).expect("open store");
++    (dir, TaskManager::new(store).expect("task manager"))
++}
++
++fn user() -> Principal {
++    Principal::User("tester".into())
++}
++
++#[test]
++fn final_states_are_terminal() {
++    // Verify that for each final state with `is_final()` the `allowed_targets()` is empty
++    // and `can_transition_to` returns false for all states in ALL_STATES
++    
++    let (_d, mut m) = manager();
++    
++    // Test all final states explicitly
++    let final_states = [
++        TaskState::Completed,
++        TaskState::CompletedWithWarnings,
++        TaskState::Failed,
++        TaskState::Cancelled,
++    ];
++    
++    for &final_state in &final_states {
++        // Verify that is_final() returns true for these specific states
++        assert!(final_state.is_final(), "Expected {} to be final", final_state);
++        
++        // Verify that allowed_targets() is empty for final states
++        assert!(
++            final_state.allowed_targets().is_empty(),
++            "Expected {} to have empty allowed_targets",
++            final_state
++        );
++        
++        // Verify that can_transition_to returns false for all states
++        for &target in &ALL_STATES {
++            assert!(
++                !final_state.can_transition_to(target),
++                "Expected {} not to be able to transition to {}, but it could",
++                final_state,
++                target
++            );
++        }
++    }
++    
++    // Verify that non-final states do NOT have empty allowed_targets
++    let non_final_states: Vec<TaskState> = ALL_STATES
++        .iter()
++        .cloned()
++        .filter(|&state| !state.is_final())
++        .collect();
++    
++    for &non_final_state in &non_final_states {
++        assert!(
++            !non_final_state.allowed_targets().is_empty(),
++            "Expected {} to have non-empty allowed_targets",
++            non_final_state
++        );
++    }
++}
++
++#[test]
++fn cancelled_tasks_cannot_transition() {
++    // Verify that transitions from a CANCELLED task fail via the TaskManager
++    
++    let (_d, mut m) = manager();
++    
++    // Create a task and drive it to CANCELLED state
++    m.create("test-task", "Test task for cancellation", None, &[], &user())
++        .expect("create task");
++        
++    // Drive the task through states to reach CANCELLED
++    let sys = Principal::System;
++    m.transition("test-task", TaskState::Analyzing, Default::default(), &sys)
++        .expect("transition to analyzing");
++    m.transition("test-task", TaskState::Planning, Default::default(), &sys)
++        .expect("transition to planning");
++    m.transition("test-task", TaskState::AwaitingApproval, Default::default(), &sys)
++        .expect("transition to awaiting approval");
++        
++    // Cancel the task
++    m.transition("test-task", TaskState::Cancelled, Default::default(), &sys)
++        .expect("cancel task");
++    
++    // Verify that the task is now in CANCELLED state
++    let task = m.get("test-task").expect("get task");
++    assert_eq!(task.state, TaskState::Cancelled);
++    
++    // Try to transition from CANCELLED to all other states - these should all fail
++    for &target_state in &ALL_STATES {
++        if target_state != TaskState::Cancelled {
++            let result = m.transition("test-task", target_state, Default::default(), &sys);
++            assert!(
++                matches!(result, Err(TaskError::TransitionNotAllowed { .. })),
++                "Expected transition from CANCELLED to {} to fail, but got: {:?}",
++                target_state,
++                result
++            );
++        }
++    }
++}
++
++#[test]
++fn is_final_exactly_for_expected_states() {
++    // Verify that `is_final()` is exactly true for COMPLETED, COMPLETED_WITH_WARNINGS, FAILED and CANCELLED
++    
++    let expected_final = [
++        TaskState::Completed,
++        TaskState::CompletedWithWarnings,
++        TaskState::Failed,
++        TaskState::Cancelled,
++    ];
++    
++    let expected_non_final: Vec<TaskState> = ALL_STATES
++        .iter()
++        .cloned()
++        .filter(|&state| !expected_final.contains(&state))
++        .collect();
++    
++    // All expected final states should return true for is_final()
++    for &state in &expected_final {
++        assert!(state.is_final(), "Expected {} to be final", state);
++    }
++    
++    // All other states should return false for is_final()
++    for &state in &expected_non_final {
++        assert!(!state.is_final(), "Expected {} not to be final", state);
++    }
++}
++
++#[test]
++fn allowed_targets_empty_for_final_states() {
++    // Verify that all final states have empty allowed_targets
++    
++    let final_states = [
++        TaskState::Completed,
++        TaskState::CompletedWithWarnings,
++        TaskState::Failed,
++        TaskState::Cancelled,
++    ];
++    
++    for &state in &final_states {
++        let targets = state.allowed_targets();
++        assert!(
++            targets.is_empty(),
++            "Expected {} to have empty allowed_targets, but got {:?}",
++            state,
++            targets
++        );
++    }
++}
+\ No newline at end of file

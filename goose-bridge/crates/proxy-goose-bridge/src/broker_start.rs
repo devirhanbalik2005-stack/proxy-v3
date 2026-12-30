@@ -26,6 +26,7 @@ use proxy_sandbox::harness::{BrokerInfo, SandboxDienst};
 use proxy_sandbox::launcher::{Broker, BrokerStart, PipeTransport};
 use proxy_sandbox::protokoll::Programmname;
 use proxy_sandbox::pruefling::{DateiAblage, PrueflingAblage};
+use proxy_sandbox::rustpaket::RustOrt;
 use proxy_tasks::TaskManager;
 
 /// Frist bis `BEREIT` des Brokers.
@@ -44,10 +45,16 @@ struct Zugang {
     programme: Vec<Programmname>,
     info: BrokerInfo,
     ablage: Option<DateiAblage>,
+    /// T-1b: aus der Konfiguration, mit der dieser Broker läuft.
+    rust: Result<Option<RustOrt>, String>,
     _broker: Broker,
 }
 
 impl BrokerZugang for Zugang {
+    fn rust_ort(&self) -> Result<Option<RustOrt>, String> {
+        self.rust.clone()
+    }
+
     fn verbinden(&mut self, _tm: &mut TaskManager) -> Result<Verbindung<'_>, String> {
         Ok(Verbindung {
             dienst: &mut self.client,
@@ -147,7 +154,11 @@ impl BrokerQuelle for LauncherQuelle {
         let (client, hello) = broker
             .verbinden(Some(&anker.anker()))
             .map_err(|e| format!("sandbox broker not reachable: {e}"))?;
+        let rust = std::fs::read(&a.konfig)
+            .map_err(|e| format!("--broker-konfig not readable: {e}"))
+            .and_then(|k| RustOrt::aus_konfig(&k, hello.konfig_sha256.as_str()));
         Ok(Box::new(Zugang {
+            rust,
             info: BrokerInfo {
                 version: hello.broker.clone(),
                 konfig_sha256: hello.konfig_sha256.as_str().to_owned(),

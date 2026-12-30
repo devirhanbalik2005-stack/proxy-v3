@@ -1,0 +1,115 @@
+diff --git a/Cargo.toml b/Cargo.toml
+index fa2105a..1c445b3 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -8,6 +8,11 @@ members = [
+ ]
+ resolver = "2"
+ 
++[profile.release]
++opt-level = 3
++lto = true
++strip = true
++
+ [workspace.package]
+ version = "0.1.0"
+ edition = "2021"
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..eb7090f 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -20,7 +20,7 @@ use proxy_tasks::TaskManager;
+ 
+ pub const USAGE: &str = "\
+ usage:
+-  proxy status --db <file>
++  proxy status --db <file> [--state <STATE>]
+   proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
+   proxy --version | --help
+ 
+@@ -75,7 +75,7 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+ }
+ 
+ fn status(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+-    let opts = options(args, &["db"])?;
++    let opts = options(args, &["db", "state"])?;
+     let db = need(&opts, "db")?;
+     if !Path::new(db).is_file() {
+         // Never create a new database as a side effect of a status query.
+@@ -86,12 +86,32 @@ fn status(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+     let chain = store.verify_chain();
+     let tm = TaskManager::new(store).map_err(|e| e.to_string())?;
+     let projection = tm.projection_matches_events().map_err(|e| e.to_string())?;
++    
++    // Check if a state filter was provided
++    let filter_state = get(&opts, "state");
++    
++    // Validate that the provided state is valid if it's specified
++    if let Some(filter) = filter_state {
++        if !proxy_tasks::TaskState::ALL_STATES.iter().any(|st| st.as_str() == filter) {
++            return Err(format!("unknown task state: {filter}"));
++        }
++    }
++    
+     let tasks: Vec<serde_json::Value> = tm
+         .list()
+         .map_err(|e| e.to_string())?
+         .into_iter()
+-        .map(|t| serde_json::json!({ "id": t.id, "state": t.state.as_str(), "title": t.title }))
++        .filter_map(|t| {
++            // If a state filter is provided, only include tasks with that state
++            if let Some(filter) = filter_state {
++                if t.state.as_str() != filter {
++                    return None; // Skip tasks that don't match the filter
++                }
++            }
++            Some(serde_json::json!({ "id": t.id, "state": t.state.as_str(), "title": t.title }))
++        })
+         .collect();
++    
+     let ok = integrity && chain.is_ok() && projection;
+     let report = serde_json::json!({
+         "ok": ok,
+diff --git a/crates/proxy-cli/tests/cli.rs b/crates/proxy-cli/tests/cli.rs
+index 47945c2..5fc0fa9 100644
+--- a/crates/proxy-cli/tests/cli.rs
++++ b/crates/proxy-cli/tests/cli.rs
+@@ -23,6 +23,38 @@ fn version_help_and_usage_errors() {
+     assert_eq!(call(&["status"]).0, 1);
+     assert_eq!(call(&["status", "--db"]).0, 1);
+     assert_eq!(call(&["status", "--bogus", "x"]).0, 1);
++    assert_eq!(call(&["status", "--db", "dummy.db", "--state", "INVALID_STATE"]).0, 1);
++}
++
++#[test]
++fn status_with_state_filter() {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let db = dir.path().join("p.db");
++    {
++        let mut tm = TaskManager::new(Store::open(&db).expect("open")).expect("tm");
++        tm.create("t1", "first", None, &[], &Principal::User("owner".into()))
++            .expect("create");
++        tm.create("t2", "second", None, &[], &Principal::User("owner".into()))
++            .expect("create");
++    }
++    let path = db.to_string_lossy().into_owned();
++    
++    // Test without state filter - should return all tasks
++    let (code, out, _) = call(&["status", "--db", &path]);
++    assert_eq!(code, 0, "{out}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
++    assert_eq!(v["tasks"].as_array().unwrap().len(), 2);
++    
++    // Test with valid state filter
++    let (code, out, _) = call(&["status", "--db", &path, "--state", "CREATED"]);
++    assert_eq!(code, 0, "{out}");
++    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
++    assert_eq!(v["tasks"].as_array().unwrap().len(), 2);
++    
++    // Test with invalid state filter - should return error
++    let (code, _, err) = call(&["status", "--db", &path, "--state", "INVALID_STATE"]);
++    assert_eq!(code, 1);
++    assert!(err.contains("unknown task state"));
+ }
+ 
+ #[test]

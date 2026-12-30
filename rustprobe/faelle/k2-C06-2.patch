@@ -1,0 +1,17 @@
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..e723c20 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -35,7 +35,11 @@ fn options<'a>(args: &'a [String], known: &[&str]) -> Result<Vec<(&'a str, &'a s
+         let name = k
+             .strip_prefix("--")
+             .filter(|n| known.contains(n))
+-            .ok_or_else(|| format!("unknown argument {k:?}"))?;
++            .ok_or_else(|| {
++                // Format the allowed options as a comma-separated list
++                let allowed = known.join(", ");
++                format!("unknown argument {k:?} (allowed: {allowed})")
++            })?;
+         let v = it.next().ok_or_else(|| format!("--{name} needs a value"))?;
+         if out.iter().any(|(n, _)| *n == name) {
+             return Err(format!("--{name} given twice"));

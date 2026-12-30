@@ -1,0 +1,119 @@
+diff --git a/crates/proxy-tasks/tests/endzustaende.rs b/crates/proxy-tasks/tests/endzustaende.rs
+new file mode 100644
+index 0000000..3660960
+--- /dev/null
++++ b/crates/proxy-tasks/tests/endzustaende.rs
+@@ -0,0 +1,112 @@
++//! Integration test for final task states to ensure they are truly terminal.
++
++use proxy_tasks::{TaskError, TaskManager, TaskState, ALL_STATES};
++use std::collections::HashSet;
++
++fn manager() -> (tempfile::TempDir, TaskManager) {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let store = proxy_store::Store::open(&dir.path().join("tasks.db")).expect("open store");
++    (dir, TaskManager::new(store).expect("task manager"))
++}
++
++#[test]
++fn final_states_are_terminal() {
++    // Test that for every final state, allowed_targets() is empty
++    for &state in ALL_STATES.iter() {
++        if state.is_final() {
++            assert!(
++                state.allowed_targets().is_empty(),
++                "Final state {:?} should have no allowed targets",
++                state
++            );
++        }
++    }
++
++    // Test that can_transition_to returns false for all states from final states
++    for &final_state in [
++        TaskState::Completed,
++        TaskState::CompletedWithWarnings,
++        TaskState::Failed,
++        TaskState::Cancelled,
++    ] {
++        assert!(
++            final_state.allowed_targets().is_empty(),
++            "Final state {:?} should have no allowed targets",
++            final_state
++        );
++        
++        for &target in ALL_STATES.iter() {
++            assert!(
++                !final_state.can_transition_to(target),
++                "Final state {:?} should not be able to transition to {:?}",
++                final_state,
++                target
++            );
++        }
++    }
++}
++
++#[test]
++fn only_correct_states_are_final() {
++    // Test that is_final() returns true exactly for COMPLETED, COMPLETED_WITH_WARNINGS, FAILED, and CANCELLED
++    let final_states = [
++        TaskState::Completed,
++        TaskState::CompletedWithWarnings,
++        TaskState::Failed,
++        TaskState::Cancelled,
++    ];
++    
++    let all_states: HashSet<TaskState> = ALL_STATES.iter().cloned().collect();
++    let final_states_set: HashSet<TaskState> = final_states.iter().cloned().collect();
++    
++    // Check that exactly the expected states are final
++    for &state in ALL_STATES.iter() {
++        if final_states_set.contains(&state) {
++            assert!(state.is_final(), "State {:?} should be final", state);
++        } else {
++            assert!(!state.is_final(), "State {:?} should not be final", state);
++        }
++    }
++}
++
++#[test]
++fn transitions_from_cancelled_task_fail() {
++    // Test that any transition from a CANCELLED task fails via TaskManager
++    let (_d, mut m) = manager();
++    
++    // Create a task and cancel it
++    let task_id = "test-task";
++    m.create(task_id, "Test Task", None, &[], &proxy_tasks::Principal::System)
++        .expect("create task");
++    
++    // Drive to CANCELLED state
++    m.transition(
++        task_id,
++        TaskState::Cancelled,
++        proxy_tasks::TransitionInput::default(),
++        &proxy_tasks::Principal::System,
++    ).expect("cancel task");
++    
++    // Verify the task is in CANCELLED state
++    let task = m.get(task_id).expect("get task");
++    assert_eq!(task.state, TaskState::Cancelled);
++    
++    // Try to transition from CANCELLED to any other state - should fail
++    for &target_state in ALL_STATES.iter() {
++        if target_state != TaskState::Cancelled {
++            let result = m.transition(
++                task_id,
++                target_state,
++                proxy_tasks::TransitionInput::default(),
++                &proxy_tasks::Principal::System,
++            );
++            
++            assert!(
++                matches!(result, Err(TaskError::TransitionNotAllowed { .. })),
++                "Transition from CANCELLED to {:?} should fail, but got: {:?}",
++                target_state,
++                result
++            );
++        }
++    }
++}
+\ No newline at end of file

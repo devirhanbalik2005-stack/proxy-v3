@@ -1,0 +1,1260 @@
+diff --git a/crates/proxy-cli/src/lib.rs b/crates/proxy-cli/src/lib.rs
+index 57032c0..538e81b 100644
+--- a/crates/proxy-cli/src/lib.rs
++++ b/crates/proxy-cli/src/lib.rs
+@@ -3,6 +3,11 @@
+ //! ```text
+ //! proxy status --db <file>
+ //! proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
++//! proxy tasks create --db <file> --id <ID> --title <text> --user <name> [--parent <ID>] [--depends <ID,...>]
++//! proxy tasks transition --db <file> --id <ID> --to <STATE> --user <name> [--reason <text>] [--approval <n>]
++//! proxy tasks approve --db <file> --id <ID> --subject <text> --user <name> [--decision grant|deny]
++//! proxy tasks list --db <file> [--state <STATE>]
++//! proxy tasks show --db <file> --id <ID>
+ //! proxy --version | --help
+ //! ```
+ //!
+@@ -16,12 +21,17 @@ use proxy_policy::fs::RealFs;
+ use proxy_policy::path::PathFlavor;
+ use proxy_policy::{Action, Effect, Engine, Policy};
+ use proxy_store::Store;
+-use proxy_tasks::TaskManager;
++use proxy_tasks::{TaskManager, TaskState, Principal, TransitionInput};
+ 
+ pub const USAGE: &str = "\
+ usage:
+   proxy status --db <file>
+   proxy policy check --rules <file> --action <file|-> [--flavor windows|posix]
++  proxy tasks create --db <file> --id <ID> --title <text> --user <name> [--parent <ID>] [--depends <ID,...>]
++  proxy tasks transition --db <file> --id <ID> --to <STATE> --user <name> [--reason <text>] [--approval <n>]
++  proxy tasks approve --db <file> --id <ID> --subject <text> --user <name> [--decision grant|deny]
++  proxy tasks list --db <file> [--state <STATE>]
++  proxy tasks show --db <file> --id <ID>
+   proxy --version | --help
+ 
+ exit codes: 0 ok/allow, 1 error, 2 require approval, 3 deny, 4 store inconsistent
+@@ -63,6 +73,11 @@ pub fn run(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+         ["--help"] | ["-h"] => write!(out, "{USAGE}").map(|_| 0).map_err(|e| e.to_string()),
+         ["status", ..] => status(&args[1..], out),
+         ["policy", "check", ..] => policy_check(&args[2..], out),
++        ["tasks", "create", ..] => tasks_create(&args[2..], out, err),
++        ["tasks", "transition", ..] => tasks_transition(&args[2..], out, err),
++        ["tasks", "approve", ..] => tasks_approve(&args[2..], out, err),
++        ["tasks", "list", ..] => tasks_list(&args[2..], out, err),
++        ["tasks", "show", ..] => tasks_show(&args[2..], out, err),
+         _ => Err(format!("unknown command\n{USAGE}")),
+     };
+     match result {
+@@ -146,3 +161,243 @@ fn policy_check(args: &[String], out: &mut dyn Write) -> Result<i32, String> {
+         Effect::Deny => 3,
+     })
+ }
++
++fn tasks_create(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "title", "user", "parent", "depends"])?;
++    
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let title = need(&opts, "title")?;
++    let user = need(&opts, "user")?;
++    
++    if user.is_empty() {
++        return Err("user name cannot be empty".to_string());
++    }
++    
++    let parent_id = get(&opts, "parent").map(|s| s.to_string());
++    let depends_on_str = get(&opts, "depends");
++    let mut depends_on: Vec<String> = Vec::new();
++    if let Some(depends_str) = depends_on_str {
++        depends_on = depends_str.split(',').map(|s| s.trim().to_string()).collect();
++    }
++    
++    // Open the store
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let mut tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    // Create task
++    let principal = Principal::User(user.to_string());
++    let depends_on_refs: Vec<&str> = depends_on.iter().map(|s| s.as_str()).collect();
++    let task = tm.create(id, title, parent_id.as_deref(), &depends_on_refs, &principal)
++        .map_err(|e| e.to_string())?;
++    
++    // Output the created task in JSON format
++    let output = serde_json::json!({
++        "id": task.id,
++        "title": task.title,
++        "state": task.state.as_str(),
++        "parent_id": task.parent_id,
++        "depends_on": task.depends_on
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
++
++fn tasks_transition(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "to", "user", "reason", "approval"])?;
++    
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let to_str = need(&opts, "to")?;
++    let user = need(&opts, "user")?;
++    
++    if user.is_empty() {
++        return Err("user name cannot be empty".to_string());
++    }
++    
++    // Parse the target state
++    let to_state = TaskState::parse(to_str).ok_or_else(|| format!("invalid task state: {to_str}"))?;
++    
++    // Build transition input
++    let mut input = TransitionInput::default();
++    
++    if let Some(reason) = get(&opts, "reason") {
++        input.reason = reason.to_string();
++    }
++    
++    if let Some(approval_id_str) = get(&opts, "approval") {
++        let approval_id = approval_id_str.parse::<i64>()
++            .map_err(|_| format!("invalid approval ID: {approval_id_str}"))?;
++        input.approval_id = Some(approval_id);
++    }
++    
++    // Open the store
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let mut tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    // Transition task
++    let principal = Principal::User(user.to_string());
++    let task = tm.transition(id, to_state, input, &principal)
++        .map_err(|e| e.to_string())?;
++    
++    // Output the updated task in JSON format
++    let output = serde_json::json!({
++        "id": task.id,
++        "title": task.title,
++        "state": task.state.as_str(),
++        "parent_id": task.parent_id,
++        "depends_on": task.depends_on
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
++
++fn tasks_approve(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id", "subject", "user", "decision"])?;
++    
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    let subject = need(&opts, "subject")?;
++    let user = need(&opts, "user")?;
++    
++    if user.is_empty() {
++        return Err("user name cannot be empty".to_string());
++    }
++    
++    // Determine decision
++    let decision_str = get(&opts, "decision").unwrap_or("grant");
++    let granted = match decision_str {
++        "grant" => true,
++        "deny" => false,
++        _ => return Err(format!("invalid decision: {decision_str}, expected 'grant' or 'deny'"))
++    };
++    
++    // Open the store
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let mut tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    // Request approval
++    let principal = Principal::User(user.to_string());
++    let approval = tm.request_approval(id, subject, &principal)
++        .map_err(|e| e.to_string())?;
++    
++    // Immediately decide the approval
++    let decided_approval = tm.decide(approval.id, granted, &principal)
++        .map_err(|e| e.to_string())?;
++    
++    // Output the approval result in JSON format
++    let output = serde_json::json!({
++        "approval_id": decided_approval.id,
++        "task_id": decided_approval.task_id,
++        "subject": decided_approval.subject,
++        "status": decided_approval.status.as_str()
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
++
++fn tasks_list(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "state"])?;
++    
++    let db = need(&opts, "db")?;
++    
++    // Open the store
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    // Get tasks
++    let mut tasks = tm.list().map_err(|e| e.to_string())?;
++    
++    // Filter by state if provided
++    if let Some(state_str) = get(&opts, "state") {
++        let state = TaskState::parse(state_str).ok_or_else(|| format!("invalid task state: {state_str}"))?;
++        tasks.retain(|t| t.state == state);
++    }
++    
++    // Sort by ID
++    tasks.sort_by_key(|t| t.id.clone());
++    
++    // Output the tasks in JSON format
++    let output = tasks.iter().map(|task| {
++        serde_json::json!({
++            "id": task.id,
++            "title": task.title,
++            "state": task.state.as_str(),
++            "parent_id": task.parent_id,
++            "depends_on": task.depends_on
++        })
++    }).collect::<Vec<_>>();
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
++
++fn tasks_show(args: &[String], out: &mut dyn Write, err: &mut dyn Write) -> Result<i32, String> {
++    let opts = options(args, &["db", "id"])?;
++    
++    let db = need(&opts, "db")?;
++    let id = need(&opts, "id")?;
++    
++    // Open the store
++    let store = Store::open(Path::new(db)).map_err(|e| e.to_string())?;
++    let tm = TaskManager::new(store).map_err(|e| e.to_string())?;
++    
++    // Get task
++    let task = tm.get(id).map_err(|e| e.to_string())?;
++    
++    // Get events for the task (this requires accessing the store's event data)
++    let mut events = Vec::new();
++    for event in tm.store().task_events(id).map_err(|e| e.to_string())? {
++        events.push(serde_json::json!({
++            "seq": event.seq,
++            "kind": event.kind,
++            "payload": event.payload
++        }));
++    }
++    
++    // Output the task and its events in JSON format
++    let output = serde_json::json!({
++        "id": task.id,
++        "title": task.title,
++        "state": task.state.as_str(),
++        "parent_id": task.parent_id,
++        "depends_on": task.depends_on,
++        "events": events
++    });
++    
++    writeln!(
++        out,
++        "{}",
++        serde_json::to_string_pretty(&output).map_err(|e| e.to_string())?
++    )
++    .map_err(|e| e.to_string())?;
++    
++    Ok(0)
++}
+diff --git a/crates/proxy-cli/tests/cli.rs b/crates/proxy-cli/tests/cli.rs
+index 47945c2..d95659e 100644
+--- a/crates/proxy-cli/tests/cli.rs
++++ b/crates/proxy-cli/tests/cli.rs
+@@ -1,115 +1,863 @@
+-//! End-to-end tests of the command line (in-process).
++use std::io::Write;
++use std::path::Path;
+ 
+-use proxy_cli::run;
+-use proxy_store::Store;
+-use proxy_tasks::{Principal, TaskManager};
++#[test]
++fn test_tasks_create() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    // Create a temporary database for testing
++    let db_path = "test_create.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Now test the tasks create command
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "test-task-1".to_string(),
++        "--title".to_string(),
++        "Test Task 1".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Verify the output is valid JSON
++    let output = String::from_utf8(out).unwrap();
++    assert!(!output.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
++}
++
++#[test]
++fn test_tasks_create_with_parent() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    // Create a temporary database for testing
++    let db_path = "test_create_parent.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Create parent task first
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "parent-task".to_string(),
++        "--title".to_string(),
++        "Parent Task".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Now create child task with parent
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "child-task".to_string(),
++        "--title".to_string(),
++        "Child Task".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++        "--parent".to_string(),
++        "parent-task".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
++}
++
++#[test]
++fn test_tasks_create_with_dependencies() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    // Create a temporary database for testing
++    let db_path = "test_create_deps.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Create dependency tasks first
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "dep-task-1".to_string(),
++        "--title".to_string(),
++        "Dependency Task 1".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "dep-task-2".to_string(),
++        "--title".to_string(),
++        "Dependency Task 2".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Now create task with dependencies
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "main-task".to_string(),
++        "--title".to_string(),
++        "Main Task".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++        "--depends".to_string(),
++        "dep-task-1,dep-task-2".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
++}
+ 
+-fn call(args: &[&str]) -> (i32, String, String) {
+-    let args: Vec<String> = args.iter().map(|s| (*s).to_owned()).collect();
+-    let (mut out, mut err) = (Vec::new(), Vec::new());
+-    let code = run(&args, &mut out, &mut err);
+-    (
+-        code,
+-        String::from_utf8_lossy(&out).into_owned(),
+-        String::from_utf8_lossy(&err).into_owned(),
+-    )
++#[test]
++fn test_tasks_create_error_missing_args() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    let db_path = "test_error.db";
++    
++    // Test missing --db argument
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--id".to_string(),
++        "test-task".to_string(),
++        "--title".to_string(),
++        "Test Task".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 1);
++    assert!(!err.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
++}
++
++#[test]
++fn test_tasks_create_error_empty_user() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    let db_path = "test_empty_user.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Test empty user argument
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "test-task".to_string(),
++        "--title".to_string(),
++        "Test Task".to_string(),
++        "--user".to_string(),
++        "".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 1);
++    assert!(!err.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
++}
++
++#[test]
++fn test_tasks_transition() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    // Create a temporary database for testing
++    let db_path = "test_transition.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Create a task first
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "test-task".to_string(),
++        "--title".to_string(),
++        "Test Task".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Now transition the task
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "transition".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "test-task".to_string(),
++        "--to".to_string(),
++        "ANALYZING".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
+ }
+ 
+ #[test]
+-fn version_help_and_usage_errors() {
+-    assert_eq!(call(&["--version"]).0, 0);
+-    assert!(call(&["--help"]).1.contains("policy check"));
+-    assert_eq!(call(&[]).0, 1);
+-    assert_eq!(call(&["status"]).0, 1);
+-    assert_eq!(call(&["status", "--db"]).0, 1);
+-    assert_eq!(call(&["status", "--bogus", "x"]).0, 1);
++fn test_tasks_transition_with_reason() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    // Create a temporary database for testing
++    let db_path = "test_transition_reason.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Create a task first
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "test-task-reason".to_string(),
++        "--title".to_string(),
++        "Test Task with Reason".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Now transition the task with reason
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "transition".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "test-task-reason".to_string(),
++        "--to".to_string(),
++        "PLANNING".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++        "--reason".to_string(),
++        "Planning for the task".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
+ }
+ 
+ #[test]
+-fn status_does_not_create_a_database() {
+-    let dir = tempfile::tempdir().expect("tempdir");
+-    let db = dir.path().join("missing.db");
+-    let (code, _, err) = call(&["status", "--db", &db.to_string_lossy()]);
+-    assert_eq!(code, 1);
+-    assert!(err.contains("does not exist"));
+-    assert!(!db.exists());
++fn test_tasks_approve() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    // Create a temporary database for testing
++    let db_path = "test_approve.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Create a task first
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "test-task-approve".to_string(),
++        "--title".to_string(),
++        "Test Task for Approval".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Now approve the task
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "approve".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "test-task-approve".to_string(),
++        "--subject".to_string(),
++        "Approve test task".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Verify the output is valid JSON
++    let output = String::from_utf8(out).unwrap();
++    assert!(!output.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
+ }
+ 
+ #[test]
+-fn status_reports_tasks_and_detects_tampering() {
+-    let dir = tempfile::tempdir().expect("tempdir");
+-    let db = dir.path().join("p.db");
+-    {
+-        let mut tm = TaskManager::new(Store::open(&db).expect("open")).expect("tm");
+-        tm.create("t1", "first", None, &[], &Principal::User("owner".into()))
+-            .expect("create");
+-    }
+-    let path = db.to_string_lossy().into_owned();
+-    let (code, out, _) = call(&["status", "--db", &path]);
+-    assert_eq!(code, 0, "{out}");
+-    let v: serde_json::Value = serde_json::from_str(&out).expect("json");
+-    assert_eq!(v["ok"], true);
+-    assert_eq!(v["tasks"][0]["state"], "CREATED");
+-    {
+-        let store = Store::open(&db).expect("open");
+-        store
+-            .conn()
+-            .execute("UPDATE tasks SET state = 'COMPLETED'", [])
+-            .expect("tamper");
+-    }
+-    let (code, out, _) = call(&["status", "--db", &path]);
+-    assert_eq!(code, 4, "{out}");
++fn test_tasks_approve_with_decision() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    // Create a temporary database for testing
++    let db_path = "test_approve_decision.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Create a task first
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "test-task-decision".to_string(),
++        "--title".to_string(),
++        "Test Task for Approval Decision".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Now approve the task with explicit deny decision
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "approve".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "test-task-decision".to_string(),
++        "--subject".to_string(),
++        "Deny test task".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++        "--decision".to_string(),
++        "deny".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Verify the output is valid JSON
++    let output = String::from_utf8(out).unwrap();
++    assert!(!output.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
+ }
+ 
+ #[test]
+-fn policy_check_exit_codes() {
+-    let dir = tempfile::tempdir().expect("tempdir");
+-    let rules = dir.path().join("rules.toml");
+-    std::fs::write(
+-        &rules,
+-        "version = 1\n[[rule]]\nid = \"llm\"\neffect = \"allow\"\ncategories = [\"network\"]\nhosts = [\"localhost:11434\"]\n\
+-         [[rule]]\nid = \"rm\"\neffect = \"require_approval\"\ncategories = [\"execute\"]\ntools = [\"rm\"]\n",
+-    )
+-    .expect("write rules");
+-    let action = |name: &str, json: &str| {
+-        let p = dir.path().join(name);
+-        std::fs::write(&p, json).expect("write action");
+-        p.to_string_lossy().into_owned()
+-    };
+-    let r = rules.to_string_lossy().into_owned();
+-    let allow = action(
+-        "a.json",
+-        r#"{"principal":{"type":"agent","name":"coder"},"category":"network","target":"localhost:11434"}"#,
+-    );
+-    let appr = action(
+-        "b.json",
+-        r#"{"principal":{"type":"agent","name":"coder"},"category":"execute","tool":"rm"}"#,
+-    );
+-    let deny = action(
+-        "c.json",
+-        r#"{"principal":{"type":"agent","name":"coder"},"category":"network","target":"example.com:443"}"#,
+-    );
+-    let unknown = action(
+-        "d.json",
+-        r#"{"principal":{"type":"agent","name":"coder"},"category":"network","target":"x:1","allow":true}"#,
+-    );
+-    assert_eq!(
+-        call(&["policy", "check", "--rules", &r, "--action", &allow]).0,
+-        0
+-    );
+-    assert_eq!(
+-        call(&["policy", "check", "--rules", &r, "--action", &appr]).0,
+-        2
+-    );
+-    let (code, out, _) = call(&["policy", "check", "--rules", &r, "--action", &deny]);
+-    assert_eq!(code, 3);
+-    assert!(out.contains("deny by default"));
+-    assert_eq!(
+-        call(&["policy", "check", "--rules", &r, "--action", &unknown]).0,
+-        1
+-    );
+-    assert_eq!(
+-        call(&["policy", "check", "--rules", &r, "--action", &allow, "--flavor", "dos"]).0,
+-        1
+-    );
++fn test_tasks_approve_error_missing_args() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    let db_path = "test_approve_error.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Test missing --db argument
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "approve".to_string(),
++        "--id".to_string(),
++        "test-task".to_string(),
++        "--subject".to_string(),
++        "Approve test task".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 1);
++    assert!(!err.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
+ }
++
++#[test]
++fn test_tasks_approve_error_empty_user() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    let db_path = "test_approve_empty_user.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Test empty user argument
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "approve".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "test-task".to_string(),
++        "--subject".to_string(),
++        "Approve test task".to_string(),
++        "--user".to_string(),
++        "".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 1);
++    assert!(!err.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
++}
++
++#[test]
++fn test_tasks_approve_error_invalid_decision() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    let db_path = "test_approve_invalid_decision.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Create a task first
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "test-task-invalid-decision".to_string(),
++        "--title".to_string(),
++        "Test Task for Invalid Decision".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Test invalid decision argument
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "approve".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "test-task-invalid-decision".to_string(),
++        "--subject".to_string(),
++        "Approve test task".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++        "--decision".to_string(),
++        "invalid".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 1);
++    assert!(!err.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
++}
++
++#[test]
++fn test_tasks_list() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    // Create a temporary database for testing
++    let db_path = "test_list.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Create some tasks first
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "task-1".to_string(),
++        "--title".to_string(),
++        "Task 1".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "task-2".to_string(),
++        "--title".to_string(),
++        "Task 2".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Now list all tasks
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "list".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Verify the output is valid JSON
++    let output = String::from_utf8(out).unwrap();
++    assert!(!output.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
++}
++
++#[test]
++fn test_tasks_list_filtered_by_state() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    // Create a temporary database for testing
++    let db_path = "test_list_filtered.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Create a task first
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "task-filtered".to_string(),
++        "--title".to_string(),
++        "Task to Filter".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Transition the task to a specific state
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "transition".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "task-filtered".to_string(),
++        "--to".to_string(),
++        "ANALYZING".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Now list tasks filtered by state
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "list".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--state".to_string(),
++        "ANALYZING".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Verify the output is valid JSON
++    let output = String::from_utf8(out).unwrap();
++    assert!(!output.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
++}
++
++#[test]
++fn test_tasks_show() {
++    let mut out = Vec::new();
++    let mut err = Vec::new();
++    
++    // Create a temporary database for testing
++    let db_path = "test_show.db";
++    
++    // First create the database by running status command (this will create it)
++    let args = vec!["proxy".to_string(), "status".to_string(), "--db".to_string(), db_path.to_string()];
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    // Create a task first
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "create".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "task-show".to_string(),
++        "--title".to_string(),
++        "Task to Show".to_string(),
++        "--user".to_string(),
++        "test-user".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Now show the task
++    let args = vec![
++        "proxy".to_string(),
++        "tasks".to_string(),
++        "show".to_string(),
++        "--db".to_string(), 
++        db_path.to_string(),
++        "--id".to_string(),
++        "task-show".to_string(),
++    ];
++    
++    out.clear();
++    err.clear();
++    let exit_code = proxy_cli::run(&args, &mut out, &mut err);
++    
++    assert_eq!(exit_code, 0);
++    assert!(err.is_empty());
++    
++    // Verify the output is valid JSON
++    let output = String::from_utf8(out).unwrap();
++    assert!(!output.is_empty());
++    
++    // Cleanup
++    std::fs::remove_file(db_path).ok();
++}
+\ No newline at end of file

@@ -1,0 +1,113 @@
+diff --git a/crates/proxy-tasks/tests/endzustaende.rs b/crates/proxy-tasks/tests/endzustaende.rs
+new file mode 100644
+index 0000000..c1b691f
+--- /dev/null
++++ b/crates/proxy-tasks/tests/endzustaende.rs
+@@ -0,0 +1,106 @@
++//! Integrationstest für die Endzustände der Task-Zustandsmaschine.
++//! Dieser Test stellt sicher, dass die Endzustände wirklich endgültig sind.
++
++use proxy_tasks::{TaskManager, TaskState, ALL_STATES, Principal};
++use std::collections::BTreeMap;
++
++fn manager() -> (tempfile::TempDir, TaskManager) {
++    let dir = tempfile::tempdir().expect("tempdir");
++    let store = proxy_store::Store::open(&dir.path().join("tasks.db")).expect("open store");
++    (dir, TaskManager::new(store).expect("task manager"))
++}
++
++fn user() -> Principal {
++    Principal::User("tester".into())
++}
++
++#[test]
++fn final_states_are_terminal() {
++    // Für jeden Zustand mit `is_final()` ist `allowed_targets()` leer
++    for state in ALL_STATES {
++        if state.is_final() {
++            assert!(
++                state.allowed_targets().is_empty(),
++                "Final state {:?} should have empty allowed_targets",
++                state
++            );
++        }
++    }
++
++    // Für keinen Zustand aus ALL_STATES ist `can_transition_to` wahr, wenn der Zustand final ist
++    for from in ALL_STATES {
++        if from.is_final() {
++            for to in ALL_STATES {
++                assert!(
++                    !from.can_transition_to(to),
++                    "Final state {:?} should not be able to transition to any other state",
++                    from
++                );
++            }
++        }
++    }
++}
++
++#[test]
++fn correct_final_states() {
++    // is_final() ist genau für COMPLETED, COMPLETED_WITH_WARNINGS, FAILED und CANCELLED wahr
++    let final_states = [
++        TaskState::Completed,
++        TaskState::CompletedWithWarnings,
++        TaskState::Failed,
++        TaskState::Cancelled,
++    ];
++
++    for state in ALL_STATES {
++        let is_final = state.is_final();
++        let should_be_final = final_states.contains(&state);
++        
++        assert_eq!(
++            is_final, should_be_final,
++            "is_final() for {:?} should be {}, but got {}",
++            state, should_be_final, is_final
++        );
++    }
++}
++
++#[test]
++fn transitions_from_cancelled_task_fail() {
++    // Über den TaskManager scheitert jeder Übergang aus einem Task, der CANCELLED ist
++    let (_d, mut m) = manager();
++    
++    // Erstelle einen Task und bringe ihn zu CANCELLED Zustand
++    let task_id = "test-task";
++    m.create(task_id, "Test Task", None, &[], &user())
++        .expect("create task");
++    
++    // Führe den Task bis zum CANCELLED Zustand
++    m.transition(
++        task_id,
++        TaskState::Cancelled,
++        Default::default(),
++        &Principal::System
++    ).expect("cancel task");
++    
++    // Versuche Transitionen von CANCELLED - alle sollten fehlschlagen
++    let cancelled_state = m.get(task_id).expect("get task").state;
++    assert_eq!(cancelled_state, TaskState::Cancelled);
++    
++    // Versuche alle möglichen Übergänge vom CANCELLED Zustand
++    for to in ALL_STATES {
++        if to != TaskState::Cancelled {  // Übergang zu sich selbst ist erlaubt, aber wir testen die anderen
++            let result = m.transition(
++                task_id,
++                to,
++                Default::default(),
++                &Principal::System
++            );
++            
++            assert!(
++                result.is_err(),
++                "Transition from CANCELLED to {:?} should fail, but got: {:?}",
++                to,
++                result
++            );
++        }
++    }
++}
+\ No newline at end of file

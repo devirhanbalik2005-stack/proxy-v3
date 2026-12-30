@@ -17,6 +17,7 @@ use std::path::{Path, PathBuf};
 
 use proxy_sandbox::prueflauf::{self, Kettenlauf};
 use proxy_sandbox::pruefplan::Abdeckung;
+use proxy_sandbox::rustkette::stand_lesen;
 use proxy_tasks::write_access::WRITE_ACCESS_REQUESTED;
 use proxy_tasks::{
     ApprovalStatus, CheckStatus, Principal, Task, TaskManager, TaskState, CHECK_PLAN_EVIDENCE,
@@ -42,6 +43,9 @@ pub const FREMD: &str = "  | ";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ergebnis {
     FertigUndGeprueft,
+    /// T-1b: Der Prüfplan enthält ein Rezept für Rust. Der Code ist übersetzt, Tests und Clippy liefen
+    /// nicht; das ist nie „fertig“.
+    NurUebersetzt,
     NichtGeprueft,
     Gescheitert,
     Unterbrochen,
@@ -51,6 +55,7 @@ impl Ergebnis {
     pub fn als_str(self) -> &'static str {
         match self {
             Ergebnis::FertigUndGeprueft => "fertig und geprüft",
+            Ergebnis::NurUebersetzt => "übersetzt, Tests nicht ausgeführt",
             Ergebnis::NichtGeprueft => "nicht geprüft",
             Ergebnis::Gescheitert => "gescheitert",
             Ergebnis::Unterbrochen => "unterbrochen",
@@ -214,6 +219,17 @@ fn lauf_satz(tm: &TaskManager, l: &Kettenlauf, heute_ms: i64) -> Result<String, 
     let bestanden = l.task.state == TaskState::Completed;
     let gescheitert = l.task.state == TaskState::Failed;
     let test = prueflauf::letzter_testlauf(tm, &l.task.id);
+    if let Some(st) = stand_lesen(tm, &l.task.id) {
+        let was = format!("{} von {} Rust-Paketen", st.uebersetzt(), st.pakete.len());
+        return Ok(if bestanden {
+            format!(
+                "{was} übersetzt mit rustc {}, ohne Fehler; Tests und Clippy nicht ausgeführt ({zeit})",
+                saeubern(&st.rustc_version)
+            )
+        } else {
+            format!("Rezept {}: Übersetzen gescheitert ({zeit})", l.rezept)
+        });
+    }
     Ok(match (l.rezept.as_str(), bestanden) {
         (REZEPT_PROGRAMM, true) => {
             format!("Programm gebaut, ohne Fehler und Warnungen des Compilers ({zeit})")
@@ -628,6 +644,16 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
         Some(_) => Some(prueflauf::vorgelegter_plan(tm, wf)?.0),
         None => None,
     };
+    // T-1b: Ein Rezept für Rust übersetzt nur; dann heißt nichts in diesem Bericht „fertig“
+    let rust = plan.as_ref().is_some_and(crate::uebersetzt::im_plan);
+    let (abgeschlossen, belegt) = if rust {
+        (
+            "abgeschlossen",
+            "Der Code ist übersetzt (Tests nicht ausgeführt)",
+        )
+    } else {
+        ("fertig", "Bau und Tests sind bestanden")
+    };
     let (ungedeckt, gedeckt): (Vec<&String>, Vec<&String>) = dateien.iter().partition(|d| {
         plan.as_ref()
             .is_none_or(|p| crate::pruefung::abdeckung(p, d) != Abdeckung::Uebersetzt)
@@ -681,27 +707,64 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
         geprueft.push(lauf_satz(tm, l, beginn_ms)?);
     }
 
+    // T-1b: Was die Rust-Läufe nicht geprüft haben
+    let mut rust_luecken = Vec::new();
+    let mut nicht_uebersetzt = false;
+    for l in gezeigt
+        .iter()
+        .filter(|l| l.task.state == TaskState::Completed)
+    {
+        let Some(st) = stand_lesen(tm, &l.task.id) else {
+            continue;
+        };
+        let pakete = st.ungeprueft();
+        if !pakete.is_empty() {
+            rust_luecken.push(format!(
+                "Diese Rust-Pakete konnte der Prüflauf nicht prüfen: {}.",
+                saeubern_befehl(&pakete.join("; "))
+            ));
+        }
+        let offen = crate::uebersetzt::ungedeckt(&st, &dateien);
+        let offen: Vec<&String> = offen.into_iter().filter(|d| gedeckt.contains(d)).collect();
+        if !offen.is_empty() {
+            nicht_uebersetzt = true;
+            rust_luecken.push(format!(
+                "Diese geänderten Dateien hat der Prüflauf nicht übersetzt: {}.",
+                namen(&offen)
+            ));
+        }
+    }
+
     // Ergebnis
     let blockade = blockade(tm, &schritte)?;
     let mut warum = Vec::new();
     let mut ausgabe = Vec::new();
     let ergebnis = match task.state {
-        s if s.is_successful() && ungedeckt.is_empty() && !schreiben_fehlt => {
-            Ergebnis::FertigUndGeprueft
+        s if s.is_successful() && ungedeckt.is_empty() && !nicht_uebersetzt && !schreiben_fehlt => {
+            if rust {
+                warum.push(
+                    "Der Rust-Code lässt sich übersetzen. Ob die Tests bestehen, ist nicht geprüft: Sie \
+                     liefen nicht, und Clippy auch nicht."
+                        .to_owned(),
+                );
+                Ergebnis::NurUebersetzt
+            } else {
+                Ergebnis::FertigUndGeprueft
+            }
         }
         s if s.is_successful() => {
-            if !ungedeckt.is_empty() {
-                warum.push(
-                    "Bau und Tests sind bestanden, aber sie decken nicht alle geänderten Dateien ab."
-                        .to_owned(),
-                );
+            if !ungedeckt.is_empty() || nicht_uebersetzt {
+                warum.push(if rust {
+                    format!("{belegt}, aber nicht alle geänderten Dateien sind dabei.")
+                } else {
+                    format!("{belegt}, aber sie decken nicht alle geänderten Dateien ab.")
+                });
             }
             if schreiben_fehlt {
-                warum.push(
-                    "Bau und Tests sind bestanden, aber ein Schritt endete mit einem Schreibaufruf, \
-                     der nicht ausgeführt wurde."
-                        .to_owned(),
-                );
+                warum.push(format!(
+                    "{belegt}, aber ein Schritt endete mit einem Schreibaufruf, der nicht ausgeführt \
+                     wurde."
+                ));
             }
             Ergebnis::NichtGeprueft
         }
@@ -723,11 +786,14 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
             let gescheitert =
                 gescheitert || gezeigt.iter().any(|l| l.task.state == TaskState::Failed);
             if gescheitert {
-                warum.push(
-                    "Bau oder Tests sind zuletzt gescheitert, und das Modell hat es nicht \
-                     behoben."
-                        .to_owned(),
-                );
+                warum.push(format!(
+                    "{} zuletzt gescheitert, und das Modell hat es nicht behoben.",
+                    if rust {
+                        "Der letzte Prüflauf ist"
+                    } else {
+                        "Bau oder Tests sind"
+                    }
+                ));
                 if let Some(l) = laeufe
                     .iter()
                     .rev()
@@ -760,7 +826,7 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
                     "Der Auftrag wartet auf Ihre Entscheidung.".to_owned()
                 }
                 TaskState::Ready | TaskState::Running | TaskState::Validating => {
-                    format!("Von {gesamt} Schritten sind {erledigt} fertig.")
+                    format!("Von {gesamt} Schritten sind {erledigt} {abgeschlossen}.")
                 }
                 TaskState::RecoveryRequired => {
                     "Ein Prüflauf in der Sandbox wurde nicht beendet.".to_owned()
@@ -794,6 +860,7 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
             )
         });
     }
+    nicht_geprueft.append(&mut rust_luecken);
     if !texte.is_empty() {
         nicht_geprueft.push(format!(
             "Diese Textdateien prüft kein Prüflauf, bitte ansehen: {}.",
@@ -841,7 +908,7 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
     }
     let test_vom_modell: Vec<String> = dateien
         .iter()
-        .filter(|d| d.starts_with("tests/"))
+        .filter(|d| d.starts_with("tests/") || (rust && d.contains("/tests/")))
         .map(|d| saeubern(d))
         .collect();
     if !test_vom_modell.is_empty() {
@@ -857,8 +924,13 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
         );
     }
     nicht_geprueft.push(
-        "Ob der Auftrag inhaltlich erfüllt ist: Der Prüflauf sagt nur, was ein Test abfragt."
-            .to_owned(),
+        if rust {
+            "Ob der Auftrag inhaltlich erfüllt ist: Der Prüflauf hat nur übersetzt. Bitte die Tests selbst \
+             ausführen."
+        } else {
+            "Ob der Auftrag inhaltlich erfüllt ist: Der Prüflauf sagt nur, was ein Test abfragt."
+        }
+        .to_owned(),
     );
     for t in &schritte {
         for e in tm.store().task_events(&t.id).map_err(fehler)? {
@@ -894,7 +966,7 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
     };
     let minuten = u64::try_from((ende_ms - beginn_ms) / 60_000).unwrap_or_default();
     let aufwand = format!(
-        "{erledigt} von {} fertig, {}, {}{eigene_starts}, {} vom Auftrag bis zum letzten Eintrag, davon {} \
+        "{erledigt} von {} {abgeschlossen}, {}, {}{eigene_starts}, {} vom Auftrag bis zum letzten Eintrag, davon {} \
          Rechenzeit des Modells",
         mehrzahl(gesamt as u64, "Schritt", "Schritten"),
         mehrzahl(aufrufe, "Modellaufruf", "Modellaufrufe"),
@@ -913,7 +985,7 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
             let mut z = vec![format!("Ziel: {}", saeubern(&w.plan.ziel))];
             for (i, s) in w.plan.schritte.iter().enumerate() {
                 let stand = match schritt_tasks.get(&s.id).map(|t| t.state) {
-                    Some(s) if s.is_successful() => "fertig",
+                    Some(s) if s.is_successful() => abgeschlossen,
                     Some(TaskState::NotVerified | TaskState::Failed) => "ohne Nachweis beendet",
                     Some(TaskState::Cancelled) => "abgebrochen",
                     Some(_) => "begonnen",

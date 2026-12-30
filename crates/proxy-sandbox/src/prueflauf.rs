@@ -24,6 +24,10 @@
 //!    Prüf-Task `COMPLETED`, der Prüf-Task zusätzlich mit dem Nachweis `test`. Sonst beide `FAILED`,
 //!    die Ausgabe des Tests steht in `sandbox.test_ausgabe` des Prüf-Task.
 //!
+//! 6. T-1b (ADR-047), Rezept für Rust (Plan Version 6): Statt der GCC-Kette läuft eine Rust-Kette
+//!    ([`crate::rustkette`]), nur über [`ausfuehren_mit`]. PASS heißt dort „übersetzt“; Tests und
+//!    Clippy laufen nicht.
+//!
 //! Das Einlesen der Dateien gehört nicht hierher (siehe [`crate::pruefplan`]): der Aufrufer prüft
 //! Links und Grenzen beim Lesen und übergibt Namen relativ zum Arbeitsordner.
 
@@ -36,11 +40,13 @@ use proxy_tasks::{
 };
 use serde_json::{json, Value};
 
-use crate::gcc::{auftrag_pruefen, gcc_kette_ausfuehren, GccBericht};
+use crate::gcc::{auftrag_pruefen, gcc_kette_ausfuehren, GccAuftrag, GccBericht};
 use crate::harness::{pruefling_starten, BrokerInfo, HarnessFehler, Lauf, SandboxDienst};
 use crate::protokoll::{Ende, Grenzen, JobId, Programmname, Sha256Hex, Warten};
 use crate::pruefling::PrueflingAblage;
 use crate::pruefplan::{dateistand, PlanZiel, Pruefplan, Rezept, Testschritt, PRUEFLING};
+use crate::rustkette::{rust_kette_ausfuehren, RustAuftrag, RustBericht};
+use crate::rustpaket::RustOrt;
 
 /// Name des Nachweises für die gebaute Kette (Referenz: Kettenkennung).
 pub const BUILD_NACHWEIS: &str = "build";
@@ -633,6 +639,61 @@ pub fn ausfuehren<'a>(
     abbruch: &AtomicBool,
     ablage: Option<&mut dyn PrueflingAblage>,
 ) -> Result<Prueflauf, PruefFehler> {
+    ausfuehren_mit(
+        tm, haupt, frei, wahl, vorhanden, dienst, programme, broker, fristen, abbruch, ablage, None,
+    )
+}
+
+/// Der Auftrag eines Prüflaufs: eine GCC-Kette oder (T-1b) eine Rust-Kette.
+enum Kettenauftrag {
+    Gcc(GccAuftrag),
+    Rust(RustAuftrag),
+}
+
+/// Ergebnis der Kette.
+enum Kettenbericht {
+    Gcc(GccBericht),
+    Rust(RustBericht),
+}
+
+impl Kettenauftrag {
+    /// Alle Dateien, die das Rezept liest; ihr Stand ist der des Laufs.
+    fn dateien(&self) -> &[(String, Vec<u8>)] {
+        match self {
+            Kettenauftrag::Gcc(a) => &a.dateien,
+            Kettenauftrag::Rust(a) => &a.dateien,
+        }
+    }
+
+    fn quellen(&self) -> usize {
+        match self {
+            Kettenauftrag::Gcc(a) => a.quellen.len(),
+            Kettenauftrag::Rust(a) => {
+                let quelle = |n: &str| n.ends_with(".rs");
+                a.dateien.iter().filter(|(n, _)| quelle(n)).count()
+            }
+        }
+    }
+}
+
+/// Wie [`ausfuehren`]; `rust`: Ordner der Rust-Werkzeuge aus der Broker-Konfiguration. Ein Rezept für
+/// Rust (T-1b, ADR-047) braucht ihn. Was der Lauf je Paket ergab, steht danach unter
+/// [`crate::rustkette::stand_lesen`]; `gcc_version` nennt bei ihm die Version von `rustc`.
+#[allow(clippy::too_many_arguments)]
+pub fn ausfuehren_mit<'a>(
+    tm: &mut TaskManager,
+    haupt: &str,
+    frei: &Freigegeben,
+    wahl: impl Into<Laufwahl<'a>>,
+    vorhanden: &[(String, Vec<u8>)],
+    dienst: &mut dyn SandboxDienst,
+    programme: &[Programmname],
+    broker: &BrokerInfo,
+    fristen: Fristen,
+    abbruch: &AtomicBool,
+    ablage: Option<&mut dyn PrueflingAblage>,
+    rust: Option<&RustOrt>,
+) -> Result<Prueflauf, PruefFehler> {
     // 1. ohne Ziehung: Rezept, Auftrag, Broker (W-8); bei Testschritt Ablage und Allowlist
     let wahl = wahl.into();
     let r = rezept_waehlen(&frei.plan, wahl.rezept).map_err(PruefFehler::vorher)?;
@@ -653,19 +714,37 @@ pub fn ausfuehren<'a>(
             "ein Programmstart braucht ein Testprogramm",
         ));
     }
-    let a = r
-        .auftrag_einzeln(
-            vorhanden,
-            wahl.testprogramm,
-            fristen.schritt,
-            Some(fristen.kette),
-        )
-        .map_err(PruefFehler::vorher)?;
-    auftrag_pruefen(&a, programme).map_err(PruefFehler::vorher)?;
+    let a = if r.sprache.rust().is_some() {
+        if wahl.testprogramm.is_some() {
+            return Err(PruefFehler::vorher(format!(
+                "Rezept {} hat keine Testprogramme",
+                r.name
+            )));
+        }
+        let ort = rust.ok_or_else(|| {
+            PruefFehler::vorher("die Broker-Konfiguration nennt keinen Ordner fuer rustc")
+        })?;
+        let a = r
+            .rust_auftrag(vorhanden, ort, fristen.schritt, Some(fristen.kette))
+            .map_err(PruefFehler::vorher)?;
+        crate::rustkette::auftrag_pruefen(&a, programme, broker).map_err(PruefFehler::vorher)?;
+        Kettenauftrag::Rust(a)
+    } else {
+        let a = r
+            .auftrag_einzeln(
+                vorhanden,
+                wahl.testprogramm,
+                fristen.schritt,
+                Some(fristen.kette),
+            )
+            .map_err(PruefFehler::vorher)?;
+        auftrag_pruefen(&a, programme).map_err(PruefFehler::vorher)?;
+        Kettenauftrag::Gcc(a)
+    };
     frei.plan
         .broker_pruefen(broker, dienst.garantien().tabelle_version)
         .map_err(PruefFehler::vorher)?;
-    let stand = dateistand(&a.dateien);
+    let stand = dateistand(a.dateien());
 
     // 2. Prüf-Task anlegen und ziehen
     let sys = Principal::System;
@@ -708,8 +787,18 @@ pub fn ausfuehren<'a>(
     };
 
     // 3. Kette
-    match gcc_kette_ausfuehren(tm, &kind, dienst, &a, programme, broker, abbruch) {
-        Ok(bericht) if r.test.is_some() => {
+    let kette = match &a {
+        Kettenauftrag::Gcc(a) => {
+            gcc_kette_ausfuehren(tm, &kind, dienst, a, programme, broker, abbruch)
+                .map(Kettenbericht::Gcc)
+        }
+        Kettenauftrag::Rust(a) => {
+            rust_kette_ausfuehren(tm, &kind, dienst, a, programme, broker, abbruch)
+                .map(Kettenbericht::Rust)
+        }
+    };
+    match kette {
+        Ok(Kettenbericht::Gcc(bericht)) if r.test.is_some() => {
             // 5. AP 4.E-b: Testlauf aus derselben Ziehung
             let (Some(t), Some(ablage)) = (r.test.as_ref(), ablage) else {
                 // vor der Ziehung geprüft; hier nur, damit kein Pfad ohne Ablage weiterläuft
@@ -724,7 +813,7 @@ pub fn ausfuehren<'a>(
                 kind: &kind,
                 rezept: r,
                 name: &name,
-                dateien: &a.dateien,
+                dateien: a.dateien(),
                 test: t,
                 plan_sha256: frei.plan.sha256(),
                 stand: &stand,
@@ -736,14 +825,29 @@ pub fn ausfuehren<'a>(
                     rezept: name.clone(),
                     testprogramm: testprogramm.clone(),
                     dateistand: stand.clone(),
-                    dateien: a.dateien.len(),
-                    quellen: a.quellen.len(),
+                    dateien: a.dateien().len(),
+                    quellen: a.quellen(),
                     ergebnis,
                 }
             })
         }
         Ok(bericht) => {
             // 4. PASS mit Nachweis
+            let (kette_id, version, was) = match bericht {
+                Kettenbericht::Gcc(b) => {
+                    let was = format!("gebaut (GCC {})", b.gcc_version);
+                    (b.kette_id, b.gcc_version, was)
+                }
+                Kettenbericht::Rust(b) => {
+                    let version = format!("rustc {}", b.stand.rustc_version);
+                    let was = format!(
+                        "uebersetzt, Tests nicht ausgefuehrt ({version}, {} von {} Paketen)",
+                        b.stand.uebersetzt(),
+                        b.stand.pakete.len()
+                    );
+                    (b.kette_id, version, was)
+                }
+            };
             let nachweis = |check: &str, reference: &str| Evidence {
                 check: check.to_owned(),
                 status: CheckStatus::Passed,
@@ -754,11 +858,11 @@ pub fn ausfuehren<'a>(
                 TaskState::Completed,
                 TransitionInput {
                     reason: format!(
-                        "Prueflauf {}/{}: Rezept {name} gebaut (GCC {})",
-                        draw.k, draw.max_runs, bericht.gcc_version
+                        "Prueflauf {}/{}: Rezept {name} {was}",
+                        draw.k, draw.max_runs
                     ),
                     evidence: vec![
-                        nachweis(BUILD_NACHWEIS, bericht.kette_id.as_str()),
+                        nachweis(BUILD_NACHWEIS, kette_id.as_str()),
                         nachweis(FILE_STATE_EVIDENCE, stand.as_str()),
                         nachweis(RECIPE_EVIDENCE, &name),
                     ],
@@ -775,11 +879,11 @@ pub fn ausfuehren<'a>(
                 rezept: name.clone(),
                 testprogramm,
                 dateistand: stand.clone(),
-                dateien: a.dateien.len(),
-                quellen: a.quellen.len(),
+                dateien: a.dateien().len(),
+                quellen: a.quellen(),
                 ergebnis: PruefErgebnis::Bestanden {
-                    kette_id: bericht.kette_id,
-                    gcc_version: bericht.gcc_version,
+                    kette_id,
+                    gcc_version: version,
                     nachweis: format!("{kind}:{}", stand.as_str()),
                     test: None,
                 },
@@ -789,11 +893,11 @@ pub fn ausfuehren<'a>(
             rezept: name.clone(),
             testprogramm,
             dateistand: stand,
-            dateien: a.dateien.len(),
-            quellen: a.quellen.len(),
+            dateien: a.dateien().len(),
+            quellen: a.quellen(),
             ergebnis: PruefErgebnis::Gescheitert {
                 // Version 3: Pfade wie im Arbeitsordner; der Event Store behaelt die Ausgabe
-                ausgabe: r.echte_pfade(&letzte_ausgabe(tm, &kind), &a.dateien),
+                ausgabe: r.echte_pfade(&letzte_ausgabe(tm, &kind), a.dateien()),
                 grund,
                 endzustand,
                 test: None,

@@ -1,6 +1,10 @@
 # T-1a (ADR-045): Laeuft rustc im vorhandenen Container? Getrennt vom normalen CI, aendert keinen
 # Produktionscode. Laeuft nur auf GitHub-Runnern, legt ein Wegwerf-AppContainer-Profil an und entfernt es
 # wieder; die Toolchain ist eine Kopie unter "C:\Program Files" (keine Aenderung an Dateirechten).
+#
+# T-1b Schritt 2 (ADR-047), Jobs `faelle` und `pruefweg`: der Pruefweg fuer Rust. `faelle` prueft alle
+# Faelle aus den Messungen hinter dem Modellbroker (Linux), `pruefweg` mit echtem Broker im Container
+# (Windows). Das Rust-Paket mit den fremden Paketen der eingefrorenen Basis baut jeder Job vorab selbst.
 name: Rust-Probe
 
 on:
@@ -8,8 +12,8 @@ on:
     paths:
       - "rustprobe/**"
       - ".github/workflows/rust-probe.yml"
-      - "broker/src/sb_kern.c"
-      - "broker/include/sb_kern.h"
+      - "broker/**"
+      - "crates/proxy-sandbox/**"
       - "rust-toolchain.toml"
   workflow_dispatch:
 
@@ -92,4 +96,130 @@ jobs:
             & "build-probe\broker\Release\psb_ci_profil.exe" entfernen $env:PROFIL
           }
           Remove-Item -Recurse -Force $env:TC, $env:DEPS -ErrorAction SilentlyContinue
+          exit 0
+
+  # Das Urteil je Fall steht in rustprobe/faelle/soll.json (cargo check). Ohne Container: derselbe Code
+  # des Proxy, dasselbe rustc, ein Broker aus dem Modell. Weicht nur `pruefweg` ab, liegt es am Container.
+  faelle:
+    name: Rust-Faelle hinter dem Modellbroker (ubuntu-24.04)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install pinned toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Faelle und Rust-Paket
+        run: |
+          git fetch --depth=1 --no-tags origin e32301cfcdf1fc751b3c96c8bae1b20d571b6d17
+          python3 rustprobe/faelle.py . "$RUNNER_TEMP/faelle"
+          sha=$(python3 rustprobe/paket.py "$RUNNER_TEMP/faelle/ref-C01" "$RUNNER_TEMP/rust-pakete")
+          echo "RUST_FAELLE=$RUNNER_TEMP/faelle" >> "$GITHUB_ENV"
+          echo "RUST_PAKETE=$RUNNER_TEMP/rust-pakete" >> "$GITHUB_ENV"
+          echo "RUST_PAKET_SHA=$sha" >> "$GITHUB_ENV"
+      - name: Alle Faelle wie cargo check
+        run: |
+          set -o pipefail
+          cargo test -p proxy-sandbox --lib --release --locked -- faelle_aus_den_messungen --nocapture 2>&1 | tee aus.txt
+          grep -q 'RUST-FAELLE ok: 62 Faelle, 29 mit Baufehlern' aus.txt
+
+  # Drei gleiche Jobs teilen sich die Faelle; jeder hat ein eigenes Wegwerfprofil und ein frisches Journal.
+  pruefweg:
+    name: Pruefweg fuer Rust, Teil ${{ matrix.teil }} von 3 (windows-2025, echter Broker)
+    runs-on: windows-2025
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        teil: [1, 2, 3]
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SB_CI_WEGWERFPROFIL: "1"
+      PSB_ERHOEHT_ERLAUBT: ci
+      PROFIL: proxy.psb.ci.rustweg
+      PYTHONUTF8: "1"
+      TC: C:\Program Files\proxy-rust
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain als Kopie, lesbar fuer AppContainer (keine ACL-Aenderung)
+        run: |
+          rustup toolchain install --profile minimal
+          $rustc = rustup which rustc
+          if ($LASTEXITCODE -ne 0) { throw "rustc nicht gefunden" }
+          robocopy (Split-Path (Split-Path $rustc)) $env:TC /E /NFL /NDL /NJH /NJS /R:1 /W:1
+          if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }
+          & "$env:TC\bin\rustc.exe" -vV
+          if ($LASTEXITCODE -ne 0) { throw "Kopie startet nicht" }
+      - name: Faelle und Rust-Paket (fremde Pakete einmal vorab, ausserhalb des Containers)
+        run: |
+          git fetch --depth=1 --no-tags origin e32301cfcdf1fc751b3c96c8bae1b20d571b6d17
+          if ($LASTEXITCODE -ne 0) { throw "git fetch: $LASTEXITCODE" }
+          python rustprobe\faelle.py . "$env:RUNNER_TEMP\faelle"
+          if ($LASTEXITCODE -ne 0) { throw "faelle.py: $LASTEXITCODE" }
+          # Erst bauen, dann nach Program Files kopieren: Die Dateien erben dort die Leserechte
+          $sha = python rustprobe\paket.py "$env:RUNNER_TEMP\faelle\ref-C01" "$env:RUNNER_TEMP\rust-pakete"
+          if ($LASTEXITCODE -ne 0) { throw "paket.py: $LASTEXITCODE" }
+          robocopy "$env:RUNNER_TEMP\rust-pakete" "$env:TC\rust-pakete" /E /NFL /NDL /NJH /NJS /R:1 /W:1
+          if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
+          Write-Host "Rust-Paket $sha"
+          "PSB_RUST_FAELLE=$env:RUNNER_TEMP\faelle" >> $env:GITHUB_ENV
+          "PSB_RUST_PAKET=$sha" >> $env:GITHUB_ENV
+      - name: Broker bauen (MSVC)
+        run: |
+          cmake -S broker -B build-broker -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-broker --config Release
+      - name: Wegwerfprofil, Ordner und Konfiguration
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rel = "build-broker\Release"
+          $aus = & "$rel\psb_ci_profil.exe" anlegen $env:PROFIL
+          if ($LASTEXITCODE -ne 0) { throw "psb_ci_profil: $LASTEXITCODE" }
+          $sid = ($aus | Select-String '^SID=(.+)$').Matches[0].Groups[1].Value
+          $ac = ($aus | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value
+          $arbeit = Join-Path $ac "Temp\psb-rust"
+          New-Item -ItemType Directory -Force $arbeit | Out-Null
+          $zustand = Join-Path $env:RUNNER_TEMP "psb-rust-zustand"
+          New-Item -ItemType Directory -Force $zustand | Out-Null
+          $konfig = Join-Path $env:RUNNER_TEMP "psb-rust.conf"
+          # Grenzen wie bei GCC (ci.yml, Job gcc-einzelschritte)
+          $text = @(
+            "version = 1",
+            "container_name = $env:PROFIL",
+            "erwartete_sid = $sid",
+            "toolchain = $env:TC",
+            "arbeit_basis = $arbeit",
+            "zustand_basis = $zustand",
+            "wandzeit_ms = 150000",
+            "cpu_ms = 150000",
+            "prozesse = 4",
+            "speicher_prozess_mb = 2048",
+            "speicher_job_mb = 4096",
+            "platte_mb = 1024",
+            "programm.rustc = $env:TC\bin\rustc.exe"
+          ) -join "`n"
+          [IO.File]::WriteAllText($konfig, $text + "`n", [Text.UTF8Encoding]::new($false))
+          Get-Content $konfig
+          "PSB_RUST_BROKER=$((Resolve-Path "$rel\proxy-sandbox-broker.exe").Path)" >> $env:GITHUB_ENV
+          "PSB_RUST_KONFIG=$konfig" >> $env:GITHUB_ENV
+          "PSB_RUST_ZUSTAND=$zustand" >> $env:GITHUB_ENV
+      - name: Pruefweg mit echtem Broker
+        env:
+          PSB_RUST_TEIL: ${{ matrix.teil }}/3
+        run: |
+          cargo test -p proxy-sandbox --test e2e_rust --locked -- --ignored --nocapture 2>&1 | Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($z in 'RP-2 ok', 'RP-3 ok', "RUST-PRUEFWEG ok: Teil $env:PSB_RUST_TEIL") {
+            if (-not ($aus | Select-String -SimpleMatch $z)) { throw "nicht vollstaendig ausgefuehrt: $z" }
+          }
+          $aus | Select-String -SimpleMatch 'RP-', 'RUST-PRUEFWEG' | ForEach-Object { "- $_" } >> $env:GITHUB_STEP_SUMMARY
+      - name: Aufraeumen
+        if: always()
+        run: |
+          if (Test-Path "build-broker\Release\psb_ci_profil.exe") {
+            & "build-broker\Release\psb_ci_profil.exe" entfernen $env:PROFIL
+          }
+          Remove-Item -Recurse -Force $env:TC -ErrorAction SilentlyContinue
           exit 0

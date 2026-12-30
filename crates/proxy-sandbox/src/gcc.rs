@@ -30,9 +30,9 @@ use crate::harness::{
     SandboxDienst,
 };
 use crate::protokoll::{
-    dateiname_gueltig, eingabename_gueltig, Ende, Grenzen, JobId, Programmname, Sha256Hex,
-    StartAuftrag, Warten, ENDUNGEN_EINGABE, MAX_ARGV, MAX_ARG_BYTES, MAX_DATEI_BYTES,
-    MAX_KETTE_BYTES, MAX_KETTE_DATEIEN, MAX_NAME_SEGMENTE,
+    dateiname_gueltig, eingabename_gueltig, Ende, Ergebnis, Grenzen, JobId, Programmname,
+    RustUmgebung, Sha256Hex, StartAuftrag, Warten, ENDUNGEN_EINGABE, MAX_ARGV, MAX_ARG_BYTES,
+    MAX_DATEI_BYTES, MAX_KETTE_BYTES, MAX_KETTE_DATEIEN, MAX_NAME_SEGMENTE,
 };
 
 /// Quellen je Kette.
@@ -522,30 +522,52 @@ fn auszug(d: &[u8]) -> String {
     String::from_utf8_lossy(&d[..n]).into_owned()
 }
 
-struct Kette<'a, 'b> {
-    ab: Ablauf<'a>,
-    kette: JobId,
-    approval: String,
-    grenzen: Option<Grenzen>,
-    max_dauer: Duration,
+/// Eine offene Kette, gemeinsam fuer GCC und Rust ([`crate::rustkette`]).
+pub(crate) struct Kette<'a, 'b> {
+    pub(crate) ab: Ablauf<'a>,
+    /// Name in Meldungen: `GCC-Kette`, `Rust-Kette`.
+    pub(crate) art: &'static str,
+    pub(crate) kette: JobId,
+    pub(crate) approval: String,
+    pub(crate) grenzen: Option<Grenzen>,
+    pub(crate) max_dauer: Duration,
     /// P-5: Ende der Gesamtfrist.
-    frist: Option<Instant>,
-    abbruch: &'b AtomicBool,
-    schritte: Vec<SchrittBericht>,
+    pub(crate) frist: Option<Instant>,
+    pub(crate) abbruch: &'b AtomicBool,
+    pub(crate) schritte: Vec<SchrittBericht>,
     /// B-2: Nachweis der Garantietabelle fuer jedes `sandbox.angefordert` (F-3).
-    garantien: Value,
+    pub(crate) garantien: Value,
+}
+
+/// Was ein Schritt starten soll.
+pub(crate) struct Schrittwunsch<'a> {
+    pub(crate) rolle: &'a str,
+    pub(crate) programm: &'a str,
+    pub(crate) argv: Vec<String>,
+    /// Nur Rust-Kette (ADR-046).
+    pub(crate) umgebung: Option<&'a RustUmgebung>,
+    /// Die Ausgabe wird ausgewertet (Sonde) und muss deshalb ungekuerzt sein.
+    pub(crate) vollstaendig: bool,
+    /// Exit 1 heisst: Fehler im Quelltext gemeldet. Die Kette bleibt offen (nur `rustc`).
+    pub(crate) exit_1_erlaubt: bool,
+}
+
+/// Ausgabe eines Schritts, der von selbst endete.
+pub(crate) struct Schrittausgabe {
+    pub(crate) exit_code: u32,
+    pub(crate) daten: Vec<u8>,
 }
 
 impl Kette<'_, '_> {
     /// Kette scheitert ohne neue Journalzeile: Ereignis und Uebergang in einer Transaktion, dann
     /// best effort schliessen.
-    fn scheitern(
+    pub(crate) fn scheitern(
         &mut self,
         dienst: &mut dyn SandboxDienst,
         ziel: TaskState,
         grund: &str,
     ) -> HarnessFehler {
-        let (task, kette) = (self.ab.task, self.kette.clone());
+        let (task, kette, art) = (self.ab.task, self.kette.clone(), self.art);
         let schritte = self.schritte.len();
         let r = self.ab.tm.atomic(|t| {
             t.record(
@@ -559,7 +581,7 @@ impl Kette<'_, '_> {
                 t.transition(
                     task,
                     ziel,
-                    uebergang(format!("GCC-Kette {kette} gescheitert: {grund}")),
+                    uebergang(format!("{art} {kette} gescheitert: {grund}")),
                     &Principal::System,
                 )?;
             }
@@ -577,7 +599,7 @@ impl Kette<'_, '_> {
 
     /// Fehler einer Kettenoperation (oeffnen, schreiben, lesen): Ablehnung -> FAILED/BLOCKED,
     /// Verlust -> RECOVERY_REQUIRED.
-    fn op_fehler(
+    pub(crate) fn op_fehler(
         &mut self,
         dienst: &mut dyn SandboxDienst,
         op: &str,
@@ -595,6 +617,28 @@ impl Kette<'_, '_> {
         }
     }
 
+    /// Schliesst die Kette, wenn alles gelesen ist; den Rest eines Ordners entfernt das naechste
+    /// Aufraeumen (fail closed).
+    pub(crate) fn schliessen(
+        &mut self,
+        dienst: &mut dyn SandboxDienst,
+    ) -> Result<(), HarnessFehler> {
+        match dienst.kette_schliessen(&self.kette) {
+            Ok(()) => Ok(()),
+            Err(SandboxFehler::Broker(f)) if !f.code.trennt() => {
+                self.ab.tm.record(
+                    self.ab.task,
+                    "sandbox.kette_schliessen_fehler",
+                    json!({ "kette_id": self.kette.as_str(), "code": format!("{:?}", f.code),
+                            "detail": f.detail }),
+                    &Principal::System,
+                )?;
+                Ok(())
+            }
+            Err(e) => Err(self.ab.verloren("kette_schliessen", &e)),
+        }
+    }
+
     /// Ein Schritt als Broker-Auftrag. `Ok(ausgabe)` nur bei Ende `normal` und Exit 0.
     /// `vollstaendig`: Die Ausgabe wird ausgewertet (Sonde) und muss deshalb ungekuerzt sein.
     fn schritt(
@@ -605,6 +649,35 @@ impl Kette<'_, '_> {
         argv: Vec<String>,
         vollstaendig: bool,
     ) -> Result<Vec<u8>, HarnessFehler> {
+        let w = Schrittwunsch {
+            rolle,
+            programm,
+            argv,
+            umgebung: None,
+            vollstaendig,
+            exit_1_erlaubt: false,
+        };
+        self.schritt_mit(dienst, w).map(|a| a.daten)
+    }
+
+    /// Ein Schritt nach Wunsch. `Ok` nur bei Ende `normal` und Exit 0 (oder 1, wenn erlaubt); sonst
+    /// ist die Kette danach beendet.
+    pub(crate) fn schritt_mit(
+        &mut self,
+        dienst: &mut dyn SandboxDienst,
+        w: Schrittwunsch<'_>,
+    ) -> Result<Schrittausgabe, HarnessFehler> {
+        let Schrittwunsch {
+            rolle,
+            programm,
+            argv,
+            umgebung,
+            vollstaendig,
+            exit_1_erlaubt,
+        } = w;
+        let gilt = move |e: &Ergebnis| {
+            e.ende == Ende::Normal && (e.exit_code == 0 || (exit_1_erlaubt && e.exit_code == 1))
+        };
         let nr = self.schritte.len() + 1;
         // P-2: Abbruch vor dem Start pruefen (kein weiterer Prozess, keine Journalzeile)
         if self.abbruch.load(std::sync::atomic::Ordering::SeqCst) {
@@ -643,27 +716,30 @@ impl Kette<'_, '_> {
             kette_id: Some(self.kette.clone()),
         };
         self.ab.job = job.clone();
-        self.ab.ereignis(
-            "angefordert",
-            json!({
-                "approval_id": self.approval,
-                "programm": programm,
-                "argv": auftrag.argv,
-                "grenzen": crate::harness::grenzen_wert(&self.grenzen),
-                "warten": warten_text(Warten::Job),
-                "kette_id": self.kette.as_str(),
-                "schritt": nr,
-                "rolle": rolle,
-                "garantien": self.garantien,
-            }),
-        )?;
-        let kette = self.kette.clone();
+        let mut angefordert = json!({
+            "approval_id": self.approval,
+            "programm": programm,
+            "argv": auftrag.argv,
+            "grenzen": crate::harness::grenzen_wert(&self.grenzen),
+            "warten": warten_text(Warten::Job),
+            "kette_id": self.kette.as_str(),
+            "schritt": nr,
+            "rolle": rolle,
+            "garantien": self.garantien,
+        });
+        if let Some(u) = umgebung {
+            // Das Journal des Brokers nennt die Werte nicht (ADR-046)
+            angefordert["umgebung"] = json!(u);
+        }
+        self.ab.ereignis("angefordert", angefordert)?;
+        let (kette, art) = (self.kette.clone(), self.art);
         let schritte = self.schritte.len();
         let rolle_t = rolle.to_owned();
         let r = auftrag_ausfuehren(
             &mut self.ab,
             dienst,
             &auftrag,
+            umgebung,
             max_dauer,
             self.abbruch,
             &|f, _| {
@@ -674,8 +750,7 @@ impl Kette<'_, '_> {
                 )]
             },
             &|e, aus, abgebrochen| {
-                let ok = !abgebrochen && e.ende == Ende::Normal && e.exit_code == 0;
-                if ok {
+                if !abgebrochen && gilt(e) {
                     return (None, Vec::new());
                 }
                 let ziel = if abgebrochen {
@@ -689,7 +764,7 @@ impl Kette<'_, '_> {
                     e.exit_code
                 );
                 (
-                    Some((ziel, format!("GCC-Kette {kette}: {grund}"))),
+                    Some((ziel, format!("{art} {kette}: {grund}"))),
                     vec![
                         (
                             "sandbox.kette_ausgabe",
@@ -721,7 +796,7 @@ impl Kette<'_, '_> {
             job_id: job,
             exit_code: ergebnis.exit_code,
         });
-        if abgebrochen || ergebnis.ende != Ende::Normal || ergebnis.exit_code != 0 {
+        if abgebrochen || !gilt(&ergebnis) {
             // Zustand, kette_ausgabe und kette_beendet stehen bereits (bei_ende, eine Transaktion)
             let _ = dienst.kette_schliessen(&self.kette);
             return Err(HarnessFehler::Kette {
@@ -737,7 +812,7 @@ impl Kette<'_, '_> {
                 },
             });
         }
-        if ausgabe.gekuerzt {
+        if ausgabe.gekuerzt && ergebnis.exit_code == 0 {
             if vollstaendig {
                 return Err(self.scheitern(
                     dienst,
@@ -755,7 +830,10 @@ impl Kette<'_, '_> {
                 &Principal::System,
             )?;
         }
-        Ok(ausgabe.daten)
+        Ok(Schrittausgabe {
+            exit_code: ergebnis.exit_code,
+            daten: ausgabe.daten,
+        })
     }
 
     /// Sonde und danach ihre Schritte.
@@ -787,26 +865,12 @@ impl Kette<'_, '_> {
     }
 }
 
-/// Fuehrt einen GCC-Bauauftrag als Kette von Einzelschritten fuer eine Aufgabe in `READY` aus.
-/// `programme`: Allowlist des Brokers (aus `hello`).
-pub fn gcc_kette_ausfuehren(
-    tm: &mut TaskManager,
+/// Eine Freigabe gilt fuer genau eine Kette (keine Wiederholung mit derselben Freigabe).
+pub(crate) fn freigabe_unbenutzt(
+    tm: &TaskManager,
     task_id: &str,
-    dienst: &mut dyn SandboxDienst,
-    a: &GccAuftrag,
-    programme: &[Programmname],
-    broker: &BrokerInfo,
-    abbruch: &AtomicBool,
-) -> Result<GccBericht, HarnessFehler> {
-    auftrag_pruefen(a, programme).map_err(HarnessFehler::NichtZulaessig)?;
-    // B-2: Mindestgarantien und Pruefung des Kettenordners (G-22)
-    let verlangt: Vec<Garantie> = MINDESTGARANTIEN
-        .iter()
-        .chain(KETTE_ZUSAETZLICH)
-        .copied()
-        .collect();
-    let (approval, anker, g) = lauf_vorpruefen(tm, task_id, dienst, &verlangt)?;
-    // Eine Freigabe gilt fuer genau eine Kette (keine Wiederholung mit derselben Freigabe)
+    approval: i64,
+) -> Result<(), HarnessFehler> {
     let schon = tm
         .store()
         .task_events(task_id)
@@ -826,9 +890,32 @@ pub fn gcc_kette_ausfuehren(
         });
     if schon {
         return Err(HarnessFehler::NichtZulaessig(format!(
-            "Freigabe {approval} wurde bereits fuer eine GCC-Kette verwendet"
+            "Freigabe {approval} wurde bereits fuer eine Kette verwendet"
         )));
     }
+    Ok(())
+}
+
+/// Fuehrt einen GCC-Bauauftrag als Kette von Einzelschritten fuer eine Aufgabe in `READY` aus.
+/// `programme`: Allowlist des Brokers (aus `hello`).
+pub fn gcc_kette_ausfuehren(
+    tm: &mut TaskManager,
+    task_id: &str,
+    dienst: &mut dyn SandboxDienst,
+    a: &GccAuftrag,
+    programme: &[Programmname],
+    broker: &BrokerInfo,
+    abbruch: &AtomicBool,
+) -> Result<GccBericht, HarnessFehler> {
+    auftrag_pruefen(a, programme).map_err(HarnessFehler::NichtZulaessig)?;
+    // B-2: Mindestgarantien und Pruefung des Kettenordners (G-22)
+    let verlangt: Vec<Garantie> = MINDESTGARANTIEN
+        .iter()
+        .chain(KETTE_ZUSAETZLICH)
+        .copied()
+        .collect();
+    let (approval, anker, g) = lauf_vorpruefen(tm, task_id, dienst, &verlangt)?;
+    freigabe_unbenutzt(tm, task_id, approval)?;
     // AP 4.E-1: Pruefplan, Broker (W-8) und Rezept bei einer Ziehung, vor dem ersten Schritt
     let ziehung = match tm.ready_draw(task_id)? {
         Some(z) => {
@@ -897,6 +984,7 @@ pub fn gcc_kette_ausfuehren(
             job: kette_id.clone(),
             anker,
         },
+        art: "GCC-Kette",
         kette: kette_id.clone(),
         approval: approval.to_string(),
         grenzen: a.grenzen.clone(),
@@ -968,21 +1056,7 @@ pub fn gcc_kette_ausfuehren(
             Err(e) => return Err(k.op_fehler(dienst, "datei_lesen", e)),
         }
     }
-    if let Err(e) = dienst.kette_schliessen(&kette_id) {
-        match e {
-            SandboxFehler::Broker(f) if !f.code.trennt() => {
-                // Ergebnisse sind gelesen; den Rest entfernt das naechste Aufraeumen (fail closed)
-                k.ab.tm.record(
-                    task_id,
-                    "sandbox.kette_schliessen_fehler",
-                    json!({ "kette_id": kette_id.as_str(), "code": format!("{:?}", f.code),
-                            "detail": f.detail }),
-                    &Principal::System,
-                )?;
-            }
-            e => return Err(k.ab.verloren("kette_schliessen", &e)),
-        }
-    }
+    k.schliessen(dienst)?;
     let liste: Vec<Value> = ergebnisse
         .iter()
         .map(|(n, d, s)| json!({ "name": n, "groesse": d.len(), "sha256": s.as_str() }))
