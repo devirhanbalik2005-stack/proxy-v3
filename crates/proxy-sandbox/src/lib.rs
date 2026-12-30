@@ -37,6 +37,7 @@ pub mod protokoll;
 pub mod prueflauf;
 pub mod pruefling;
 pub mod pruefplan;
+pub mod rustmeldung;
 
 /// Modell des Brokers, nur fuer Tests (auch der Goose-Bridge ueber das Feature `testbroker`,
 /// ausschliesslich als dev-dependency).

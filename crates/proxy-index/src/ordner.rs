@@ -30,6 +30,11 @@ pub enum IndexFehler {
         "{pfad:?} is not a C or C++ file (.c, .h, .cpp, .hpp and similar); use read or search"
     )]
     KeinC { pfad: String },
+    #[error(
+        "{pfad:?} is not a C or C++ file (.c, .h, .cpp, .hpp and similar) and not a Rust file \
+         (.rs); use read or search"
+    )]
+    KeineQuelle { pfad: String },
     #[error("{pfad:?} is a directory; use search to find text in it")]
     Ordner { pfad: String },
     #[error("{pfad:?} is not a directory")]

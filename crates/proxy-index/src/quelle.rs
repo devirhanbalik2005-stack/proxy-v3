@@ -1,10 +1,11 @@
 //! C und C++ mit tree-sitter (D-F2): Definitionen, Deklarationen, Includes und Aufrufe einer
-//! Datei.
+//! Datei. Rust (T-1a) wertet `rust.rs` aus, mit Suchmustern aus Goose; das Ergebnis hat dieselbe
+//! Form.
 //!
 //! tree-sitter erholt sich von Syntaxfehlern (etwa Windows-Makros wie `WINAPI`, die es nicht
 //! kennt): Der Baum hat dann Fehlerknoten, die Definitionen darum herum werden trotzdem erkannt.
 //! Die Zeilen der Fehlerknoten stehen in [`Quelle::fehler_zeilen`], damit die Antwort sagen kann,
-//! dass dort etwas fehlen kann. Rust-Symbole gibt es nicht (D-F2: die Textsuche deckt sie ab).
+//! dass dort etwas fehlen kann.
 
 use tree_sitter::{Language, Node, Parser};
 
@@ -16,6 +17,7 @@ pub const MAX_FEHLER_ZEILEN: usize = 10;
 pub enum Sprache {
     C,
     Cpp,
+    Rust,
 }
 
 /// Endungen für C (Header `.h` wie in `clib` und im Broker als C).
@@ -25,15 +27,19 @@ const ENDUNGEN_CPP: [&str; 13] = [
     "cc", "cp", "cpp", "cxx", "c++", "hh", "hpp", "hxx", "h++", "inl", "ipp", "tcc", "tpp",
 ];
 
+/// Endung des Dateinamens, klein geschrieben; `None` ohne Endung und bei `.name`.
+fn endung(pfad: &str) -> Option<String> {
+    let name = pfad.rsplit(['/', '\\']).next().unwrap_or(pfad);
+    let (stamm, endung) = name.rsplit_once('.')?;
+    (!stamm.is_empty()).then(|| endung.to_ascii_lowercase())
+}
+
 impl Sprache {
-    /// Sprache aus der Endung des Pfades (ohne Groß-/Kleinschreibung); `None`: weder C noch C++.
+    /// C oder C++ aus der Endung des Pfades (ohne Groß-/Kleinschreibung); `None`: weder C noch C++.
+    /// Danach richten sich `includes`, `check_usage`, die Formprüfung und der Kontext, die alle nur
+    /// C und C++ kennen; für `symbols` und `callers` gilt [`Sprache::im_index`].
     pub fn aus_pfad(pfad: &str) -> Option<Sprache> {
-        let name = pfad.rsplit(['/', '\\']).next().unwrap_or(pfad);
-        let (stamm, endung) = name.rsplit_once('.')?;
-        if stamm.is_empty() {
-            return None;
-        }
-        let e = endung.to_ascii_lowercase();
+        let e = endung(pfad)?;
         if ENDUNGEN_C.contains(&e.as_str()) {
             Some(Sprache::C)
         } else if ENDUNGEN_CPP.contains(&e.as_str()) {
@@ -43,10 +49,20 @@ impl Sprache {
         }
     }
 
+    /// Wie [`Sprache::aus_pfad`], dazu Rust (`.rs`): was `symbols` und `callers` lesen.
+    pub fn im_index(pfad: &str) -> Option<Sprache> {
+        if endung(pfad)? == "rs" {
+            Some(Sprache::Rust)
+        } else {
+            Sprache::aus_pfad(pfad)
+        }
+    }
+
     pub fn name(self) -> &'static str {
         match self {
             Sprache::C => "C",
             Sprache::Cpp => "C++",
+            Sprache::Rust => "Rust",
         }
     }
 
@@ -54,6 +70,7 @@ impl Sprache {
         match self {
             Sprache::C => tree_sitter_c::LANGUAGE.into(),
             Sprache::Cpp => tree_sitter_cpp::LANGUAGE.into(),
+            Sprache::Rust => crate::rust::grammatik(),
         }
     }
 }
@@ -68,6 +85,12 @@ pub enum Art {
     Union,
     Aufzaehlung,
     Klasse,
+    /// Rust: `trait`.
+    Merkmal,
+    /// Rust: `impl`-Block.
+    Umsetzung,
+    /// Rust: `type A = …`.
+    Typname,
 }
 
 impl Art {
@@ -81,6 +104,9 @@ impl Art {
             Art::Union => "union",
             Art::Aufzaehlung => "enum",
             Art::Klasse => "class",
+            Art::Merkmal => "trait",
+            Art::Umsetzung => "impl",
+            Art::Typname => "type",
         }
     }
 }
@@ -94,6 +120,8 @@ pub struct Symbol {
     pub bis: usize,
     /// Definition (mit Rumpf) oder nur Deklaration (Prototyp).
     pub definition: bool,
+    /// Nur Rust: der Typ oder das Merkmal einer Methode, bei `impl A for B` das Merkmal `A`.
+    pub zu: Option<String>,
 }
 
 /// Eine `#include`-Anweisung.
@@ -124,21 +152,24 @@ pub struct Quelle {
     pub symbole: Vec<Symbol>,
     pub includes: Vec<Include>,
     pub aufrufe: Vec<Aufruf>,
+    /// Nur Rust: ein Name vor einer runden Klammer in den Argumenten eines Makros. Dort gibt es
+    /// keine Aufrufknoten; meist ist es ein Aufruf, sicher ist es nicht.
+    pub in_makros: Vec<Aufruf>,
     /// Zeilen mit Fehlerknoten (höchstens [`MAX_FEHLER_ZEILEN`]).
     pub fehler_zeilen: Vec<usize>,
 }
 
-fn text(n: Node, quelle: &[u8]) -> String {
+pub(crate) fn text(n: Node, quelle: &[u8]) -> String {
     n.utf8_text(quelle).unwrap_or_default().to_owned()
 }
 
-fn zeile(n: Node) -> usize {
+pub(crate) fn zeile(n: Node) -> usize {
     n.start_position().row + 1
 }
 
 /// Letzte Zeile eines Knotens; endet er am Anfang einer Zeile (Zeilenende von `#define`), die
 /// Zeile davor.
-fn bis_zeile(n: Node) -> usize {
+pub(crate) fn bis_zeile(n: Node) -> usize {
     let e = n.end_position();
     if e.column == 0 && e.row > n.start_position().row {
         e.row
@@ -202,6 +233,7 @@ pub fn analysieren(text_der_datei: &str, sprache: Sprache) -> Quelle {
         symbole: Vec::new(),
         includes: Vec::new(),
         aufrufe: Vec::new(),
+        in_makros: Vec::new(),
         fehler_zeilen: Vec::new(),
     };
     let mut p = Parser::new();
@@ -225,7 +257,13 @@ pub fn analysieren(text_der_datei: &str, sprache: Sprache) -> Quelle {
                 q.fehler_zeilen.push(z);
             }
         }
-        match n.kind() {
+        // Die Knoten von Rust wertet `rust.rs` aus; hier zählen nur die Fehlerknoten
+        let kind = if sprache == Sprache::Rust {
+            ""
+        } else {
+            n.kind()
+        };
+        match kind {
             "function_definition" => {
                 if let Some(name) = n
                     .child_by_field_name("declarator")
@@ -237,6 +275,7 @@ pub fn analysieren(text_der_datei: &str, sprache: Sprache) -> Quelle {
                         von: zeile(n),
                         bis: bis_zeile(n),
                         definition: true,
+                        zu: None,
                     });
                     funktionen.push(name);
                     innen = Some(funktionen.len() - 1);
@@ -253,6 +292,7 @@ pub fn analysieren(text_der_datei: &str, sprache: Sprache) -> Quelle {
                                 von: zeile(n),
                                 bis: bis_zeile(n),
                                 definition: false,
+                                zu: None,
                             });
                         }
                     }
@@ -266,6 +306,7 @@ pub fn analysieren(text_der_datei: &str, sprache: Sprache) -> Quelle {
                         von: zeile(n),
                         bis: bis_zeile(n),
                         definition: true,
+                        zu: None,
                     });
                 }
             }
@@ -279,6 +320,7 @@ pub fn analysieren(text_der_datei: &str, sprache: Sprache) -> Quelle {
                             von: zeile(n),
                             bis: bis_zeile(n),
                             definition: true,
+                            zu: None,
                         });
                     }
                 }
@@ -299,6 +341,7 @@ pub fn analysieren(text_der_datei: &str, sprache: Sprache) -> Quelle {
                         von: zeile(n),
                         bis: bis_zeile(n),
                         definition: true,
+                        zu: None,
                     });
                 }
             }
@@ -350,11 +393,15 @@ pub fn analysieren(text_der_datei: &str, sprache: Sprache) -> Quelle {
             }
         }
     }
+    if sprache == Sprache::Rust {
+        crate::rust::auswerten(baum.root_node(), quelle, &mut q);
+    }
     q.symbole
         .sort_by(|a, b| (a.von, &a.name, a.art).cmp(&(b.von, &b.name, b.art)));
     q.includes.sort_by_key(|i| i.zeile);
-    q.aufrufe
-        .sort_by(|a, b| a.zeile.cmp(&b.zeile).then_with(|| a.name.cmp(&b.name)));
+    for v in [&mut q.aufrufe, &mut q.in_makros] {
+        v.sort_by(|a, b| a.zeile.cmp(&b.zeile).then_with(|| a.name.cmp(&b.name)));
+    }
     q.fehler_zeilen.sort_unstable();
     q
 }

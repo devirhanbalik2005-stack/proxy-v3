@@ -1,4 +1,5 @@
-//! Index im Speicher (D-F4) und die Abfragen `symbols`, `includes`, `callers` (D-F3).
+//! Index im Speicher (D-F4) und die Abfragen `symbols`, `includes`, `callers` (D-F3). `symbols` und
+//! `callers` lesen auch Rust (T-1a); `includes` und die übrigen Nutzer des Index nur C und C++.
 //!
 //! Der [`Index`] merkt sich je Datei (absoluter Pfad) Größe, Änderungszeit, Text und das Ergebnis
 //! von [`quelle::analysieren`]. Jede Abfrage führt ihn nach: Dateien mit anderer Größe oder
@@ -13,7 +14,7 @@ use std::time::SystemTime;
 use crate::baum::{self, Grenzen};
 use crate::lesen::datei_text;
 use crate::ordner::{anzeige, Arbeitsordner, IndexFehler, ModellPfad};
-use crate::quelle::{self, Art, Quelle, Sprache, Symbol};
+use crate::quelle::{self, Art, Aufruf, Quelle, Sprache, Symbol};
 use crate::suchen::{liste, MAX_TREFFER};
 use crate::text;
 
@@ -59,7 +60,7 @@ pub struct Index {
     pub geparst: usize,
 }
 
-/// C/C++-Dateien unterhalb eines Bereichs, nachgeführt.
+/// Quelldateien unterhalb eines Bereichs, nachgeführt: C und C++, je nach Abfrage auch Rust.
 #[derive(Debug, Default)]
 pub struct Stand {
     /// Anzeige des Bereichs (`.` für den Arbeitsordner).
@@ -79,6 +80,31 @@ impl Stand {
             "the working directory".to_owned()
         } else {
             self.bereich.clone()
+        }
+    }
+
+    /// Zahl und Art der durchsuchten Dateien.
+    fn durchsucht(&self) -> String {
+        let rust = self
+            .dateien
+            .iter()
+            .filter(|(_, d)| d.quelle.sprache == Sprache::Rust)
+            .count();
+        let art = match (rust, self.dateien.len() - rust) {
+            (0, _) => "C/C++",
+            (_, 0) => "Rust",
+            _ => "C/C++ and Rust",
+        };
+        format!("{} {art} files", self.dateien.len())
+    }
+
+    /// Ohne eine einzige lesbare Datei sagt „nichts gefunden“ nichts aus.
+    fn leer(&self) -> &'static str {
+        if self.dateien.is_empty() {
+            "\nThere is no C, C++ or Rust file there, so this answer says nothing about the \
+             project. Use search to find text in other files."
+        } else {
+            ""
         }
     }
 
@@ -162,6 +188,33 @@ impl Index {
         pfad: &ModellPfad,
         g: &Grenzen,
     ) -> Result<Arc<Datei>, IndexFehler> {
+        let sprache = Sprache::aus_pfad(&pfad.relativ).ok_or_else(|| IndexFehler::KeinC {
+            pfad: anzeige(&pfad.relativ),
+        });
+        self.datei_als(ao, pfad, g, sprache)
+    }
+
+    /// Wie [`Index::datei`], auch Rust.
+    pub fn quelldatei(
+        &mut self,
+        ao: &Arbeitsordner,
+        pfad: &ModellPfad,
+        g: &Grenzen,
+    ) -> Result<Arc<Datei>, IndexFehler> {
+        let sprache = Sprache::im_index(&pfad.relativ).ok_or_else(|| IndexFehler::KeineQuelle {
+            pfad: anzeige(&pfad.relativ),
+        });
+        self.datei_als(ao, pfad, g, sprache)
+    }
+
+    /// Links, Schreibweise und Ordner gehen als Fehler vor `sprache`.
+    fn datei_als(
+        &mut self,
+        ao: &Arbeitsordner,
+        pfad: &ModellPfad,
+        g: &Grenzen,
+        sprache: Result<Sprache, IndexFehler>,
+    ) -> Result<Arc<Datei>, IndexFehler> {
         let md = ao.ohne_links(pfad)?;
         ao.wie_auf_platte(pfad)?;
         if md.is_dir() {
@@ -169,10 +222,7 @@ impl Index {
                 pfad: anzeige(&pfad.relativ),
             });
         }
-        let sprache = Sprache::aus_pfad(&pfad.relativ).ok_or_else(|| IndexFehler::KeinC {
-            pfad: anzeige(&pfad.relativ),
-        })?;
-        self.lesen(ao, pfad, md.len(), md.modified().ok(), sprache, g)
+        self.lesen(ao, pfad, md.len(), md.modified().ok(), sprache?, g)
     }
 
     /// Alle C/C++-Dateien unterhalb von `bereich`, nachgeführt; `erlaubt` wie bei
@@ -184,6 +234,28 @@ impl Index {
         g: &Grenzen,
         erlaubt: &mut dyn FnMut(&ModellPfad) -> bool,
     ) -> Result<Stand, IndexFehler> {
+        self.stand_als(ao, bereich, g, erlaubt, Sprache::aus_pfad)
+    }
+
+    /// Wie [`Index::stand`], auch Rust.
+    pub fn quellstand(
+        &mut self,
+        ao: &Arbeitsordner,
+        bereich: &ModellPfad,
+        g: &Grenzen,
+        erlaubt: &mut dyn FnMut(&ModellPfad) -> bool,
+    ) -> Result<Stand, IndexFehler> {
+        self.stand_als(ao, bereich, g, erlaubt, Sprache::im_index)
+    }
+
+    fn stand_als(
+        &mut self,
+        ao: &Arbeitsordner,
+        bereich: &ModellPfad,
+        g: &Grenzen,
+        erlaubt: &mut dyn FnMut(&ModellPfad) -> bool,
+        sprache: fn(&str) -> Option<Sprache>,
+    ) -> Result<Stand, IndexFehler> {
         let b = baum::dateien_mit(ao, bereich, g, erlaubt)?;
         let mut s = Stand {
             bereich: anzeige(&bereich.relativ),
@@ -194,7 +266,7 @@ impl Index {
             ..Stand::default()
         };
         for e in b.dateien {
-            let Some(sprache) = Sprache::aus_pfad(&e.pfad.relativ) else {
+            let Some(sprache) = sprache(&e.pfad.relativ) else {
                 continue;
             };
             match self.lesen(ao, &e.pfad, e.groesse, e.geaendert, sprache, g) {
@@ -212,6 +284,32 @@ impl Index {
 
 fn d(s: &str) -> String {
     text::sichtbar(s, 200)
+}
+
+/// Name eines Symbols; bei Rust mit dem Typ davor (`Liste::neu`).
+fn voller_name(s: &Symbol) -> String {
+    match (&s.zu, s.art) {
+        (Some(typ), Art::Funktion) => format!("{typ}::{}", s.name),
+        _ => s.name.clone(),
+    }
+}
+
+/// Art eines Symbols, bei `impl A for B` mit dem Merkmal (`impl A`).
+fn art_text(s: &Symbol) -> String {
+    match (&s.zu, s.art) {
+        (Some(merkmal), Art::Umsetzung) => format!("{} {}", s.art.name(), d(merkmal)),
+        _ => s.art.name().to_owned(),
+    }
+}
+
+/// Ob ein Name aus dem Quelltext gemeint ist. Rust ruft Funktionen auch mit Pfad
+/// (`regeln::from_str`): Es genügt das Ende ab einem `::`.
+fn gemeint(im_text: &str, gefragt: &str, sprache: Sprache) -> bool {
+    im_text == gefragt
+        || (sprache == Sprache::Rust
+            && im_text
+                .strip_suffix(gefragt)
+                .is_some_and(|davor| davor.ends_with("::")))
 }
 
 fn zeilen_text(s: &Symbol) -> String {
@@ -282,9 +380,9 @@ pub fn symbole_der_datei(rel: &str, datei: &Datei, max_zeichen: usize) -> String
             let art = if matches!(s.art, Art::Funktion | Art::Makro) {
                 String::new()
             } else {
-                format!(" ({})", s.art.name())
+                format!(" ({})", art_text(s))
             };
-            zeilen.push(format!("  {}{art}: {}", d(&s.name), zeilen_text(s)));
+            zeilen.push(format!("  {}{art}: {}", d(&voller_name(s)), zeilen_text(s)));
         }
     }
     let rest = anfuegen(&mut t, &zeilen, max_zeichen.saturating_sub(300));
@@ -303,9 +401,10 @@ pub fn symbole_der_datei(rel: &str, datei: &Datei, max_zeichen: usize) -> String
 /// `symbols` für einen Ordner ohne Namen: je Datei die definierten Funktionen.
 pub fn symbole_im_ordner(stand: &Stand, max_zeichen: usize) -> String {
     let mut t = format!(
-        "Functions defined in {} C/C++ files below {} ({DATEN}):",
-        stand.dateien.len(),
-        stand.wo()
+        "Functions defined in {} below {} ({DATEN}):{}",
+        stand.durchsucht(),
+        stand.wo(),
+        stand.leer()
     );
     let mut zeilen = Vec::new();
     for (rel, datei) in &stand.dateien {
@@ -314,7 +413,7 @@ pub fn symbole_im_ordner(stand: &Stand, max_zeichen: usize) -> String {
             .symbole
             .iter()
             .filter(|s| s.art == Art::Funktion && s.definition)
-            .map(|s| format!("{} ({})", d(&s.name), s.von))
+            .map(|s| format!("{} ({})", d(&voller_name(s)), s.von))
             .collect();
         if f.is_empty() {
             zeilen.push(format!("{}: no function definitions", d(rel)));
@@ -351,8 +450,17 @@ pub fn wo_definiert(stand: &Stand, name: &str, max_zeichen: usize) -> String {
     let mut def = Vec::new();
     let mut dekl = Vec::new();
     for (rel, datei) in &stand.dateien {
-        for s in datei.quelle.symbole.iter().filter(|s| s.name == name) {
-            let z = format!("  {}: {} ({})", d(rel), zeilen_text(s), s.art.name());
+        for s in datei
+            .quelle
+            .symbole
+            .iter()
+            .filter(|s| gemeint(&voller_name(s), name, datei.quelle.sprache))
+        {
+            let art = match &s.zu {
+                Some(typ) if s.art == Art::Funktion => format!("{} of {}", s.art.name(), d(typ)),
+                _ => art_text(s),
+            };
+            let z = format!("  {}: {} ({art})", d(rel), zeilen_text(s));
             if s.definition {
                 def.push(z);
             } else {
@@ -361,9 +469,9 @@ pub fn wo_definiert(stand: &Stand, name: &str, max_zeichen: usize) -> String {
         }
     }
     let mut t = format!(
-        "Symbol \"{}\" in {} C/C++ files below {} ({DATEN}):",
+        "Symbol \"{}\" in {} below {} ({DATEN}):",
         d(name),
-        stand.dateien.len(),
+        stand.durchsucht(),
         stand.wo()
     );
     if def.is_empty() && dekl.is_empty() {
@@ -379,6 +487,7 @@ pub fn wo_definiert(stand: &Stand, name: &str, max_zeichen: usize) -> String {
             let v: Vec<String> = v.iter().map(|x| d(x)).collect();
             t.push_str(&format!(" Similar names: {}.", v.join(", ")));
         }
+        t.push_str(stand.leer());
         return stand.mit_rahmen(t);
     }
     let mut zeilen = Vec::new();
@@ -503,33 +612,35 @@ pub fn aufrufer(stand: &Stand, name: &str, max_zeichen: usize) -> String {
 /// Artefakt).
 pub fn aufrufer_mit(stand: &Stand, name: &str, max_zeichen: usize, max_treffer: usize) -> String {
     let mut treffer = Vec::new();
+    let mut in_makros = Vec::new();
     let mut dateien = 0usize;
     for (rel, datei) in &stand.dateien {
-        let mut in_datei = false;
-        for a in datei.quelle.aufrufe.iter().filter(|a| a.name == name) {
-            in_datei = true;
-            let wo = a
-                .in_funktion
-                .as_deref()
-                .map(|f| format!(" in {}", d(f)))
-                .unwrap_or_default();
-            treffer.push(format!(
-                "{}:{}{wo}: {}",
-                d(rel),
-                a.zeile,
-                datei.zeile(a.zeile)
-            ));
-        }
-        if in_datei {
-            dateien += 1;
-        }
+        let q = &datei.quelle;
+        let stellen = |aufrufe: &[Aufruf]| -> Vec<String> {
+            aufrufe
+                .iter()
+                .filter(|a| gemeint(&a.name, name, q.sprache))
+                .map(|a| {
+                    let wo = a
+                        .in_funktion
+                        .as_deref()
+                        .map(|f| format!(" in {}", d(f)))
+                        .unwrap_or_default();
+                    format!("{}:{}{wo}: {}", d(rel), a.zeile, datei.zeile(a.zeile))
+                })
+                .collect()
+        };
+        let in_datei = stellen(&q.aufrufe);
+        dateien += usize::from(!in_datei.is_empty());
+        treffer.extend(in_datei);
+        in_makros.extend(stellen(&q.in_makros));
     }
     let gesamt = treffer.len();
     let mut t = format!(
-        "{gesamt} {} of {} in {dateien} of {} C/C++ files below {}",
+        "{gesamt} {} of {} in {dateien} of {} below {}",
         if gesamt == 1 { "call" } else { "calls" },
         d(name),
-        stand.dateien.len(),
+        stand.durchsucht(),
         stand.wo()
     );
     if gesamt == 0 {
@@ -545,6 +656,8 @@ pub fn aufrufer_mit(stand: &Stand, name: &str, max_zeichen: usize, max_treffer: 
             let v: Vec<String> = v.iter().map(|x| d(x)).collect();
             t.push_str(&format!(" Similar called names: {}.", v.join(", ")));
         }
+        t.push_str(stand.leer());
+        makro_hinweis(&mut t, stand, &in_makros, max_zeichen, max_treffer);
         return stand.mit_rahmen(t);
     }
     t.push_str(&format!(" ({DATEN}):"));
@@ -556,7 +669,42 @@ pub fn aufrufer_mit(stand: &Stand, name: &str, max_zeichen: usize, max_treffer: 
             "\n{rest} more calls are not shown; narrow the search with a path."
         ));
     }
+    makro_hinweis(&mut t, stand, &in_makros, max_zeichen, max_treffer);
     stand.mit_rahmen(t)
+}
+
+/// Bei Rust: Stellen in den Argumenten von Makros und die Grenze der Antwort.
+fn makro_hinweis(
+    t: &mut String,
+    stand: &Stand,
+    in_makros: &[String],
+    max_zeichen: usize,
+    max_treffer: usize,
+) {
+    if !stand
+        .dateien
+        .iter()
+        .any(|(_, d)| d.quelle.sprache == Sprache::Rust)
+    {
+        return;
+    }
+    if !in_makros.is_empty() {
+        t.push_str(&format!(
+            "\nIn macro arguments such as assert_eq!(…), found by the name before a parenthesis \
+             ({}):",
+            in_makros.len()
+        ));
+        let gezeigt = &in_makros[..in_makros.len().min(max_treffer)];
+        let rest =
+            anfuegen(t, gezeigt, max_zeichen.saturating_sub(400)) + in_makros.len() - gezeigt.len();
+        if rest > 0 {
+            t.push_str(&format!("\n{rest} more of these are not shown."));
+        }
+    }
+    t.push_str(
+        "\nRust: calls that a macro generates itself and functions passed on without a call are \
+         not listed; search finds every place with the name.",
+    );
 }
 
 #[cfg(test)]

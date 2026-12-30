@@ -1,0 +1,95 @@
+# T-1a (ADR-045): Laeuft rustc im vorhandenen Container? Getrennt vom normalen CI, aendert keinen
+# Produktionscode. Laeuft nur auf GitHub-Runnern, legt ein Wegwerf-AppContainer-Profil an und entfernt es
+# wieder; die Toolchain ist eine Kopie unter "C:\Program Files" (keine Aenderung an Dateirechten).
+name: Rust-Probe
+
+on:
+  push:
+    paths:
+      - "rustprobe/**"
+      - ".github/workflows/rust-probe.yml"
+      - "broker/src/sb_kern.c"
+      - "broker/include/sb_kern.h"
+      - "rust-toolchain.toml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  probe:
+    name: rustc im Container (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SB_CI_WEGWERFPROFIL: "1"
+      PROFIL: proxy.psb.ci.rust
+      PYTHONUTF8: "1"
+      TC: C:\Program Files\proxy-rust
+      DEPS: C:\Program Files\proxy-rust-deps
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain aus rust-toolchain.toml, lesbar fuer AppContainer (Kopie, keine ACL-Aenderung)
+        run: |
+          rustup toolchain install --profile minimal --component clippy
+          $rustc = rustup which rustc
+          if ($LASTEXITCODE -ne 0) { throw "rustc nicht gefunden" }
+          $quelle = Split-Path (Split-Path $rustc)
+          robocopy $quelle $env:TC /E /NFL /NDL /NJH /NJS /R:1 /W:1
+          if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }
+          & "$env:TC\bin\rustc.exe" -vV
+          if ($LASTEXITCODE -ne 0) { throw "Kopie startet nicht" }
+          "Groesse: {0:N0} MB" -f ((Get-ChildItem $env:TC -Recurse -File | Measure-Object Length -Sum).Sum / 1MB)
+      - name: Probe bauen (MSVC, Kern des Brokers unveraendert)
+        run: |
+          cmake -S rustprobe -B build-probe -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-probe --config Release
+      - name: Abhaengigkeiten von proxy-policy bauen (ausserhalb des Containers)
+        run: |
+          cargo build -p proxy-policy --locked --message-format=json | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\bau.jsonl"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Probe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $aus = & "build-probe\broker\Release\psb_ci_profil.exe" anlegen $env:PROFIL
+          if ($LASTEXITCODE -ne 0) { throw "psb_ci_profil: $LASTEXITCODE" }
+          $ac = ($aus | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value
+          $arbeit = Join-Path $ac "Temp\rustprobe"
+          New-Item -ItemType Directory -Force $arbeit | Out-Null
+          python -u rustprobe\probe.py --probe "build-probe\Release\rustprobe.exe" --profil $env:PROFIL `
+            --toolchain $env:TC --arbeit $arbeit --ergebnisse "$env:RUNNER_TEMP\rustprobe" `
+            --bauausgabe "$env:RUNNER_TEMP\bau.jsonl" --deps $env:DEPS --quelle crates\proxy-policy\src 2>&1 |
+            Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($aus | Select-String '^PROBE-ENDE ok')) { throw "Probe nicht vollstaendig" }
+      - name: Meldung aus dem Container mit der Auswertung des Proxy lesen
+        env:
+          PROXY_RUSTC_AUSGABE: ${{ runner.temp }}\rustprobe\r2-kaputt.txt
+        run: |
+          cargo test -p proxy-sandbox --test rustmeldungen --locked -- --ignored --nocapture 2>&1 | Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($aus | Select-String 'RUSTC-MELDUNG ok')) { throw "Auswertung nicht ausgefuehrt" }
+      - name: Zusammenfassung
+        if: always()
+        run: |
+          $z = "$env:RUNNER_TEMP\rustprobe\zusammenfassung.md"
+          if (Test-Path $z) { Get-Content $z -Encoding utf8 | Tee-Object -Append $env:GITHUB_STEP_SUMMARY }
+      - name: Ergebnisse hochladen
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: rust-probe
+          path: ${{ runner.temp }}/rustprobe
+          if-no-files-found: warn
+      - name: Aufraeumen
+        if: always()
+        run: |
+          if (Test-Path "build-probe\broker\Release\psb_ci_profil.exe") {
+            & "build-probe\broker\Release\psb_ci_profil.exe" entfernen $env:PROFIL
+          }
+          Remove-Item -Recurse -Force $env:TC, $env:DEPS -ErrorAction SilentlyContinue
+          exit 0

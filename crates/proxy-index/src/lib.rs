@@ -4,7 +4,7 @@
 //! liest (IK-5). Dieses Crate liefert die Logik der Werkzeuge der Erweiterung `proxy_index`
 //! deterministisch und ohne Goose: [`lesen()`] (`read`) und [`suchen()`] (`search`); für C und
 //! C++ mit tree-sitter ([`quelle`]) der [`Index`] im Speicher und die Antworten von `symbols`,
-//! `includes` und `callers` ([`index`], F-V2).
+//! `includes` und `callers` ([`index`], F-V2); `symbols` und `callers` auch für Rust (T-1a).
 //!
 //! Sicherheitsregeln (D-F5): Die Bridge prüft jeden Aufruf vorher mit `proxy-policy` als `read`
 //! mit dem aufgelösten Pfad ([`ModellPfad::absolut`]). Dieses Crate liest zusätzlich nur innerhalb
@@ -19,6 +19,7 @@ pub mod lesen;
 pub mod naechste;
 pub mod ordner;
 pub mod quelle;
+mod rust;
 pub mod suchen;
 pub mod text;
 

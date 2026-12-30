@@ -926,6 +926,9 @@
   die Zeilen im Code um die gemeldeten Stellen stehen dabei. `alle.c` neuer Projekte nennt jedes Testprogramm.
 - ADR-043, ADR-044: Ruft das Modell dreimal in Folge nur bekannte Ergebnisse ab, prüft das Stop-Gate wie am Ende des
   Zuges. Vorher liefen solche Schleifen bis zur Grenze der Runden.
+- ADR-045: `symbols` und `callers` lesen auch Rust (Suchmuster aus Goose, neue Abhängigkeit `tree-sitter-rust`). Aufrufe in
+  Makroargumenten stehen getrennt. Gibt es im Bereich keine lesbare Datei, sagen die Antworten das. Meldungen von
+  `rustc --error-format=json` werden zu Diagnosen mit Datei, Zeile und Vorschlag. Rezepte und Prüfpläne gibt es weiter nur für C.
 
 ### Behoben
 - Event Store: Eine Verbindung wartet nicht mehr vergeblich, während eine andere ohne Pause schreibt („database

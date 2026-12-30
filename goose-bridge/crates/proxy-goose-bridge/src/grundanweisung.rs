@@ -362,7 +362,7 @@ const SAETZE: [(&str, &str); 20] = [
     (lesen::SUCHEN_VOLL, "finds text in files."),
     (
         lesen::SYMBOLE_VOLL,
-        "lists the functions and types of a C or C++ file or finds where a name is defined.",
+        "lists the functions and types of a C, C++ or Rust file or finds where a name is defined.",
     ),
     (
         lesen::INCLUDES_VOLL,
@@ -370,7 +370,7 @@ const SAETZE: [(&str, &str); 20] = [
     ),
     (
         lesen::AUFRUFER_VOLL,
-        "finds the calls of a C or C++ function.",
+        "finds the calls of a C, C++ or Rust function.",
     ),
     (
         lesen::ARTEFAKT_VOLL,

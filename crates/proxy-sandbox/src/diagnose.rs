@@ -4,7 +4,8 @@
 //! Gelesen werden nur Zeilen der Form `datei:zeile:spalte: error|warning|note: text` (auch ohne
 //! Spalte oder Zeile, auch `fatal error`), die Meldungen von `as` (`Error:`/`Warning:`) und die
 //! Zeilen des Linkers (`ld: ...`). Quelltext- und Markierungszeilen (`  5 | ...`, `    | ^~~`) und
-//! Zusammenhangszeilen (`In function`, `In file included from`) werden übersprungen.
+//! Zusammenhangszeilen (`In function`, `In file included from`) werden übersprungen. Zeilen mit
+//! einer Meldung von `rustc` als JSON-Objekt übersetzt [`crate::rustmeldung`] (T-1a).
 //!
 //! Die Texte gehen an das Modell: Steuerzeichen werden entfernt, Längen begrenzt
 //! ([`MAX_DIAGNOSEN`], [`MAX_TEXT`], [`MAX_DATEI`]). Der [`fingerabdruck`] erkennt dieselbe
@@ -53,6 +54,23 @@ pub struct Diagnose {
 }
 
 impl Diagnose {
+    /// Mit bereinigten und begrenzten Texten, wie [`zerlegen`] sie liefert.
+    pub(crate) fn neu(
+        datei: Option<&str>,
+        zeile: Option<u32>,
+        spalte: Option<u32>,
+        schwere: Schwere,
+        text: &str,
+    ) -> Diagnose {
+        Diagnose {
+            datei: datei.map(datei_kuerzen),
+            zeile,
+            spalte,
+            schwere,
+            text: bereinigen(text, MAX_TEXT),
+        }
+    }
+
     /// `datei:zeile:spalte: error: text` (Teile ohne Wert entfallen).
     pub fn zeile_fuer_modell(&self) -> String {
         let mut ort = self.datei.clone().unwrap_or_default();
@@ -246,7 +264,10 @@ fn zeile_zerlegen(l: &str) -> Option<Diagnose> {
 pub fn zerlegen(ausgabe: &str) -> Vec<Diagnose> {
     ausgabe
         .lines()
-        .filter_map(zeile_zerlegen)
+        .flat_map(|l| {
+            crate::rustmeldung::zerlegen(l)
+                .unwrap_or_else(|| zeile_zerlegen(l).into_iter().collect())
+        })
         .take(MAX_DIAGNOSEN)
         .collect()
 }

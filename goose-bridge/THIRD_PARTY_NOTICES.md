@@ -9,8 +9,10 @@ nach D-G2 um BSD-2-Clause, BSD-3-Clause, ISC, BSL-1.0, MIT-0 und MPL-2.0).
 
 Goose (https://github.com/aaif-goose/goose, Commit
 `9cb35ed08b11047936e5ffb9b35197d307a0fad5`) steht unter der Apache License 2.0;
-der Lizenztext liegt nach `goose-holen` in `upstream/goose/LICENSE`. Das
-Repository enthält keine Goose-Quellen, nur die Patches in `patches/`.
+der Lizenztext liegt nach `goose-holen` in `upstream/goose/LICENSE`. Dieser
+Workspace enthält keine Goose-Quellen, nur die Patches in `patches/`. Die aus
+Goose übernommenen Suchmuster für Rust liegen im Kern (`crates/proxy-index`) und
+stehen in `../THIRD_PARTY_NOTICES.md`.
 
 **Geänderte Dateien** (Apache-2.0, Abschnitt 4 b): `goose-holen` ändert beim
 Holen durch `P-A.patch`, `P-B.patch` und `P-C.patch` die Dateien
@@ -423,6 +425,7 @@ aus `../crates`, deren Pakete in `../THIRD_PARTY_NOTICES.md` stehen).
 | sqlx-sqlite | 0.9.1 | MIT OR Apache-2.0 | crates.io |
 | sse-stream | 0.2.6 | MIT OR Apache-2.0 | crates.io |
 | stable_deref_trait | 1.2.1 | MIT OR Apache-2.0 | crates.io |
+| streaming-iterator | 0.1.9 | MIT OR Apache-2.0 | crates.io |
 | stringprep | 0.1.5 | MIT/Apache-2.0 | crates.io |
 | strsim | 0.11.1 | MIT | crates.io |
 | strum | 0.28.0 | MIT | crates.io |
@@ -470,6 +473,11 @@ aus `../crates`, deren Pakete in `../THIRD_PARTY_NOTICES.md` stehen).
 | tracing-futures | 0.2.5 | MIT | crates.io |
 | tracing-serde | 0.2.0 | MIT | crates.io |
 | tracing-subscriber | 0.3.23 | MIT | crates.io |
+| tree-sitter | 0.27.3 | MIT | crates.io |
+| tree-sitter-c | 0.24.2 | MIT | crates.io |
+| tree-sitter-cpp | 0.23.4 | MIT | crates.io |
+| tree-sitter-language | 0.1.9 | MIT | crates.io |
+| tree-sitter-rust | 0.24.2 | MIT | crates.io |
 | try-lock | 0.2.5 | MIT | crates.io |
 | tungstenite | 0.29.0 | MIT OR Apache-2.0 | crates.io |
 | typenum | 1.20.1 | MIT OR Apache-2.0 | crates.io |

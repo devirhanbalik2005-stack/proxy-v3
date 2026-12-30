@@ -2590,3 +2590,40 @@ nicht anders angegeben.
   dritten Mal die Prüfung. Lokal (Linux): Anbindung 608 bestanden, 0 fehlgeschlagen, 4 ignoriert; Format und Clippy PASS,
   Clippy auch für Windows. Gegenproben: mit Grenze 6 scheitert der neue Test, mit Hinweis 3 übersetzt das Programm nicht.
   NOT_EXECUTED: Windows-CI, echtes Modell.
+
+## ADR-045: Rust im Projektindex, Meldungen des Rust-Compilers, Probe für `rustc` im Container
+
+- **Status:** Freigegeben am 30.12.2026, 00:58 (Karte „T-1a: Rust verstehen“). Umgesetzt, noch nicht abgenommen.
+- **Kontext:** `symbols` und `callers` lesen seit ADR-021 nur C und C++. Bei Rust antworteten sie „0 calls“ in 0 Dateien,
+  ohne zu sagen, dass sie die Sprache nicht kennen; in den Messungen K2b, K3 und K3b war `callers` bei den
+  Rust-Aufgaben in 49 von 49 Aufrufen leer. Meldungen von `rustc` liest `diagnose.rs` nicht, und ob `rustc` im vorhandenen
+  Container ohne Kindprozess und ohne neue Rechte läuft, ist unbekannt. Goose und cargo_metadata haben die ersten beiden
+  Punkte gelöst.
+- **Entscheidung:**
+  1. **Index:** `symbols` und `callers` lesen auch `.rs`. Die drei Suchmuster für Rust kommen unverändert aus Goose
+     (`analyze/languages.rs`), das Auswerten der Muster angepasst aus `parser.rs`. Eigene Muster ergänzen Methoden ohne Rumpf,
+     Makros, Typnamen, Unions, `impl` mit Parametern, `f::<T>()` und Makros mit Pfad. `includes`, `check_usage` und jede
+     andere Auswertung von C bleiben bei C und C++ (`Sprache::aus_pfad`); nur die beiden Werkzeuge nutzen `Sprache::im_index`.
+  2. **Grenze wird genannt:** Aufrufe in den Argumenten eines Makros stehen getrennt, weil die Grammatik dort nur
+     Zeichen kennt. Jede Antwort zu Rust sagt, was fehlt: vom Makro selbst erzeugte Aufrufe und Funktionen, die nur
+     weitergegeben werden. Wurde keine lesbare Datei gefunden, sagt die Antwort das, statt „keine Treffer“ zu melden.
+  3. **Compilermeldungen:** `rustmeldung.rs` übernimmt die Typen aus cargo_metadata und übersetzt jede Meldung in die
+     vorhandene `Diagnose`: Fehler am Ort im Projekt (bei Makros der Standardbibliothek der Aufruf), weitere Orte und
+     Vorschläge als Hinweise dahinter. Der Proxy wendet keinen Vorschlag an.
+  4. **Probe:** `rustprobe/` startet `rustc` in der Windows-CI über den unveränderten Kern des Brokers (`sb_kern`) mit
+     denselben Sperren und Grenzen, in einem eigenen Workflow und einem Wegwerfprofil. Sie gehört zu keinem Paket.
+- **Folgen:** Eine neue Abhängigkeit: `tree-sitter-rust` 0.24.2 (MIT; braucht nur Pakete, die schon da sind). Rust-Dateien
+  zählen in `symbols` und `callers` jetzt gegen die vorhandenen Grenzen. Die Sprache des Projekts ändert nichts an Rezepten
+  oder Prüfplänen: Der Proxy baut und prüft weiter nur C. Ob ein Rezept für Rust möglich ist, entscheidet die Probe; das Rezept
+  wäre ein eigenes Paket (T-1b) mit eigener Freigabe.
+- **Verworfen:** Das ganze Werkzeug `analyze` von Goose (eigener Dateizugriff neben dem Inspector, neun Grammatiken, keine
+  Grenzen nach IK-1a); `cargo_metadata` als Abhängigkeit (bringt Pakete für den Aufruf von `cargo` mit, gebraucht werden sieben
+  Typen); Rust in `aus_pfad` (dann läsen `includes` und `check_usage` Rust als C).
+- **Nicht geändert:** Goose, Broker, Isolation, Richtlinie, Freigaben, Stop-Gate, Prüfpläne, der normale CI-Workflow.
+- **Nachweis:** `crates/proxy-index/tests/rust.rs` (5 Tests) und 4 in `src/rust.rs`,
+  `crates/proxy-sandbox/tests/rustmeldungen.rs` (8 Tests, mit echten Ausgaben von rustc 1.95.0),
+  `symbole_und_aufrufer_fuer_rust` in `tests/lesewerkzeuge.rs` der Anbindung. Kein vorhandener Test geändert. Lokal (Linux):
+  Kern 537 bestanden, 0 fehlgeschlagen, 4 übersprungen; Anbindung 609 bestanden, 0 fehlgeschlagen, 4 ignoriert; Format und
+  Clippy PASS (auch für Windows); D01 bis D05 weiter 25 von 25. 16 Gegenproben mit eingebauten Fehlern: alle erkannt.
+  Am Endstand der Messaufgabe C05 findet `callers` von `from_str` 13 Aufrufe und 3 in Makros, das sind alle 16; vorher 0.
+  NOT_EXECUTED: Windows-CI, `rustc` im Container, echtes Modell.

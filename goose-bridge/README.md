@@ -839,8 +839,9 @@ und `erweiterung_wissen()` sind die Konfigurationen für eine Goose-Sitzung.
 
 - `proxy_index` (Logik in `crates/proxy-index`): `read` (Datei mit Zeilennummern,
   höchstens 200 Zeilen je Aufruf), `search` (fester Text, optional `ignore_case`
-  und `extension`), für C und C++ mit tree-sitter `symbols` (Datei, Ordner oder
-  Name), `includes` (eingebunden und einbindend) und `callers` (Aufrufstellen).
+  und `extension`), mit tree-sitter `symbols` (Datei, Ordner oder Name) und
+  `callers` (Aufrufstellen) für C, C++ und Rust (ADR-045) und `includes`
+  (eingebunden und einbindend) für C und C++.
 - `proxy_knowledge` (Logik in `crates/proxy-knowledge`): `find_function`,
   `describe`, `contract` über `clib_registry.json` und `check_usage` (Aufrufe
   einer C/C++-Datei gegen Registry und Sperrliste). `memory` liest einen
