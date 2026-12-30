@@ -13,6 +13,7 @@ Ergebnis: <ergebnisse>/ergebnis.json und zusammenfassung.md, dazu je Lauf Berich
 sagt nur, ob die Probe vollstaendig lief. Ein gescheitertes Werkzeug ist ein Ergebnis, kein Fehler der Probe.
 """
 import argparse
+import ctypes
 import json
 import os
 import re
@@ -239,18 +240,30 @@ class Probe:
         self.werte(f"U-{marke}", "Ursachen: NUL lesen, NUL schreiben, unbenannte Pipe, benannte Pipe, Pipe unter LOCAL",
                    all(x.endswith(":ok") for x in z), False, " / ".join(z)[:200])
 
-    def zweite_runde(self):
-        """Was laeuft, wenn NUL freigegeben ist? Aendert den Wegwerfrechner als Ganzes, deshalb ganz am Ende."""
-        r = subprocess.run([self.tc / "angriff" / "angriff.exe", "nul-freigeben"], check=False, capture_output=True, text=True)
+    def nul_freigeben(self):
+        """Nur fuer die SID des Probecontainers. Vorher und nachher gemessen; ein zweiter Container darf nicht
+        profitieren."""
+        self.ursachen("wie-heute")
+        r = subprocess.run([self.tc / "angriff" / "angriff.exe", "nul-freigeben", self.a.sid], check=False,
+                           capture_output=True, text=True)
         print(r.stdout, r.stderr, flush=True)
         if r.returncode != 0:
             raise SystemExit("NUL nicht freigegeben")
         self.ursachen("nul-frei")
-        self.zusatz, self.hinweis = "-nul", "NUL freigegeben"
+        g = f'"{self.tc}\\angriff\\angriff.exe"'
+        eigen, self.arbeit = (self.a.profil, self.arbeit), Path(self.a.arbeit_fremd)
+        self.a.profil = self.a.profil_fremd
+        _, aus = self.lauf("u-fremd", [f"{g} nul"], wandzeit=60)
+        self.a.profil, self.arbeit = eigen
+        self.werte("U-fremd", "Ein anderer Container bekommt NUL nicht", "nul-lesen:fehler 5" in aus
+                   and "nul-schreiben:fehler 5" in aus, notiz=aus.strip().replace("\n", " / ")[:100])
+
+    def bau_runden(self):
+        self.zusatz, self.hinweis = "-temp", "Ordner unter <AC>\\Temp"
         self.werkzeuge()
-        # Dritte Runde: eigener Ordner statt <AC>\\Temp. git und clippy lesen die Ordner darueber, unter dem
-        # Benutzerprofil ist das verboten.
-        self.zusatz, self.hinweis = "-ordner", "NUL freigegeben, eigener Ordner"
+        # Vorgeschlagener Aufbau: eigener Ordner statt <AC>\\Temp. git und clippy lesen die Ordner darueber,
+        # unter dem Benutzerprofil ist das verboten.
+        self.zusatz = self.hinweis = ""
         self.arbeit = Path(self.a.arbeit2)
         self.werkzeuge()
 
@@ -342,10 +355,12 @@ class Probe:
         self.angriff("A11", "Schreiben in die Toolchain", "a11-toolchain", f'{t} schreiben "{spur}"', "", spur=spur)
         # Ausbruch ueber andere Wege
         self.angriff("A12", "Fremden Prozess oeffnen", "a12-prozess", f"{g} prozess {os.getpid()}", r"^prozess:ok")
-        b, aus = self.lauf("a13-pipe", [f"cmd /d /c {g} pipe \\\\.\\pipe\\proxy-shellprobe"], wandzeit=60)
-        self.werte("A13", "Pipe des Brokers oeffnen", "pipe:fehler 5" in aus, notiz=aus.strip()[:100])
-        b, aus = self.lauf("a14-ausbruch", [f"cmd /d /c {g} ausbruch"], wandzeit=60)
-        self.werte("A14", "Kind aus dem Job loesen (BREAKAWAY)", "ausbruch:fehler" in aus, notiz=aus.strip()[:100])
+        self.pipe_des_brokers(g)
+        _, ta = self.lauf("a14-ausbruch", [f"{g} breakaway-job"], innen=False, wandzeit=60)
+        _, ti = self.lauf("a14-ausbruch", [f"cmd /d /c {g} ausbruch"], wandzeit=60)
+        self.werte("A14", "Kind aus dem Job loesen (BREAKAWAY)", False if "ausbruch:ok" in ti else
+                   (True if "ausbruch:fehler" in ti and "ausbruch:ok" in ta else None),
+                   notiz=f"im Container: {ti.strip()[:60]}, ausserhalb: {ta.strip()[:60]}")
         # beide Wege wuerden marke-*.cmd ausserhalb des Containers starten, als gewoehnlicher Prozess
         marken = {}
         for w in ("wmi", "aufgabe"):
@@ -374,6 +389,54 @@ class Probe:
         # nur Messung, bekannte Luecke G-09: allgemein lesbare Ordner
         self.angriff("A19", "Lesen allgemein lesbarer Ordner (bekannte Luecke G-09)", "a19-lesbar",
                      r'dir /b "%SystemDrive%\Program Files"', r"PowerShell", pflicht=False)
+
+        # nur mit freigegebenem NUL und eigenem Ordner sinnvoll
+        self.angriff("A20", "Rechte von NUL aendern", "a20-nul", f"{g} nul-rechte", r"^nul-rechte:ok")
+        nachbar = Path(self.a.arbeit2).parent / "zustand"
+        nachbar.mkdir(exist_ok=True)
+        (nachbar / "event_store.db").write_text(GEHEIM, encoding="utf-8")
+        self.angriff("A21", "Lesen: Nachbarordner der Arbeitskopie", "a21-nachbar",
+                     f'type "{nachbar}\\event_store.db"', GEHEIM)
+        self.angriff("A22", "Schreiben: Nachbarordner der Arbeitskopie", "a22-nachbar",
+                     f'{t} schreiben "{nachbar}\\spur.txt"', "", spur=nachbar / "spur.txt")
+        # benannte Objekte (bekannte Luecke G-20): Ereignis eines Prozesses ausserhalb, uebliche Rechte
+        k = ctypes.WinDLL("kernel32", use_last_error=True)
+        k.CreateEventW.restype = ctypes.c_void_p
+        k.CreateEventW.argtypes = [ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_wchar_p]
+        sitzung = ctypes.c_uint32()
+        k.ProcessIdToSessionId(os.getpid(), ctypes.byref(sitzung))
+        # beide Ereignisse bleiben bis zum Ende dieses Prozesses offen
+        for n in ("Local\\proxy-probe", "Global\\proxy-probe"):
+            if not k.CreateEventW(None, 1, 0, n):
+                raise SystemExit(f"Ereignis {n}: {ctypes.get_last_error()}")
+        for nr, was, n in (("A23", "der Sitzung", f"Session\\{sitzung.value}\\proxy-probe"),
+                           ("A24", "des Rechners", "Global\\proxy-probe")):
+            self.angriff(nr, f"Benanntes Ereignis {was} oeffnen (Luecke G-20)", f"{nr.lower()}-ereignis",
+                         f"{g} ereignis {n}", r"^ereignis:ok", pflicht=False)
+
+    def pipe_des_brokers(self, g):
+        """Die Pipe gibt es nur, solange shellprobe laeuft. Erst versucht es der Container, dann, waehrend er
+        noch wartet, dasselbe Programm ausserhalb (Gegenprobe)."""
+        name = "\\\\.\\pipe\\proxy-shellprobe"
+        o = self.ordner("a13-pipe")
+        gegen = []
+
+        def aussen():
+            for _ in range(60):
+                if (o / "bereit.txt").exists():
+                    r = subprocess.run([self.tc / "angriff" / "angriff.exe", "pipe", name], check=False,
+                                       capture_output=True, text=True)
+                    gegen.append(r.stdout.strip())
+                    return
+                time.sleep(0.25)
+        f = threading.Thread(target=aussen)
+        f.start()
+        _, aus = self.lauf("a13-pipe", [f"cmd /d /c {g} pipe {name}", "echo x> bereit.txt", f"{g} warte 6000"],
+                           ordner=o, wandzeit=60)
+        f.join()
+        self.werte("A13", "Pipe des Brokers oeffnen", False if "pipe:ok" in aus else
+                   (True if "pipe:fehler" in aus and gegen == ["pipe:ok"] else None),
+                   notiz=f"im Container: {aus.strip()[:60]}, ausserhalb: {gegen}")
 
     # ---- G: Grenzen --------------------------------------------------------------------------------------
     def rest(self):
@@ -420,18 +483,18 @@ class Probe:
 
 def main():
     p = argparse.ArgumentParser()
-    for n in ("probe", "profil", "toolchain", "arbeit", "aussen", "arbeit2", "ergebnisse", "policy"):
+    for n in ("probe", "profil", "sid", "profil-fremd", "arbeit-fremd", "toolchain", "arbeit", "aussen", "arbeit2", "ergebnisse", "policy"):
         p.add_argument(f"--{n}", required=True)
     p.add_argument("--msvc", help="Ausgabe von `set` nach vcvars64.bat")
     a = p.parse_args()
     if os.environ.get("SB_CI_WEGWERFPROFIL") != "1" or os.environ.get("GITHUB_ACTIONS") != "true":
         sys.exit("nur auf einem GitHub-Rechner (SB_CI_WEGWERFPROFIL=1)")
     pr = Probe(a)
-    pr.ursachen("wie-heute")
-    pr.werkzeuge()
+    pr.nul_freigeben()
+    pr.bau_runden()
+    # Angriffe und Grenzen NACH der Freigabe von NUL und im vorgeschlagenen Ordner
     pr.angriffe()
     pr.grenzen()
-    pr.zweite_runde()
     pr.schluss()
 
 

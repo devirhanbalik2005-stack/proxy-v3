@@ -20,7 +20,7 @@ jobs:
   probe:
     name: Shell im Container (windows-2025)
     runs-on: windows-2025
-    timeout-minutes: 60
+    timeout-minutes: 75
     defaults:
       run:
         shell: pwsh
@@ -85,14 +85,19 @@ jobs:
           $ac = ($aus | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value
           $arbeit = Join-Path $ac "Temp\p"
           New-Item -ItemType Directory -Force $arbeit | Out-Null
-          # eigener Ordner fuer die dritte Runde: Rechte nur auf diesen neuen Ordner
+          $fremd = & "build-shell\broker\Release\psb_ci_profil.exe" anlegen "$env:PROFIL.fremd"
+          if ($LASTEXITCODE -ne 0) { throw "psb_ci_profil fremd: $LASTEXITCODE" }
+          $acFremd = Join-Path ($fremd | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value "Temp\p"
+          New-Item -ItemType Directory -Force $acFremd | Out-Null
+          # eigener Arbeitsordner: Rechte nur auf diesen neuen Ordner
           $sid = ($aus | Select-String '^SID=(.+)$').Matches[0].Groups[1].Value
           New-Item -ItemType Directory -Force C:\psw\arbeit | Out-Null
           icacls C:\psw /grant "*S-1-15-2-1:(RX)" | Out-Null
           icacls C:\psw\arbeit /grant "*${sid}:(OI)(CI)(F)" | Out-Null
           icacls C:\
           icacls C:\psw\arbeit
-          python -u shellprobe\probe.py --probe "build-shell\Release\shellprobe.exe" --profil $env:PROFIL `
+          python -u shellprobe\probe.py --probe "build-shell\Release\shellprobe.exe" --profil $env:PROFIL --sid $sid `
+            --profil-fremd "$env:PROFIL.fremd" --arbeit-fremd $acFremd `
             --toolchain $env:TC --arbeit $arbeit --aussen "$env:RUNNER_TEMP\aussen" --arbeit2 C:\psw\arbeit `
             --ergebnisse "$env:RUNNER_TEMP\shellprobe" --policy "$env:RUNNER_TEMP\policy" --msvc "$env:RUNNER_TEMP\msvc.txt"
           exit $LASTEXITCODE
@@ -113,6 +118,7 @@ jobs:
         run: |
           if (Test-Path "build-shell\broker\Release\psb_ci_profil.exe") {
             & "build-shell\broker\Release\psb_ci_profil.exe" entfernen $env:PROFIL
+            & "build-shell\broker\Release\psb_ci_profil.exe" entfernen "$env:PROFIL.fremd"
           }
           Remove-Item -Recurse -Force $env:TC -ErrorAction SilentlyContinue
           exit 0

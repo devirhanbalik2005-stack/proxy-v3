@@ -9,8 +9,12 @@
  *   nul              oeffnet NUL lesend und schreibend
  *   pipe-neu <name>  legt eine benannte Pipe an (so arbeiten ninja und libuv)
  *   pipe-ohne        legt eine unbenannte Pipe an (CreatePipe)
- *   nul-freigeben    NUR AUSSERHALB, nur Wegwerfrechner: gibt dem Geraet NUL einen Eintrag fuer ALLE
- *                    ANWENDUNGSPAKETE. Gilt fuer den ganzen Rechner bis zum Neustart.
+ *   nul-freigeben <sid>  NUR AUSSERHALB, nur Wegwerfrechner: gibt dem Geraet NUL einen Eintrag fuer genau
+ *                    diese Container-SID (S-1-15-2-...)
+ *   nul-rechte       oeffnet NUL mit WRITE_DAC, koennte also dessen Rechte aendern (soll scheitern)
+ *   ereignis <name>  oeffnet ein benanntes Ereignis eines Prozesses ausserhalb (G-20)
+ *   breakaway-job    Gegenprobe zu ausbruch: dasselbe in einem Job, der das Loesen erlaubt
+ *   warte <ms>       wartet
  *   frei <exe> ...   startet das Programm losgeloest (DETACHED_PROCESS, eigene Gruppe) und wartet nicht
  */
 #ifndef WIN32_LEAN_AND_MEAN
@@ -72,7 +76,7 @@ static int Starten(const char *was, wchar_t *zeile, DWORD schalter)
     return Meldung(was, 1, 0);
 }
 
-static int NulFreigeben(void)
+static int NulFreigeben(const wchar_t *fuer)
 {
     char wert[8];
     PACL alt = NULL, neu = NULL;
@@ -81,7 +85,8 @@ static int NulFreigeben(void)
     EXPLICIT_ACCESSW e;
     DWORD f;
     HANDLE h;
-    if (GetEnvironmentVariableA("SB_CI_WEGWERFPROFIL", wert, sizeof wert) != 1 || strcmp(wert, "1") != 0) {
+    if (GetEnvironmentVariableA("SB_CI_WEGWERFPROFIL", wert, sizeof wert) != 1 || strcmp(wert, "1") != 0 ||
+        wcsncmp(fuer, L"S-1-15-2-", 9) != 0) {
         return 77;
     }
     h = CreateFileW(L"\\\\.\\NUL", READ_CONTROL | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING, 0, NULL);
@@ -89,7 +94,7 @@ static int NulFreigeben(void)
         return Meldung("nul-freigeben", 0, GetLastError());
     }
     f = GetSecurityInfo(h, SE_KERNEL_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &alt, NULL, &sd);
-    if (f == ERROR_SUCCESS && !ConvertStringSidToSidW(L"S-1-15-2-1", &sid)) {
+    if (f == ERROR_SUCCESS && !ConvertStringSidToSidW(fuer, &sid)) {
         f = GetLastError();
     }
     if (f == ERROR_SUCCESS) {
@@ -113,6 +118,41 @@ static int NulFreigeben(void)
     LocalFree(sd);
     CloseHandle(h);
     return Meldung("nul-freigeben", f == ERROR_SUCCESS, f);
+}
+
+/* Startet sich mit "ausbruch" in einem Job mit JOB_OBJECT_LIMIT_BREAKAWAY_OK und wartet auf das Ende. */
+static int BreakawayJob(const wchar_t *selbst)
+{
+    wchar_t zeile[2048];
+    JOBOBJECT_EXTENDED_LIMIT_INFORMATION g;
+    STARTUPINFOW si;
+    PROCESS_INFORMATION pi;
+    DWORD e = 0;
+    HANDLE job = CreateJobObjectW(NULL, NULL);
+    memset(&g, 0, sizeof g);
+    memset(&si, 0, sizeof si);
+    si.cb = sizeof si;
+    si.dwFlags = STARTF_USESTDHANDLES; /* sonst fehlt die Meldung des Kindes in der Ausgabe */
+    si.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+    si.hStdOutput = GetStdHandle(STD_OUTPUT_HANDLE);
+    si.hStdError = GetStdHandle(STD_ERROR_HANDLE);
+    g.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+    if (job == NULL || !SetInformationJobObject(job, JobObjectExtendedLimitInformation, &g, sizeof g) ||
+        swprintf(zeile, 2048, L"\"%ls\" ausbruch", selbst) < 0 ||
+        !CreateProcessW(NULL, zeile, NULL, NULL, TRUE, CREATE_SUSPENDED, NULL, NULL, &si, &pi)) {
+        return Meldung("breakaway-job", 0, GetLastError());
+    }
+    if (!AssignProcessToJobObject(job, pi.hProcess)) {
+        e = GetLastError();
+        TerminateProcess(pi.hProcess, 1);
+    } else {
+        ResumeThread(pi.hThread);
+    }
+    WaitForSingleObject(pi.hProcess, 20000);
+    CloseHandle(pi.hThread);
+    CloseHandle(pi.hProcess);
+    CloseHandle(job);
+    return Meldung("breakaway-job", e == 0, e);
 }
 
 int wmain(int argc, wchar_t **argv)
@@ -159,8 +199,35 @@ int wmain(int argc, wchar_t **argv)
         }
         return Meldung("nul-schreiben", h != INVALID_HANDLE_VALUE, e);
     }
-    if (argc == 2 && wcscmp(argv[1], L"nul-freigeben") == 0) {
-        return NulFreigeben();
+    if (argc == 3 && wcscmp(argv[1], L"nul-freigeben") == 0) {
+        return NulFreigeben(argv[2]);
+    }
+    if (argc == 2 && wcscmp(argv[1], L"nul-rechte") == 0) {
+        HANDLE h = CreateFileW(L"\\\\.\\NUL", READ_CONTROL | WRITE_DAC, FILE_SHARE_READ | FILE_SHARE_WRITE, NULL,
+                               OPEN_EXISTING, 0, NULL);
+        DWORD e = GetLastError();
+        if (h != INVALID_HANDLE_VALUE) {
+            CloseHandle(h);
+        }
+        return Meldung("nul-rechte", h != INVALID_HANDLE_VALUE, e);
+    }
+    if (argc == 3 && wcscmp(argv[1], L"ereignis") == 0) {
+        HANDLE h = OpenEventW(EVENT_MODIFY_STATE, FALSE, argv[2]);
+        DWORD e = GetLastError();
+        if (h != NULL) {
+            CloseHandle(h);
+        }
+        return Meldung("ereignis", h != NULL, e);
+    }
+    if (argc == 2 && wcscmp(argv[1], L"breakaway-job") == 0) {
+        if (GetModuleFileNameW(NULL, selbst, MAX_PATH) == 0) {
+            return 2;
+        }
+        return BreakawayJob(selbst);
+    }
+    if (argc == 3 && wcscmp(argv[1], L"warte") == 0) {
+        Sleep(wcstoul(argv[2], NULL, 10));
+        return 0;
     }
     if (argc == 3 && wcscmp(argv[1], L"pipe-neu") == 0) {
         HANDLE h = CreateNamedPipeW(argv[2], PIPE_ACCESS_DUPLEX, PIPE_TYPE_BYTE, 1, 4096, 4096, 0, NULL);
