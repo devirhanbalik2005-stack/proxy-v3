@@ -2858,3 +2858,45 @@ Jeder Schritt braucht eine eigene Freigabe.
 3. **Zielrechner:** Einrichtung von `NUL` und dieselben Angriffe auf dem Rechner des Nutzers.
 4. **Rücknahme:** Gelingt ein Angriff oder laufen cmake und cargo auf dem Zielrechner nicht, bleibt das Profil `shell` aus.
    `nachweis` funktioniert ohne es weiter.
+
+## ADR-049: Goose nutzt die Projekt-Shell
+
+- **Status:** Entwurf freigegeben am 31.12.2026, 12:38 UTC (Karte „Freigeben und umsetzen“). Die Einstellung bleibt aus.
+  Zusammenführen und alles auf dem Zielrechner brauchen eine eigene Freigabe.
+- **Ändert:** ADR-018 (Sperre für `shell`) nur für das Werkzeug `proxy_shell__shell`; ADR-037 (Dateien mit Startwirkung) und ADR-025
+  UW-3 (Löschen ist ein Konflikt) nur für Aufträge mit Shell; ADR-019 um ein Rezept mit festem Prüfkommando.
+- **Kontext:** Der Broker startet seit ADR-048 Skripte im Profil `shell`. Der Abgleich lehnte solche Startzeilen ab, und Goose
+  kannte das Profil nicht.
+
+### Entscheidung
+
+1. **Einstellung `shell = an`.** Ohne sie ändert sich nichts. Mit ihr arbeitet jeder neue Auftrag in einer Arbeitskopie unter
+   `<shell.kopie_basis>\kopie_<UUID>`. `quelle` enthält die Projektdateien ohne Versionsverwaltung und ist der Arbeitsordner der
+   Goose-Sitzung. `bau` nimmt Bauausgaben auf und wird nie übernommen. Schritte laufen nacheinander.
+2. **Eine Freigabe für die Shell.** Sie steht mit Arbeitsplan und Prüfplan in einer Frage und ist an den SHA-256 einer festen
+   Angabe gebunden: Auftrag, Projektordner, Grenzen, Zahl der Aufrufe (höchstens 200), Ablauf (höchstens 24 Stunden), Konfiguration
+   des Brokers und die Programme direkt in den Ordnern aus `shell.pfade`. Weicht etwas davon ab, startet nichts.
+3. **Jedes Kommando ist ein eigener Task**, den das System aus dieser Freigabe zieht (`approval.shell_drawn`). Kommando, SHA-256 des
+   Skripts und Arbeitskopie stehen vor dem Start im Event Store. Der Abgleich verlangt, dass jede Startzeile im Journal dazu passt.
+4. **Shell und Dateiwerkzeuge nie zugleich.** Goose lässt alle Aufrufe einer Antwort prüfen, bevor der erste läuft. Ein Skript könnte
+   danach einen Ordner durch einen Link ersetzen. `shell` steht deshalb allein in einer Antwort, und bis alle Prozesse des Laufs beendet
+   sind, ist die Kopie für jedes andere Werkzeug gesperrt. Danach wird jeder Pfad neu geprüft.
+5. **Übernahme.** Proxy bestimmt die Liste der Dateien, prüft genau sie in einer frischen Kopie und übernimmt genau sie. Dateien mit
+   Startwirkung, vorhandene Skripte und Löschungen brauchen eine Zustimmung für die ganze Liste, gebunden an Namen und SHA-256. Programme,
+   Bibliotheken und Daten der Versionsverwaltung kommen nie ins Projekt. Ein Nein übernimmt nichts.
+6. **Nachweis.** Kommandos des Modells zählen nie. C und C++ behalten ihre Rezepte im Profil `nachweis`. Für cmake und cargo nennt der
+   Prüfplan (Version 7) ein festes Kommando, das im Profil `shell` läuft. Ein solcher Auftrag endet höchstens mit
+   `COMPLETED_WITH_WARNINGS`, und der Bericht nennt jede geänderte Test- und Baudatei.
+7. **Fehlt die Shell** (nicht eingerichtet, `NUL` nach einem Neustart nicht freigegeben), hält der Auftrag mit dem Grund an. Er läuft nicht
+   ohne Shell weiter.
+
+### Verworfen
+
+- Im Projekt selbst arbeiten; Baudateien ganz sperren (neue Dateien ließen sich nicht eintragen); Baudateien ohne Frage übernehmen (sie
+  laufen beim nächsten Bauen ungeschützt); jede Baudatei einzeln fragen; Dateiwerkzeuge durch Kommandos ersetzen.
+
+### Grenzen
+
+- cargo hat kein Netz. Fremde Pakete gehen nur mit einem Ordner `vendor` und passender Einstellung im Projekt.
+- Der Hash der Werkzeuge erfasst nur Programme direkt in `shell.pfade`. Der Container darf dort nur lesen.
+- Ein Modell kann Tests so ändern, dass sie immer bestehen. Der Bericht zeigt es, verhindert es nicht.

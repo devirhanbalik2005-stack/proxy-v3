@@ -182,6 +182,8 @@ struct JobStand {
     approval_id: String,
     programm: String,
     warten: String,
+    /// ADR-049: Arbeitskopie und SHA-256 des Skripts, nur im Profil `shell`.
+    shell: Option<(String, String)>,
     phase: Phase,
 }
 
@@ -241,6 +243,12 @@ fn stand_lesen(conn: &rusqlite::Connection) -> Result<Stand, TaskError> {
                             approval_id: p.get("approval_id").map(wert_text).unwrap_or_default(),
                             programm: p.get("programm").map(wert_text).unwrap_or_default(),
                             warten: p.get("warten").map(wert_text).unwrap_or_default(),
+                            shell: (p.get("profil").and_then(Value::as_str) == Some("shell")).then(
+                                || {
+                                    let w = |n: &str| p.get(n).map(wert_text).unwrap_or_default();
+                                    (w("kopie_id"), w("skript_sha256"))
+                                },
+                            ),
                             phase: Phase::Angefordert,
                         },
                     );
@@ -373,13 +381,6 @@ fn planen(
                 warten,
                 shell,
             } => {
-                // ADR-048: das Harness erteilt noch keine Auftraege im Profil shell, also kennt der Event Store
-                // keine Absicht dazu. Eine solche Zeile ist hier immer ein Widerspruch.
-                if shell.is_some() {
-                    return Err(format!(
-                        "Zeile {n}: start {job_id} im Profil shell ohne Absicht im Event Store"
-                    ));
-                }
                 let warten_text = match warten {
                     crate::protokoll::Warten::Job => "job",
                     crate::protokoll::Warten::Hauptprozess => "hauptprozess",
@@ -391,9 +392,13 @@ fn planen(
                     || js.approval_id != *approval_id
                     || js.programm != programm.as_str()
                     || js.warten != warten_text
+                    || js.shell
+                        != shell
+                            .as_ref()
+                            .map(|s| (s.kopie_id.to_string(), s.skript_sha256.as_str().to_owned()))
                 {
                     return Err(format!(
-                        "Zeile {n}: start {job_id} passt nicht zur Absicht (Freigabe, Programm, Phase)"
+                        "Zeile {n}: start {job_id} passt nicht zur Absicht (Freigabe, Programm, Profil, Phase)"
                     ));
                 }
                 js.phase = Phase::Gestartet;

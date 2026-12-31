@@ -31,8 +31,8 @@ use crate::client::{Ausgabe, Client, SandboxFehler, Transport};
 use crate::garantien::{self, Garantie, Garantien, MINDESTGARANTIEN};
 use crate::protokoll::{
     Abbruch, Anker, Bindung, BrokerFehler, Ende, Ergebnis, FehlerCode, Grenzen, HelloErgebnis,
-    JobId, JournalPos, ModusErgebnis, Programmname, RecoverErgebnis, RustUmgebung, Sha256Hex,
-    StartAuftrag, Warten, Zustand, ZustandErgebnis, MAX_WARTEN_MS,
+    JobId, JournalPos, ModusErgebnis, Profil, Programmname, RecoverErgebnis, RustUmgebung,
+    Sha256Hex, ShellAuftrag, StartAuftrag, Warten, Zustand, ZustandErgebnis, MAX_WARTEN_MS,
 };
 
 /// Was das Harness vom Broker braucht (der echte Client oder eine Attrappe in Tests).
@@ -89,6 +89,14 @@ pub trait SandboxDienst {
         _umgebung: &RustUmgebung,
     ) -> Result<ZustandErgebnis, SandboxFehler> {
         Err(ohne_rust())
+    }
+    /// Profil `shell` (Broker 0.7.0, ADR-048). Ein Dienst ohne es lehnt ab.
+    fn start_shell(&mut self, _a: &ShellAuftrag) -> Result<ZustandErgebnis, SandboxFehler> {
+        Err(SandboxFehler::Lokal("dieser Dienst hat keine Shell".into()))
+    }
+    /// Garantietabelle des Profils `shell`; ohne Shell ist alles `NOT_SUPPORTED`.
+    fn garantien_shell(&self) -> Garantien {
+        Garantien::unbekannt(garantien::backend_aktuell(), 0, "-", "keine Shell")
     }
     /// B-2 (ADR-016): Garantietabelle fuer die verbundene Gegenstelle. Ohne Verbindung,
     /// ohne Backend oder bei unbekannter Version ist alles `NOT_SUPPORTED` (fail closed).
@@ -186,6 +194,18 @@ impl<T: Transport> SandboxDienst for Client<T> {
         umgebung: &RustUmgebung,
     ) -> Result<ZustandErgebnis, SandboxFehler> {
         Client::start_rust(self, a, umgebung)
+    }
+    fn start_shell(&mut self, a: &ShellAuftrag) -> Result<ZustandErgebnis, SandboxFehler> {
+        Client::start_shell(self, a)
+    }
+    fn garantien_shell(&self) -> Garantien {
+        let backend = garantien::backend_aktuell();
+        match self.gegenstelle() {
+            Some((proto, broker)) => {
+                garantien::garantien_im_profil(backend, proto, broker, Profil::Shell)
+            }
+            None => Garantien::unbekannt(backend, 0, "-", "nicht verbunden"),
+        }
     }
     fn garantien(&self) -> Garantien {
         let backend = garantien::backend_aktuell();
@@ -470,28 +490,35 @@ pub(crate) fn ende_name(e: Ende) -> &'static str {
     ende_text(e)
 }
 
+/// Welche Operation des Brokers einen Auftrag startet.
+#[derive(Clone, Copy)]
+pub(crate) enum Startart<'a> {
+    /// Programm der Allowlist; mit Umgebungswerten nur als Schritt der Rust-Kette (ADR-046).
+    Programm(&'a StartAuftrag, Option<&'a RustUmgebung>),
+    /// Skript im Profil `shell` (ADR-048).
+    Shell(&'a ShellAuftrag),
+}
+
 /// Ein Auftrag von `start` bis `release` mit Ankern (gemeinsam fuer Einzellauf, GCC- und Rust-Kette).
-/// `umgebung`: nur fuer einen Schritt der Rust-Kette (ADR-046).
-/// `ab.job` muss `auftrag.job_id` sein; `sandbox.angefordert` hat der Aufrufer bereits festgehalten.
+/// `ab.job` muss die `job_id` des Auftrags sein; `sandbox.angefordert` hat der Aufrufer bereits festgehalten.
 /// Lehnt der Broker ab, geht die Aufgabe nach `BLOCKED`/`FAILED` (mit `bei_ablehnung` in derselben
 /// Transaktion). Nach dem Ende entscheidet `bei_ende(ergebnis, ausgabe, abgebrochen)` ueber Uebergang und
 /// Zusatzereignisse. Rueckgabe: Ergebnis, Ausgabe, abgebrochen.
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn auftrag_ausfuehren(
     ab: &mut Ablauf<'_>,
     dienst: &mut dyn SandboxDienst,
-    auftrag: &StartAuftrag,
-    umgebung: Option<&RustUmgebung>,
+    auftrag: Startart<'_>,
     max_dauer: Duration,
     abbruch: &AtomicBool,
     bei_ablehnung: &dyn Fn(&BrokerFehler, TaskState) -> Zusatz,
     bei_ende: &dyn Fn(&Ergebnis, &Ausgabe, bool) -> Abschluss,
 ) -> Result<(Ergebnis, Ausgabe, bool), HarnessFehler> {
-    let job = auftrag.job_id.clone();
+    let job = ab.job.clone();
     // Start
-    let gestartet = match umgebung {
-        None => dienst.start(auftrag),
-        Some(u) => dienst.start_rust(auftrag, u),
+    let gestartet = match auftrag {
+        Startart::Programm(a, None) => dienst.start(a),
+        Startart::Programm(a, Some(u)) => dienst.start_rust(a, u),
+        Startart::Shell(a) => dienst.start_shell(a),
     };
     match gestartet {
         Ok(r) if r.zustand == Zustand::Laeuft => {
@@ -569,6 +596,25 @@ pub(crate) fn lauf_vorpruefen(
     dienst: &dyn SandboxDienst,
     verlangt: &[Garantie],
 ) -> Result<(i64, AnkerStand, Garantien), HarnessFehler> {
+    // ADR-049: eine Ziehung aus der Freigabe der Shell traegt nur Kommandos ([`crate::shelllauf`])
+    if tm.ready_shell_draw(task_id)?.is_some() {
+        return Err(HarnessFehler::NichtZulaessig(
+            "die Freigabe der Shell gilt nur fuer Kommandos im Profil shell".into(),
+        ));
+    }
+    let g = dienst.garantien();
+    let (approval, anker) = vorpruefen_mit(tm, task_id, dienst, &g, verlangt)?;
+    Ok((approval, anker, g))
+}
+
+/// Wie [`lauf_vorpruefen`], mit der Garantietabelle des verlangten Profils.
+pub(crate) fn vorpruefen_mit(
+    tm: &TaskManager,
+    task_id: &str,
+    dienst: &dyn SandboxDienst,
+    g: &Garantien,
+    verlangt: &[Garantie],
+) -> Result<(i64, AnkerStand), HarnessFehler> {
     let task = tm.get(task_id)?;
     if task.state != TaskState::Ready {
         return Err(HarnessFehler::NichtZulaessig(format!(
@@ -593,14 +639,13 @@ pub(crate) fn lauf_vorpruefen(
         ));
     };
     // B-2: Garantien der Gegenstelle (F-2)
-    let g = dienst.garantien();
-    if let Err(fehlend) = garantien::pruefen(&g, verlangt) {
+    if let Err(fehlend) = garantien::pruefen(g, verlangt) {
         return Err(HarnessFehler::NichtZulaessig(format!(
             "Garantien nicht erfuellt (Broker {}/psb {}, Tabelle {}): {fehlend}",
             g.broker, g.proto, g.tabelle_version
         )));
     }
-    Ok((approval, anker, g))
+    Ok((approval, anker))
 }
 
 pub(crate) fn warten_text(w: Warten) -> &'static str {
@@ -726,8 +771,7 @@ fn lauf_mit_freigabe(
     let (ergebnis, ausgabe, abgebrochen) = auftrag_ausfuehren(
         &mut ab,
         dienst,
-        &auftrag,
-        None,
+        Startart::Programm(&auftrag, None),
         lauf.max_dauer,
         abbruch,
         &|_, _| Vec::new(),

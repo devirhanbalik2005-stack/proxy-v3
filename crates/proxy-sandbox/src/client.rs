@@ -361,8 +361,8 @@ impl<T: Transport> Client<T> {
         self.gestartet(protokoll::start_anfrage(id, auftrag), id, &auftrag.job_id)
     }
 
-    /// Auftrag im Profil `shell` (ADR-048). Freigabe, Arbeitskopie und Garantien prueft der Aufrufer; an den
-    /// Task-Manager ist dieses Profil noch nicht angebunden.
+    /// Auftrag im Profil `shell` (ADR-048). Freigabe, Arbeitskopie und Garantien prueft der Aufrufer
+    /// ([`crate::shelllauf`]).
     pub fn start_shell(
         &mut self,
         auftrag: &ShellAuftrag,
