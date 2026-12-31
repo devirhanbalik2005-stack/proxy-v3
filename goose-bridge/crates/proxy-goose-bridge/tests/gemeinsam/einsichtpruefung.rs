@@ -116,7 +116,9 @@ pub fn nachrechnen(bericht: &str) -> Value {
             .strip_suffix(" %)")
             .and_then(|z| z.split_once(" ("))
             .unwrap_or_else(|| panic!("{zeile:?}"));
-        nah(dauer, soll, einheit);
+        // Die Teile ergeben genau die gerundete Laufzeit. Je Teil kommt deshalb zu höchstens einer Einheit
+        // aus dem Auf- oder Abrunden noch der Rundungsfehler der Laufzeit, höchstens eine halbe.
+        nah(dauer, soll, einheit + einheit / 2);
         let p: u64 = p.parse().expect("Prozent");
         let genau = soll as f64 * 100.0 / aktiv as f64;
         assert!((p as f64 - genau).abs() < 1.0, "{name}: {p} statt {genau}");

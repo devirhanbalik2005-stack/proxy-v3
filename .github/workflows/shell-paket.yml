@@ -212,6 +212,7 @@ jobs:
             .\pc.ps1 "$env:T Pruefen" -Erwartet 2 -Enthaelt 'SHA-256 stimmt nicht'
             [IO.File]::WriteAllBytes($f, $alt)
           }
+          exit 0
       - name: Einrichten, zweimal
         run: |
           .\pc.ps1 "$env:T Einrichten" -Enthaelt 'EINRICHTEN ok'
@@ -264,11 +265,15 @@ jobs:
           path: ${{ env.PAKET }}
           retention-days: 30
           if-no-files-found: error
+      - name: Protokolle sammeln
+        if: always()
+        run: |
+          New-Item -ItemType Directory protokolle | Out-Null
+          Copy-Item D:\pc\aus\*.txt, "$env:B\protokolle\*.txt" protokolle -ErrorAction SilentlyContinue
+          exit 0
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: protokolle
-          path: |
-            D:\pc\aus
-            D:\ProxyShellTest\protokolle\*.txt
+          path: protokolle
           retention-days: 30

@@ -874,6 +874,9 @@
 - ADR-050: Die Vorlage `core` prüft alle Regeln von `clib_meta check` und die Quellen in `CMakeLists.txt`, die Vorlage `meta` baut die
   Unit-Tests von `clib_meta` und führt sie aus. Zeilen `NOT CHECKED: ` eines bestandenen Testlaufs stehen in der Antwort an das Modell
   und als Warnung am Stop-Gate.
+- `shelltest/`: Paket für den Test der Projekt-Shell auf dem eigenen Rechner. `proxy-shell-einrichten` legt den Container
+  `proxy.shelltest` an und gibt `NUL` nur für ihn frei, mit Rücknahme; `Shell-Test.ps1` prüft, richtet ein und startet die Angriffe
+  (`PSB_E2E_SHELL_ZIELRECHNER=ja`). Der Workflow `Shell-Paket` stellt jeden Schritt als Benutzer ohne Administratorrechte nach.
 
 ### Sicherheit
 - ADR-049: `shell` steht allein in einer Antwort, und solange ein Kommando läuft, ist die Kopie für andere Werkzeuge gesperrt.
