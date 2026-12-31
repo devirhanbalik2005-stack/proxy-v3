@@ -40,6 +40,7 @@ use proxy_sandbox::launcher::{Broker, BrokerStart, PipeTransport};
 use proxy_sandbox::protokoll::Programmname;
 use proxy_sandbox::prueflauf::{
     ausfuehren_mit, freigegebener_plan, Fristen, PruefErgebnis, PruefFehler, Prueflauf,
+    Werkzeugorte,
 };
 use proxy_sandbox::pruefplan::{
     BrokerBindung, PlanSprache, PlanZiel, Pruefplan, Rezept, PLAN_VERSION_RUST,
@@ -180,7 +181,10 @@ impl Aufbau {
             Fristen::default(),
             &AtomicBool::new(false),
             None,
-            Some(&self.ort),
+            Werkzeugorte {
+                rust: Some(&self.ort),
+                ..Default::default()
+            },
         )
     }
 

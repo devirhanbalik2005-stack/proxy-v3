@@ -39,6 +39,7 @@ pub mod garantien;
 pub mod gcc;
 pub mod harness;
 pub mod journal;
+pub mod projektkopie;
 pub mod protokoll;
 pub mod prueflauf;
 pub mod pruefling;

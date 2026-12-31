@@ -88,6 +88,13 @@ pub const PLAN_VERSION_EINZELDATEI: u32 = 4;
 pub const PLAN_VERSION_TESTPROGRAMME: u32 = 5;
 /// Version des Planformats mit einem Rezept für Rust (T-1b); alles aus Version 5 bleibt erlaubt.
 pub const PLAN_VERSION_RUST: u32 = 6;
+/// Version des Planformats mit einem festen Kommando in der Projekt-Shell (ADR-049); alles aus Version 6
+/// bleibt erlaubt.
+pub const PLAN_VERSION_KOMMANDO: u32 = 7;
+/// Länge eines Prüfkommandos in Bytes.
+pub const MAX_KOMMANDO_BYTES: usize = 512;
+/// Längste Wandzeit eines Prüfkommandos in Sekunden.
+pub const MAX_KOMMANDO_WANDZEIT_S: u32 = 900;
 /// Vom Kern erzeugte Liste der Testprogramme eines Laufs: je Programm eine Zeile
 /// `PROGRAMM(<nummer>, "<name>", "<datei>")`, bei einem Lauf mit nur einem Programm davor
 /// `#define PROGRAMM_EINZELN 1`.
@@ -139,15 +146,55 @@ pub enum PlanSprache {
     /// Nur Version 6 (T-1b).
     #[serde(rename = "rust")]
     Rust(RustRezept),
+    /// Nur Version 7 (ADR-049): kein Compiler des Kerns, sondern ein festes Kommando im Profil `shell`.
+    #[serde(rename = "kommando")]
+    Kommando(Kommandorezept),
+}
+
+/// Ein festes Prüfkommando (ADR-049). Es läuft in einer frischen Arbeitskopie mit allen Projektdateien;
+/// bestanden heißt Ende von selbst mit Exit-Code 0.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Kommandorezept {
+    /// Eine Zeile für `cmd.exe`, höchstens [`MAX_KOMMANDO_BYTES`].
+    pub text: String,
+    /// 1 bis [`MAX_KOMMANDO_WANDZEIT_S`]; die Broker-Konfiguration bleibt Obergrenze.
+    pub wandzeit_s: u32,
+}
+
+impl Kommandorezept {
+    fn pruefen(&self) -> Result<(), String> {
+        let t = &self.text;
+        if t.trim() != t
+            || t.is_empty()
+            || t.len() > MAX_KOMMANDO_BYTES
+            || t.contains(char::is_control)
+        {
+            return Err(format!(
+                "das Kommando muss eine Zeile mit 1..{MAX_KOMMANDO_BYTES} Bytes sein"
+            ));
+        }
+        if !(1..=MAX_KOMMANDO_WANDZEIT_S).contains(&self.wandzeit_s) {
+            return Err(format!("wandzeit_s muss 1..{MAX_KOMMANDO_WANDZEIT_S} sein"));
+        }
+        Ok(())
+    }
 }
 
 impl PlanSprache {
-    /// Sprache einer GCC-Kette; `None` bei Rust.
+    /// Sprache einer GCC-Kette; `None` bei Rust und bei einem Kommando.
     pub fn sprache(&self) -> Option<Sprache> {
         match self {
             PlanSprache::C => Some(Sprache::C),
             PlanSprache::Cxx => Some(Sprache::Cxx),
-            PlanSprache::Rust(_) => None,
+            PlanSprache::Rust(_) | PlanSprache::Kommando(_) => None,
+        }
+    }
+
+    pub fn kommando(&self) -> Option<&Kommandorezept> {
+        match self {
+            PlanSprache::Kommando(k) => Some(k),
+            _ => None,
         }
     }
 
@@ -633,6 +680,9 @@ impl Rezept {
         if let Some(r) = self.sprache.rust() {
             return r.liest(pfad, gross_klein_egal);
         }
+        if self.sprache.kommando().is_some() {
+            return true;
+        }
         self.muster_zu(&self.dateien, pfad, gross_klein_egal)
     }
 
@@ -644,7 +694,8 @@ impl Rezept {
             return Abdeckung::Nicht;
         }
         let klein = pfad.to_ascii_lowercase();
-        if self.sprache.rust().is_some() {
+        // Ein Kommando bekommt alle Projektdateien; was es damit tut, weiß nur sein Bauplan
+        if self.sprache.sprache().is_none() {
             return Abdeckung::Uebersetzt;
         }
         let quelle = self.sprache.endungen().iter().any(|e| klein.ends_with(e));
@@ -987,10 +1038,10 @@ impl Rezept {
         Ok(())
     }
 
-    /// Ein Rust-Rezept (Version 6) nennt nur Ordner, Hinweise des Compilers und das Rust-Paket.
-    fn rust_pruefen(&self, r: &RustRezept) -> Result<(), String> {
+    /// Felder, die nur zu einer GCC-Kette gehören, bleiben bei Rust und bei einem Kommando leer.
+    fn ohne_kette_pruefen(&self) -> Result<(), String> {
         if !self.dateien.is_empty() || !self.quellen.is_empty() {
-            return Err("dateien und quellen bleiben bei Rust leer (siehe pakete)".into());
+            return Err("dateien und quellen bleiben bei Rust und bei einem Kommando leer".into());
         }
         if self.erweitert()
             || self.testprogramme.is_some()
@@ -999,13 +1050,28 @@ impl Rezept {
             || self.ziel != PlanZiel::Objekte(true)
         {
             return Err(
-                "bei Rust nur Ziel {\"objekte\": true}, ohne Abbildung, einzelne Dateien, \
+                "nur Ziel {\"objekte\": true}, ohne Abbildung, einzelne Dateien, \
                         Beigaben, Testprogramme, Testschritt und Link-Optionen"
                     .into(),
             );
         }
+        Ok(())
+    }
+
+    /// Ein Rust-Rezept (Version 6) nennt nur Ordner, Hinweise des Compilers und das Rust-Paket.
+    fn rust_pruefen(&self, r: &RustRezept) -> Result<(), String> {
+        self.ohne_kette_pruefen()?;
         r.pruefen()?;
         crate::rustprojekt::optionen_pruefen(&self.optionen)
+    }
+
+    /// Ein Kommando (Version 7) nennt nur sich selbst und seine Wandzeit.
+    fn kommando_pruefen(&self, k: &Kommandorezept) -> Result<(), String> {
+        self.ohne_kette_pruefen()?;
+        if !self.optionen.is_empty() {
+            return Err("optionen bleiben bei einem Kommando leer".into());
+        }
+        k.pruefen()
     }
 
     /// Prüft das Rezept ohne Dateisystem.
@@ -1016,6 +1082,11 @@ impl Rezept {
         }
         if let Some(r) = self.sprache.rust() {
             return self.rust_pruefen(r).map_err(|e| format!("Rezept {n}: {e}"));
+        }
+        if let Some(k) = self.sprache.kommando() {
+            return self
+                .kommando_pruefen(k)
+                .map_err(|e| format!("Rezept {n}: {e}"));
         }
         liste_pruefen("dateien", n, &self.dateien)?;
         liste_pruefen("quellen", n, &self.quellen)?;
@@ -1087,6 +1158,9 @@ impl Rezept {
     ) -> Result<(Vec<(String, Vec<u8>)>, Vec<String>), String> {
         if let Some(r) = self.sprache.rust() {
             return self.rust_auswahl(r, vorhanden, einzeln);
+        }
+        if self.sprache.kommando().is_some() {
+            return self.kommando_auswahl(vorhanden, einzeln);
         }
         let mut namen = BTreeSet::new();
         let mut dateien: Vec<(String, Vec<u8>)> = Vec::new();
@@ -1174,6 +1248,27 @@ impl Rezept {
         dateien.sort_by(|a, b| a.0.cmp(&b.0));
         quellen.sort_unstable();
         Ok((dateien, quellen))
+    }
+
+    /// Ein Kommando bekommt jede Projektdatei; Quellen im Sinn einer Kette gibt es nicht.
+    #[allow(clippy::type_complexity)]
+    fn kommando_auswahl(
+        &self,
+        vorhanden: &[(String, Vec<u8>)],
+        einzeln: Option<&str>,
+    ) -> Result<(Vec<(String, Vec<u8>)>, Vec<String>), String> {
+        if einzeln.is_some() {
+            return Err(format!("Rezept {} hat keine Testprogramme", self.name));
+        }
+        let mut dateien = vorhanden.to_vec();
+        dateien.sort_by(|a, b| a.0.cmp(&b.0));
+        if let Some(w) = dateien.windows(2).find(|w| w[0].0 == w[1].0) {
+            return Err(format!("Datei {} doppelt", w[0].0));
+        }
+        if dateien.is_empty() {
+            return Err(format!("Rezept {}: das Projekt ist leer", self.name));
+        }
+        Ok((dateien, Vec::new()))
     }
 
     /// Der Auftrag ist ein Lauf dieses Rezepts ([`Rezept::lauf_zu`]).
@@ -1344,7 +1439,18 @@ fn kopf_pruefen(
     let einzeln = rezepte.iter().any(|r| !r.einzeldateien.is_empty());
     let programme = rezepte.iter().any(|r| r.testprogramme.is_some());
     let rust = rezepte.iter().any(|r| r.sprache.rust().is_some());
+    let kommando = rezepte.iter().any(|r| r.sprache.kommando().is_some());
     match version {
+        PLAN_VERSION..=PLAN_VERSION_RUST if kommando => {
+            return Err(format!(
+                "Pruefkommandos erst ab Planversion {PLAN_VERSION_KOMMANDO}"
+            ))
+        }
+        PLAN_VERSION_KOMMANDO if !kommando => {
+            return Err(format!(
+                "Planversion {PLAN_VERSION_KOMMANDO} braucht mindestens ein Pruefkommando"
+            ))
+        }
         PLAN_VERSION..=PLAN_VERSION_TESTPROGRAMME if rust => {
             return Err(format!(
                 "Rezepte fuer Rust erst ab Planversion {PLAN_VERSION_RUST}"
@@ -1400,11 +1506,11 @@ fn kopf_pruefen(
                  (sonst Version {PLAN_VERSION})"
             ))
         }
-        PLAN_VERSION..=PLAN_VERSION_RUST => {}
+        PLAN_VERSION..=PLAN_VERSION_KOMMANDO => {}
         _ => {
             return Err(format!(
                 "Planversion {version} unbekannt (erwartet {PLAN_VERSION} bis \
-                 {PLAN_VERSION_RUST})"
+                 {PLAN_VERSION_KOMMANDO})"
             ))
         }
     }
@@ -1563,6 +1669,14 @@ impl Pruefplan {
                         || "keine (Pakete, die welche brauchen, werden nicht geprueft)".to_owned(),
                         |h| format!("nur aus dem Rust-Paket mit SHA-256 {h}"),
                     )
+                ));
+                continue;
+            }
+            if let Some(k) = r.sprache.kommando() {
+                t.push_str(&format!(
+                    "\n- Rezept {}: FUEHRT IN DER PROJEKT-SHELL AUS, in einer frischen Kopie des Projekts \
+                     (hoechstens {} s): {}",
+                    r.name, k.wandzeit_s, k.text
                 ));
                 continue;
             }
@@ -1733,6 +1847,25 @@ pub fn ziehung_pruefen_rust(
         return Err("Ziehung eines Programmstarts fuer ein ganzes Rezept".into());
     }
     Ok((r.name.clone(), dateistand(&a.dateien)))
+}
+
+/// Wie [`ziehung_pruefen`] für ein Prüfkommando (ADR-049): Das Rezept `name` des gezogenen Plans.
+pub fn ziehung_pruefen_kommando(
+    tm: &TaskManager,
+    z: &CheckDraw,
+    name: &str,
+    broker: &BrokerInfo,
+    tabelle_version: u32,
+) -> Result<Kommandorezept, String> {
+    let plan = gezogener_plan(tm, z, broker, tabelle_version)?;
+    let k = plan
+        .rezept(name)
+        .and_then(|r| r.sprache.kommando())
+        .ok_or(KEIN_LAUF)?;
+    if z.start {
+        return Err("Ziehung eines Programmstarts fuer ein ganzes Rezept".into());
+    }
+    Ok(k.clone())
 }
 
 const KEIN_LAUF: &str = "Auftrag ist kein Lauf eines Rezepts des Pruefplans";
@@ -3567,7 +3700,7 @@ mod tests {
             assert!(p.pruefen(JETZT).is_err());
         }
         let mut p = beispiel_v6();
-        p.version = PLAN_VERSION_RUST + 1;
+        p.version = PLAN_VERSION_KOMMANDO + 1;
         let g = p.pruefen(JETZT).expect_err("unbekannt");
         assert!(g.contains("unbekannt"), "{g}");
         // Ein Rezept für C mit allem aus Version 5 darf daneben stehen
@@ -3606,19 +3739,17 @@ mod tests {
             ("dateien und quellen", |p| {
                 p.rezepte[0].quellen = vec![s("src/*.rs")]
             }),
-            ("bei Rust nur Ziel", |p| {
+            ("nur Ziel", |p| {
                 p.rezepte[0].ziel = PlanZiel::Programm(s("x.exe"))
             }),
-            ("bei Rust nur Ziel", |p| {
+            ("nur Ziel", |p| {
                 p.rezepte[0].test = Some(Testschritt {
                     argumente: Vec::new(),
                     wandzeit_s: 1,
                 })
             }),
-            ("bei Rust nur Ziel", |p| {
-                p.rezepte[0].link_optionen = vec![s("-s")]
-            }),
-            ("bei Rust nur Ziel", |p| {
+            ("nur Ziel", |p| p.rezepte[0].link_optionen = vec![s("-s")]),
+            ("nur Ziel", |p| {
                 p.rezepte[0].beigaben = vec![Beigabe {
                     name: s("a.rs"),
                     inhalt: s("x"),
@@ -3689,5 +3820,48 @@ mod tests {
             Abdeckung::Uebersetzt
         );
         assert_eq!(r.abdeckung("crates/a/src/x.json", false), Abdeckung::Nicht);
+    }
+
+    /// ADR-049: Pruefkommandos nur in Version 7, eine Zeile, ohne Felder einer Kette.
+    #[test]
+    fn pruefkommando_nur_in_version_7() {
+        let gut: Rezept = serde_json::from_value(serde_json::json!({
+            "name": "tests",
+            "sprache": { "kommando": { "text": "cargo test --offline", "wandzeit_s": 600 } },
+            "dateien": [], "quellen": [], "optionen": [],
+            "ziel": { "objekte": true },
+        }))
+        .expect("Rezept");
+        let r = |v, r: &Rezept| {
+            kopf_pruefen(v, "p", "/w", std::slice::from_ref(r)).and_then(|()| r.pruefen())
+        };
+        r(PLAN_VERSION_KOMMANDO, &gut).expect("gueltig");
+        r(PLAN_VERSION_RUST, &gut).expect_err("Version 6");
+        assert_eq!(gut.sprache.rust(), None);
+        let (dateien, quellen) = gut
+            .auswahl_fuer(&[("b".into(), vec![1]), ("a.txt".into(), vec![2])], None)
+            .expect("auswahl");
+        assert_eq!((dateien[0].0.as_str(), quellen.len()), ("a.txt", 0));
+        let anders = |f: &dyn Fn(&mut Rezept)| {
+            let mut x = gut.clone();
+            f(&mut x);
+            r(PLAN_VERSION_KOMMANDO, &x).expect_err("ungueltig")
+        };
+        for text in ["", " a", "a\nb", "a\0"] {
+            anders(&|x| {
+                x.sprache = PlanSprache::Kommando(Kommandorezept {
+                    text: text.into(),
+                    wandzeit_s: 1,
+                })
+            });
+        }
+        anders(&|x| {
+            x.sprache = PlanSprache::Kommando(Kommandorezept {
+                text: "a".into(),
+                wandzeit_s: 0,
+            })
+        });
+        anders(&|x| x.dateien = vec!["*.c".into()]);
+        anders(&|x| x.optionen = vec!["-Wall".into()]);
     }
 }

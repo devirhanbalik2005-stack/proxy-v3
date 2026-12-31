@@ -301,7 +301,7 @@ impl TaskTx<'_, '_> {
         by: &Principal,
     ) -> Result<Approval> {
         let to = self.top_level(task_id, by)?.state;
-        if !list.as_array().is_some_and(|l| !l.is_empty()) {
+        if list.as_array().is_none_or(Vec::is_empty) {
             return Err(guard(to, "a takeover needs a list of files"));
         }
         let sha256 = takeover_sha256(task_id, list);

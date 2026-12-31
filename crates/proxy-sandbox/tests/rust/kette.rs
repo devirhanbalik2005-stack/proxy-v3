@@ -14,6 +14,7 @@ use crate::harness::tests::{bis_ready, info, manager, mensch};
 use crate::protokoll::RustUmgebung;
 use crate::prueflauf::{
     ausfuehren_mit, freigegebener_plan, Fristen, PruefErgebnis, PruefFehler, Prueflauf,
+    Werkzeugorte,
 };
 use crate::pruefplan::{BrokerBindung, PlanSprache, PlanZiel, Pruefplan, Rezept};
 #[cfg(unix)]
@@ -138,7 +139,10 @@ impl Aufbau {
             Fristen::default(),
             abbruch,
             None,
-            Some(&ort),
+            Werkzeugorte {
+                rust: Some(&ort),
+                ..Default::default()
+            },
         )
     }
 
