@@ -1,5 +1,5 @@
 //! End-to-End-Test des Prüfwegs für Rust (T-1b Schritt 2, ADR-047): Prüfplan mit Rezept für Rust <-> echter
-//! Broker 0.6.0 <-> AppContainer <-> `rustc` 1.95.0 mit Rust-Paket.
+//! Broker ab 0.6.0 <-> AppContainer <-> `rustc` 1.95.0 mit Rust-Paket.
 //!
 //! Läuft NUR in der Windows-CI (Workflow `Rust-Probe`, Job `pruefweg`) mit einem Wegwerf-AppContainer-Profil:
 //!

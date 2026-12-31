@@ -4,7 +4,7 @@
 //! es darf nur unter `[dev-dependencies]` eingeschaltet werden, nie unter `[dependencies]`
 //! (geprueft in `tests/architektur.rs`).
 //!
-//! Bildet die psb/2-Regeln von `psb_broker.c` nach (Modi, Anker-Pruefung, Befund, gebundene
+//! Bildet die psb/3-Regeln von `psb_broker.c` nach (Modi, Anker-Pruefung, Befund, gebundene
 //! Freigaben, Journalzeilen mit Hash-Kette). Es ist **kein** Nachweis fuer den echten Broker; den
 //! liefern `test_psb` (C) und die Windows-E2E-Tests. Ein Absturz wird simuliert, indem ein neuer
 //! `TestBroker` aus den Zeilen des alten entsteht.

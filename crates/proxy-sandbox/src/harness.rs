@@ -1,4 +1,4 @@
-//! Anbindung des Sandbox-Brokers an den Task-Manager (AP 3, Paket 3, Schritt 3.6; psb/2 S3-1).
+//! Anbindung des Sandbox-Brokers an den Task-Manager (AP 3, Paket 3, Schritt 3.6; psb/3).
 //!
 //! Ein Lauf ist nur fuer eine Aufgabe im Zustand `READY` moeglich, nur mit genau der Freigabe,
 //! die der letzte Uebergang nach `READY` verbraucht hat, und nur wenn der Anker im Event Store

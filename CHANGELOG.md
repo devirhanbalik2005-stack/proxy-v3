@@ -861,8 +861,15 @@
   eines Rust-Pakets). Der Proxy ruft `rustc` je Paket über die Rust-Kette auf, ohne `cargo` und Bauskripte, und meldet Fehler mit
   Datei, Zeile und Vorschlag. Tests und Clippy laufen nicht: Ein Auftrag endet höchstens mit Warnung, der Bericht schreibt
   „übersetzt, Tests nicht ausgeführt“. Fremde Pakete baut `rustprobe/paket.py` einmal vorab. Eine Vorlage für den Einsatz fehlt noch.
+- ADR-048 (Text freigegeben am 31.12.2026, 02:21 UTC): Broker 0.7.0 und Protokoll psb/3. Jeder Startauftrag nennt sein Profil.
+  `nachweis` verhält sich wie bisher, `shell` führt ein Skript mit `cmd.exe` und Kindprozessen in einer Arbeitskopie aus, mit
+  eigenen Grenzen (`shell.*`). In `proxy-sandbox` neu: `start_shell`, `HelloErgebnis::shell` und je Profil eine Garantietabelle.
+  Ein Broker mit psb/2 wird abgelehnt, das Journal gilt ohne Migration weiter. Der Proxy nutzt die Shell noch nicht.
 
 ### Sicherheit
+- ADR-048: Ohne den Abschnitt `shell.*` oder ohne die Freigabe von `NUL` für die SID des Containers bleibt die Shell aus. Der
+  Broker setzt keine Rechte. Belege des Profils `nachweis` gelten nie für `shell`. Der Abgleich im Harness lehnt eine
+  Journalzeile des Profils `shell` ab, solange der Proxy keine solchen Aufträge erteilt.
 - ADR-047: Fremde Pakete und ihre Makros kommen nur aus einem Rust-Paket, dessen Hash im freigegebenen Prüfplan steht; vor jeder
   Kette prüft der Proxy jede Datei darin. Eigene Bauskripte und Makro-Pakete laufen nie, ein Rezept kann keine Schalter nennen, die
   etwas laden oder ausführen, und Links im Projekt halten vor dem Lauf an.

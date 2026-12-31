@@ -1,6 +1,6 @@
 [package]
 name = "proxy-sandbox"
-description = "Client des Sandbox-Brokers (psb/2) und Anbindung an den Task-Manager"
+description = "Client des Sandbox-Brokers (psb/3) und Anbindung an den Task-Manager"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

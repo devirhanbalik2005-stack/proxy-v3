@@ -1,4 +1,4 @@
-//! Zeilen des Broker-Journals (psb/2) lesen und die Hash-Kette pruefen (AP 3, S3-1 E).
+//! Zeilen des Broker-Journals (Format 2, psb/2 und psb/3) lesen und die Hash-Kette pruefen (AP 3, S3-1 E).
 //!
 //! Das Harness vertraut dem Broker nicht blind: jede Zeile, die es verankert, liest es mit
 //! `journal_lesen`, prueft Nummer, Hash-Kette, Feldmenge und Formate und ordnet sie danach einem
