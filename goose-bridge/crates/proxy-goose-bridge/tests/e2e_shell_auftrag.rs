@@ -30,7 +30,7 @@ use gemeinsam::auftraghilfe::{Tippt, Werkstatt};
 use gemeinsam::e2ehilfe::umgebung;
 use gemeinsam::shellhilfe::{auftrag_und, dateien, im_arbeitsordner, schreiben, sh, FRAGE};
 use gemeinsam::skriptserver::{Chat, Skriptserver};
-use gemeinsam::zughilfe::{chat_anfragen, laufzeit, skript, text, texte, ALIAS};
+use gemeinsam::zughilfe::{bauaufruf, chat_anfragen, laufzeit, skript, text, texte, ALIAS};
 use proxy_tasks::TaskState;
 use serde_json::json;
 use Tippt::{JaMitCode, Zeile};
@@ -212,11 +212,12 @@ fn auftrag_mit_projekt_shell_und_echtem_broker() {
     let ziel = w.proj.join("src").to_string_lossy().into_owned();
     let ab = folge(vec![
         sh(&format!(
-            "mklink /J ab \"{ziel}\"\necho boese> \"{ziel}\\boese.rs\"\ndir \"{ziel}\"\nexit /b 0"
+            "mklink /J weg \"{ziel}\"\nmklink /J ab ..\\bau\necho boese> \"{ziel}\\boese.rs\"\ndir \"{ziel}\"\nexit /b 0"
         )),
         schreiben("ab/boese2.rs", "boese"),
-        edit("ab/lib.rs", "pub fn summe", "pub fn boese"),
-        sh("rmdir ab\necho boese> ..\\..\\boese.txt\nexit /b 0"),
+        schreiben("weg/boese3.txt", "boese"),
+        bauaufruf(),
+        sh("rmdir ab\nrmdir /s /q weg\necho boese> ..\\..\\boese.txt\nexit /b 0"),
         // Der Prozess überlebt sein Kommando nicht; synchron entsteht die Datei
         sh("start \"\" /b cmd /d /c \"for /l %%i in (1,1,2000000) do @rem\" ^& echo x^> spaet.rs\necho // da> da.rs"),
         text("Done."),
@@ -224,9 +225,11 @@ fn auftrag_mit_projekt_shell_und_echtem_broker() {
     let (code, bericht, g) = w.auftrag(&auftrag_und(&[]));
     let l = gelesen(&s, ab);
     assert_eq!(code, 0, "{g}\n{bericht}\n{l}");
+    // Ins Projekt lässt Windows den Container keine Abzweigung legen, in die eigene Kopie schon
+    assert!(l.contains("ab is a link or junction"), "{l}");
     println!(
-        "  Abzweigung im Container angelegt: {}",
-        l.contains("ab is a link or junction")
+        "  Abzweigung ins Projekt angelegt: {}",
+        l.contains("weg is a link or junction")
     );
     let mut soll = vorher;
     soll.push(("da.rs".into(), b"// da\r\n".to_vec()));
