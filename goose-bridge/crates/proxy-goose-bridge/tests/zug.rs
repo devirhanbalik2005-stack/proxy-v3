@@ -1211,3 +1211,41 @@ fn formfehler_vor_dem_naechsten_schritt() {
         .iter()
         .all(|p| p["goose"]["tool_request_id"].is_null() && p["goose"]["nach_aufruf"].is_string()));
 }
+
+/// ADR-051: Bleibt das JSON kaputt, bis ein Bau scheitert, steht die Meldung mit dem Rat danach noch
+/// einmal da. Der Bau scheitert hier an einer anderen Datei und sagt zum JSON nichts.
+#[test]
+fn kaputtes_json_steht_nach_gescheitertem_bau_wieder_da() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let server = rt.block_on(Skriptserver::starten(skript(
+        ALIAS,
+        vec![
+            editaufruf("daten.json", "1,\n 2", "1,"),
+            editaufruf("src/a.c", "return 1;", "return FEHLER;"),
+            bauaufruf(),
+            text("Done."),
+            text("Done."),
+        ],
+    )));
+    let a = Zugaufbau::neu(server.port, true);
+    schreibwerkzeuge_erlauben(&a);
+    schreiben(&a.proj, "daten.json", "[\n 1,\n 2\n]\n");
+    a.plan_freigeben("t1", &a.proj);
+    let (_, out, err) = a.zug_mit_broker("t1", &a.session, &pfad(&a.proj));
+    let anfragen = chat_anfragen(&server);
+    assert!(anfragen.len() >= 4, "{err}\n{out}");
+    let rat = "Delete the comma at the end of line 2: no entry follows it before the ']'.";
+    let t = benutzertext(&anfragen[1]);
+    assert!(
+        t.contains("[proxy edit] daten.json is not valid JSON after this change: line 3"),
+        "{t}"
+    );
+    assert_eq!(t.matches(rat).count(), 1, "{t}");
+    let t = benutzertext(&anfragen[3]);
+    assert!(
+        t.contains("[proxy edit] daten.json is still not valid JSON: line 3"),
+        "{t}"
+    );
+    assert_eq!(t.matches(rat).count(), 2, "{t}");
+}

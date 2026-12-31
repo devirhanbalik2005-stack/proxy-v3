@@ -2912,3 +2912,41 @@ Jeder Schritt braucht eine eigene Freigabe.
 - cargo hat kein Netz. Fremde Pakete gehen nur mit einem Ordner `vendor` und passender Einstellung im Projekt.
 - Der Hash der Werkzeuge erfasst nur Programme direkt in `shell.pfade`. Der Container darf dort nur lesen.
 - Ein Modell kann Tests so ändern, dass sie immer bestehen. Der Bericht zeigt es, verhindert es nicht.
+
+## ADR-051: Suche ohne Treffer, Abgleich der Antwort und genauere Hinweise nach einer Unterbrechung
+
+- **Status:** umgesetzt am 31.12.2026 auf eigenem Branch, noch nicht zusammengeführt und **nicht mit einem Modell gemessen**.
+- **Ergänzt:** ADR-021 (Suche), ADR-039 und ADR-042 (Hinweise nach `edit`), ADR-028 (Aufgabe ohne Prüfplan).
+- **Kontext:** Auswertung der gespeicherten Läufe K2 bis K3b (Proxy, je 8 je Aufgabe) und K1 (Goose, je 3), ohne neue Messung:
+  - Codefragen (Gruppe D), Antworten auch jenseits der Tokengrenze bewertet: Proxy 13 von 40, Goose 7 von 15. In 15 der 27 falschen
+    Proxy-Läufe stand alles Fehlende schon in einer Werkzeugantwort und wurde nur nicht genannt; in 12 wurde etwas nie gefunden.
+    43 von 173 Suchen fanden nichts.
+  - Unterbrochene Aufgaben (Gruppe E), Patches ohne Tokengrenze nachgeprüft: Proxy 9 von 24, Goose 5 von 9. Die Unterbrechung selbst
+    ist selten die Ursache. E01 scheiterte fast immer an `library.json`: erst traf `before` nicht, weil dort `},` statt `}` stand,
+    danach blieb ein Komma am Ende der Liste. E02 (Rust, 0 von 8) gehört zum Prüfweg für Rust (ADR-047).
+
+### Entscheidung
+
+1. **Suche.** Findet `search` nichts, nennt sie Zeilen, die nur in Groß-/Kleinschreibung abweichen, sonst Zeilen mit allen Wörtern,
+   sonst je Wort (das seltenste zuerst, höchstens 20 Zeilen). Mit Treffern nennt sie Dateien, in denen die andere Schreibweise steht.
+   Gesucht wird nur in Dateien, die die Richtlinie für diese Suche schon erlaubt hat; „0 matches“ bleibt die erste Zeile.
+2. **Antwort.** Endet eine Aufgabe ohne Prüfplan, ohne dass das Modell etwas geändert hat, legt ihm der Proxy die Aufgabe einmal
+   wieder vor und verlangt die vollständige Antwort noch einmal. Ereignis `goose.antwort_abgleich`, keine Entscheidung des Stop-Gate:
+   Ausgang und Zustand bleiben ungeprüft.
+3. **JSON.** Ist eindeutig, was zu tun ist (Komma zu viel, Komma fehlt, Liste zu früh geschlossen), nennt der Hinweis die Zeile. Nach
+   einem gescheiterten Bau steht er für geändertes JSON noch einmal da, solange es kaputt ist.
+4. **`edit` ohne Treffer.** Der Hinweis stellt die erste abweichende Zeile von `before` der Zeile der Datei gegenüber.
+5. **Folgeschritte.** Erledigte Schritte nennen die Dateien, die sie geändert haben (höchstens 8), und ab Schritt 2 sagt die Nachricht,
+   dass Vorhandenes bleibt und nur Fehlendes dazukommt.
+
+### Verworfen
+
+- Der Proxy bewertet die Antwort oder ergänzt sie selbst; JSON selbst reparieren; Regex in der Suche; die Frage bei jedem Zugende.
+
+### Grenzen
+
+- Nachgespielt an den 43 leeren Suchen (Stand `e32301c`): 30 bekommen jetzt Zeilen, in 13 davon steht ein Teil, der der Antwort fehlte.
+  Ob das Modell ihn nennt, zeigt erst eine neue Messung. Die Aufgaben D und E dienten der Diagnose; ein Gewinn dort belegt allein nicht,
+  dass es auch bei anderen Aufgaben hilft.
+- Die neue Antwort ersetzt die alte. Schreibt das Modell entgegen der Bitte nur „nichts geändert“, geht eine gute Antwort verloren.
+- Die Frage kostet je Codefrage mindestens einen Modellaufruf mehr.

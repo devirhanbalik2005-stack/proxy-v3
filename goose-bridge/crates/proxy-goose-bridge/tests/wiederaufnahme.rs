@@ -901,7 +901,7 @@ fn schritt2() -> proxy_context::PlanSchritt {
     }
 }
 
-/// Die gespeicherte Nachricht ohne J-V3 (Stand `39cad83`).
+/// Die gespeicherte Nachricht ohne J-V3 (Stand `39cad83`, dazu der Satz über frühere Schritte aus ADR-051).
 const VORLAGE: &str = include_str!("daten/nachricht_schritt.txt");
 
 fn zug(ausgang: Option<Ausgang>) -> Option<Zugstand> {

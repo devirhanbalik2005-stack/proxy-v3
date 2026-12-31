@@ -526,7 +526,11 @@ pub(crate) fn abschluss(tm: &TaskManager, task_id: &str) -> Result<Option<Abschl
     }))
 }
 
-/// Kurzform des Nachweises eines erledigten Schritts für die Plan-Schicht.
+/// Höchstens so viele geänderte Dateien nennt die Plan-Schicht je erledigtem Schritt.
+const MAX_SCHRITTDATEIEN: usize = 8;
+
+/// Kurzform des Nachweises eines erledigten Schritts für die Plan-Schicht, mit den Dateien, die er
+/// geändert hat.
 fn kurzform(tm: &TaskManager, task_id: &str) -> Option<String> {
     let Abschluss {
         belege, warnungen, ..
@@ -542,6 +546,19 @@ fn kurzform(tm: &TaskManager, task_id: &str) -> Option<String> {
     let mut t = format!("passed check run {}", laeufe.join(", "));
     if !warnungen.is_empty() {
         t.push_str("; with warnings");
+    }
+    // ADR-051: Sonst weiß ein späterer Schritt nicht, wo schon etwas steht
+    let dateien = crate::aenderungen::geaenderte(tm, task_id).unwrap_or_default();
+    if !dateien.is_empty() {
+        let mut namen: Vec<String> = dateien
+            .iter()
+            .take(MAX_SCHRITTDATEIEN)
+            .map(|d| proxy_index::text::sichtbar(d, 120))
+            .collect();
+        if dateien.len() > MAX_SCHRITTDATEIEN {
+            namen.push(format!("and {} more", dateien.len() - MAX_SCHRITTDATEIEN));
+        }
+        t.push_str(&format!("; changed {}", namen.join(", ")));
     }
     Some(t)
 }
@@ -611,11 +628,18 @@ fn nachricht_mit(
         [r] => format!(", recipe {r}"),
         mehrere => format!(", recipes {}", mehrere.join(", ")),
     };
+    // ADR-051: Beim ersten Schritt gibt es nichts Früheres
+    let frueher = if schritt.nummer > 1 {
+        " An earlier step may already have done part of this one: read a file before you change it, \
+         keep what is there and add only what is missing."
+    } else {
+        ""
+    };
     let mut text = format!(
         "{PRAEFIX} Step {k} of {n} of the approved work plan for task {wf} (step task {task_id}). \
          The proxy context below shows this step as data: title, description, criteria and \
          expected files, and the steps that are already done. Work only on this step; do not \
-         repeat completed steps and do not start later ones. Before you finish, build with the \
+         repeat completed steps and do not start later ones.{frueher} Before you finish, build with the \
          approved check plan (proxy_verify__build{rezepte}): the proxy completes the step only after a \
          passing build of the current files. Writing that the step is done changes nothing. If \
          the approved plan cannot work, do not improvise: {geht_nicht}\n\n\

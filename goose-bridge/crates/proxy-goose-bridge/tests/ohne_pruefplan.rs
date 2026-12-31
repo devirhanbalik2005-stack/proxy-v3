@@ -22,6 +22,7 @@ use gemeinsam::zughilfe::{
     bauaufruf, chat_anfragen, json_von, laufzeit, pfad, rufen, schreibaufruf, skript, text, texte,
     werkzeugnamen, ALIAS, UEBER, ZUSAMMENFASSUNG,
 };
+use proxy_goose_bridge::antwortabgleich::EREIGNIS_ANTWORTABGLEICH;
 use proxy_goose_bridge::arbeitsplan;
 use proxy_tasks::{Principal, TaskState, UNCHECKED_SUBJECT_PREFIX};
 use serde_json::{json, Value};
@@ -249,6 +250,67 @@ fn kk_3_2_von_der_freigabe_bis_nicht_verifiziert() {
         summe("ausgabe_tokens")
     );
     assert_eq!(k["modellaufrufe"]["modellzeit_ms"], summe("dauer_ms"));
+}
+
+/// ADR-051: Ohne geänderte Datei legt das Gate dem Modell die Aufgabe einmal vor. Die neue Antwort ist
+/// die letzte; Ausgang und Zustand bleiben ungeprüft. Beim nächsten Zug fragt es nicht noch einmal.
+#[test]
+fn antwort_wird_einmal_mit_der_aufgabe_verglichen() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
+    let a = Zugaufbau::neu(server.port, true);
+    a.schreiben_erlauben();
+    let sha = anlegen(&a, "doc");
+    ok(&freigeben_args(&a, "doc", &sha));
+    let sitzung = a.starten("doc", &a.proj);
+    server.aendern(|sk| sk.folge = vec![text("In a.c."), text("In src/a.c, function a.")].into());
+    let (code, out, err) = zug(&a, "doc", &sitzung, None);
+    assert_eq!(code, 0, "{err}\n{out}");
+    let e = json_von(&out);
+    let anfragen = chat_anfragen(&server);
+    assert_eq!(anfragen.len(), 2, "{e}");
+    let frage = texte(&anfragen[1]).join("\n");
+    assert!(
+        frage.contains("[proxy check] Before the task ends, compare your answer with the task."),
+        "{frage}"
+    );
+    assert!(
+        frage.contains(&format!("The task:\n{AUFTRAG}\n")),
+        "{frage}"
+    );
+    assert_eq!(e["zustand"], "RUNNING", "{e}");
+    assert_eq!(e["abgeschlossen"], false, "{e}");
+    assert!(e["stop_gate"].is_null(), "keine Entscheidung: {e}");
+    let letzte = e["antworten"].as_array().and_then(|l| l.last()).cloned();
+    assert_eq!(letzte, Some(json!("In src/a.c, function a.")), "{e}");
+    let ereignisse = |a: &Zugaufbau| a.ereignisse(EREIGNIS_ANTWORTABGLEICH).len();
+    assert_eq!(ereignisse(&a), 1);
+
+    server.aendern(|sk| sk.folge = vec![text("Still src/a.c.")].into());
+    let (code, out, err) = zug(&a, "doc", &sitzung, Some(FORTSETZEN));
+    assert_eq!(code, 0, "{err}\n{out}");
+    assert_eq!(chat_anfragen(&server).len(), 3);
+    assert_eq!(ereignisse(&a), 1);
+    kette_ok(&a);
+}
+
+/// Gegenprobe zu ADR-051: Wer eine Datei geändert hat, wird nicht gefragt.
+#[test]
+fn nach_einer_aenderung_kein_abgleich_der_antwort() {
+    let _n = nacheinander();
+    let rt = laufzeit();
+    let server = rt.block_on(Skriptserver::starten(skript(ALIAS, Vec::new())));
+    let a = Zugaufbau::neu(server.port, true);
+    a.schreiben_erlauben();
+    let sha = anlegen(&a, "doc");
+    ok(&freigeben_args(&a, "doc", &sha));
+    let sitzung = a.starten("doc", &a.proj);
+    server.aendern(|sk| sk.folge = vec![w(&a, "README.md", "one\n"), text("Done.")].into());
+    let (code, out, err) = zug(&a, "doc", &sitzung, None);
+    assert_eq!(code, 0, "{err}\n{out}");
+    assert_eq!(chat_anfragen(&server).len(), 2);
+    assert!(a.ereignisse(EREIGNIS_ANTWORTABGLEICH).is_empty());
 }
 
 /// AK-9: jede Ablehnung lässt den Event Store unverändert.

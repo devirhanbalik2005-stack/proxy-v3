@@ -51,6 +51,8 @@ pub struct Stelle {
     /// Erste Zeile des gesuchten Textes, die an dieser Stelle nicht steht (nur bei
     /// [`Unterschied::Text`]).
     pub fehlt: Option<String>,
+    /// Was die Datei dort statt [`Stelle::fehlt`] hat: Zeile (ab 1) und Text (ADR-051).
+    pub statt: Option<(usize, String)>,
     /// Gezeigte Zeilen (Nummer, Text sichtbar gemacht).
     pub zeilen: Vec<(usize, String)>,
 }
@@ -239,6 +241,7 @@ fn stelle(inhalt: &str, vorher: &str) -> Option<Stelle> {
         (von, bis)
     };
     let mut fehlt = None;
+    let mut statt = None;
     if unterschied == Unterschied::Text {
         // Zeile `j` liegt auf Zeile `v + j - (m - 1)` der Datei
         let ort = |j: usize| (v + j).checked_sub(m - 1).and_then(|i| datei.get(i));
@@ -250,6 +253,9 @@ fn stelle(inhalt: &str, vorher: &str) -> Option<Stelle> {
             fehlt = Some(text::sichtbar(gesucht_alle[gesucht[j].0].trim(), MAX_FEHLT));
             // die Abweichung gehört in den gezeigten Ausschnitt
             if let Some((i, _)) = ort(j) {
+                let da = text::sichtbar(alle[*i].trim(), MAX_FEHLT);
+                // Gleich sind sie nur, wenn der Unterschied hinter der Kürzung liegt
+                statt = (fehlt.as_ref() != Some(&da)).then_some((i + 1, da));
                 if b - a >= MAX_GEZEIGT {
                     a = a
                         .max(i.saturating_sub(MAX_GEZEIGT / 2))
@@ -264,6 +270,7 @@ fn stelle(inhalt: &str, vorher: &str) -> Option<Stelle> {
         unterschied,
         weitere,
         fehlt,
+        statt,
         zeilen: (a..=b)
             .take(MAX_GEZEIGT)
             .map(|i| (i + 1, text::sichtbar(alle[i], text::MAX_ZEILE)))
@@ -358,7 +365,11 @@ impl Befund {
             }
             Unterschied::Text => format!(" The closest place is {ort}, but the text differs."),
         });
-        if let Some(f) = &s.fehlt {
+        if let (Some(f), Some((n, da))) = (&s.fehlt, &s.statt) {
+            t.push_str(&format!(
+                " First difference:\nbefore has:       {f}\nline {n} of the file: {da}\n"
+            ));
+        } else if let Some(f) = &s.fehlt {
             t.push_str(&format!(" First line of before that is not there: {f}"));
             if !f.ends_with('.') {
                 t.push('.');
@@ -466,7 +477,20 @@ mod tests {
         assert_eq!(st.fehlt.as_deref(), Some("\"since\": \"0.2.0\""));
         assert_eq!(st.zeilen.first().map(|z| z.0), Some(5));
         assert_eq!(st.zeilen.last().map(|z| z.0), Some(12));
+        assert_eq!(st.statt, Some((9, "\"since\": \"0.1.0\"".to_owned())));
         assert!(b.text().contains("the text differs"));
+        // Messung K3: Nur das Komma fehlte, und der Hinweis nannte bloß „}“
+        let t = s("      \"since\": \"0.1.0\"\n    }\n", "x").text();
+        assert!(!t.contains("First difference"), "{t}");
+        let t = s(
+            "      \"name\": \"Clib_Add\",\n      \"since\": \"0.1.0\"\n    }",
+            "x",
+        )
+        .text();
+        assert!(
+            t.contains("before has:       }\nline 6 of the file: },\n"),
+            "{t}"
+        );
     }
 
     /// Gegenprobe: Was nicht in der Datei steht, bekommt keine Stelle; Klammern allein tragen

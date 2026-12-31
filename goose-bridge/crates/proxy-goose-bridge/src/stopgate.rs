@@ -4,7 +4,9 @@
 //! [`StopGate`] vor dem Stop-Hook von Goose, ob der Task mit den aktuellen Dateien abschließen
 //! kann ([`crate::pruefung::Tor`]):
 //!
-//! - **Kein Prüfplan, Task nicht `RUNNING`, Sitzung ohne Task:** das Gate greift nicht.
+//! - **Kein Prüfplan, Task nicht `RUNNING`, Sitzung ohne Task:** das Gate greift nicht. ADR-051: Hat
+//!   das Modell in einer Aufgabe ohne Prüfplan nichts geändert, kommt einmal die Bitte, die Antwort mit
+//!   der Aufgabe zu vergleichen ([`crate::antwortabgleich`]).
 //! - **PASS:** für jedes Rezept des freigegebenen Plans ein bestandener Prüflauf zum aktuellen
 //!   Dateistand (vorhanden oder jetzt gezogen). Ereignis `goose.stop_gate` mit den Nachweisen; der
 //!   Zug endet, der Task bleibt `RUNNING` und kann mit dem Nachweis `pruefplan` abschließen

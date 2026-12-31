@@ -278,7 +278,7 @@ fn ki_6_2_plan_schicht_in_jeder_anfrage_auch_nach_verdichtung() {
     assert!(
         p.contains(
             "|   completed steps (do not repeat them):\n\
-             |   - s1: Declare c (passed check run wf.pruef-1)"
+             |   - s1: Declare c (passed check run wf.pruef-1; changed include/c.h)"
         ),
         "{p}"
     );

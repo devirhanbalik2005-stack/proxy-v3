@@ -29,4 +29,6 @@ pub use lesen::{ausschnitt, lesen, lesen_mit_text, Dateitext, Seite, MAX_ZEILEN}
 pub use naechste::naechste;
 pub use ordner::{Arbeitsordner, IndexFehler, ModellPfad};
 pub use quelle::{klammern, Klammerfehler, Quelle, Sprache};
-pub use suchen::{suchen, suchen_mit, Suchauftrag, Suchergebnis, Treffer, MAX_TREFFER};
+pub use suchen::{
+    suchen, suchen_mit, Ersatz, Ersatzart, Suchauftrag, Suchergebnis, Treffer, MAX_TREFFER,
+};

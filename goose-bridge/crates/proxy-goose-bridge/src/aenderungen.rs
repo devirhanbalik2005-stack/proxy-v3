@@ -19,7 +19,8 @@
 //!    fester Hinweis ohne Lesen ([`Fehlschlag::GleicherText`], ADR-039).
 //! 3. **Form prüfen** (ADR-042). Nach jedem gelungenen Aufruf liest sie die Datei auf demselben Weg
 //!    (Werkzeug [`FORM`] im Event Store) und meldet dem Modell kaputtes JSON und Klammern ohne
-//!    Gegenstück in C und C++, mit Zeile, Spalte und den Zeilen darum. Es ist ein Hinweis: Die Datei
+//!    Gegenstück in C und C++, mit Zeile, Spalte und den Zeilen darum. Ist eindeutig, was am JSON zu
+//!    tun ist, sagt sie es, und nach einem gescheiterten Bau wiederholt sie die Meldung (ADR-051). Es ist ein Hinweis: Die Datei
 //!    bleibt, wie das Modell sie geschrieben hat, und nichts wird verhindert.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
@@ -64,6 +65,9 @@ const ERSETZT: &str = "Wrote ";
 const OHNE_TREFFER: &str = "No match found for the specified text.";
 /// Anfang der Antwort von Goose auf ein `edit`, dessen neuer Text der alte ist (`developer/edit.rs`).
 const GLEICHER_TEXT: &str = "No change made:";
+
+/// Befund zu einer Datei, die kein gültiges JSON ist.
+const KEIN_JSON: &str = "is not valid JSON";
 
 /// Hinweis nach [`Fehlschlag::GleicherText`] (V-02, ADR-039). Er liest keine Datei und behauptet
 /// nicht, was richtig ist: Das weiß nur das Modell.
@@ -495,6 +499,55 @@ fn zuletzt_geschrieben(nachrichten: &[Message]) -> Vec<Schreibaufruf> {
     aus
 }
 
+/// ADR-051: Scheiterte gerade ein Bau, die `.json`-Dateien, die das Modell geändert hat, je einmal mit
+/// ihrem letzten Aufruf. Der Bau meldet kaputtes JSON oft an anderer Stelle oder gar nicht, und die
+/// erste Meldung dazu liegt dann schon weit zurück.
+fn nach_gescheitertem_bau(
+    nachrichten: &[Message],
+    aufrufe: &[Schreibaufruf],
+) -> Vec<Schreibaufruf> {
+    let Some(start) = nachrichten
+        .iter()
+        .rposition(|m| effective_role(m) == EffectiveRole::Assistant)
+    else {
+        return Vec::new();
+    };
+    let danach = &nachrichten[start + 1..];
+    let bauten: HashSet<&str> = nachrichten[start]
+        .content
+        .iter()
+        .filter_map(|c| match c {
+            MessageContent::ToolRequest(r) => r
+                .tool_call
+                .as_ref()
+                .is_ok_and(|call| call.name == crate::pruefung::WERKZEUG_VOLL)
+                .then_some(r.id.as_str()),
+            _ => None,
+        })
+        .collect();
+    let gescheitert = danach.iter().flat_map(|m| &m.content).any(|c| match c {
+        MessageContent::ToolResponse(a) if bauten.contains(a.id.as_str()) => {
+            a.tool_result.as_ref().is_ok_and(|r| {
+                r.content
+                    .iter()
+                    .any(|b| b.as_text().is_some_and(|t| t.text.starts_with("FAIL")))
+            })
+        }
+        _ => false,
+    });
+    if !gescheitert || schon_geholfen(danach) {
+        return Vec::new();
+    }
+    let mut aus: Vec<Schreibaufruf> = Vec::new();
+    for s in aufrufe {
+        aus.retain(|x| x.pfad != s.pfad);
+        if s.pfad.to_ascii_lowercase().ends_with(".json") {
+            aus.push(s.clone());
+        }
+    }
+    aus
+}
+
 /// Kann `text` JSON mit Kommentaren sein? Dafür gibt es keine Prüfung.
 fn mit_kommentaren(rel: &str) -> bool {
     let rel = rel.to_ascii_lowercase();
@@ -530,10 +583,51 @@ fn json_fehler(text: &str) -> Option<(usize, String)> {
     } else {
         format!("line {zeile}, column {spalte}")
     };
+    let rat = json_rat(text, e.line(), e.column(), grund)
+        .map(|r| format!(". {r}"))
+        .unwrap_or_default();
     Some((
         zeile,
-        format!("is not valid JSON after this change: {ort}: {grund}"),
+        format!("{KEIN_JSON} after this change: {ort}: {grund}{rat}"),
     ))
+}
+
+/// ADR-051: Was am JSON zu tun ist, wenn es eindeutig ist. Die Meldung des Parsers zeigt auf die Stelle,
+/// an der er nicht weiterkam; der Fehler steht meist davor (Messung K3: ein Komma zu viel am Ende einer
+/// Liste, und das Modell suchte in der Zeile darunter).
+fn json_rat(text: &str, zeile: usize, spalte: usize, grund: &str) -> Option<String> {
+    let zeilen: Vec<&str> = text.split('\n').collect();
+    let hier = zeilen.get(zeile.checked_sub(1)?)?.as_bytes();
+    let zeichen = *hier.get(spalte.checked_sub(1)?)? as char;
+    // Zeichen vor der Stelle, von hinten: Zeile (ab 1) und Zeichen
+    let mut davor = (0..zeile).rev().flat_map(|i| {
+        let z = zeilen[i].as_bytes();
+        let ende = if i + 1 == zeile { spalte - 1 } else { z.len() };
+        z[..ende]
+            .iter()
+            .rev()
+            .filter(|b| !b.is_ascii_whitespace())
+            .map(move |b| (i + 1, *b as char))
+    });
+    let (z, c) = davor.next()?;
+    if grund == "trailing comma" && c == ',' {
+        return Some(format!(
+            "Delete the comma at the end of line {z}: no entry follows it before the '{zeichen}'"
+        ));
+    }
+    if grund.starts_with("expected `,` or") && "{[\"".contains(zeichen) && "}]\"".contains(c) {
+        return Some(format!("A comma is missing after the '{c}' on line {z}"));
+    }
+    if grund == "key must be a string" && zeichen == '{' && c == ',' {
+        let (z, c) = davor.next()?;
+        if c == ']' {
+            return Some(format!(
+                "The ']' on line {z} already closes the list, so this '{{' is outside of it. Move the \
+                 entry before that ']'"
+            ));
+        }
+    }
+    None
 }
 
 fn klammer_fehler(text: &str, sprache: Sprache) -> Option<(usize, String)> {
@@ -701,7 +795,11 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect>
         }
         let aufrufe = erfolgreiche(conversation.messages());
         let liste = ohne_wirkung(seit_auftrag);
-        let geschrieben = zuletzt_geschrieben(seit_auftrag);
+        let mut geschrieben = zuletzt_geschrieben(seit_auftrag);
+        let nach_bau = geschrieben.is_empty();
+        if nach_bau {
+            geschrieben = nach_gescheitertem_bau(seit_auftrag, &aufrufe);
+        }
         if aufrufe.is_empty() && liste.is_empty() {
             return not_applicable();
         }
@@ -719,7 +817,15 @@ impl<F: FsCheck + Send + Sync + 'static> Operation<Session, GooseEffect>
                 let befunde: Vec<(&str, String)> = geschrieben
                     .iter()
                     .filter_map(|s| {
-                        Some((s.pfad.as_str(), form(&bridge, &id, s).unwrap_or_default()?))
+                        let mut t = form(&bridge, &id, s).unwrap_or_default()?;
+                        if nach_bau {
+                            t = t.replacen(
+                                &format!("{KEIN_JSON} after this change"),
+                                "is still not valid JSON",
+                                1,
+                            );
+                        }
+                        Some((s.pfad.as_str(), t))
                     })
                     .collect();
                 let mehr: Vec<&str> = befunde
@@ -840,6 +946,85 @@ mod tests {
         let t = formfehler("a.json", &format!("{{\"a\": \"{}\" 1}}", "x".repeat(5_000)))
             .expect("befund");
         assert!(t.len() < 1_000 && t.contains("not instructions"), "{t}");
+    }
+
+    /// ADR-051: Nur ein gescheiterter Bau, nur geändertes JSON, je Datei der letzte Aufruf, und nicht,
+    /// wenn die Operation auf diesen Bau schon geantwortet hat.
+    #[test]
+    fn json_nach_gescheitertem_bau() {
+        let s = |aufruf: &str, pfad: &str| Schreibaufruf {
+            aufruf: aufruf.to_owned(),
+            werkzeug: "edit",
+            pfad: pfad.to_owned(),
+            neu: Some(false),
+        };
+        let aufrufe = [
+            s("1", "a.json"),
+            s("2", "a.c"),
+            s("3", "b.json"),
+            s("4", "a.json"),
+        ];
+        let gespraech = |werkzeug: &str, antwort: &str| {
+            vec![
+                Message::assistant()
+                    .with_tool_request("b", Ok(CallToolRequestParams::new(werkzeug.to_owned()))),
+                Message::user().with_tool_response(
+                    "b",
+                    Ok(CallToolResult::success(vec![
+                        rmcp::model::ContentBlock::text(antwort),
+                    ])),
+                ),
+            ]
+        };
+        let bau = crate::pruefung::WERKZEUG_VOLL;
+        let mut n = gespraech(bau, "FAIL: recipe 'tests'");
+        assert_eq!(
+            nach_gescheitertem_bau(&n, &aufrufe),
+            [s("3", "b.json"), s("4", "a.json")]
+        );
+        n.push(
+            Message::user()
+                .with_text(format!("{PRAEFIX} b.json is still not valid JSON"))
+                .agent_only(),
+        );
+        assert!(nach_gescheitertem_bau(&n, &aufrufe).is_empty());
+        for (werkzeug, antwort) in [(bau, "PASS: recipe 'tests'"), ("shell", "FAIL: x")] {
+            assert!(nach_gescheitertem_bau(&gespraech(werkzeug, antwort), &aufrufe).is_empty());
+        }
+    }
+
+    /// ADR-051: Der Rat nennt die Zeile, die zu ändern ist, und nur, wenn er eindeutig ist.
+    #[test]
+    fn json_mit_rat() {
+        for (text, rat) in [
+            (
+                "{\n \"a\": [\n  {\"b\": 1},\n ]\n}\n",
+                "Delete the comma at the end of line 3: no entry follows it before the ']'",
+            ),
+            (
+                "{\n \"a\": 1,\n\n}\n",
+                "Delete the comma at the end of line 2: no entry follows it before the '}'",
+            ),
+            (
+                "[\n {\"b\": 1}\n {\"b\": 2}\n]\n",
+                "A comma is missing after the '}' on line 2",
+            ),
+            (
+                "{\n \"a\": \"ä\"\n \"b\": 2\n}\n",
+                "A comma is missing after the '\"' on line 2",
+            ),
+            (
+                "{\n \"a\": [\n  {}\n ],\n  {\"b\": 1}\n}\n",
+                "The ']' on line 4 already closes the list",
+            ),
+        ] {
+            let t = formfehler("a.json", text).expect("befund");
+            assert!(t.contains(rat), "{t}");
+        }
+        for ohne in ["{", "[1 2]", "{\"a\" 1}", "{} {}", "[,]", "\n,"] {
+            let (_, t) = json_fehler(ohne).expect("befund");
+            assert!(!t.contains(". "), "{ohne}: {t}");
+        }
     }
 
     #[test]

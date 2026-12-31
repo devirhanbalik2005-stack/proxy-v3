@@ -867,6 +867,10 @@
   Ein Broker mit psb/2 wird abgelehnt, das Journal gilt ohne Migration weiter. Der Proxy nutzt die Shell noch nicht.
 - ADR-048, Nachtrag: Jede Arbeitskopie hat eine eigene Kennung (`proxy_sandbox::arbeitskopie::anlegen`), und der Broker leert den
   Paketordner des Containers vor und nach jedem Lauf im Profil `shell`.
+- ADR-051 (eigener Branch, nicht mit einem Modell gemessen): `search` nennt ohne Treffer Zeilen in anderer Schreibweise oder mit den
+  einzelnen Wörtern; eine Codefrage ohne Prüfplan wird vor dem Ende einmal mit der Aufgabe verglichen (`goose.antwort_abgleich`);
+  Hinweise zu kaputtem JSON und zu `edit` ohne Treffer nennen die Zeile, die zu ändern ist; Folgeschritte sehen, welche Dateien frühere
+  Schritte geändert haben.
 - ADR-049 (freigegeben am 31.12.2026, 12:38 UTC): Projekt-Shell im geführten Auftrag, mit `shell = an` in der
   Einstellungsdatei, Vorgabe aus. Neu sind das Werkzeug `proxy_shell__shell`, die Arbeitskopie je Auftrag, eine Freigabe für bis zu
   200 Kommandos, Prüfpläne mit festem Kommando für CMake und Cargo (Planversion 7), die Prüfung in einer frischen Kopie, die

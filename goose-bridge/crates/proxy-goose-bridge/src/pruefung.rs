@@ -1959,7 +1959,18 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         let inh = inhaber(tm, task)?;
         let haupt = inh.haupt.as_str();
         let Some(vorgelegt) = tm.check_plan(haupt).map_err(|e| e.to_string())? else {
-            return Ok(Tor::Frei);
+            // ADR-051: nichts zu bauen, aber die Antwort soll zur Frage passen
+            return Ok(match crate::antwortabgleich::frage(tm, task, goose)? {
+                None => Tor::Frei,
+                Some(text) => Tor::Weiter {
+                    text,
+                    hinweis:
+                        "The model is asked once to compare its answer with the task; the turn \
+                              continues."
+                            .to_owned(),
+                    ziehung: false,
+                },
+            });
         };
         let (mut frei, verbraucht) = match plan_mit_rest(tm, haupt) {
             Ok(x) => x,
