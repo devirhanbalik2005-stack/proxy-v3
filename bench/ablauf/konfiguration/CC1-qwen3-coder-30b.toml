@@ -1,5 +1,5 @@
 # CC1: Claude Code als Vergleichsmaßstab, mit demselben Modell, Server und Kontext wie K1.
-# ENTWURF, noch nicht festgeschrieben (erst nach der Vorprüfung auf der GPU).
+# Festgeschrieben am 31.12.2026 nach zwei Vorprüfungen auf der GPU (1a93133, 3bcc324).
 # Modell, server_args, kontext, cargo_home und pfad sind gleich wie in K1-qwen3-coder-30b.toml
 # (Test `konfiguration_cc1_wie_k1`).
 #

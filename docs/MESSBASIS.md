@@ -191,8 +191,8 @@ Entscheidungen D6-1 bis D6-6 vom 10.12.2026 (Projektdatei `ap4/AP4_4D6_VORLAGE.m
 
 **Claude Code als Vergleichsmaßstab (CC1).** Mit `programm = "claude"` in der Konfiguration löst
 Claude Code statt Goose die Aufgaben: gleiche Aufgaben, gleicher `llama-server` mit gleichem Modell und
-Kontext, gleiche Isolation, gleiche Prüfsätze. Entwurf:
-`bench/ablauf/konfiguration/CC1-qwen3-coder-30b.toml`; der Test `konfiguration_cc1_wie_k1` hält die
+Kontext, gleiche Isolation, gleiche Prüfsätze. Konfiguration, festgeschrieben am
+31.12.2026 nach zwei Vorprüfungen auf der GPU: `bench/ablauf/konfiguration/CC1-qwen3-coder-30b.toml`; der Test `konfiguration_cc1_wie_k1` hält die
 gemeinsamen Werte gleich.
 
 - Claude Code (unverändertes Programm, SHA-256 in der Konfiguration) spricht die Messages-API
@@ -200,7 +200,7 @@ gemeinsamen Werte gleich.
   Loopback. Standardanweisungen, Rechteabfragen aus.
 - Abweichungen von der Voreinstellung, Begründung in der Datei: `claude_fenster`, `claude_ausgabe`
   und `claude_lesen`, weil Claude Code sonst mit 32.768 Tokens Kontext abbricht; `claude_werkzeuge`
-  ohne Werkzeuge, die in dieser Umgebung nicht arbeiten können.
+  ohne Werkzeuge, die in dieser Umgebung nicht arbeiten können oder nichts beitragen.
 - Gruppe E: Abbruch wie bei Goose, dann `--resume` mit derselben Sitzung.
 - Modellaufrufe: Antworten in der Ausgabe, auch die von Unteragenten. Die Zuggrenze (`--max-turns`)
   zählt nur den Hauptagenten. Tokens kommen wie bei Goose aus dem Serverlog.
