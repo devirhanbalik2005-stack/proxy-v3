@@ -13,7 +13,7 @@ mod gemeinsam;
 mod modell;
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use gemeinsam::ablaufhilfe::{plan_mit, schritt_json, w, Ablauf};
 use gemeinsam::pruefaufbau::{
@@ -140,6 +140,9 @@ fn mit_rust(b: &mut TestBroker) -> RustOrt {
 struct Fall {
     a: Aufbau,
     p: Pruefung,
+    /// Diese Tests starten `rustc`. Unter Linux hält ein neuer Prozess bis zu seinem `exec` eine offene
+    /// `harness.lock` eines anderen Tests mit; der hielte seinen Event Store dann für belegt.
+    _n: MutexGuard<'static, ()>,
 }
 
 impl Fall {
@@ -152,6 +155,7 @@ impl Fall {
         rezepte: Vec<Rezept>,
         ort: impl FnOnce(Option<RustOrt>) -> Result<Option<RustOrt>, String>,
     ) -> Fall {
+        let _n = nacheinander();
         let a = aufbau(name, |_| FakeFs::default());
         projekt_anlegen(&a.proj);
         let mut b = a.broker();
@@ -171,7 +175,7 @@ impl Fall {
             }),
             Fristen::default(),
         );
-        Fall { a, p }
+        Fall { a, p, _n }
     }
 
     async fn bauen(&self) -> (bool, String) {
