@@ -20,8 +20,9 @@ use std::path::{Path, PathBuf, MAIN_SEPARATOR};
 use proxy_policy::path::{canonicalize, PathFlavor};
 use proxy_sandbox::gcc::MAX_QUELLEN;
 use proxy_sandbox::pruefplan::{
-    arbeitsordner_gueltig, Beigabe, PlanSprache, PlanVorlage, PlanZiel, Rezept, Testprogramme,
-    Testschritt, PLAN_VERSION_TESTPROGRAMME,
+    arbeitsordner_gueltig, Beigabe, Kommandorezept, PlanSprache, PlanVorlage, PlanZiel, Rezept,
+    Testprogramme, Testschritt, MAX_KOMMANDO_WANDZEIT_S, PLAN_VERSION_KOMMANDO,
+    PLAN_VERSION_TESTPROGRAMME,
 };
 use proxy_tasks::{Task, TaskManager, WriteAccess};
 use serde_json::{json, Value};
@@ -41,6 +42,8 @@ pub const ORDNER: [&str; 3] = ["app", "src", "tests"];
 pub const REZEPT_PROGRAMM: &str = "programm";
 /// Rezept, das die Testprogramme baut und ausführt.
 pub const REZEPT_TESTS: &str = "tests";
+/// Rezept mit einem Prüfkommando in der Projekt-Shell (ADR-049).
+pub const REZEPT_KOMMANDO: &str = "pruefkommando";
 /// Längster Projektname: Prüfplan (64 Zeichen) und Aufgabenkennung mit Schrittkennung.
 const MAX_NAME: usize = 48;
 /// So viele Dateien hält ein Auftrag höchstens als Ausgangsstand fest.
@@ -95,9 +98,69 @@ code (.c and .h), for the program and for the tests. Each tests/test_*.c is a te
 own main() that returns 0 when it passes. Only .c files directly in these three directories are \
 built. No file name may occur in both app/ and src/, and no .c or .h file may be empty.";
 
+/// [`AUFBAU`] für den Auftrag `wf`; `None`: Er hat kein eigenes C-Projekt mit den Rezepten des Proxy.
+pub(crate) fn aufbau(tm: &TaskManager, wf: &str) -> Result<Option<&'static str>, String> {
+    if ausgangslage(tm, wf)?.is_none() {
+        return Ok(None);
+    }
+    let kommando = match tm.check_plan(wf).map_err(|e| e.to_string())? {
+        Some(_) => crate::shell::im_plan(&proxy_sandbox::prueflauf::vorgelegter_plan(tm, wf)?.0),
+        None => false,
+    };
+    Ok((!kommando).then_some(AUFBAU))
+}
+
 const HUELLE: &str = include_str!("../vorlagen/projekt/huelle.h");
 const ALLE: &str = include_str!("../vorlagen/projekt/alle.c");
 const REGELN: &str = include_str!("../vorlagen/projekt/regeln.toml");
+
+/// Womit ein Projekt gebaut wird. Etwas anderes als [`Bauart::C`] gibt es nur mit Projekt-Shell (ADR-049).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bauart {
+    /// `app`, `src` und `tests`, gebaut mit den Rezepten des Proxy.
+    C,
+    Cmake,
+    Cargo,
+}
+
+impl Bauart {
+    /// Nach der Baudatei im Projektordner; `Cargo.toml` geht vor, der Mensch sieht das Kommando.
+    pub fn von(ordner: &Path) -> Bauart {
+        let da = |n: &str| ordner.join(n).is_file();
+        if da("Cargo.toml") {
+            Bauart::Cargo
+        } else if da("CMakeLists.txt") {
+            Bauart::Cmake
+        } else {
+            Bauart::C
+        }
+    }
+
+    /// Prüfkommando für `cmd.exe`, im Projektordner der frischen Kopie. Ohne einen einzigen Test gilt es
+    /// bei CMake als gescheitert.
+    pub fn kommando(self) -> Option<&'static str> {
+        match self {
+            Bauart::C => None,
+            Bauart::Cmake => Some(
+                "cmake -S . -B ..\\bau\\cmake && cmake --build ..\\bau\\cmake && ctest --test-dir \
+                 ..\\bau\\cmake --output-on-failure --no-tests=error",
+            ),
+            Bauart::Cargo => Some("cargo test --workspace --offline"),
+        }
+    }
+
+    /// Wie der Mensch dasselbe selbst tut.
+    pub(crate) fn selbst(self) -> Option<&'static str> {
+        match self {
+            Bauart::C => None,
+            Bauart::Cmake => Some(
+                "cmake -S . -B build && cmake --build build && ctest --test-dir build \
+                 --output-on-failure",
+            ),
+            Bauart::Cargo => Some("cargo test --workspace"),
+        }
+    }
+}
 
 /// Ein Projektordner in der Schreibweise, die Richtlinie und Prüfplan verlangen.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -529,6 +592,44 @@ pub fn regeln_mit(p: &Projekt, bereiche: &Bereiche, freigaben: &[WriteAccess]) -
         ));
     }
     t
+}
+
+/// Regel für das Werkzeug der Projekt-Shell; nur, wenn die Einstellungen sie erlauben. Ohne Freigabe und
+/// Arbeitskopie des Auftrags bleibt es trotzdem gesperrt ([`crate::shell`]).
+pub fn regel_shell() -> String {
+    format!(
+        "\n# Projekt-Shell (ADR-049).\n[[rule]]\nid = \"projekt-shell\"\neffect = \"allow\"\n\
+         categories = [\"mcp\"]\ntools = [\"{}\"]\ntask_states = [\"RUNNING\"]\n",
+        crate::shell::WERKZEUG_VOLL
+    )
+}
+
+/// Vorlage mit dem Prüfkommando der Bauart; `None`: Es gelten die Rezepte aus [`pruefplan`].
+pub fn pruefplan_kommando(p: &Projekt, art: Bauart) -> Option<PlanVorlage> {
+    Some(PlanVorlage {
+        version: PLAN_VERSION_KOMMANDO,
+        projekt: p.name.clone(),
+        arbeitsordner: zeige(&p.ordner),
+        rezepte: vec![Rezept {
+            name: REZEPT_KOMMANDO.to_owned(),
+            sprache: PlanSprache::Kommando(Kommandorezept {
+                text: art.kommando()?.to_owned(),
+                wandzeit_s: MAX_KOMMANDO_WANDZEIT_S,
+            }),
+            dateien: Vec::new(),
+            quellen: Vec::new(),
+            optionen: Vec::new(),
+            link_optionen: Vec::new(),
+            ziel: PlanZiel::Objekte(true),
+            abbildung: Vec::new(),
+            einzeldateien: Vec::new(),
+            beigaben: Vec::new(),
+            testprogramme: None,
+            test: None,
+        }],
+        max_laeufe: None,
+        gueltigkeit_minuten: Some(GUELTIGKEIT_MINUTEN),
+    })
 }
 
 /// Vorlage des Prüfplans für `p`; Läufe, Ablaufzeit und Broker setzt `plan vorlegen` ein.

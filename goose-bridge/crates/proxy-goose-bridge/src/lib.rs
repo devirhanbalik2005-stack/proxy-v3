@@ -126,6 +126,8 @@ pub mod planform;
 pub mod planung;
 pub mod projekt;
 pub mod pruefung;
+pub mod shell;
+pub mod shellkopie;
 pub mod spur;
 pub mod start;
 pub mod startwirkung;
@@ -139,6 +141,7 @@ pub mod verdichtung;
 pub mod verknuepfung;
 pub mod wiederaufnahme;
 pub mod wiederholung;
+mod zeilen;
 pub mod zug;
 pub mod zusammenfassung;
 
@@ -236,7 +239,25 @@ impl<F: FsCheck> Innen<F> {
     /// Entscheidung über `aktion`: die Regeln und die Sperre für eigene Projekte. `physisch`: Pfad
     /// derselben Datei in einer Arbeitskopie.
     pub(crate) fn entscheiden(&self, aktion: &Action, physisch: Option<&str>) -> Decision {
-        startwirkung::entscheiden(&self.engine, &self.schutz(aktion), aktion, physisch)
+        let shell = physisch.is_some()
+            && aktion.task_id.as_ref().is_some_and(|t| {
+                self.straenge
+                    .read()
+                    .is_ok_and(|s| s.get(t).is_some_and(|p| p.shell))
+            });
+        startwirkung::entscheiden(&self.engine, &self.schutz(aktion), aktion, physisch, shell)
+    }
+
+    /// ADR-049: Schreiben ins Projekt aus der Arbeitskopie der Projekt-Shell. Was nur mit Zustimmung ins
+    /// Projekt darf, hat [`shellkopie::uebernehmen`] vorher erfragt.
+    pub(crate) fn uebernahme_entscheiden(&self, aktion: &Action, physisch: &str) -> Decision {
+        startwirkung::entscheiden(
+            &self.engine,
+            &self.schutz(aktion),
+            aktion,
+            Some(physisch),
+            true,
+        )
     }
 
     /// AP 4.I-b, I-V11: Pfade des Strangs, wenn die Sitzung in der Arbeitskopie ihres Schritt-Task
@@ -485,6 +506,19 @@ impl<F: FsCheck + Send + Sync + 'static> Bridge<F> {
             s.insert(session_id.to_owned(), sitzung);
         }
         Ok(())
+    }
+
+    /// ADR-049: verknüpft eine Goose-Sitzung, die in der Arbeitskopie `pfade` ihres Auftrags arbeitet.
+    pub(crate) fn shellsitzung_anmelden(
+        &self,
+        session_id: &str,
+        sitzung: Sitzung,
+        pfade: strang::Strangpfade,
+    ) -> Result<(), VerknuepfungsFehler> {
+        if let Ok(mut s) = self.innen.straenge.write() {
+            s.insert(sitzung.task_id.clone(), pfade);
+        }
+        self.sitzung_anmelden(session_id, sitzung)
     }
 
     /// AP 4.I-b, I-V11: die Kopie des Strangs von `task` ist entfernt; seine Sitzung bildet nichts

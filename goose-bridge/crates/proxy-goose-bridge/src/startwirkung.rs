@@ -300,11 +300,16 @@ pub(crate) fn schutz(tm: &TaskManager, task: &str) -> Schutz {
 
 /// Fragt die Regeln nach `aktion` und wendet die Sperre an. `physisch`: Pfad derselben Datei in einer
 /// Arbeitskopie. Hat schon eine Regel oder die Richtlinie selbst abgelehnt, bleibt ihr Grund stehen.
+///
+/// `shell`: Der Zugriff gilt der Arbeitskopie eines Auftrags mit Projekt-Shell (ADR-049). Dort bleiben die
+/// Versionsverwaltung und alles außerhalb des Projekts gesperrt; Dateien mit Startwirkung und Skripte sind
+/// frei, weil sie nur mit Zustimmung des Menschen ins Projekt kommen ([`crate::shellkopie`]).
 pub(crate) fn entscheiden<F: FsCheck>(
     engine: &Engine<F>,
     schutz: &Schutz,
     aktion: &Action,
     physisch: Option<&str>,
+    shell: bool,
 ) -> Decision {
     let d = engine.evaluate(aktion);
     if *schutz == Schutz::Keiner {
@@ -331,12 +336,14 @@ pub(crate) fn entscheiden<F: FsCheck>(
             engine.policy().flavor(),
             aktion.category,
             ordner.as_ref(),
+            shell,
         )
         .map_or(d, |g| statt(Effect::Deny, g)),
         Schutz::Laufwerk(None) => statt(Effect::Deny, bereiche::GRUND_FREMD),
         Schutz::Laufwerk(Some(z)) => match z.pruefen(pfad, physisch, aktion.category) {
             Urteil::Frei => d,
             Urteil::Gesperrt(g) => statt(Effect::Deny, g),
+            Urteil::Fragen(w) if shell && !w.folder => d,
             // Wer gerade nichts ändern darf (Planen), fragt auch nicht danach
             Urteil::Fragen(_)
                 if aktion.task_state.as_deref() != Some(TaskState::Running.as_str()) =>
@@ -371,10 +378,11 @@ fn sperre(
     flavor: PathFlavor,
     art: Category,
     projekt: Option<&CanonPath>,
+    shell: bool,
 ) -> Option<&'static str> {
     // Einen Pfad, den die Richtlinie nicht annimmt, hat sie schon abgelehnt
     let kanonisch = canonicalize(pfad, flavor).ok()?;
-    if let Some(g) = name_gesperrt(&kanonisch, art == Category::Read) {
+    if let Some(g) = name_gesperrt(&kanonisch, shell || art == Category::Read) {
         return Some(g);
     }
     if art == Category::Read {
@@ -382,6 +390,9 @@ fn sperre(
     }
     if !projekt.is_some_and(|p| kanonisch.starts_with(p)) {
         return Some(GRUND_AUSSERHALB);
+    }
+    if shell {
+        return None;
     }
     [Some(pfad), physisch]
         .into_iter()
@@ -617,7 +628,7 @@ mod tests {
         let fragen = |schutz: &Schutz, art, pfad: &str| {
             let mut a = Action::new(Principal::Agent("coder".into()), art);
             a.path = Some(pfad.to_owned());
-            entscheiden(&engine, schutz, &a, None)
+            entscheiden(&engine, schutz, &a, None, false)
         };
         for (pfad, soll) in [
             ("/p/rechner/README.md", None),

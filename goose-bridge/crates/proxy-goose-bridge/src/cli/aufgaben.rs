@@ -176,6 +176,8 @@ pub(super) fn aufgabe_abbrechen(args: &[String], out: &mut dyn Write) -> Result<
     let grund = arbeitsplan::text_lesen(noetig(&o, "grund")?, MAX_GRUND, "--grund")?;
     let mut ablage = ablage_oeffnen(&db)?;
     let task = arbeitsplan::abbrechen(ablage.tm(), noetig(&o, "task")?, &von, &grund)?;
+    // ADR-049: Nichts aus der Arbeitskopie kommt mehr ins Projekt
+    crate::shellkopie::aufraeumen(ablage.tm(), &task.id)?;
     ausgeben(
         out,
         &json!({

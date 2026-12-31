@@ -59,6 +59,9 @@ pub struct Einstellungen {
     pub zugriff: Zugriffsart,
     /// Ordner, die auch mit [`Zugriffsart::Laufwerk`] ganz gesperrt bleiben.
     pub gesperrt: Vec<PathBuf>,
+    /// Projekt-Shell für das Modell (ADR-049): nur mit `shell = an` und einem Arbeitsordner; jeder Auftrag
+    /// braucht dazu die Zustimmung des Menschen.
+    pub shell: bool,
     /// Name für Freigaben; ohne Angabe der Benutzername.
     pub von: Option<String>,
     pub diagnose: Diagnose,
@@ -154,7 +157,7 @@ pub fn aus_text(text: &str) -> Result<Einstellungen, String> {
         if !PFADE.contains(&name)
             && !matches!(
                 name,
-                "arbeitsordner" | "zugriff" | "gesperrt" | "von" | "diagnose"
+                "arbeitsordner" | "zugriff" | "gesperrt" | "shell" | "von" | "diagnose"
             )
         {
             return Err(format!("Zeile {nr}: {name:?} ist unbekannt."));
@@ -198,6 +201,12 @@ pub fn aus_text(text: &str) -> Result<Einstellungen, String> {
         }
         _ => {}
     }
+    let shell = match werte.get("shell").copied() {
+        None | Some("aus") => false,
+        Some("an") if werte.contains_key("arbeitsordner") => true,
+        Some("an") => return Err("shell = an braucht die Angabe arbeitsordner.".into()),
+        Some(x) => return Err(format!("shell = {x}: möglich sind an und aus.")),
+    };
     Ok(Einstellungen {
         event_store: pfad("event_store")?,
         modellprofil: pfad("modellprofil")?,
@@ -210,6 +219,7 @@ pub fn aus_text(text: &str) -> Result<Einstellungen, String> {
             .transpose()?,
         zugriff,
         gesperrt,
+        shell,
         von: werte.get("von").map(|v| (*v).to_owned()),
         diagnose_offen: !werte.contains_key("diagnose"),
         diagnose: match werte.get("diagnose").copied() {

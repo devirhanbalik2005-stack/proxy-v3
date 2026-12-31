@@ -414,6 +414,11 @@ pub(crate) fn geschriebene_pfade<F: FsCheck + Send + Sync + 'static>(
         .filter(|(_, p)| p["decision"]["effect"] != "allow")
         .filter_map(|(_, p)| p["goose"]["tool_request_id"].as_str())
         .collect();
+    // ADR-049: Kommandos der Projekt-Shell schreiben ohne einzelne Entscheidung; ihr Ereignis nennt den Pfad
+    let shell = ereignisse(bridge, task_id, crate::aenderungen::EREIGNIS_GEAENDERT)?;
+    let shell = shell
+        .iter()
+        .filter_map(|(_, p)| p["pfad"].as_str().map(str::to_owned));
     Ok(alle
         .iter()
         .filter(|(_, p)| p["action"]["category"] == "write" && p["decision"]["effect"] == "allow")
@@ -423,6 +428,7 @@ pub(crate) fn geschriebene_pfade<F: FsCheck + Send + Sync + 'static>(
                 .is_some_and(|id| !abgelehnt.contains(id))
         })
         .filter_map(|(_, p)| p["action"]["path"].as_str().map(str::to_owned))
+        .chain(shell)
         .collect())
 }
 

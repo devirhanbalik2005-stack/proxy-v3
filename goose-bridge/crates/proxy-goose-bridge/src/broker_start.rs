@@ -16,17 +16,19 @@
 //! Journal nennt der Fehler von `zug` mit diesen Befehlen.
 
 use std::path::Path;
+use std::sync::OnceLock;
 use std::time::Duration;
 
 use proxy_goose_bridge::cli::{AbgeglichenerBroker, BrokerAngaben, BrokerQuelle};
-use proxy_goose_bridge::pruefung::{BrokerZugang, Verbindung};
+use proxy_goose_bridge::pruefung::{BrokerZugang, Shellzugang, Verbindung};
 use proxy_sandbox::abgleich::{anker_lesen, verbinden, Lage};
 use proxy_sandbox::client::Client;
 use proxy_sandbox::harness::{BrokerInfo, SandboxDienst};
 use proxy_sandbox::launcher::{Broker, BrokerStart, PipeTransport};
-use proxy_sandbox::protokoll::Programmname;
+use proxy_sandbox::protokoll::{Programmname, ShellGrenzen};
 use proxy_sandbox::pruefling::{DateiAblage, PrueflingAblage};
 use proxy_sandbox::rustpaket::RustOrt;
+use proxy_sandbox::shelllauf::ShellOrt;
 use proxy_tasks::TaskManager;
 
 /// Frist bis `BEREIT` des Brokers.
@@ -47,12 +49,29 @@ struct Zugang {
     ablage: Option<DateiAblage>,
     /// T-1b: aus der Konfiguration, mit der dieser Broker läuft.
     rust: Result<Option<RustOrt>, String>,
+    /// ADR-049: aus `hello` und derselben Konfiguration.
+    shell: Result<(ShellOrt, ShellGrenzen), String>,
+    /// SHA-256 der Werkzeuge der Shell, erst bestimmt, wenn jemand die Shell braucht.
+    werkzeuge: OnceLock<Result<String, String>>,
     _broker: Broker,
 }
 
 impl BrokerZugang for Zugang {
     fn rust_ort(&self) -> Result<Option<RustOrt>, String> {
         self.rust.clone()
+    }
+
+    fn shell(&self) -> Result<Shellzugang, String> {
+        let (ort, grenzen) = self.shell.clone()?;
+        let sha = self
+            .werkzeuge
+            .get_or_init(|| ort.werkzeuge_sha256().map(|s| s.as_str().to_owned()))
+            .clone()?;
+        Ok(Shellzugang {
+            ort,
+            grenzen,
+            werkzeuge_sha256: sha,
+        })
     }
 
     fn verbinden(&mut self, _tm: &mut TaskManager) -> Result<Verbindung<'_>, String> {
@@ -154,11 +173,25 @@ impl BrokerQuelle for LauncherQuelle {
         let (client, hello) = broker
             .verbinden(Some(&anker.anker()))
             .map_err(|e| format!("sandbox broker not reachable: {e}"))?;
-        let rust = std::fs::read(&a.konfig)
-            .map_err(|e| format!("--broker-konfig not readable: {e}"))
-            .and_then(|k| RustOrt::aus_konfig(&k, hello.konfig_sha256.as_str()));
+        let konfig =
+            std::fs::read(&a.konfig).map_err(|e| format!("--broker-konfig not readable: {e}"));
+        let sha = hello.konfig_sha256.as_str();
+        let rust = konfig.clone().and_then(|k| RustOrt::aus_konfig(&k, sha));
+        let shell = konfig.and_then(|k| {
+            if !hello.shell.verfuegbar {
+                return Err(format!(
+                    "the project shell of the sandbox broker is not available: {}",
+                    hello.shell.grund
+                ));
+            }
+            let ort = ShellOrt::aus_konfig(&k, sha)?
+                .ok_or("the configuration of the sandbox broker names no project shell")?;
+            Ok((ort, hello.shell.grenzen.clone()))
+        });
         Ok(Box::new(Zugang {
             rust,
+            shell,
+            werkzeuge: OnceLock::new(),
             info: BrokerInfo {
                 version: hello.broker.clone(),
                 konfig_sha256: hello.konfig_sha256.as_str().to_owned(),

@@ -72,19 +72,19 @@ pub const AUSSERHALB: &str = "invariant: a strand works only inside its own work
 const INVARIANTE: &str = "invariant:";
 
 /// Ordner der Versionsverwaltung: werden nicht kopiert (Abschnitt 4.1).
-const VERSIONSVERWALTUNG: [&str; 3] = [".git", ".svn", ".hg"];
+pub(crate) const VERSIONSVERWALTUNG: [&str; 3] = [".git", ".svn", ".hg"];
 /// Groß-/Kleinschreibung zählt nicht (SW-4): Windows und macOS.
-const FALTUNG: bool = cfg!(any(windows, target_os = "macos"));
+pub(crate) const FALTUNG: bool = cfg!(any(windows, target_os = "macos"));
 
-fn fehler(e: impl std::fmt::Display) -> String {
+pub(crate) fn fehler(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
 
-fn sha(b: &[u8]) -> String {
+pub(crate) fn sha(b: &[u8]) -> String {
     Sha256Hex::von_bytes(b).as_str().to_owned()
 }
 
-fn text(p: &Path) -> Result<&str, String> {
+pub(crate) fn text(p: &Path) -> Result<&str, String> {
     p.to_str()
         .ok_or_else(|| format!("{p:?} is not valid Unicode"))
 }
@@ -98,6 +98,8 @@ fn text(p: &Path) -> Result<&str, String> {
 pub struct Strangpfade {
     pub kopie: PathBuf,
     pub logisch: PathBuf,
+    /// ADR-049: Arbeitskopie der Projekt-Shell ([`crate::shellkopie`]), kein Strang.
+    pub shell: bool,
 }
 
 /// `pfad` unter `von` → derselbe Rest unter `nach` (lexikalisch, ADR-005); sonst [`AUSSERHALB`].
@@ -185,7 +187,7 @@ pub fn ordner(event_store_ordner: &Path, task_id: &str) -> Result<PathBuf, Strin
 /// Ein Name (ein Teil eines Pfades) nach den Windows-Regeln von ADR-005, auf allen Plattformen:
 /// kein `:` (Datenstrom), kein reservierter Name, kein Punkt oder Leerzeichen am Ende, kein
 /// Kurzname, keine ungültigen Zeichen.
-fn name_pruefen(name: &str) -> Result<(), String> {
+pub(crate) fn name_pruefen(name: &str) -> Result<(), String> {
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
         return Err(format!("{name:?} is not a single name"));
     }
@@ -198,7 +200,7 @@ fn name_pruefen(name: &str) -> Result<(), String> {
 
 /// SW-4: zwei Namen eines Ordners, die sich nur in der Groß-/Kleinschreibung unterscheiden
 /// (nur mit `faltung`).
-fn doppelte_namen(namen: &[String], faltung: bool) -> Option<(String, String)> {
+pub(crate) fn doppelte_namen(namen: &[String], faltung: bool) -> Option<(String, String)> {
     if !faltung {
         return None;
     }
@@ -213,10 +215,10 @@ fn doppelte_namen(namen: &[String], faltung: bool) -> Option<(String, String)> {
 
 /// Eine reguläre Datei unter einer Wurzel.
 #[derive(Debug, Clone)]
-struct Eintrag {
+pub(crate) struct Eintrag {
     /// Relativ, mit `/`.
-    rel: String,
-    pfad: PathBuf,
+    pub(crate) rel: String,
+    pub(crate) pfad: PathBuf,
 }
 
 /// Alle regulären Dateien unter `wurzel` (SW-3, SW-4), ohne Ordner der Versionsverwaltung, nach
@@ -281,7 +283,7 @@ fn begehen(wurzel: &Path, faltung: bool) -> Result<Vec<Eintrag>, String> {
 
 /// Liest eine reguläre Datei ohne Link und mit genau einem harten Verweis, höchstens `grenze`
 /// Bytes.
-fn lesen(pfad: &Path, rel: &str, grenze: u64) -> Result<Vec<u8>, String> {
+pub(crate) fn lesen(pfad: &Path, rel: &str, grenze: u64) -> Result<Vec<u8>, String> {
     let f = open_regular_file(text(pfad)?).map_err(|e| format!("{rel}: {e}"))?;
     let zu_gross = || {
         format!(
@@ -304,7 +306,7 @@ fn lesen(pfad: &Path, rel: &str, grenze: u64) -> Result<Vec<u8>, String> {
 }
 
 /// SHA-256 der Datei `rel` unter `wurzel`; `None`, wenn es sie nicht gibt.
-fn hash_unter(wurzel: &Path, rel: &str) -> Result<Option<String>, String> {
+pub(crate) fn hash_unter(wurzel: &Path, rel: &str) -> Result<Option<String>, String> {
     let p = rel.split('/').fold(wurzel.to_path_buf(), |p, t| p.join(t));
     match std::fs::symlink_metadata(&p) {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
@@ -327,7 +329,7 @@ fn ordner_anlegen(o: &Path) -> std::io::Result<()> {
 /// Link. Danach ist der SHA-256 der Datei `erwartet`. `haupt`: im Hauptordner (eine vorhandene
 /// Hilfsdatei wird nur entfernt, wenn sie schon genau diesen Inhalt hat; die Rechte einer
 /// ersetzten Datei bleiben).
-fn schreiben(
+pub(crate) fn schreiben(
     wurzel: &Path,
     rel: &str,
     inhalt: &[u8],
@@ -423,7 +425,7 @@ fn ordner_entfernen(straenge: &Path, ziel: &Path) -> Result<(), String> {
 }
 
 /// Ein absoluter Ordner des Event Store (lexikalisch, ohne Links aufzulösen).
-fn absolut(o: &Path) -> Result<PathBuf, String> {
+pub(crate) fn absolut(o: &Path) -> Result<PathBuf, String> {
     std::path::absolute(o).map_err(|e| format!("event store directory: {e}"))
 }
 
@@ -437,7 +439,7 @@ fn basis_json(b: &Basis) -> String {
     json!({ "format": 1, "dateien": b }).to_string()
 }
 
-fn basis_ablegen(
+pub(crate) fn basis_ablegen(
     store: &Path,
     tm: &mut TaskManager,
     task: &str,
@@ -497,6 +499,7 @@ pub fn stand(tm: &TaskManager, task: &str) -> Result<Option<Strangstand>, String
                 pfade: Strangpfade {
                     kopie: PathBuf::from(p["ordner"].as_str().unwrap_or_default()),
                     logisch: PathBuf::from(p["logisch"].as_str().unwrap_or_default()),
+                    shell: false,
                 },
                 session_id: p["session_id"].as_str().unwrap_or_default().to_owned(),
                 basis_sha: p["basis"].as_str().unwrap_or_default().to_owned(),
@@ -532,6 +535,13 @@ pub(crate) fn laden(
 ) -> HashMap<String, Strangpfade> {
     let mut aus = HashMap::new();
     for (sid, s) in aktiv {
+        if s.arbeitsordner
+            .ends_with(proxy_sandbox::projektkopie::QUELLE)
+        {
+            if let Some(p) = crate::shellkopie::pfade_der_sitzung(tm, s) {
+                aus.insert(s.task_id.clone(), p);
+            }
+        }
         let in_straenge = s
             .arbeitsordner
             .parent()
@@ -556,7 +566,7 @@ pub(crate) fn laden(
 /// Ablehnung durch eine Regel lässt die Datei aus (SW-5); eine Ablehnung durch eine Invariante der
 /// Richtlinie (Link oder Abzweigung auf dem Weg, mehrere harte Verweise, andere Schreibweise auf der
 /// Platte) ist ein Fehler (SW-3): dann gibt es keinen Strang bzw. keine Übernahme.
-fn lesen_erlaubt<F: FsCheck + Send + Sync + 'static>(
+pub(crate) fn lesen_erlaubt<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     tm: &mut TaskManager,
     vorlage: &Sitzung,
@@ -577,12 +587,16 @@ fn lesen_erlaubt<F: FsCheck + Send + Sync + 'static>(
 
 /// UW-7: Schreibentscheidung der Richtlinie für den Schritt-Task auf dem logischen Pfad,
 /// festgehalten wie ein Werkzeugaufruf des Strangs.
-fn schreiben_erlaubt<F: FsCheck + Send + Sync + 'static>(
+///
+/// `physisch`: Pfad derselben Datei in der Arbeitskopie der Projekt-Shell (ADR-049); dort hat der Mensch
+/// Dateien mit Startwirkung schon zugestimmt.
+pub(crate) fn schreiben_erlaubt<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     tm: &mut TaskManager,
     vorlage: &Sitzung,
     goose: &Value,
     rel: &str,
+    physisch: Option<&str>,
 ) -> Result<(bool, String), String> {
     let pfad = rel
         .split('/')
@@ -596,7 +610,10 @@ fn schreiben_erlaubt<F: FsCheck + Send + Sync + 'static>(
         ..Action::new(Principal::Agent(vorlage.rolle.clone()), Category::Write)
     };
     bridge.innen.schutz_bestimmen(tm, &vorlage.task_id);
-    let d: Decision = bridge.innen.entscheiden(&aktion, None);
+    let d: Decision = match physisch {
+        Some(p) => bridge.innen.uebernahme_entscheiden(&aktion, p),
+        None => bridge.innen.entscheiden(&aktion, None),
+    };
     crate::entscheidung_festhalten(tm, &vorlage.task_id, &aktion, &d, goose, rel)?;
     Ok((d.effect == Effect::Allow, d.reason))
 }
@@ -767,6 +784,7 @@ fn anlegen_in<F: FsCheck + Send + Sync + 'static>(
             pfade: Strangpfade {
                 kopie: ziel,
                 logisch,
+                shell: false,
             },
             basis_sha,
             dateien: basis.len(),
@@ -1113,7 +1131,7 @@ fn vorlauf<F: FsCheck + Send + Sync + 'static>(
         return konflikt(tm, task, session_id, dateien, grund);
     }
     for rel in &dateien {
-        let (ok, grund) = schreiben_erlaubt(bridge, tm, vorlage, goose, rel)?;
+        let (ok, grund) = schreiben_erlaubt(bridge, tm, vorlage, goose, rel, None)?;
         if !ok {
             return konflikt(
                 tm,
@@ -1238,7 +1256,7 @@ fn fortsetzen<F: FsCheck + Send + Sync + 'static>(
         );
     }
     for (rel, _) in &offen {
-        let (ok, grund) = schreiben_erlaubt(bridge, tm, vorlage, goose, rel)?;
+        let (ok, grund) = schreiben_erlaubt(bridge, tm, vorlage, goose, rel, None)?;
         if !ok {
             return konflikt(
                 tm,
@@ -1356,6 +1374,7 @@ mod tests {
         let sp = Strangpfade {
             kopie: PathBuf::from(kopie),
             logisch: PathBuf::from(logisch),
+            shell: false,
         };
         let p = |rel: &str| {
             rel.split('/')

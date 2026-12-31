@@ -26,7 +26,8 @@ use proxy_tasks::{
 };
 use serde_json::Value;
 
-use crate::projekt::{self, zeige, ORDNER, REZEPT_PROGRAMM, REZEPT_TESTS};
+use crate::projekt::{self, zeige, Bauart, ORDNER, REZEPT_KOMMANDO, REZEPT_PROGRAMM, REZEPT_TESTS};
+use crate::shellkopie;
 
 /// Höchstens so viele Zeilen aus der Ausgabe eines gescheiterten Laufs.
 const MAX_AUSGABE_ZEILEN: usize = 8;
@@ -43,6 +44,9 @@ pub const FREMD: &str = "  | ";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Ergebnis {
     FertigUndGeprueft,
+    /// ADR-049: Das freigegebene Prüfkommando ist in der Projekt-Shell bestanden. Baudateien und Tests kann
+    /// das Modell selbst geändert haben; das ist weniger als „fertig und geprüft“.
+    PruefkommandoBestanden,
     /// T-1b: Der Prüfplan enthält ein Rezept für Rust. Der Code ist übersetzt, Tests und Clippy liefen
     /// nicht; das ist nie „fertig“.
     NurUebersetzt,
@@ -55,6 +59,7 @@ impl Ergebnis {
     pub fn als_str(self) -> &'static str {
         match self {
             Ergebnis::FertigUndGeprueft => "fertig und geprüft",
+            Ergebnis::PruefkommandoBestanden => "Prüfkommando bestanden, im Profil shell",
             Ergebnis::NurUebersetzt => "übersetzt, Tests nicht ausgeführt",
             Ergebnis::NichtGeprueft => "nicht geprüft",
             Ergebnis::Gescheitert => "gescheitert",
@@ -86,6 +91,8 @@ pub struct Bericht {
     /// Was der Auftrag außerhalb seines Projekts tat (Schritt 6b, ADR-038); `None`: Er durfte es nicht
     /// verlassen.
     pub aussen: Option<Vec<String>>,
+    /// Was mit der Arbeitskopie eines Auftrags mit Projekt-Shell geschah (ADR-049); `None`: Es gab keine.
+    pub shell: Option<Vec<String>>,
     pub geprueft: Vec<String>,
     pub nicht_geprueft: Vec<String>,
     /// Entscheidungen des Menschen, älteste zuerst.
@@ -231,6 +238,12 @@ fn lauf_satz(tm: &TaskManager, l: &Kettenlauf, heute_ms: i64) -> Result<String, 
         });
     }
     Ok(match (l.rezept.as_str(), bestanden) {
+        (REZEPT_KOMMANDO, true) => {
+            format!("Prüfkommando bestanden, im Profil shell, in einer frischen Kopie ({zeit})")
+        }
+        (REZEPT_KOMMANDO, false) if gescheitert => {
+            format!("Prüfkommando gescheitert ({zeit})")
+        }
         (REZEPT_PROGRAMM, true) => {
             format!("Programm gebaut, ohne Fehler und Warnungen des Compilers ({zeit})")
         }
@@ -412,6 +425,98 @@ fn aussen(
     Ok(aus)
 }
 
+/// Was der Auftrag `wf` in seiner Arbeitskopie tat und was davon ins Projekt kam (ADR-049).
+fn shell(tm: &TaskManager, wf: &str) -> Result<Option<Vec<String>>, String> {
+    let Some(st) = shellkopie::stand(tm, wf)? else {
+        return Ok(None);
+    };
+    let (mut kommandos, mut reste) = (0u64, Vec::new());
+    for e in tm.store().events().map_err(fehler)? {
+        match e.kind.as_str() {
+            proxy_tasks::shell_access::SHELL_DRAWN => {
+                kommandos +=
+                    u64::from(e.payload_value().map_err(fehler)?["parent_id"].as_str() == Some(wf));
+            }
+            shellkopie::EREIGNIS_KOPIE | "sandbox.kopie_uebrig"
+                if e.task_id.as_deref() == Some(wf) =>
+            {
+                let p = e.payload_value().map_err(fehler)?;
+                reste.extend(
+                    ["rest", "grund"]
+                        .iter()
+                        .filter_map(|n| p[*n].as_str())
+                        .map(saeubern_befehl),
+                );
+            }
+            _ => {}
+        }
+    }
+    let mut aus = vec![format!(
+        "{} des Modells in der Projekt-Shell. Keines davon zählt als Prüfung.",
+        mehrzahl(kommandos, "Kommando", "Kommandos")
+    )];
+    let liste = |v: &Value| v["dateien"].as_array().cloned().unwrap_or_default();
+    match (&st.beginn, &st.ende) {
+        (Some(b), Some(_)) => {
+            aus.push(format!(
+                "Geprüft und ins Projekt übernommen: {}.",
+                mehrzahl(liste(b).len() as u64, "Änderung", "Änderungen")
+            ));
+            for d in liste(b).iter().filter(|d| d["nachher"].is_null()) {
+                let pfad = d["pfad"].as_str().unwrap_or("?");
+                aus.push(match b["kopien"][pfad].as_str() {
+                    Some(k) => format!(
+                        "Im Projekt gelöscht: {} (Kopie: {}/{k})",
+                        saeubern(pfad),
+                        crate::artefakte::ORDNER
+                    ),
+                    None => format!("Im Projekt gelöscht: {} (ohne Kopie)", saeubern(pfad)),
+                });
+            }
+            let nicht: Vec<String> = b["ausgelassen"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .map(|(n, _)| saeubern(n))
+                .collect();
+            if !nicht.is_empty() {
+                aus.push(format!(
+                    "Nicht ins Projekt übernommen (Programme, Bauergebnisse, Versionsverwaltung): {}.",
+                    nicht.join(", ")
+                ));
+            }
+        }
+        (Some(b), None) => aus.push(format!(
+            "Die Übernahme ins Projekt ist NICHT vollständig. Betroffen sein können: {}.",
+            liste(b)
+                .iter()
+                .filter_map(|d| d["pfad"].as_str())
+                .map(saeubern)
+                .collect::<Vec<_>>()
+                .join(", ")
+        )),
+        _ if st.entfernt => aus.push(
+            "Die Arbeitskopie ist gelöscht. Im Projekt hat der Auftrag nichts geändert.".to_owned(),
+        ),
+        _ => aus.push(format!(
+            "Die Änderungen stehen nur in der Arbeitskopie {}. Im Projekt ist noch nichts geändert.",
+            saeubern(&zeige(&st.kopie.ordner))
+        )),
+    }
+    if let Some(g) = shellkopie::letzter_konflikt(tm, wf)? {
+        aus.push(format!(
+            "Der letzte Versuch der Übernahme hielt an: {}.",
+            saeubern(&g)
+        ));
+    }
+    for r in reste {
+        aus.push(format!(
+            "Ein Ordner ließ sich nicht löschen, bitte selbst entfernen: {r}"
+        ));
+    }
+    Ok(Some(aus))
+}
+
 /// Eine Anfrage zum Schreiben in Worten.
 fn anfrage_name(pfad: &str, ordner: bool) -> String {
     format!(
@@ -539,6 +644,10 @@ fn entscheidungen(tm: &TaskManager, wf: &str) -> Result<Vec<(i64, String)>, Stri
                     )
                 } else if s.starts_with(CHECK_PLAN_SUBJECT_PREFIX) {
                     "Prüfplan".to_owned()
+                } else if s.starts_with(proxy_tasks::shell_access::SHELL_SUBJECT_PREFIX) {
+                    "Projekt-Shell".to_owned()
+                } else if s.starts_with(proxy_tasks::shell_access::TAKEOVER_SUBJECT_PREFIX) {
+                    "Übernahme mit Baudateien, Skripten oder Löschungen".to_owned()
                 } else if let Some(z) = s
                     .strip_prefix(WRITE_ACCESS_SUBJECT_PREFIX)
                     .and_then(|sha| zugriffe.get(sha))
@@ -621,9 +730,24 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
         Some(v) => !v.contains(d),
         None => laut_aufruf == Some(true),
     };
+    // ADR-049: Nach der Übernahme zählt, was wirklich ins Projekt kam
+    let uebernommen = shellkopie::uebernommen(tm, wf)?;
+    let herkunft = match &uebernommen {
+        None => herkunft,
+        Some(b) => b["dateien"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|d| !d["nachher"].is_null())
+            .filter_map(|d| Some((d["pfad"].as_str()?.to_owned(), Some(d["vorher"].is_null()))))
+            .collect(),
+    };
     let geaendert: Vec<(String, bool)> = herkunft
         .iter()
-        .map(|(d, n)| (saeubern(d), neu(d, *n)))
+        .map(|(d, n)| match uebernommen {
+            Some(_) => (saeubern(d), *n == Some(true)),
+            None => (saeubern(d), neu(d, *n)),
+        })
         .collect();
     let dateien: BTreeSet<String> = herkunft.into_keys().collect();
     let geloescht: Vec<String> = crate::aenderungen::wieder_geloeschte(tm, &alle_tasks)?
@@ -646,7 +770,10 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
     };
     // T-1b: Ein Rezept für Rust übersetzt nur; dann heißt nichts in diesem Bericht „fertig“
     let rust = plan.as_ref().is_some_and(crate::uebersetzt::im_plan);
-    let (abgeschlossen, belegt) = if rust {
+    let kommando = plan.as_ref().is_some_and(crate::shell::im_plan);
+    let (abgeschlossen, belegt) = if kommando {
+        ("fertig", "Das Prüfkommando ist bestanden")
+    } else if rust {
         (
             "abgeschlossen",
             "Der Code ist übersetzt (Tests nicht ausgeführt)",
@@ -748,6 +875,13 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
                         .to_owned(),
                 );
                 Ergebnis::NurUebersetzt
+            } else if kommando {
+                warum.push(
+                    "Das Prüfkommando, dem Sie zugestimmt haben, endete mit Exit-Code 0. Was es prüft, legen \
+                     Baudateien und Tests fest, und die kann das Modell geändert haben."
+                        .to_owned(),
+                );
+                Ergebnis::PruefkommandoBestanden
             } else {
                 Ergebnis::FertigUndGeprueft
             }
@@ -788,7 +922,7 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
             if gescheitert {
                 warum.push(format!(
                     "{} zuletzt gescheitert, und das Modell hat es nicht behoben.",
-                    if rust {
+                    if rust || kommando {
                         "Der letzte Prüflauf ist"
                     } else {
                         "Bau oder Tests sind"
@@ -801,6 +935,13 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
                 {
                     ausgabe = fehlerausgabe(tm, l);
                 }
+            } else if let Some(g) = shellkopie::letzter_konflikt(tm, wf)?
+                .filter(|_| blockade.is_none() && task.state == TaskState::Blocked)
+            {
+                warum.push(format!(
+                    "Aus der Arbeitskopie kam nichts ins Projekt. Eintrag im Protokoll: {}",
+                    saeubern(&g)
+                ));
             } else {
                 warum.push("Ein Schritt endete ohne bestandenen Prüflauf.".to_owned());
             }
@@ -908,12 +1049,21 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
     }
     let test_vom_modell: Vec<String> = dateien
         .iter()
-        .filter(|d| d.starts_with("tests/") || (rust && d.contains("/tests/")))
+        .filter(|d| {
+            d.starts_with("tests/")
+                || (rust && d.contains("/tests/"))
+                || (kommando && crate::shell::prueft_mit(d))
+        })
         .map(|d| saeubern(d))
         .collect();
     if !test_vom_modell.is_empty() {
         nicht_geprueft.push(format!(
-            "Diese Testdateien hat das Modell selbst geschrieben oder geändert, bitte ansehen: {}.",
+            "Diese {} hat das Modell selbst geschrieben oder geändert, bitte ansehen: {}.",
+            if kommando {
+                "Tests und Baudateien"
+            } else {
+                "Testdateien"
+            },
             test_vom_modell.join(", ")
         ));
     } else if !dateien.is_empty() {
@@ -998,6 +1148,9 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
     };
 
     let befehl = lage.as_ref().and_then(|l| {
+        if kommando {
+            return Bauart::von(&l.projekt.ordner).selbst().map(str::to_owned);
+        }
         let mut alle = l.dateien.clone()?;
         alle.extend(dateien.iter().cloned());
         projekt::gcc_befehl(&l.projekt.name, &alle)
@@ -1021,6 +1174,7 @@ pub fn erstellen(tm: &TaskManager, wf: &str) -> Result<Bericht, String> {
         geloescht,
         starts,
         aussen,
+        shell: shell(tm, wf)?,
         geprueft,
         nicht_geprueft,
         entscheidungen: entscheidungen(tm, wf)?,
@@ -1087,6 +1241,9 @@ impl Bericht {
         }
         if let Some(a) = &self.aussen {
             liste("Außerhalb des Projekts", a.clone(), "");
+        }
+        if let Some(z) = &self.shell {
+            liste("Arbeitskopie und Projekt-Shell", z.clone(), "");
         }
         liste("Geprüft", self.geprueft.clone(), "Es gab keinen Prüflauf.");
         if !self.starts.is_empty() {

@@ -888,7 +888,7 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
                 arbeitsplan::ruecknahme(tm, &angaben.task_id)?,
                 crate::planaenderung::anlass(tm, &angaben.task_id)?,
                 arbeitsplan::auftrag(tm, &angaben.task_id)?,
-                crate::projekt::ausgangslage(tm, &angaben.task_id)?.is_some(),
+                crate::projekt::aufbau(tm, &angaben.task_id)?,
             ))
         })
         .ok_or("event store not available")??;
@@ -901,9 +901,9 @@ pub async fn planzug<F: FsCheck + Send + Sync + 'static>(
         anlass.as_ref(),
         &auftrag,
     );
-    if projekt {
+    if let Some(aufbau) = projekt {
         nachricht.push_str("\n\n");
-        nachricht.push_str(crate::projekt::AUFBAU);
+        nachricht.push_str(aufbau);
     }
     crate::spur::auftrag("planung", &auftrag, &nachricht);
     in_planung(bridge, &angaben.task_id)?;

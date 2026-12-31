@@ -89,7 +89,7 @@ impl<F: FsCheck + Send + Sync + 'static> Sitzungsdienst for Dienst<F> {
 }
 
 /// Der Auftrag, zu dem `task` gehört: er selbst oder sein oberster Eltern-Task.
-fn auftrag_von(tm: &TaskManager, task: &str) -> Result<String, String> {
+pub(crate) fn auftrag_von(tm: &TaskManager, task: &str) -> Result<String, String> {
     /// Mehr Ebenen gibt es nicht (Aufgabe, Schritt, Prüfung).
     const MAX_EBENEN: usize = 8;
     let mut id = task.to_owned();

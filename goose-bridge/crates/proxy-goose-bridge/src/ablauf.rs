@@ -794,7 +794,7 @@ fn workflow_abschliessen<F: FsCheck + Send + Sync + 'static>(
     let ende = Messschritt::neu("ablauf", "workflow_abschliessen", "aufgabe.abschluss");
     messen_sync(ende, || {
         bridge
-            .mit_ablage(|a| workflow_abschliessen_in(a, angaben))
+            .mit_ablage(|a| workflow_abschliessen_in(a, angaben, None))
             .ok_or("event store not available")?
     })
 }
@@ -802,6 +802,8 @@ fn workflow_abschliessen<F: FsCheck + Send + Sync + 'static>(
 fn workflow_abschliessen_in(
     ablage: &mut proxy_sandbox::ablage::Ablage,
     angaben: &Schrittangaben,
+    // ADR-049: Nachweise der Übernahme statt der des letzten Schritts
+    nachweise: Option<&[String]>,
 ) -> Result<Value, String> {
     let wf = angaben.workflow.as_str();
     let tm = ablage.tm();
@@ -823,13 +825,20 @@ fn workflow_abschliessen_in(
         status: CheckStatus::Passed,
         reference: wp.sha256.clone(),
     }];
-    belege.extend(
-        letzte
-            .map(|(b, _)| b)
-            .unwrap_or_default()
-            .into_iter()
-            .filter(|b| b.check == CHECK_PLAN_EVIDENCE && b.status == CheckStatus::Passed),
-    );
+    match nachweise {
+        Some(l) => belege.extend(l.iter().map(|n| Evidence {
+            check: CHECK_PLAN_EVIDENCE.to_owned(),
+            status: CheckStatus::Passed,
+            reference: n.clone(),
+        })),
+        None => belege.extend(
+            letzte
+                .map(|(b, _)| b)
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|b| b.check == CHECK_PLAN_EVIDENCE && b.status == CheckStatus::Passed),
+        ),
+    }
     let ziel = if warnungen.is_empty() {
         TaskState::Completed
     } else {
@@ -960,6 +969,8 @@ pub struct Schrittergebnis {
     /// AP 4.J-b, J-V7: Memory-Eintrag zum Abschluss des Workflow (`id` oder `grund`), nur wenn
     /// dieser Aufruf ihn abgeschlossen hat.
     pub wissen: Option<Value>,
+    /// ADR-049: Übernahme eines Auftrags mit Projekt-Shell ([`crate::shellkopie::Uebernahme`]).
+    pub uebernahme: Option<Value>,
 }
 
 fn fortschritt(tm: &TaskManager, wf: &str) -> Result<(u32, u32), String> {
@@ -1000,6 +1011,7 @@ fn ergebnis<F: FsCheck + Send + Sync + 'static>(
         gesamt,
         strang: None,
         wissen: None,
+        uebernahme: None,
     })
 }
 
@@ -1019,11 +1031,12 @@ pub async fn schritt<F: FsCheck + Send + Sync + 'static>(
 pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
     bridge: &Bridge<F>,
     zugang: &Modellzugang,
-    broker: Box<dyn BrokerZugang>,
+    mut broker: Box<dyn BrokerZugang>,
     angaben: &Schrittangaben,
     optionen: Schrittoptionen,
 ) -> Result<Schrittergebnis, String> {
     let wf = angaben.workflow.as_str();
+    let mit_shell = mit_tm(bridge, |tm| crate::shellkopie::mit_shell(tm, wf))?;
     let (id, _) = match messen_sync(Messschritt::neu("ablauf", "lage", "analyse.lage"), || {
         mit_tm(bridge, |tm| lage(tm, angaben))
     })? {
@@ -1040,6 +1053,7 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
                 )),
             )
         }
+        Lage::Fertig if mit_shell => return shell_uebernehmen(bridge, angaben, broker.as_mut()),
         Lage::Fertig => {
             let wissen = workflow_abschliessen(bridge, angaben)?;
             let _ = crate::strang::aufraeumen(bridge, wf);
@@ -1064,6 +1078,16 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
             ));
         }
         Lage::Zug { schritt, neu } => (schritt, neu),
+    };
+
+    // ADR-049: Ohne Shell des Brokers beginnt nichts; es gibt keinen stillen Wechsel ins Projekt
+    let shell = if mit_shell {
+        let z = broker
+            .shell()
+            .map_err(|g| format!("the project shell of {wf} is not available: {g}"))?;
+        Some(z.ort)
+    } else {
+        None
     };
 
     // Ziehung 0, Schritt bereitstellen, Plan-Schicht und Auftrag
@@ -1120,7 +1144,9 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         .map_err(fehler)?
         .iter()
         .any(|v| v.aktiv && v.sitzung.task_id == task_id);
-    let (session_id, sitzung_neu) = if optionen.kopie && strang.is_none() && !verknuepft {
+    let (session_id, sitzung_neu) = if let Some(ort) = &shell {
+        shell_sitzung(bridge, angaben, &task_id, &s.rolle, ort, verknuepft).await?
+    } else if optionen.kopie && strang.is_none() && !verknuepft {
         let vorlage = Sitzung {
             task_id: task_id.clone(),
             rolle: s.rolle.clone(),
@@ -1189,9 +1215,13 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
         befund.as_ref(),
         neu_planen_moeglich(bridge, &sitzung),
     );
-    if mit_tm(bridge, |tm| crate::projekt::ausgangslage(tm, wf))?.is_some() {
+    if let Some(aufbau) = mit_tm(bridge, |tm| crate::projekt::aufbau(tm, wf))? {
         text.push_str("\n\n");
-        text.push_str(crate::projekt::AUFBAU);
+        text.push_str(aufbau);
+    }
+    if mit_shell {
+        text.push_str("\n\n");
+        text.push_str(crate::shell::HINWEIS);
     }
     // ADR-038: was der Mensch über Ordner außerhalb des Projekts entschieden hat
     if let Some(h) = mit_tm(bridge, |tm| crate::bereiche::hinweis(tm, wf))? {
@@ -1205,6 +1235,7 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
     let _planaenderung = bridge.planaenderung(&session_id, wf, &s.id);
     let mut erweiterungen = erweiterungen();
     erweiterungen.push(crate::planung::erweiterung_schritt());
+    erweiterungen.extend(mit_tm(bridge, |tm| crate::shell::erweiterung_fuer(tm, wf))?);
     let roh = goose_zug(
         bridge,
         zugang,
@@ -1244,7 +1275,7 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
     if let Some(t) = &tor {
         if t["ergebnis"] == "PASS"
             && zustand(bridge, &task_id)? == TaskState::Running
-            && bridge.strangpfade(&sitzung).is_some()
+            && bridge.strangpfade(&sitzung).is_some_and(|p| !p.shell)
         {
             // AP 4.I-b, I-V11: erst übernehmen (UW-1 bis UW-9), dann abschließen
             let u = strang_uebernehmen(bridge, angaben, &s, &task_id, &session_id)?;
@@ -1287,7 +1318,14 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
             zustand(bridge, wf)?.as_str()
         ));
     } else if abgeschlossen {
-        if mit_tm(bridge, |tm| lage(tm, angaben).map(|l| l == Lage::Fertig)).unwrap_or(false) {
+        if !mit_tm(bridge, |tm| lage(tm, angaben).map(|l| l == Lage::Fertig)).unwrap_or(false) {
+            // der nächste Aufruf macht den nächsten Schritt
+        } else if mit_shell {
+            meldung = Some(format!(
+                "all steps of {wf} are done in the working copy; the next call checks and takes over \
+                 the files"
+            ));
+        } else {
             wissen = Some(workflow_abschliessen(bridge, angaben)?);
             let _ = crate::strang::aufraeumen(bridge, wf);
         }
@@ -1340,6 +1378,121 @@ pub async fn schritt_mit<F: FsCheck + Send + Sync + 'static>(
     };
     let mut e = ergebnis(bridge, wf, gestartet, Some(zug), wissen.is_some(), meldung)?;
     e.strang = strang_json;
+    e.wissen = wissen;
+    Ok(e)
+}
+
+/// ADR-049: Sitzung eines Schritts in der Arbeitskopie des Auftrags. Alle Schritte eines Auftrags teilen
+/// sich eine Kopie; sie entsteht mit dem ersten.
+async fn shell_sitzung<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    angaben: &Schrittangaben,
+    task_id: &str,
+    rolle: &str,
+    ort: &proxy_sandbox::shelllauf::ShellOrt,
+    verknuepft: bool,
+) -> Result<(String, bool), String> {
+    let vorlage = Sitzung {
+        task_id: task_id.to_owned(),
+        rolle: rolle.to_owned(),
+        projekt: angaben.projekt.clone(),
+        arbeitsordner: angaben.arbeitsordner.clone(),
+    };
+    let pfade = messen_sync(
+        Messschritt::neu("shell", "bereitstellen", "strang.anlegen"),
+        || crate::shellkopie::bereitstellen(bridge, &angaben.workflow, &vorlage, ort),
+    )?;
+    if verknuepft {
+        return sitzung_fuer(bridge, angaben, task_id, rolle).await;
+    }
+    let session = SessionManager::new(angaben.goose_wurzel.join("data"))
+        .create_session(
+            pfade.kopie.clone(),
+            format!("proxy:{task_id}"),
+            SessionType::User,
+            GooseMode::Auto,
+        )
+        .await
+        .map_err(|e| format!("Goose session not created: {e}"))?;
+    let sitzung = Sitzung {
+        arbeitsordner: pfade.kopie.clone(),
+        ..vorlage
+    };
+    bridge
+        .shellsitzung_anmelden(&session.id, sitzung, pfade)
+        .map_err(|e| {
+            format!(
+                "Goose session {} created but not linked (all its tool calls are denied): {e}",
+                session.id
+            )
+        })?;
+    Ok((session.id, true))
+}
+
+/// ADR-049: Alle Schritte sind fertig. Prüft den Stand der Arbeitskopie, fragt den Menschen, wenn die Liste
+/// es verlangt, übernimmt die Dateien ins Projekt, schließt den Auftrag ab und löscht die Kopie.
+fn shell_uebernehmen<F: FsCheck + Send + Sync + 'static>(
+    bridge: &Bridge<F>,
+    angaben: &Schrittangaben,
+    broker: &mut dyn BrokerZugang,
+) -> Result<Schrittergebnis, String> {
+    use crate::shellkopie::{self, Uebernahme};
+    let wf = angaben.workflow.as_str();
+    let (u, wissen) = messen_sync(
+        Messschritt::neu("shell", "uebernehmen", "strang.uebernahme"),
+        || {
+            bridge
+                .mit_ablage(|a| {
+                    let store = crate::strang::absolut(a.ordner())?;
+                    let rolle = freigegebener_arbeitsplan(a.tm(), wf)?
+                        .plan
+                        .schritte
+                        .last()
+                        .map(|s| s.rolle.clone())
+                        .ok_or("the work plan has no steps")?;
+                    let vorlage = Sitzung {
+                        task_id: wf.to_owned(),
+                        rolle,
+                        projekt: angaben.projekt.clone(),
+                        arbeitsordner: angaben.arbeitsordner.clone(),
+                    };
+                    let u =
+                        shellkopie::uebernehmen(bridge, &store, a.tm(), &vorlage, |tm, _, d| {
+                            crate::pruefung::nachweise_der_uebernahme(tm, wf, d, broker)
+                        })?;
+                    let wissen = match &u {
+                        Uebernahme::Uebernommen { nachweise, .. } => {
+                            let w = workflow_abschliessen_in(a, angaben, Some(nachweise))?;
+                            shellkopie::aufraeumen(a.tm(), wf)?;
+                            Some(w)
+                        }
+                        _ => None,
+                    };
+                    Ok::<_, String>((u, wissen))
+                })
+                .ok_or("event store not available")?
+        },
+    )?;
+    let meldung = match &u {
+        Uebernahme::Uebernommen { dateien, .. } => format!(
+            "{} files of {wf} were checked and taken over; the workflow is completed",
+            dateien.len()
+        ),
+        Uebernahme::Frage {
+            abgelehnt: false, ..
+        } => format!(
+            "nothing was taken over yet: a human decides about the files of {wf} \
+             (`proxy-goose uebernahme zeigen --task {wf}`)"
+        ),
+        Uebernahme::Frage { .. } => {
+            format!("nothing was taken over: a human rejected the files of {wf}")
+        }
+        Uebernahme::Konflikt { grund } => {
+            format!("nothing was taken over: {grund}; the workflow is BLOCKED")
+        }
+    };
+    let mut e = ergebnis(bridge, wf, false, None, wissen.is_some(), Some(meldung))?;
+    e.uebernahme = Some(u.als_json());
     e.wissen = wissen;
     Ok(e)
 }
@@ -1511,6 +1664,10 @@ pub fn als_json(e: &Schrittergebnis) -> Value {
     if let Some(w) = &e.wissen {
         aus["wissen"] = w.clone();
     }
+    // ADR-049: nur mit Projekt-Shell
+    if let Some(u) = &e.uebernahme {
+        aus["uebernahme"] = u.clone();
+    }
     aus
 }
 
@@ -1540,8 +1697,12 @@ pub enum Rundenlage {
 }
 
 /// K des freigegebenen Arbeitsplans von `wf`: Feld `parallel`, ohne Feld oder ohne freigegebenen
-/// Plan 1 (dann gilt [`lage`] mit seinen Meldungen).
+/// Plan 1 (dann gilt [`lage`] mit seinen Meldungen). Mit Projekt-Shell immer 1: Alle Schritte teilen sich
+/// eine Arbeitskopie (ADR-049).
 pub fn k_des_plans(tm: &TaskManager, wf: &str) -> u32 {
+    if crate::shellkopie::mit_shell(tm, wf).unwrap_or(true) {
+        return 1;
+    }
     freigegebener_arbeitsplan(tm, wf).map_or(1, |wp| wp.plan.k())
 }
 

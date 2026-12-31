@@ -55,15 +55,18 @@ use proxy_policy::Effect;
 use proxy_sandbox::diagnose;
 use proxy_sandbox::harness::{BrokerInfo, SandboxDienst};
 use proxy_sandbox::protokoll::Sha256Hex;
-use proxy_sandbox::protokoll::{Programmname, MAX_DATEI_BYTES, MAX_KETTE_BYTES, MAX_KETTE_DATEIEN};
+use proxy_sandbox::protokoll::{
+    Programmname, ShellGrenzen, MAX_DATEI_BYTES, MAX_KETTE_BYTES, MAX_KETTE_DATEIEN,
+};
 use proxy_sandbox::prueflauf::{
     self, Fehlerart, Fehlerfolge, Freigegeben, Fristen, Laufwahl, PlanFehler, PruefErgebnis,
-    PruefFehler, Prueflauf,
+    PruefFehler, Prueflauf, Werkzeugorte,
 };
 use proxy_sandbox::pruefling::PrueflingAblage;
 use proxy_sandbox::pruefplan::{dateistand, muster_passt, Abdeckung, Pruefplan, Rezept};
 use proxy_sandbox::rustpaket::RustOrt;
 use proxy_sandbox::rustprojekt::{RustRezept, CARGO_TOML};
+use proxy_sandbox::shelllauf::ShellOrt;
 use proxy_tasks::{
     CheckStatus, Evidence, Principal, TaskManager, TaskState, TransitionInput, CHECK_PLAN_EVIDENCE,
     MAX_CHECK_RUNS,
@@ -150,6 +153,20 @@ pub trait BrokerZugang: Send {
     fn rust_ort(&self) -> Result<Option<RustOrt>, String> {
         Ok(None)
     }
+
+    /// ADR-049: die Projekt-Shell dieses Brokers. `Err`: warum es sie gerade nicht gibt.
+    fn shell(&self) -> Result<Shellzugang, String> {
+        Err("this sandbox broker has no project shell".to_owned())
+    }
+}
+
+/// Was der Broker über seine Projekt-Shell sagt (ADR-049). Die Freigabe des Menschen nennt alles davon.
+#[derive(Debug, Clone)]
+pub struct Shellzugang {
+    pub ort: ShellOrt,
+    pub grenzen: ShellGrenzen,
+    /// [`ShellOrt::werkzeuge_sha256`], beim Start des Brokers bestimmt.
+    pub werkzeuge_sha256: String,
 }
 
 /// [`BrokerZugang::rust_ort`], wenn eines der Rezepte ihn braucht.
@@ -164,6 +181,17 @@ fn rust_ort<'a>(
     // Das Modell kann es nicht beheben: Der Zug endet, statt weiterzugehen
     ort.map(Some)
         .ok_or_else(|| "the configuration of the sandbox broker names no rustc".to_owned())
+}
+
+/// [`BrokerZugang::shell`], wenn eines der Rezepte ein Prüfkommando ist.
+fn shell_ort<'a>(
+    zugang: &dyn BrokerZugang,
+    rezepte: impl IntoIterator<Item = &'a Rezept>,
+) -> Result<Option<ShellOrt>, String> {
+    if !rezepte.into_iter().any(|r| r.sprache.kommando().is_some()) {
+        return Ok(None);
+    }
+    zugang.shell().map(|s| Some(s.ort))
 }
 
 /// Kein Broker (Linux und macOS, oder unter Windows nicht eingerichtet): jeder Prüflauf wird mit
@@ -333,14 +361,23 @@ fn antwort(l: &Prueflauf, stellen: &str) -> Antwort {
     // T-1b: Ein Lauf für Rust nennt `rustc <version>` und hat nur übersetzt
     let rust = matches!(&l.ergebnis, PruefErgebnis::Bestanden { gcc_version, .. }
         if gcc_version.starts_with("rustc "));
-    let gcc = if rust { "" } else { "GCC " };
+    // ADR-049: Ein Prüfkommando nennt keinen Compiler
+    let kommando = matches!(&l.ergebnis, PruefErgebnis::Bestanden { gcc_version, .. }
+        if gcc_version.is_empty());
+    let gcc = match (kommando, rust) {
+        (true, _) => "project shell",
+        (_, true) => "",
+        _ => "GCC ",
+    };
     let text = match &l.ergebnis {
         PruefErgebnis::Bestanden {
             gcc_version, test, ..
         } => format!(
             "PASS: {} {} (check run {} of {}; {} files, {} sources, {gcc}{gcc_version}).\n{}",
             lauf_text(&l.rezept, l.testprogramm.as_deref()),
-            if test.is_some() {
+            if kommando {
+                "passed its check command"
+            } else if test.is_some() {
                 "built and its tests passed"
             } else if rust {
                 "compiled"
@@ -467,10 +504,9 @@ pub fn diagnose_zeilen(l: &Prueflauf) -> Vec<String> {
 /// Hier steht nichts im Weg. `dateien` und `quellen` kommen aus [`Rezept::auswahl_fuer`]. Es sind
 /// Regeln von `proxy_sandbox::gcc`, die auch der Compiler nicht erklärt; dort gelten sie weiter.
 fn hindernis(r: &Rezept, dateien: &[(String, Vec<u8>)], quellen: &[String]) -> Option<String> {
-    if r.sprache.rust().is_some() {
-        // Leere Dateien und gleiche Namen in verschiedenen Ordnern sind bei Rust üblich
-        return None;
-    }
+    // Ein Prüfkommando baut, was es will (ADR-049). Leere Dateien und gleiche Namen in verschiedenen
+    // Ordnern sind bei Rust üblich
+    r.sprache.sprache()?;
     const LOESCHEN: &str = "delete it with proxy_files__delete, if that tool is in your tool list";
     let leer: Vec<String> = dateien
         .iter()
@@ -544,6 +580,9 @@ pub fn dateien_sammeln(
         .map_err(|e| format!("working directory not readable: {e}"))?;
     if ordner_md.file_type().is_symlink() || !ordner_md.is_dir() {
         return Err("working directory is a link or not a directory".into());
+    }
+    if rezept.sprache.kommando().is_some() {
+        return Err("a check command needs the working copy of the project shell".into());
     }
     if let Some(r) = rezept.sprache.rust() {
         return dateien_lesen(rezept, rust_dateien(ordner, r)?, pruefen);
@@ -915,6 +954,59 @@ pub(crate) fn nachweise_fuer(
     Ok(Some(aus))
 }
 
+/// ADR-049: Nachweise `<prüf-task>:<dateistand>` je Rezept des Auftrags `wf` für genau `dateien` (alle
+/// Dateien des Projekts nach der Übernahme): vorhandene, sonst je ein neuer Prüflauf. `Err`: warum es keine
+/// gibt.
+pub(crate) fn nachweise_der_uebernahme(
+    tm: &mut TaskManager,
+    wf: &str,
+    dateien: &[(String, Vec<u8>)],
+    zugang: &mut dyn BrokerZugang,
+) -> Result<Vec<String>, String> {
+    let (frei, verbraucht) = plan_mit_rest(tm, wf).map_err(|e| meldungen::satz(&e))?;
+    let inh = Inhaber {
+        haupt: wf.to_owned(),
+        seit: 0,
+    };
+    let mut aus = Vec::new();
+    for r in &frei.plan.rezepte {
+        // Ein Rezept für C liest nur, was seine Muster nennen
+        let passend: Vec<(String, Vec<u8>)> = if r.sprache.kommando().is_some() {
+            dateien.to_vec()
+        } else {
+            let quelle = crate::shellkopie::stand(tm, wf)?
+                .ok_or("this task has no working copy")?
+                .kopie
+                .quelle();
+            dateien_sammeln(&quelle, r, |_, _| Ok(()))?
+        };
+        let stand = dateistand(&r.auswahl(&passend)?.0);
+        if let Some(n) = bestandener_lauf(tm, &inh, &frei, &r.name, &stand)? {
+            aus.push(n);
+            continue;
+        }
+        if let Some(e) = &verbraucht {
+            return Err(meldungen::satz(e));
+        }
+        let l = laufen(
+            tm,
+            wf,
+            &frei,
+            Some(r.name.as_str()).into(),
+            &passend,
+            zugang,
+            Fristen::default(),
+            &AtomicBool::new(false),
+        )
+        .map_err(|e| e.grund)?;
+        match &l.ergebnis {
+            PruefErgebnis::Bestanden { nachweis, .. } => aus.push(nachweis.clone()),
+            PruefErgebnis::Gescheitert { grund, .. } => return Err(grund.clone()),
+        }
+    }
+    Ok(aus)
+}
+
 /// Wurde der Prüf-Task `kind` nach der Folgenummer `seit` gezogen?
 fn gezogen_nach(tm: &TaskManager, kind: &str, seit: i64) -> Result<bool, String> {
     Ok(tm
@@ -978,6 +1070,14 @@ pub(crate) trait Pruefer: Sitzungsdienst {
         start: &Start,
         abbruch: &AtomicBool,
     ) -> Antwort;
+    /// ADR-049: ein Kommando in der Projekt-Shell ([`crate::shell`]).
+    fn shell(
+        &self,
+        session_id: &str,
+        aufruf: &str,
+        k: &crate::shell::Kommando,
+        abbruch: &AtomicBool,
+    ) -> Antwort;
     /// Entscheidung des Stop-Gate am Ende eines Zuges (V-5).
     fn tor(&self, session_id: &str, abbruch: &AtomicBool) -> Tor;
     /// Was nach einem Aufruf von `build` oder `start` mitten im Zug geschieht.
@@ -994,12 +1094,75 @@ pub(crate) enum Mitte {
     Ende(Tor),
 }
 
-struct Dienst<F: FsCheck> {
-    bridge: Bridge<F>,
-    zugang: Mutex<Box<dyn BrokerZugang>>,
+pub(crate) struct Dienst<F: FsCheck> {
+    pub(crate) bridge: Bridge<F>,
+    pub(crate) zugang: Mutex<Box<dyn BrokerZugang>>,
     fristen: Fristen,
     /// AP 4.I-b, I-V10: bediente Sitzungen (ein Broker für alle).
     sitzungen: crate::Sitzungsauswahl,
+}
+
+/// Ein Prüflauf mit dem Broker `zugang`; `Err` wie bei [`Dienst::laufen`].
+#[allow(clippy::too_many_arguments)]
+fn laufen(
+    tm: &mut TaskManager,
+    haupt: &str,
+    frei: &Freigegeben,
+    wahl: Laufwahl<'_>,
+    dateien: &[(String, Vec<u8>)],
+    zugang: &mut dyn BrokerZugang,
+    fristen: Fristen,
+    abbruch: &AtomicBool,
+) -> Result<Prueflauf, PruefFehler> {
+    let vorher = |grund: &str| PruefFehler {
+        grund: grund.to_owned(),
+        ziehung: None,
+    };
+    // AP 4.I-b, I-V10: wer auf den Event Store oder den Broker gewartet hat und inzwischen
+    // abgebrochen wurde (Frist von Goose), zieht keinen Lauf mehr
+    if abbruch.load(Ordering::SeqCst) {
+        return Err(vorher(ABGEBROCHEN_VOR_DEM_LAUF));
+    }
+    let rezept = prueflauf::rezept_waehlen(&frei.plan, wahl.rezept).ok();
+    let rust = rust_ort(&*zugang, rezept).map_err(|g| vorher(&g))?;
+    let shell = shell_ort(&*zugang, rezept).map_err(|g| vorher(&g))?;
+    let v = crate::spur::messen_sync(
+        Schritt::neu("pruefung", "verbinden", "pruefung.broker"),
+        || zugang.verbinden(tm),
+    )
+    .map_err(|g| vorher(&g))?;
+    let l = crate::spur::messen_sync(
+        Schritt::neu("proxy-sandbox", "prueflauf::ausfuehren", "pruefung.lauf"),
+        || {
+            prueflauf::ausfuehren_mit(
+                tm,
+                haupt,
+                frei,
+                wahl,
+                dateien,
+                v.dienst,
+                &v.programme,
+                &v.info,
+                fristen,
+                abbruch,
+                v.ablage,
+                Werkzeugorte {
+                    rust: rust.as_ref(),
+                    shell: shell.as_ref(),
+                },
+            )
+        },
+    )?;
+    crate::spur::merken(|_, s| {
+        s.wert("pruefauftrag", l.ziehung.kind.as_str()).wert(
+            "ergebnis",
+            match l.ergebnis {
+                PruefErgebnis::Bestanden { .. } => "bestanden",
+                PruefErgebnis::Gescheitert { .. } => "gescheitert",
+            },
+        )
+    });
+    Ok(l)
 }
 
 impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
@@ -1029,6 +1192,33 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         match d.effect {
             Effect::Allow => Ok(()),
             _ => Err(format!("reading {rel} is not allowed ({})", d.reason)),
+        }
+    }
+
+    /// Die Dateien des Rezepts `r` für die Sitzung: aus ihrem Arbeitsordner, jede mit einer
+    /// Leseentscheidung; für ein Prüfkommando (ADR-049) alle, die das Projekt nach der Übernahme hätte.
+    #[allow(clippy::too_many_arguments)]
+    fn rezeptdateien(
+        &self,
+        store: &Path,
+        tm: &mut TaskManager,
+        sitzung: &Sitzung,
+        zustand: &str,
+        goose: &Value,
+        werkzeug: &str,
+        r: &Rezept,
+    ) -> Result<Vec<(String, Vec<u8>)>, String> {
+        if r.sprache.kommando().is_none() {
+            return dateien_sammeln(&sitzung.arbeitsordner, r, |rel, pfad| {
+                self.lesen_erlaubt(tm, sitzung, zustand, goose, werkzeug, rel, pfad)
+            });
+        }
+        let wf = crate::dateien::auftrag_von(tm, &sitzung.task_id)?;
+        match crate::shellkopie::stand(tm, &wf)? {
+            Some(st) if !st.entfernt && st.kopie.quelle() == sitzung.arbeitsordner => {
+                crate::shellkopie::pruefdateien(store, &st).map(|(d, _)| d)
+            }
+            _ => Err("a check command needs the working copy of the project shell".to_owned()),
         }
     }
 
@@ -1066,57 +1256,22 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         dateien: &[(String, Vec<u8>)],
         abbruch: &AtomicBool,
     ) -> Result<Prueflauf, PruefFehler> {
-        let vorher = |grund: &str| PruefFehler {
-            grund: grund.to_owned(),
-            ziehung: None,
-        };
         let Ok(mut zugang) = self.zugang.lock() else {
-            return Err(vorher("sandbox broker not available"));
+            return Err(PruefFehler {
+                grund: "sandbox broker not available".to_owned(),
+                ziehung: None,
+            });
         };
-        // AP 4.I-b, I-V10: wer auf den Event Store oder den Broker gewartet hat und inzwischen
-        // abgebrochen wurde (Frist von Goose), zieht keinen Lauf mehr
-        if abbruch.load(Ordering::SeqCst) {
-            return Err(vorher(ABGEBROCHEN_VOR_DEM_LAUF));
-        }
-        let rust = rust_ort(
-            &**zugang,
-            prueflauf::rezept_waehlen(&frei.plan, wahl.rezept).ok(),
+        laufen(
+            tm,
+            haupt,
+            frei,
+            wahl,
+            dateien,
+            &mut **zugang,
+            self.fristen,
+            abbruch,
         )
-        .map_err(|g| vorher(&g))?;
-        let v = crate::spur::messen_sync(
-            Schritt::neu("pruefung", "verbinden", "pruefung.broker"),
-            || zugang.verbinden(tm),
-        )
-        .map_err(|g| vorher(&g))?;
-        let l = crate::spur::messen_sync(
-            Schritt::neu("proxy-sandbox", "prueflauf::ausfuehren", "pruefung.lauf"),
-            || {
-                prueflauf::ausfuehren_mit(
-                    tm,
-                    haupt,
-                    frei,
-                    wahl,
-                    dateien,
-                    v.dienst,
-                    &v.programme,
-                    &v.info,
-                    self.fristen,
-                    abbruch,
-                    v.ablage,
-                    rust.as_ref(),
-                )
-            },
-        )?;
-        crate::spur::merken(|_, s| {
-            s.wert("pruefauftrag", l.ziehung.kind.as_str()).wert(
-                "ergebnis",
-                match l.ergebnis {
-                    PruefErgebnis::Bestanden { .. } => "bestanden",
-                    PruefErgebnis::Gescheitert { .. } => "gescheitert",
-                },
-            )
-        });
-        Ok(l)
     }
 
     /// Ein Start ([`crate::start`]). `Err`: Grund, warum es keinen gab; dann ist auch kein Lauf
@@ -1233,9 +1388,6 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
             Err(g) => return Antwort::nicht(&g, None),
         };
         let haupt = inhaber.haupt.as_str();
-        // AP 4.I-b, I-V11: eine Strang-Sitzung baut die Dateien ihrer Kopie; der Prüfplan nennt
-        // den Hauptordner
-        let ordner = sitzung.arbeitsordner.as_path();
         let r = match prueflauf::rezept_lesen(&frei.plan, rezept) {
             Ok(r) => r.clone(),
             Err(e) => return Antwort::nicht(&meldungen::satz(&e), None),
@@ -1254,9 +1406,15 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
         let dateien = match crate::spur::messen_sync(
             Schritt::neu("pruefung", "dateien_sammeln", "pruefung.dateien"),
             || {
-                dateien_sammeln(ordner, &r, |rel, pfad| {
-                    self.lesen_erlaubt(tm, &sitzung, &zustand, &goose, WERKZEUG_VOLL, rel, pfad)
-                })
+                self.rezeptdateien(
+                    &store_ordner,
+                    tm,
+                    &sitzung,
+                    &zustand,
+                    &goose,
+                    WERKZEUG_VOLL,
+                    &r,
+                )
             },
         ) {
             Ok(d) => d,
@@ -1395,6 +1553,16 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
             .unwrap_or_else(|g| start::nicht(&g))
     }
 
+    fn shell(
+        &self,
+        session_id: &str,
+        aufruf: &str,
+        k: &crate::shell::Kommando,
+        abbruch: &AtomicBool,
+    ) -> Antwort {
+        self.shell_ausfuehren(session_id, aufruf, k, abbruch)
+    }
+
     fn tor(&self, session_id: &str, abbruch: &AtomicBool) -> Tor {
         let Some(sitzung) = self.bridge.innen.sitzung(session_id) else {
             return Tor::Frei;
@@ -1405,7 +1573,8 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
             };
         };
         let goose = json!({ "session_id": session_id, "werkzeug": TOR_WERKZEUG });
-        self.tor_in(ablage.tm(), &sitzung, &goose, abbruch)
+        let store = ablage.ordner().to_path_buf();
+        self.tor_in(&store, ablage.tm(), &sitzung, &goose, abbruch)
             .unwrap_or_else(|grund| Tor::Gestoert { grund })
     }
 
@@ -1774,6 +1943,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
     /// wenn kein Lauf mehr möglich ist. `Err`: Event Store gestört.
     fn tor_in(
         &self,
+        store: &Path,
         tm: &mut TaskManager,
         sitzung: &Sitzung,
         goose: &Value,
@@ -1806,7 +1976,6 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         frei.schritt = inh.schritt().then(|| task.to_owned());
         let sha = frei.plan.sha256();
         // AP 4.I-b, I-V11: Dateien der Kopie einer Strang-Sitzung, Prüfplan des Hauptordners
-        let ordner = sitzung.arbeitsordner.clone();
         if Path::new(&frei.plan.arbeitsordner) != self.bridge.logischer_ordner(sitzung) {
             return beenden(
                 tm,
@@ -1845,14 +2014,13 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         let mut nachweise = Vec::new();
         let mut offen: Vec<Offen> = Vec::new();
         for r in &frei.plan.rezepte {
-            let gelesen = dateien_sammeln(&ordner, r, |rel, pfad| {
-                self.lesen_erlaubt(tm, sitzung, "RUNNING", goose, TOR_WERKZEUG, rel, pfad)
-            })
-            .and_then(|d| r.auswahl(&d))
-            .and_then(|(a, quellen)| match hindernis(r, &a, &quellen) {
-                Some(g) => Err(g),
-                None => Ok(a),
-            });
+            let gelesen = self
+                .rezeptdateien(store, tm, sitzung, "RUNNING", goose, TOR_WERKZEUG, r)
+                .and_then(|d| r.auswahl(&d))
+                .and_then(|(a, quellen)| match hindernis(r, &a, &quellen) {
+                    Some(g) => Err(g),
+                    None => Ok(a),
+                });
             let dateien = match gelesen {
                 Ok(d) => d,
                 Err(g) => {
@@ -1928,7 +2096,8 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
         let Ok(mut zugang) = self.zugang.lock() else {
             return Err("sandbox broker not available".into());
         };
-        let rust = rust_ort(&**zugang, offen.iter().map(|o| &o.rezept));
+        let orte = rust_ort(&**zugang, offen.iter().map(|o| &o.rezept))
+            .and_then(|r| shell_ort(&**zugang, offen.iter().map(|o| &o.rezept)).map(|s| (r, s)));
         let mut v = match zugang.verbinden(tm) {
             Ok(v) => v,
             Err(g) => {
@@ -1945,8 +2114,8 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
             rezept: r, dateien, ..
         } in &offen
         {
-            let rust = match &rust {
-                Ok(o) => o.as_ref(),
+            let (rust, shell) = match &orte {
+                Ok((r, s)) => (r.as_ref(), s.as_ref()),
                 Err(g) => {
                     return beenden(
                         tm,
@@ -1972,7 +2141,7 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
                 v.ablage
                     .as_mut()
                     .map(|a| &mut **a as &mut dyn PrueflingAblage),
-                rust,
+                Werkzeugorte { rust, shell },
             );
             match lauf {
                 Ok(l) => match &l.ergebnis {
@@ -2116,6 +2285,7 @@ fn bestanden(
     warnungen.extend(crate::uebersetzt::warnungen(
         tm, &inh.haupt, &nachweise, &geaendert,
     )?);
+    warnungen.extend(crate::shell::warnungen(&frei.plan, &geaendert));
     festhalten(
         tm,
         task,
@@ -2364,7 +2534,7 @@ pub(crate) fn pruefer_fuer<F: FsCheck + Send + Sync + 'static>(
 static DIENSTE: Dienste<dyn Pruefer> = Dienste::neu();
 
 /// Der Dienst, der die Sitzung kennt; genau einer, sonst Ablehnung.
-fn dienst_fuer(session_id: &str) -> Result<Arc<dyn Pruefer>, String> {
+pub(crate) fn dienst_fuer(session_id: &str) -> Result<Arc<dyn Pruefer>, String> {
     DIENSTE.fuer(session_id, "verification")
 }
 

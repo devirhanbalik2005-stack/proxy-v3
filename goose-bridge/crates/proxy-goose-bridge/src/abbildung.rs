@@ -39,7 +39,9 @@
 //! Unabhängig von jeder Regel gesperrt ([`werkzeugregel`]):
 //! - Invarianten der Bridge:
 //!   - `shell` (auch mit Erweiterungspräfix): Prozessstarts für Projektcode
-//!     laufen nur über den Broker (ADR-012, Architektur Abschnitt 1.4);
+//!     laufen nur über den Broker (ADR-012, Architektur Abschnitt 1.4). Nur der volle Name
+//!     `proxy_shell__shell` ist die Shell des Brokers (ADR-049, [`crate::shell`]); der Inspector
+//!     lässt sie nur in der Arbeitskopie eines Auftrags und nur als einzigen Aufruf einer Antwort zu;
 //!   - `execute_javascript` (Code-Modus): ruft andere Werkzeuge innerhalb von
 //!     Goose auf, an den Inspectors vorbei;
 //!   - `read_image` mit einer URL statt eines Pfades (Netzzugriff);
@@ -231,6 +233,10 @@ fn goose_memory(name: &str, basis: &str) -> bool {
 /// Werkzeugregeln (IK-5). Hängt nur von Name und Argumenten ab.
 pub fn werkzeugregel(name: &str, argumente: Option<&Map<String, Value>>) -> Option<Werkzeugregel> {
     let basis = basisname(name);
+    // ADR-049: die Projekt-Shell des Brokers, nur unter ihrem vollen Namen
+    if name == crate::shell::WERKZEUG_VOLL {
+        return None;
+    }
     if basis.eq_ignore_ascii_case("shell") {
         return Some(Werkzeugregel::neu(
             "invariant: Goose-Werkzeug shell ist in Proxy-Sitzungen gesperrt",
@@ -378,6 +384,9 @@ pub const GRUND_LOESCHEN_AUSSERHALB: &str =
 pub const GRUND_LOESCHEN_OHNE_FRAGE: &str =
     "invariant: proxy_files__delete never asks for consent, this file stays";
 
+/// Grund, wenn `proxy_shell__shell` außerhalb von `RUNNING` gerufen wird (ADR-049).
+pub const GRUND_SHELL: &str = "invariant: proxy_shell__shell only while a step runs (RUNNING)";
+
 /// Phasen-Invariante (AP 4.I, I-V4, D-I5): Sperre nach dem Zustand des Task, vor jeder Regel.
 pub fn phasenregel(name: &str, task_state: Option<&str>) -> Option<&'static str> {
     match task_state {
@@ -389,6 +398,7 @@ pub fn phasenregel(name: &str, task_state: Option<&str>) -> Option<&'static str>
         _ if name == crate::planung::WERKZEUG_NEU_VOLL => Some(GRUND_NEU_PLANEN),
         _ if name == crate::dateien::LOESCHEN_VOLL => Some(GRUND_LOESCHEN),
         _ if name == crate::start::WERKZEUG_VOLL => Some(GRUND_STARTEN),
+        _ if name == crate::shell::WERKZEUG_VOLL => Some(GRUND_SHELL),
         _ => None,
     }
 }
