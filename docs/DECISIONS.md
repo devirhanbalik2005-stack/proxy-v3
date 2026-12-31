@@ -2912,3 +2912,50 @@ Jeder Schritt braucht eine eigene Freigabe.
 - cargo hat kein Netz. Fremde Pakete gehen nur mit einem Ordner `vendor` und passender Einstellung im Projekt.
 - Der Hash der Werkzeuge erfasst nur Programme direkt in `shell.pfade`. Der Container darf dort nur lesen.
 - Ein Modell kann Tests so ändern, dass sie immer bestehen. Der Bericht zeigt es, verhindert es nicht.
+
+## ADR-050: Die Prüfung kennt die Regeln des Projekts und nennt, was sie nicht prüft
+
+- **Status:** Umgesetzt am 31.12.2026 auf eigenem Zweig, Auftrag vom selben Tag („die 4 genannten Punkte systematisch
+  abarbeiten“, Punkt 3). Abnahme und Zusammenführen offen. Die laufende Messung benutzt die älteren Vorlagen.
+- **Ändert:** ADR-028 und ADR-030 (Vorlage `meta` jetzt mit Testlauf, Vorlage `core` mit allen Regeln von `clib_meta check`).
+- **Kontext:** Aus K1 bis K3b und der Messung mit Claude Code liegen 205 Läufe zu Aufgaben mit Prüfplan vor. Die Vorlagen
+  nannten 25 davon richtig, die nach der amtlichen Prüfung falsch sind:
+
+| Ursache | Läufe | Jetzt erkannt |
+|---|---|---|
+| `library.json` verletzt eine Regel von `clib_meta check` (Kategorie, Verweis, Beispiel und andere) | 6 | 6 |
+| Tests von `clib_meta` übersetzen nicht, die Vorlage baute sie nicht | 3 | 3 |
+| Nichts geändert; das Stop-Gate meldet das schon als nicht geprüft | 7 | (am Stop-Gate) |
+| Der Code macht etwas anderes als der Auftrag, die eigenen Tests des Modells prüfen es nicht | 9 | 0 |
+
+### Entscheidung
+
+1. **`core` führt das ganze `clib_meta check` für `libs/core` aus**, nicht nur den Vergleich mit den Headern. `categories.json`,
+   `TECH_DEBT.md` und `CMakeLists.txt` stehen dafür als einzelne Dateien im Plan. Eine Quelle, die nicht in `CMakeLists.txt`
+   steht, und ein Eintrag dort ohne Datei sind Fehler, weil das Projekt so nicht baut.
+2. **`meta` baut `clib_meta` mit allen Tests und führt sie aus.** Vier Tests öffnen Dateien, die es im Container nicht gibt. Sie werden
+   übersetzt, brechen beim ersten Öffnen ab und zählen nicht als bestanden.
+3. **`NOT CHECKED: `** am Anfang einer Zeile eines bestandenen Testlaufs heißt: Das hat die Prüfung nicht geprüft. Der Proxy gibt
+   höchstens fünf solche Zeilen je Lauf an das Modell und als Warnung an das Stop-Gate. Der Auftrag endet dann höchstens mit
+   `COMPLETED_WITH_WARNINGS`. Die Zeile stammt vom geprüften Programm und kann ein Ergebnis nur abschwächen.
+4. **Ein neuer Test, der nicht in `CMakeLists.txt` steht, ist ein Hinweis nach Punkt 3, kein Fehler.** Er läuft im Prüflauf, aber nie im
+   Projekt. Als Fehler hätte die Regel fünf richtige Lösungen abgelehnt.
+
+### Ergebnis
+
+An denselben 205 Läufen (GCC 13.3 unter Linux, `#embed` durch Zahlen ersetzt): 16 statt 25 falsche Lösungen gelten noch als richtig, 7
+davon hält das Stop-Gate an. Alle 121 richtigen Lösungen, die vorher bestanden, bestehen weiter; zwei richtige sind vorher wie nachher
+rot (ein eigener Test scheitert, eine Warnung).
+
+### Verworfen
+
+- Jeder dokumentierte Fehlercode muss in einem Test vorkommen: erkennt einen weiteren Fall, lehnt aber fünf richtige Lösungen ab, und
+  `clib` hält sich selbst nicht daran.
+- Prüfsätze der Messung in die Vorlage übernehmen: Das misst nichts mehr.
+
+### Grenzen
+
+- Fehler gegen den Auftrag, die kein Test des Modells prüft (neun Läufe), findet keine feste Regel. Der Abgleich nach ADR-043 gilt nur
+  für Pläne mit Programmstarts.
+- Die Vorlage kennt die Header und Quellen, die es am festen Commit gab. Eine neue Quelle in `clib_meta` wird gelesen, nicht übersetzt.
+- Die Zahlen stammen aus gespeicherten Läufen. Ob ein Modell die neuen Meldungen gut nutzt, zeigt erst eine Messung.

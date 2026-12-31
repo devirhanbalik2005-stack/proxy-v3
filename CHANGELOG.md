@@ -871,6 +871,9 @@
   Einstellungsdatei, Vorgabe aus. Neu sind das Werkzeug `proxy_shell__shell`, die Arbeitskopie je Auftrag, eine Freigabe für bis zu
   200 Kommandos, Prüfpläne mit festem Kommando für CMake und Cargo (Planversion 7), die Prüfung in einer frischen Kopie, die
   Übernahme genau der geprüften Dateien und die Befehle `proxy-goose shell` und `proxy-goose uebernahme`.
+- ADR-050: Die Vorlage `core` prüft alle Regeln von `clib_meta check` und die Quellen in `CMakeLists.txt`, die Vorlage `meta` baut die
+  Unit-Tests von `clib_meta` und führt sie aus. Zeilen `NOT CHECKED: ` eines bestandenen Testlaufs stehen in der Antwort an das Modell
+  und als Warnung am Stop-Gate.
 
 ### Sicherheit
 - ADR-049: `shell` steht allein in einer Antwort, und solange ein Kommando läuft, ist die Kopie für andere Werkzeuge gesperrt.

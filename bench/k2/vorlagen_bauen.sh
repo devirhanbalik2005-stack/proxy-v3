@@ -4,13 +4,13 @@
 #
 #   vorlagen_bauen.sh <lokaler-klon-von-clib> <ausgabe-ordner>
 #
-# Schreibt zwei Vorlagen (PlanVorlage, Prüfplan Version 5 und 3) für `proxy-goose plan vorlegen
+# Schreibt zwei Vorlagen (PlanVorlage, Prüfplan Version 5) für `proxy-goose plan vorlegen
 # --vorlage`:
 #   vorlage-core.json  Bibliothek libs/core, Testrahmen mit seinem Selbsttest, sichtbare Tests und
-#                      Beispiele und der Vergleich der Header mit library.json als ein Programm, das
-#                      im Container läuft (16 Aufgaben)
-#   vorlage-meta.json  tools/clib_meta: nur bauen; seine Tests lesen Dateien und laufen daher
-#                      nicht im Container (B05)
+#                      Beispiele und alle Regeln von "clib_meta check" als ein Programm, das im
+#                      Container läuft (16 Aufgaben)
+#   vorlage-meta.json  tools/clib_meta mit seinen Unit-Tests; Tests, die Dateien öffnen, laufen im
+#                      Container nicht und werden genannt (B05)
 # `arbeitsordner` ist der Platzhalter @ARBEITSORDNER@; der Messablauf setzt ihn je Aufgabe ein. Ohne
 # `max_laeufe` setzt `plan vorlegen` 8 Läufe je Schritt des Arbeitsplans ein (höchstens 32).
 #
@@ -23,9 +23,10 @@
 #   gen/clib/core_{version,export}.h  was CMake aus cmake/clib_*.h.in erzeugt
 #   huelle.h                          bindet ein Testprogramm ein und gibt seinem main einen eigenen
 #                                     Namen
-#   h_register.c                      vergleicht die Funktionen der öffentlichen Header mit
-#                                     library.json, mit dem Code von clib selbst (clib_meta check);
-#                                     liest die Dateien beim Übersetzen mit #embed (GCC 15)
+#   h_register.c                      prüft library.json, Header, Quellen und CMakeLists.txt mit dem
+#                                     Code von clib selbst (clib_meta check, ADR-050); liest die
+#                                     Dateien beim Übersetzen mit #embed (GCC 15)
+#   h_main.c                          (meta) übersetzt main.c von clib_meta neben dem Treiber
 #   alle.c                            ruft alle auf und hält beim ersten Fehler an: an das Modell
 #                                     geht nur das Ende der Ausgabe
 # Kein Teil enthält Wissen aus den versteckten Prüfsätzen (bench/aufgabenpaket/pruefung).
@@ -78,14 +79,36 @@ int main() __asm__("main_" PROGRAMM_TEXT(PROGRAMM_NR));
 C
 }
 
-# Vergleich der Header mit library.json: compare_with_headers aus tools/clib_meta/src/check.c, wie bei
-# "clib_meta check". Die Dateien stehen als Bytes im Programm, darum liest read_file hier aus ihnen.
+# Alle Projektregeln zu library.json: meta_check aus tools/clib_meta/src/check.c, also dieselbe Prüfung,
+# die der Bau von clib als "clib_meta check" ausführt, mit den Angaben aus libs/core/CMakeLists.txt.
+# Die Dateien stehen als Bytes im Programm, darum liest read_file hier aus ihnen. Dazu kommt, was im
+# Projekt CMake merkt: eingetragene Dateien, die fehlen, und Quellen, die niemand eingetragen hat. Fehlt
+# ein Test oder Beispiel in der Liste, baut das Projekt trotzdem und führt ihn nur nie aus; das ist
+# darum ein Hinweis (NOT CHECKED, ADR-050) und kein Fehler.
+# Neue Header und Quellen unter anderen Namen als $kopfdateien kennt die Prüfung nicht.
 register() {
     local n
     cat <<'C'
-/* Check plan: compares the functions of the public headers with library.json, using the code of
-   tools/clib_meta. The files are read while compiling. */
+/* Check plan: all rules of "clib_meta check" for libs/core, using the code of tools/clib_meta and the
+   lists in libs/core/CMakeLists.txt. The files are read while compiling. */
 #include "meta/util.c"
+
+/* Meldet wie diag_error, aber auf stdout und mit dem Pfad ab dem Arbeitsordner. */
+static void melden(Diag *d, const char *datei, int zeile, const char *code, const char *text, ...)
+    META_PRINTF(5, 6);
+static void melden(Diag *d, const char *datei, int zeile, const char *code, const char *text, ...)
+{
+    va_list args;
+    d->errors++;
+    printf("%s%s:%d: Fehler [%s]: ",
+           str_starts_with(datei, "include/") || str_starts_with(datei, "src/") ? "libs/core/" : "",
+           datei, zeile, code);
+    va_start(args, text);
+    vprintf(text, args);
+    va_end(args);
+    printf("\n");
+}
+#define diag_error melden
 #include "meta/json.c"
 #include "meta/cscan.c"
 
@@ -94,13 +117,22 @@ register() {
 #pragma GCC diagnostic ignored "-Wpedantic"
 typedef struct Datei
 {
-    const char *name;
+    const char *name; /* ab libs/core/ */
     const unsigned char *inhalt;
     size_t laenge;
 } Datei;
 
 static const unsigned char library_json[] = {
 #embed "daten/library.inc"
+};
+static const unsigned char kategorien[] = {
+#embed "daten/categories.inc"
+};
+static const unsigned char tech_debt[] = {
+#embed "daten/tech_debt.inc"
+};
+static const unsigned char cmake_liste[] = {
+#embed "daten/cmake.inc"
 };
 static const unsigned char kopf[] = {
 #embed "inc/clib/core.h"
@@ -112,73 +144,229 @@ C
 static const unsigned char kopf_${n}[] = {
 #embed "inc/clib/core/$n.h"
 };
-#define KOPF_$n {"clib/core/$n.h", kopf_$n, sizeof kopf_$n},
+#define KOPF_$n {"include/clib/core/$n.h", kopf_$n, sizeof kopf_$n},
 #else
 #define KOPF_$n
+#endif
+#if __has_include("src/$n.c")
+static const unsigned char quelle_${n}[] = {
+#embed "src/$n.c"
+};
+#define QUELLE_$n {"src/$n.c", quelle_$n, sizeof quelle_$n},
+#else
+#define QUELLE_$n
 #endif
 C
     done
     echo '#pragma GCC diagnostic pop'
     echo 'static const Datei dateien[] = {'
-    echo '    {"clib/core.h", kopf, sizeof kopf},'
-    for n in $kopfdateien; do echo "    KOPF_$n"; done
+    echo '    {"library.json", library_json, sizeof library_json},'
+    echo '    {"../../schemas/categories.json", kategorien, sizeof kategorien},'
+    echo '    {"../../docs/TECH_DEBT.md", tech_debt, sizeof tech_debt},'
+    echo '    {"include/clib/core.h", kopf, sizeof kopf},'
+    for n in $kopfdateien; do echo "    KOPF_$n QUELLE_$n"; done
+    cat <<'C'
+};
+static const char *const bekannt[] = {
+C
+    for n in $kopfdateien; do echo "    \"src/$n.c\","; done
     cat <<'C'
 };
 
-static char *lesen(const char *pfad, size_t *laenge)
+/* Test programs of this run, with their names in the project */
+#define PROGRAMM(nr, name, datei) datei,
+static const char *const programme[] = {
+#include "programme.inc"
+    NULL};
+#undef PROGRAMM
+
+static const Datei *finden(const char *pfad)
 {
     size_t i;
+    if (str_starts_with(pfad, "libs/core/")) pfad += strlen("libs/core/");
     for (i = 0; i < sizeof dateien / sizeof dateien[0]; i++)
     {
-        if (str_ends_with(pfad, dateien[i].name))
-        {
-            *laenge = dateien[i].laenge;
-            return xstrndup((const char *)dateien[i].inhalt, dateien[i].laenge);
-        }
+        if (strcmp(pfad, dateien[i].name) == 0) return &dateien[i];
     }
     return NULL;
 }
 
-/* Meldet wie diag_error, aber mit dem Pfad ab dem Arbeitsordner. */
-static void melden(Diag *d, const char *datei, int zeile, const char *code, const char *text, ...)
+static char *lesen(const char *pfad, size_t *laenge)
 {
-    va_list args;
-    d->errors++;
-    printf("%s%s:%d: Fehler [%s]: ", str_starts_with(datei, "include/") ? "libs/core/" : "", datei,
-           zeile, code);
-    va_start(args, text);
-    vprintf(text, args);
-    va_end(args);
-    printf("\n");
+    const Datei *d = finden(pfad);
+    if (d == NULL) return NULL;
+    *laenge = d->laenge;
+    return xstrndup((const char *)d->inhalt, d->laenge);
+}
+
+/* "unit/test_x.c" -> "tests/unit/test_x.c", "ex/x.c" -> "examples/x.c", sonst NULL */
+static char *im_projekt(const char *programm)
+{
+    if (str_starts_with(programm, "unit/")) return path_join("tests", programm);
+    if (str_starts_with(programm, "ex/")) return path_join("examples", programm + strlen("ex/"));
+    return NULL;
+}
+
+/* Eine Quelle mit einem Namen, den der Pruefplan nicht kennt, gilt als vorhanden. */
+static bool vorhanden(const char *pfad)
+{
+    size_t i;
+    bool da = false;
+    if (finden(pfad) != NULL) return true;
+    if (str_starts_with(pfad, "libs/core/")) pfad += strlen("libs/core/");
+    for (i = 0; programme[i] != NULL && !da; i++)
+    {
+        char *name = im_projekt(programme[i]);
+        da = name != NULL && strcmp(name, pfad) == 0;
+        free(name);
+    }
+    if (da || !str_starts_with(pfad, "src/")) return da;
+    for (i = 0; i < sizeof bekannt / sizeof bekannt[0]; i++)
+    {
+        if (strcmp(pfad, bekannt[i]) == 0) return false;
+    }
+    return true;
 }
 
 #define read_file lesen
-#define diag_error melden
+#define file_exists vorhanden
 #include "meta/check.c"
+
+static const char cmake_name[] = "libs/core/CMakeLists.txt";
+
+/* Die Listen aus clib_add_library(...). */
+typedef struct Liste
+{
+    const char *wort;
+    StrList werte;
+} Liste;
+enum { NAME, VERSION, SOURCES, LEGACY_SOURCES, DEPENDS, SYSTEM_LIBS, TESTS, EXAMPLES, RAW, LISTEN };
+
+static void cmake_lesen(Diag *d, Liste *listen)
+{
+    static const char aufruf[] = "clib_add_library";
+    char *text = xstrndup((const char *)cmake_liste, sizeof cmake_liste);
+    char *p;
+    Liste *jetzt = NULL;
+    int i;
+    /* Kommentare durch Leerzeichen ersetzen */
+    for (p = text; *p != '\0'; p++)
+    {
+        if (*p == '#') while (*p != '\0' && *p != '\n') *p++ = ' ';
+        if (*p == '\0') break;
+    }
+    p = strstr(text, aufruf);
+    if (p == NULL)
+    {
+        diag_error(d, cmake_name, 1, "CMAKE", "clib_add_library(...) fehlt");
+        free(text);
+        return;
+    }
+    p += strlen(aufruf);
+    p += strspn(p, " \t\r\n(");
+    while (*p != '\0' && *p != ')')
+    {
+        size_t n = strcspn(p, " \t\r\n;)");
+        char *wort = *p == '"' && n > 1 && p[n - 1] == '"' ? xstrndup(p + 1, n - 2) : xstrndup(p, n);
+        Liste *neu = NULL;
+        for (i = 0; i < LISTEN; i++)
+        {
+            if (strcmp(wort, listen[i].wort) == 0) neu = &listen[i];
+        }
+        if (neu != NULL)
+            jetzt = neu;
+        else if (strchr(wort, '$') != NULL)
+            diag_error(d, cmake_name, 1, "CMAKE", "\"%s\": Dateien bitte einzeln mit Namen nennen", wort);
+        else if (jetzt != NULL && strcmp(wort, "NO_INSTALL") != 0)
+            sl_add(&jetzt->werte, wort);
+        free(wort);
+        p += n;
+        p += strspn(p, " \t\r\n;");
+    }
+    free(text);
+}
+
+static void alle_hinzu(StrList *zu, const StrList *von)
+{
+    size_t i;
+    for (i = 0; i < von->count; i++) sl_add(zu, von->items[i]);
+}
+
+/* CTest-Namen wie in clib_add_library: <vor><Dateiname ohne Endung> */
+static void testnamen(StrList *zu, const char *vor, const StrList *von)
+{
+    size_t i;
+    for (i = 0; i < von->count; i++)
+    {
+        const char *s = strrchr(von->items[i], '/');
+        StrBuf b;
+        s = s == NULL ? von->items[i] : s + 1;
+        sb_init(&b);
+        sb_puts(&b, vor);
+        sb_putn(&b, s, strcspn(s, "."));
+        sl_add(zu, b.data);
+        sb_free(&b);
+    }
+}
 
 static int vergleichen(int argc, char **argv)
 {
-    char fehler[256];
-    CheckOptions optionen = {.root = "libs/core", .api_macro = "CLIB_CORE_API"};
-    Ctx c = {.opt = &optionen, .file = "libs/core/library.json"};
-    StrList header;
+    Liste l[LISTEN] = {{"NAME", {0}}, {"VERSION", {0}}, {"SOURCES", {0}}, {"LEGACY_SOURCES", {0}},
+                       {"DEPENDS", {0}}, {"SYSTEM_LIBS", {0}}, {"TESTS", {0}}, {"EXAMPLES", {0}},
+                       {"RAW_ALLOCATION_ALLOWED", {0}}};
+    CheckOptions o = {.library_json = "libs/core/library.json", .root = "libs/core",
+                      .categories_json = "../../schemas/categories.json", .expect_name = "core",
+                      .api_macro = "CLIB_CORE_API", .tech_debt = "../../docs/TECH_DEBT.md"};
+    static const int mit_dateien[] = {SOURCES, LEGACY_SOURCES, TESTS, EXAMPLES};
+    Diag d = {0, 0};
     size_t i;
+    size_t k;
 
     (void)argc;
     (void)argv;
-    c.lib = json_parse((const char *)library_json, sizeof library_json, fehler, sizeof fehler);
-    if (c.lib == NULL)
+    cmake_lesen(&d, l);
+    if (d.errors > 0) return 1;
+    if (l[VERSION].werte.count == 1) o.expect_version = l[VERSION].werte.items[0];
+    o.expect_depends = l[DEPENDS].werte;
+    alle_hinzu(&o.expect_sources, &l[SOURCES].werte);
+    alle_hinzu(&o.expect_sources, &l[LEGACY_SOURCES].werte);
+    o.expect_examples = l[EXAMPLES].werte;
+    o.raw_alloc_allowed = l[RAW].werte;
+    sl_add(&o.known_tests, "meta.core.check");
+    sl_add(&o.known_tests, "meta.core.signatures");
+    testnamen(&o.known_tests, "core.", &l[TESTS].werte);
+    testnamen(&o.known_tests, "example.core.", &l[EXAMPLES].werte);
+    for (i = 0; i < sizeof mit_dateien / sizeof mit_dateien[0]; i++)
     {
-        printf("libs/core/library.json: %s\n", fehler);
-        return 1;
+        const Liste *liste = &l[mit_dateien[i]];
+        for (k = 0; k < liste->werte.count; k++)
+        {
+            char *pfad = path_normalize(liste->werte.items[k]);
+            if (!vorhanden(pfad))
+                diag_error(&d, cmake_name, 1, "CMAKE", "\"%s\" unter %s existiert nicht", pfad, liste->wort);
+            free(pfad);
+        }
     }
-    sl_init(&header);
     for (i = 0; i < sizeof dateien / sizeof dateien[0]; i++)
     {
-        sl_add(&header, dateien[i].name);
+        const char *name = dateien[i].name;
+        if (str_starts_with(name, "include/")) sl_add(&o.public_headers, name);
+        if (str_starts_with(name, "src/") && !sl_contains(&o.expect_sources, name))
+            diag_error(&d, cmake_name, 1, "CMAKE", "\"%s\" fehlt unter SOURCES, das Projekt baut die Datei nicht",
+                       name);
+        if (str_starts_with(name, "include/") || str_starts_with(name, "src/")) sl_add(&o.scan_files, name);
     }
-    compare_with_headers(&c, &header);
-    return c.diag.errors == 0 ? 0 : 1;
+    for (i = 0; programme[i] != NULL; i++)
+    {
+        char *name = im_projekt(programme[i]);
+        bool test = name != NULL && str_starts_with(name, "tests/");
+        /* Kein Fehler: Das Projekt baut auch so. Der Proxy zeigt die Zeile als Warnung. */
+        if (name != NULL && !sl_contains(&l[test ? TESTS : EXAMPLES].werte, name))
+            printf("NOT CHECKED: that the project runs libs/core/%s; it is missing under %s in %s\n", name,
+                   test ? "TESTS" : "EXAMPLES", cmake_name);
+        free(name);
+    }
+    return meta_check(&o) == 0 && d.errors == 0 ? 0 : 1;
 }
 
 extern void (*const programm_register)(void);
@@ -280,7 +468,7 @@ int main(int argc, char **argv)
     if (tests == 0) return gescheitert("there is no test program in unit/");
     if (starten(programm_register, argc, argv) != 0)
     {
-        return gescheitert("library.json and the public headers differ");
+        return gescheitert("libs/core breaks a project rule, see the lines with Fehler above");
     }
 #endif
     for (p = programme; p->datei != NULL; p++)
@@ -298,6 +486,136 @@ int main(int argc, char **argv)
     printf("all tests and examples passed\n");
 #endif
     fertig = 1;
+    return 0;
+}
+C
+}
+
+# Tests von clib_meta (B05). Einige lesen oder schreiben Dateien, das geht im Container nicht. Mit
+# -Dfopen=pruefplan_fopen landet jeder Zugriff hier; er beendet nur den einen Test, der ihn versucht. Der
+# zählt dann weder als bestanden noch als gescheitert, und die Ausgabe nennt ihn.
+huelle_meta() {
+    cat <<'C'
+/* Check plan: one test program of clib_meta. Its tests run one by one, see alle.c. */
+#include "clib_test.h"
+extern int pruefplan_testen(const ClibTestCase *faelle, size_t anzahl);
+#undef CLIB_TEST_MAIN
+#define CLIB_TEST_MAIN(...)                                                            \
+    int PROGRAMM_MAIN(PROGRAMM_NR)(void);                                              \
+    int PROGRAMM_MAIN(PROGRAMM_NR)(void)                                               \
+    {                                                                                  \
+        static const ClibTestCase faelle_[] = {__VA_ARGS__};                           \
+        return pruefplan_testen(faelle_, sizeof faelle_ / sizeof faelle_[0]);          \
+    }
+#define PROGRAMM_MAIN_(nr) main_##nr
+#define PROGRAMM_MAIN(nr) PROGRAMM_MAIN_(nr)
+#define META_TEST_FIXTURES "fixtures"
+#define META_TEST_CORE_JSON "library.json"
+#define META_TEST_OUT "out"
+#include PROGRAMM_DATEI
+C
+}
+haupt_meta() {
+    cat <<'C'
+/* Check plan: main.c of clib_meta is compiled with all warnings, but alle.c starts the program. */
+int main(int argc, char **argv) __asm__("clib_meta_main");
+#include "meta/main.c"
+C
+}
+treiber_meta() {
+    cat <<'C'
+/* Check plan: runs the unit tests of clib_meta. The sandbox has no project files: a test that opens a
+   file ends there and is listed as not run. */
+#include <setjmp.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#include "clib_test.h"
+
+#define PROGRAMM(nr, name, datei) extern int main_##nr(void);
+#include "programme.inc"
+#undef PROGRAMM
+
+int pruefplan_testen(const ClibTestCase *faelle, size_t anzahl);
+
+static jmp_buf ruecksprung;
+static int im_test;
+static int fertig;
+static size_t gelaufen;
+static size_t ausgelassen;
+static const char *namen[8]; /* die ersten ausgelassenen Tests */
+
+/* -Dfopen=pruefplan_fopen: this is the fopen of all sources in this program */
+FILE *fopen(const char *restrict name, const char *restrict modus)
+{
+    (void)name;
+    (void)modus;
+    if (im_test) longjmp(ruecksprung, 1);
+    return NULL;
+}
+
+int pruefplan_testen(const ClibTestCase *faelle, size_t anzahl)
+{
+    static size_t i;
+    static int rot;
+    rot = 0;
+    for (i = 0; i < anzahl; i++)
+    {
+        if (setjmp(ruecksprung) == 0)
+        {
+            im_test = 1;
+            if (clib_test_run(&faelle[i], 1, 0, NULL) != 0) rot = 1;
+            gelaufen++;
+        }
+        else
+        {
+            printf("[ NOT RUN ] %s: opens a file\n", faelle[i].name);
+            if (ausgelassen < sizeof namen / sizeof namen[0]) namen[ausgelassen] = faelle[i].name;
+            ausgelassen++;
+        }
+        im_test = 0;
+    }
+    return rot;
+}
+
+static void ende(void)
+{
+    if (!fertig)
+    {
+        printf("FAILED: a test called exit before all tests ran\n");
+        _Exit(1);
+    }
+}
+
+static int starten(int (*programm)(void), const char *datei)
+{
+    if (programm() == 0) return 0;
+    printf("FAILED: %s\n", datei);
+    fertig = 1;
+    return 1;
+}
+
+int main(void)
+{
+    size_t i;
+    setvbuf(stdout, NULL, _IONBF, 0);
+    atexit(ende);
+#define PROGRAMM(nr, name, datei) if (starten(main_##nr, datei) != 0) return 1;
+#include "programme.inc"
+#undef PROGRAMM
+    fertig = 1;
+    if (gelaufen == 0)
+    {
+        printf("FAILED: no test ran\n");
+        return 1;
+    }
+    if (ausgelassen > 0)
+    {
+        printf("NOT CHECKED: %zu tests that open files, which the sandbox does not have:", ausgelassen);
+        for (i = 0; i < ausgelassen && i < sizeof namen / sizeof namen[0]; i++) printf(" %s", namen[i]);
+        printf("\n");
+    }
+    printf("%zu tests passed\n", gelaufen);
     return 0;
 }
 C
@@ -330,11 +648,16 @@ jq -n --argjson beigaben "$beigaben" --argjson warnungen "$warnungen" '{
       {von: "tests/framework", nach: "fw"},
       {von: "tools/clib_meta/src", nach: "meta"}
     ],
-    einzeldateien: [{von: "libs/core/library.json", nach: "daten/library.inc"}],
+    einzeldateien: [
+      {von: "libs/core/library.json", nach: "daten/library.inc"},
+      {von: "libs/core/CMakeLists.txt", nach: "daten/cmake.inc"},
+      {von: "schemas/categories.json", nach: "daten/categories.inc"},
+      {von: "docs/TECH_DEBT.md", nach: "daten/tech_debt.inc"}
+    ],
     beigaben: $beigaben,
     dateien: (["inc/clib/*.h", "inc/clib/core/*.h", "src/*.c", "src/*.h", "unit/*.c", "unit/*.h",
                "ex/*.c", "ex/*.h", "fw/*.c", "fw/*.h", "fw/selftest/*.c", "meta/*.c", "meta/*.h",
-               "daten/library.inc"] + ($beigaben | map(.name))),
+               "daten/library.inc", "daten/cmake.inc", "daten/categories.inc", "daten/tech_debt.inc"] + ($beigaben | map(.name))),
     quellen: (["src/*.c", "fw/*.c"] + ($beigaben | map(.name) | map(select(endswith(".c"))))),
     testprogramme: {
       muster: ["unit/test_*.c", "ex/*.c", "fw/selftest/test_*.c"],
@@ -350,19 +673,39 @@ jq -n --argjson beigaben "$beigaben" --argjson warnungen "$warnungen" '{
   gueltigkeit_minuten: 1440
 }' > "$aus/vorlage-core.json"
 
-jq -n --argjson warnungen "$warnungen" '{
-  version: 3,
+meta_beigaben=$({
+    huelle_meta | beigabe huelle.h
+    haupt_meta | beigabe h_main.c
+    treiber_meta | beigabe alle.c
+} | jq -s .)
+
+jq -n --argjson beigaben "$meta_beigaben" --argjson warnungen "$warnungen" '{
+  version: 5,
   projekt: "clib",
   arbeitsordner: "@ARBEITSORDNER@",
   rezepte: [{
     name: "meta",
     sprache: "c",
-    abbildung: [{von: "tools/clib_meta/src", nach: "meta"}],
-    dateien: ["meta/*.c", "meta/*.h"],
-    quellen: ["meta/*.c"],
-    optionen: (["-std=c11"] + $warnungen + ["-O0", "-g", "-Imeta"]),
-    link_optionen: [],
-    ziel: {programm: "clib_meta.exe"}
+    abbildung: [
+      {von: "tools/clib_meta/src", nach: "meta"},
+      {von: "tools/clib_meta/tests/unit", nach: "unit"},
+      {von: "tests/framework", nach: "fw"}
+    ],
+    beigaben: $beigaben,
+    dateien: (["meta/*.c", "meta/*.h", "unit/*.c", "unit/*.h", "fw/*.c", "fw/*.h"]
+              + ($beigaben | map(.name))),
+    quellen: (["meta/check.c", "meta/cscan.c", "meta/generate.c", "meta/json.c", "meta/util.c",
+               "fw/clib_test.c", "h_main.c", "alle.c"]),
+    testprogramme: {
+      muster: ["unit/test_*.c"],
+      huelle: "huelle.h",
+      einzeln: ["meta/check.c", "meta/cscan.c", "meta/generate.c", "meta/json.c", "meta/util.c",
+                "fw/clib_test.c", "h_main.c", "alle.c"]
+    },
+    optionen: (["-std=c11"] + $warnungen + ["-O0", "-g", "-Dfopen=pruefplan_fopen", "-Imeta", "-Ifw"]),
+    link_optionen: ["-lm"],
+    ziel: {programm: "tests.exe"},
+    test: {argumente: [], wandzeit_s: 60}
   }],
   gueltigkeit_minuten: 1440
 }' > "$aus/vorlage-meta.json"

@@ -1491,6 +1491,8 @@ impl<F: FsCheck + Send + Sync + 'static> Pruefer for Dienst<F> {
                     if let Ok(rest) = crate::ohne_lauf::nicht_geprueft(tm, task, &r) {
                         a.text.push_str(&rest);
                     }
+                    a.text
+                        .push_str(&crate::testhinweis::hinweis(tm, &l.ziehung.kind));
                 }
                 if matches!(l.ergebnis, PruefErgebnis::Gescheitert { .. }) {
                     let goose = json!({ "session_id": session_id, "tool_request_id": aufruf,
@@ -2195,6 +2197,8 @@ impl<F: FsCheck + Send + Sync + 'static> Dienst<F> {
 /// - **Abgleich mit dem Auftrag** (ADR-043, [`crate::abgleich`]): im letzten offenen Schritt einmal.
 /// - **Geänderte Dateien, die kein Rezept liest:** `PASS` mit einer Warnung, die sie nennt.
 /// - **Geänderte Quellen, die ein Rezept zwar liest, aber keines übersetzt** (MA-03): ebenso.
+/// - **Der Testlauf nennt selbst, was er nicht geprüft hat** (ADR-050): eine Warnung je Zeile
+///   ([`crate::testhinweis`]).
 /// - **Ein Rezept für Rust** (T-1b): immer mit der Warnung, dass Tests und Clippy nicht liefen
 ///   ([`crate::uebersetzt`]); der Task endet dadurch höchstens mit `COMPLETED_WITH_WARNINGS`.
 fn bestanden(
@@ -2287,6 +2291,7 @@ fn bestanden(
         tm, &inh.haupt, &nachweise, &geaendert,
     )?);
     warnungen.extend(crate::shell::warnungen(&frei.plan, &geaendert));
+    warnungen.extend(crate::testhinweis::warnungen(tm, &nachweise));
     festhalten(
         tm,
         task,

@@ -30,6 +30,7 @@
 //! `bench/k2/vorlage-core.json` (Prüfplan Version 5): Ausgangsstand grün, der eingebaute Fehler von
 //! B01 rot, die Lösung grün. Die gemeldete Dauer gilt für den CI-Runner, nicht für den Zielrechner.
 //!
+//! ADR-050: VERIFY-17 und VERIFY-18 prüfen die Regeln zu `library.json` und die Tests von `clib_meta`.
 //! ADR-042: VERIFY-16 lässt ein Testprogramm wirklich abstürzen (Schreiben über einen Nullzeiger).
 //!
 //! Fehlt `PSB_GCC_BROKER`, meldet der Test "NICHT AUSGEFUEHRT"; die CI prüft die letzte Kennung
@@ -319,13 +320,17 @@ async fn clib_mit_plan_v3(
     kopieren(&clib.join("libs"), &ordner.join("libs"));
     kopieren(&clib.join("tests"), &ordner.join("tests"));
     kopieren(&clib.join("tools"), &ordner.join("tools"));
-    let vorlage = PlanVorlage::aus_json(
-        &include_str!("../../../../bench/k2/vorlage-core.json").replace(
+    // ADR-050: Kategorien und bekannte Schulden gehören zu den Regeln für library.json
+    kopieren(&clib.join("schemas"), &ordner.join("schemas"));
+    kopieren(&clib.join("docs"), &ordner.join("docs"));
+    let lesen = |text: &str| {
+        PlanVorlage::aus_json(&text.replace(
             "\"@ARBEITSORDNER@\"",
             &serde_json::to_string(ordner.to_str().expect("utf8")).expect("json"),
-        ),
-    )
-    .expect("Vorlage");
+        ))
+        .expect("Vorlage")
+    };
+    let vorlage = lesen(include_str!("../../../../bench/k2/vorlage-core.json"));
     let a = mit_task(a, "t5");
     a.plan_fuer("t5", info, tabelle, &ordner, vorlage.rezepte, 8, true);
 
@@ -374,6 +379,33 @@ async fn clib_mit_plan_v3(
             beginn.elapsed().as_secs_f32()
         );
     }
+
+    // VERIFY-17 (ADR-050): Der Code ist richtig, aber library.json verletzt eine Regel des Projekts
+    let library = ordner.join("libs/core/library.json");
+    let gut = std::fs::read_to_string(&library).expect("library.json");
+    let stelle = "\"category\": \"core.";
+    assert!(gut.contains(stelle));
+    std::fs::write(
+        &library,
+        gut.replacen(stelle, "\"category\": \"unbekannt.", 1),
+    )
+    .expect("schreiben");
+    let r = bauen(c, Some(&a.sitzung), json!({})).await;
+    println!("VERIFY-17 Antwort:\n{}", r.text);
+    assert!(r.text.starts_with("FAIL: tests of recipe 'core'"));
+    assert!(r.text.contains("Fehler [META-CATEGORY]"), "{}", r.text);
+    std::fs::write(&library, gut).expect("schreiben");
+    println!("VERIFY-17 ok: Regelverstoss in library.json gemeldet");
+
+    // VERIFY-18 (ADR-050): die Unit-Tests von clib_meta; Tests mit Dateien laufen nicht und stehen da
+    let vorlage = lesen(include_str!("../../../../bench/k2/vorlage-meta.json"));
+    let a = mit_task(a, "t6");
+    a.plan_fuer("t6", info, tabelle, &ordner, vorlage.rezepte, 8, true);
+    let r = bauen(c, Some(&a.sitzung), json!({})).await;
+    println!("VERIFY-18 Antwort:\n{}", r.text);
+    assert!(r.text.starts_with("PASS: recipe 'meta'"), "{}", r.text);
+    assert!(r.text.contains("- 4 tests that open files"), "{}", r.text);
+    println!("VERIFY-18 ok: Tests von clib_meta gelaufen, Ungeprueftes genannt");
     a
 }
 

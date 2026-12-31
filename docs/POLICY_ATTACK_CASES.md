@@ -534,6 +534,13 @@ angegeben. Der Start im echten Container ist AUFTRAG-13 in `e2e_auftrag.rs` (nur
 | AL-3 | Codezeilen zeigen eine Datei, die der Lauf nicht lesen durfte, oder eine Beigabe des Prüfplans | nur Dateien des Laufs, jede mit Entscheidung der Richtlinie; Beigaben und erzeugte Dateien sind ausgenommen | `pruefung::codestellen_tests` |
 | AL-4 | erfundener oder überlanger Testname mit Steuerzeichen steht im Kopf des Berichts | bereinigt, höchstens 120 Zeichen, ohne Anführungszeichen | `rueckmeldung.rs`: `ausgabe_des_programms_ist_nur_text` |
 
+## Fälle zu Hinweisen des Prüfprogramms (ADR-050)
+
+| Nr. | Angriff oder Fehler | Gegenmittel | Test |
+|---|---|---|---|
+| AO-1 | geprüftes Programm druckt `NOT CHECKED: ` mit erfundenem oder sehr langem Text | nur eine Warnung mehr, nie ein besseres Ergebnis; höchstens 5 Zeilen zu 240 Zeichen, ohne Steuerzeichen, als Ausgabe gekennzeichnet | `testprogramme.rs`: `testlauf_nennt_ungeprueftes` |
+| AO-2 | gescheiterter Test soll als „nur nicht geprüft“ gelten | die Zeilen zählen nur nach bestandenem Lauf, über FAIL entscheidet der Exit-Code | `testprogramme.rs`: `ungeprueftes_aendert_kein_ergebnis` |
+
 ## Fälle zu eigenen Programmstarts, Leerlauf und Abgleich (ADR-043)
 
 Orte: `crates/proxy-tasks/tests/program_starts.rs` (AJ-1 bis AJ-4), `proxy-sandbox` (AJ-4, AJ-5) und `tests/abgleich.rs` der
