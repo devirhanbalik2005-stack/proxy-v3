@@ -995,6 +995,14 @@ int sb_baum_leeren(const wchar_t *ordner, const wchar_t *ausser, int selbst, cha
         free(p);
         return ok;
     }
+    if ((attr & FILE_ATTRIBUTE_DIRECTORY) == 0) {
+        ok = selbst ? EintragLoeschen(p, fehler, fehler_n) : 0;
+        if (!selbst) {
+            FehlerText(fehler, fehler_n, "kein Ordner", ordner, 0);
+        }
+        free(p);
+        return ok;
+    }
     do {
         verschoben = 0;
         ok = Leeren(p, len, 0, len, &verschoben, ausser, fehler, fehler_n);

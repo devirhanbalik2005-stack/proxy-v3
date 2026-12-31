@@ -2830,6 +2830,24 @@ CI-Rechner hat keines); Links und Abzweigungen, die ein Skript in der Kopie anle
 - **Eingeschränktes Token wie bei Codex:** nicht gemessen. Es bleibt der Ausweichweg, falls der Container auf dem Zielrechner
   nicht trägt.
 
+### Nachtrag vom 31.12.2026: Arbeitskopien getrennt, Paketordner geleert
+
+Anlass: Nach der ersten Umsetzung konnte ein Skript in jede Arbeitskopie im selben Basisordner schreiben, und ein großer Rest im
+Paketordner des Containers beendete jeden weiteren Lauf. Auftrag vom 31.12.2026, 11:19 UTC (Karte „Abnehmen, zwei Lücken schließen“).
+
+- **Kennung je Arbeitskopie.** Punkt 1 sagt „ohne Fähigkeiten“. Im Profil `shell` trägt der Container jetzt genau eine: die Kennung
+  seiner Arbeitskopie, eine SID, die der Broker aus der `kopie_id` ableitet. Windows verbindet mit ihr kein Recht. Sie öffnet nur
+  Ordner, deren Rechte sie nennen. `nachweis` läuft weiter ohne Fähigkeiten.
+- **Der Broker ändert weiterhin keine Rechte.** Proxy legt jede Arbeitskopie mit den passenden Rechten an. Der Broker prüft sie vor
+  dem Start und lehnt eine Kopie ab, die einem anderen Container oder allen offen steht.
+- **Paketordner.** Der Broker leert ihn vor und nach jedem Lauf, folgt keinem Link und stellt `Temp` wieder her. Er löscht nichts, wenn
+  der Ordner des Containers selbst durch einen Link ersetzt wurde; das gilt auch für `nachweis`.
+- **Verworfen:** Rechte je Lauf setzen und zurücknehmen (der Broker müsste Rechte ändern, ein Absturz ließe sie offen); ein Container
+  je Arbeitskopie (`NUL` bräuchte dann für jeden eine eigene Freigabe); nur eine Arbeitskopie zur Zeit (Punkt 7 braucht zwei).
+- **Grenzen:** Namen anderer Arbeitskopien bleiben sichtbar, wenn der Container den Basisordner auflisten darf. Ein Skript kann im
+  Paketordner einen Ordner mit gesperrten Rechten hinterlassen, den der Broker eventuell nicht löschen kann; dann startet nichts
+  mehr, bis der Nutzer ihn entfernt (nicht gemessen). Der Registry-Speicher des Containers wird nicht geprüft.
+
 ### Bedingungen für die Umsetzung
 
 Jeder Schritt braucht eine eigene Freigabe.

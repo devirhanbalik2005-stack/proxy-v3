@@ -432,7 +432,7 @@ start            "args":{...,"programm":"rustc","kette_id":"<UUID>",
 
 ## 8c. Profil `shell` (Broker 0.7.0; ADR-048)
 
-Ein Skript fuer `cmd.exe` mit erlaubten Kindprozessen, im selben AppContainer ohne Faehigkeiten und im selben Job Object wie
+Ein Skript fuer `cmd.exe` mit erlaubten Kindprozessen, im selben AppContainer und im selben Job Object wie
 `nachweis`. Fuer `nachweis` aendert sich nichts: Kindprozesse bleiben dort gesperrt, Allowlist und Verbotsliste gelten weiter.
 
 ```json
@@ -445,6 +445,12 @@ start   "args":{"job_id":"<UUID>","approval_id":"17","profil":"shell","kopie_id"
 * `kopie_id`: Arbeitskopie `<shell.kopie_basis>\kopie_<kopie_id>`. Sie muss bestehen und darf kein Link sein (`E_PATH`). Der
   Broker legt sie nicht an, leert sie nicht und loescht sie nicht. Waehrend des Laufs haelt er sie offen: niemand kann sie
   umbenennen oder ersetzen.
+* Rechte der Arbeitskopie: Unter allen AppContainer-SIDs darf ihre DACL nur die **Kennung** dieser Kopie nennen, und sie muss
+  sie nennen (`E_PATH`). Die Kennung ist `S-1-15-3-1024-<w0>-...-<w7>`; `w0..w7` sind SHA-256 von
+  `proxy-psb-kopie-v1:<kopie_id>` (ASCII) als acht 32-Bit-Zahlen, niedrigstes Byte zuerst. Der Lauf traegt sie als einzige
+  Faehigkeit. Windows verbindet damit kein Recht; sie oeffnet nur Ordner, die sie nennen, also keine andere Arbeitskopie. Der
+  Broker aendert keine Rechte: wer die Kopie anlegt, setzt sie beim Anlegen (`proxy_sandbox::arbeitskopie::anlegen`). Dateien
+  muessen darin neu entstehen, denn eine hinein verschobene Datei behaelt ihre alten Rechte.
 * `skript_b64`: Inhalt der Skriptdatei, 1..32768 Bytes ohne Nullbyte (`E_SCHEMA`). Der Broker schreibt sie als `proxy.cmd` in
   einen neuen Laufordner; Arbeitsordner des Skripts ist die Arbeitskopie. Der Inhalt wird nicht geprueft: was im Container
   laufen darf, begrenzen Container und Job, nicht der Text.
@@ -454,7 +460,9 @@ start   "args":{"job_id":"<UUID>","approval_id":"17","profil":"shell","kopie_id"
 * Umgebung: `LOCALAPPDATA`, `PATH` (`shell.pfade`, dahinter System32 und Windows), `SystemRoot`, `TEMP`, `TMP`. Nichts aus der
   Umgebung des Harness.
 * Plattengrenze: zaehlt Arbeitskopie, Laufordner und den ganzen Paketordner des Containers (`Packages\<Name>`) samt Bestand.
-  Der Broker raeumt im Paketordner nur `<AC>\Temp` auf. Ein Rest daneben zaehlt deshalb bei jedem weiteren Lauf mit.
+* Vor und nach jedem Lauf leert der Broker den Paketordner. Stehen bleiben nur die leeren Ordner, die Windows dort anlegt oder
+  vorsieht. Links darin entfernt er, ohne sie zu betreten. `<AC>\Temp` legt er neu an, wenn ein Skript den Ordner geloescht oder
+  ersetzt hat. Bleibt ein Rest, startet nichts mehr (`E_SETUP`).
 * `prozess_grenze` kann `false` sein, obwohl die Grenze wirkte: Windows stellt diese Meldung nicht zuverlaessig zu.
 * Endet das Skript, beendet der Broker alle uebrigen Prozesse (bei `"warten":"job"` wartet er auf sie). Danach leert er
   `<AC>\Temp` und `arbeit_basis` vollstaendig.
@@ -466,12 +474,12 @@ Verfuegbar ist das Profil nur, wenn beim Start des Brokers alles davon zutrifft;
 und `nachweis` arbeitet weiter:
 
 1. Die Konfiguration enthaelt alle Schluessel `shell.*` (`include/sb_konfig.h`).
-2. `shell.kopie_basis` und jeder Ordner aus `shell.pfade` bestehen und sind keine Links; die Ordner aus `shell.pfade` geben
-   AppContainern keine Schreibrechte.
+2. `shell.kopie_basis` und jeder Ordner aus `shell.pfade` bestehen und sind keine Links; keiner davon gibt AppContainern
+   Schreibrechte. `shell.kopie_basis` liegt nicht im Paketordner des Containers, `arbeit_basis` dort hoechstens in `<AC>\Temp`.
 3. Eine Probe im Container (`cmd.exe` liest und schreibt `NUL`) gelingt. Dafuer braucht das Geraet `NUL` einen Eintrag fuer
    genau die SID des Containers. Der Broker setzt ihn nicht. Windows vergisst ihn beim Neustart.
 
-Im Container ist jede Arbeitskopie unter `shell.kopie_basis` beschreibbar, nicht nur die des Auftrags.
+Darf der Container `shell.kopie_basis` auflisten, sieht ein Skript die Namen anderer Arbeitskopien, nicht ihren Inhalt.
 
 ## 9. Verbindungsverlust (PE-2)
 

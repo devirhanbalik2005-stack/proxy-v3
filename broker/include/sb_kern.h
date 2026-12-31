@@ -153,7 +153,8 @@ int sb_belegung(const wchar_t *ordner, unsigned long long *summe);
  * Point zu folgen: Junctions, Symlinks und Mount Points werden als Eintrag geloescht, ihr Ziel bleibt
  * unberuehrt; harte Links verlieren nur diesen Namen; alternative Datenstroeme gehen mit der Datei.
  * Schreibgeschuetzte Eintraege werden trotzdem geloescht. ausser (darf NULL sein): ein direkter Eintrag
- * von ordner, der bleibt. Ordner unterhalb von 64 Ebenen werden dafuer nach oben verschoben. Voraussetzung: kein Prozess des Containers laeuft mehr (keine Wettlaeufe).
+ * von ordner, der bleibt. Ist ordner eine Datei, wird sie mit selbst = 1
+ * geloescht. Ordner unterhalb von 64 Ebenen werden dafuer nach oben verschoben. Voraussetzung: kein Prozess des Containers laeuft mehr (keine Wettlaeufe).
  * 1 = alles entfernt; 0 = Rest geblieben (fehler beschreibt den ersten). */
 int sb_baum_leeren(const wchar_t *ordner, const wchar_t *ausser, int selbst, char *fehler, size_t fehler_n);
 

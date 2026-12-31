@@ -1013,12 +1013,17 @@ fn broker_shell_e2e() {
                     "mkdir \"%TEMP%\\..\\neben\\tiefer\"".to_string(),
                     "echo x> \"%TEMP%\\..\\neben\\tiefer\\a.txt\"".into(),
                     "attrib +r \"%TEMP%\\..\\neben\\tiefer\\a.txt\"".into(),
+                    "echo x> \"%TEMP%\\..\\datei.txt\"".into(),
                     "echo x> \"%TEMP%\\..\\..\\oben.txt\"".into(),
                     "echo x> \"%TEMP%\\..\\INetCache\\b.txt\"".into(),
                 ],
             ),
             ("75 Ordner tief", vec![format!("mkdir \"%TEMP%\\{tief}\"")]),
             ("Temp geloescht", vec!["rmdir /s /q \"%TEMP%\"".into()]),
+            (
+                "Temp durch eine Datei ersetzt",
+                vec!["rmdir /s /q \"%TEMP%\"".into(), "echo x> \"%TEMP%\"".into()],
+            ),
             (
                 "Temp durch eine Abzweigung ersetzt",
                 vec!["rmdir /s /q \"%TEMP%\"".into(), link],

@@ -23,7 +23,8 @@
  *
  * Profil shell (ADR-048): entweder fehlen alle Schluessel, dann gibt es keine Shell, oder alle stehen da:
  *
- *   shell.kopie_basis         = absoluter Pfad  X:\...  (Arbeitskopien kopie_<id>; der Broker loescht dort nie)
+ *   shell.kopie_basis         = absoluter Pfad  X:\...  (Arbeitskopien kopie_<id>; der Broker loescht dort nie;
+ *                               AppContainer duerfen dort hoechstens lesen, jede Kopie nennt ihre Kennung, psb_win.h)
  *   shell.pfade               = 1..8 absolute Pfade, mit ';' getrennt, ohne Leerraum (PATH im Container)
  *   shell.wandzeit_ms, shell.cpu_ms, shell.speicher_prozess_mb, shell.speicher_job_mb, shell.platte_mb
  *                             = Bereiche wie oben

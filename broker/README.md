@@ -96,7 +96,8 @@ CPU-Obergrenze von 50 % (`JobObjectCpuRateControlInformation`, E-6).
 **SB-5:** Alle 250 ms misst der Kern die Belegung von `<AC>\Temp` und Arbeitsordner (Reparse Points
 werden nicht verfolgt) und beendet den Job über `platte_mb` (`SB_EXIT_PLATTE`). Überschreiten um bis
 zu einen Takt Schreibleistung ist möglich. Andere vom Container beschreibbare Orte im Profil zählen
-nicht mit. Im Profil `shell` zählen Arbeitskopie, Laufordner und der ganze Paketordner des Containers.
+nicht mit. Im Profil `shell` zählen Arbeitskopie, Laufordner und der ganze Paketordner des Containers; ihn leert der
+Broker vor und nach jedem Lauf. Jede Arbeitskopie hat eine eigene Kennung, die der Lauf als einzige Fähigkeit trägt.
 
 ## Bauen
 
@@ -120,7 +121,7 @@ gcc 15.2 ucrt64 gebaut. Warnungen gelten in beiden Fällen als Fehler.
 | `psb_windows_unit` | überall unter Windows | SHA-256, DACL-Prüfung, Pipe-Name, Programmprüfung (Symlinks, 8.3-Name, Umbenennen), Journal-Datei (nur Anhängen, Hardlink), Elternprüfung; Teile melden NICHT AUSGEFÜHRT, wenn der Temp-Ordner AppContainer-Rechte hat |
 | `sb_kern_appcontainer` K9 | nur CI | Kindprozess gesperrt (ADR-012) |
 | `psb_windows_unit` W-07 | überall unter Windows | `sb_baum_leeren`/`sb_belegung`: Junction, Symlinks, harter Link, ADS, Schreibschutz, Tiefe; Ziel bleibt unberührt |
-| `psb_windows_unit` W-10 | überall unter Windows | Profil `shell`: Ordnerprüfung, Arbeitskopie fehlt oder ist ein Link, offene Kette, fremdes Programm, unbekanntes Profil |
+| `psb_windows_unit` W-10 | überall unter Windows | Profil `shell`: Ordnerprüfung, Arbeitskopie fehlt, ist ein Link oder hat falsche Rechte, Aufräumen im Paketordner, offene Kette, fremdes Programm, unbekanntes Profil |
 | S-NUL bis S-ENDE (`crates/proxy-sandbox/tests/e2e_shell.rs`) | nur CI-Job `broker shell` | Profil `shell` am echten Broker: Werkzeuge (cmake, cargo), Angriffe aus `shellprobe/` mit Gegenprobe außerhalb, alle Grenzen, Verbindungsverlust |
 | E2E-00 bis E2E-14, E2E-03K, E2E-SB1-7 (`crates/proxy-sandbox/tests/e2e.rs`) | nur CI-Job `broker e2e` | echter Broker im Wegwerf-AppContainer: psb/1-Migration, Quoting, Kindprozess, Netz (mit Gegenprobe außerhalb), Links, Aufräumen, Plattengrenze, Kernel-CPU, `BUSY`, Abbruch, Wandzeit, Ausgabekürzung, Verbindungsverlust, geordnetes Ende, Integritätsmodus, Harness-Lauf, Absturz und Recovery mit Freigabe, Kürzung, `E_AUTH`, Absturzserie |
 
