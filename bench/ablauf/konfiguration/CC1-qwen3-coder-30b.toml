@@ -13,13 +13,17 @@
 # Probe verdichtete es zwischen 22.600 und 27.700. Der Server nimmt trotzdem nie mehr als 32.768
 # Tokens an. In K1 waren 31 von 7.678 Antworten länger als 8.192 Tokens.
 #
-# claude_lesen: Ohne Grenze liest Claude Code bis zu 25.000 Tokens aus einer Datei auf einmal. Mit
-# dem Startkontext passt das nicht in 32.768 Tokens; der Lauf endet dann mit "Prompt is too long".
+# claude_lesen: Ohne Grenze liest Claude Code bis zu 25.000 Tokens aus einer Datei auf einmal. In der
+# ersten Vorprüfung (31.12.2026) endete D01 mit 8.000 noch mit "Autocompact is thrashing": Zwei Seiten
+# einer großen Datei füllten den Kontext nach jedem Verdichten sofort wieder. In der Probe mit derselben
+# Datei brachen 8.000 und 5.000 ab, 4.000 und 3.000 liefen durch; 4.000 ist der größere Wert davon.
 #
 # claude_werkzeuge: die Werkzeuge der Voreinstellung ohne die, die hier nicht arbeiten können oder nichts
 # beitragen (Web ohne Netz, Zeitpläne, Nachrichten an andere Sitzungen, Worktrees, Notebooks,
 # Workflows). Nachladbare Werkzeuge sind aus, weil llama-server sie nicht kennt: Das Testmodell rief
-# den Platzhalter dafür als Werkzeug auf. Der Startkontext sinkt so von rund 11.900 auf 7.900 Tokens.
+# den Platzhalter dafür als Werkzeug auf. Ohne Skill: Die mitgelieferten Skills haben mit den Aufgaben
+# nichts zu tun, belegen aber Startkontext; in der ersten Vorprüfung lud A01 einen davon mit 118.000
+# Zeichen und endete mit "Prompt is too long".
 konfiguration = "CC1"
 programm = "claude"
 provider = "anthropic"
@@ -30,8 +34,8 @@ claude_bin = "/opt/k1/cc1/bin/claude"
 claude_sha256 = "b4867406bbf4053e627d466a46dde08b509962e4f0cd240deefc08ed440617d5"
 claude_fenster = "47406"
 claude_ausgabe = "8192"
-claude_lesen = "8000"
-claude_werkzeuge = "Agent,Bash,Edit,Read,Skill,TaskStop,Write"
+claude_lesen = "4000"
+claude_werkzeuge = "Agent,Bash,Edit,Read,TaskStop,Write"
 proxy_bin = "/opt/k1/cc1/bin/proxy"
 server_bin = "/opt/k1/bin/llama-server"
 server_ld_path = "/opt/k1/lib:/usr/lib/wsl/lib"
