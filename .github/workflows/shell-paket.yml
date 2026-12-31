@@ -1,0 +1,35 @@
+name: Shell-Paket
+
+on:
+  push:
+    paths:
+      - ".github/workflows/shell-paket.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  quellen:
+    name: Werkzeugquellen (Namen und SHA-256)
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: true
+      - shell: msys2 {0}
+        run: |
+          pacman -Sw --noconfirm mingw-w64-ucrt-x86_64-make
+          sha256sum /var/cache/pacman/pkg/*ucrt-x86_64-make*
+          pacman -Si mingw-w64-ucrt-x86_64-make
+          tar -tf /var/cache/pacman/pkg/*ucrt-x86_64-make*.zst
+      - shell: powershell
+        run: |
+          $ProgressPreference = 'SilentlyContinue'
+          Invoke-WebRequest -UseBasicParsing https://cmake.org/files/v4.5/cmake-4.5.2-SHA-256.txt -OutFile s.txt
+          Select-String windows-x86_64 s.txt
+          Invoke-WebRequest -UseBasicParsing https://cmake.org/files/v4.5/cmake-4.5.2-windows-x86_64.zip -OutFile c.zip
+          Get-FileHash c.zip | Format-List
+          & "$env:SystemRoot\System32\tar.exe" --version
+          gcc --version; Get-ChildItem C:\mingw64\bin\mingw32-make.exe; & "$env:SystemRoot\System32\tar.exe" --help | Select-Object -Last 5
