@@ -189,6 +189,26 @@ Entscheidungen D6-1 bis D6-6 vom 10.12.2026 (Projektdatei `ap4/AP4_4D6_VORLAGE.m
 - Konfiguration für 4.D-6: `bench/ablauf/konfiguration/K1-qwen3-coder-30b.toml`, festgeschrieben am
   10.12.2026 nach der Vorprüfung auf der GPU (Kontext 32.768, `--tensor-split 1,1`).
 
+**Claude Code als Vergleichsmaßstab (CC1).** Mit `programm = "claude"` in der Konfiguration löst
+Claude Code statt Goose die Aufgaben: gleiche Aufgaben, gleicher `llama-server` mit gleichem Modell und
+Kontext, gleiche Isolation, gleiche Prüfsätze. Entwurf:
+`bench/ablauf/konfiguration/CC1-qwen3-coder-30b.toml`; der Test `konfiguration_cc1_wie_k1` hält die
+gemeinsamen Werte gleich.
+
+- Claude Code (unverändertes Programm, SHA-256 in der Konfiguration) spricht die Messages-API
+  (`/v1/messages`), die `llama-server` `e21cdc1` anbietet. Kein Anthropic-Konto, kein Netz außer
+  Loopback. Standardanweisungen, Rechteabfragen aus.
+- Abweichungen von der Voreinstellung, Begründung in der Datei: `claude_fenster`, `claude_ausgabe`
+  und `claude_lesen`, weil Claude Code sonst mit 32.768 Tokens Kontext abbricht; `claude_werkzeuge`
+  ohne Werkzeuge, die in dieser Umgebung nicht arbeiten können.
+- Gruppe E: Abbruch wie bei Goose, dann `--resume` mit derselben Sitzung.
+- Modellaufrufe: Antworten in der Ausgabe, auch die von Unteragenten. Die Zuggrenze (`--max-turns`)
+  zählt nur den Hauptagenten. Tokens kommen wie bei Goose aus dem Serverlog.
+- Vorprüfung mit demselben Skript wie bei K1 (`k1_vorpruefung.sh`), aber mit eigenem Ausgabeordner,
+  z. B. `/var/k1/cc1`; zusätzlich prüft es einen Werkzeugaufruf über `/v1/messages`.
+- Mehrere Serien dürfen nie gleichzeitig in derselben Umgebung laufen: Jeder Lauf beendet am Ende alle
+  Prozesse von `k1agent`, `k1pruef` und `k1modell`.
+
 **Abbild für WSL2.** `bench/ablauf/wsl_abbild.sh <arbeitsordner> <abbild.tar.gz>` baut in der
 Cloud-Umgebung das Wurzeldateisystem der Distribution `k1-bench`: Ubuntu 24.04 aus dem
 Ubuntu-Archiv (mit `noble-updates` und `noble-security`), CMake, Ninja, GCC, Git, iproute2; die

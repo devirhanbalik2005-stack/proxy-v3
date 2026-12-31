@@ -7,6 +7,9 @@
 # Die Konfigurationsdatei enthält nur Zeilen `schluessel = "wert"` (Kommentare mit #). Schlüssel:
 #   konfiguration, provider, netz, modell, modell_sha256, goose_bin, proxy_bin, server_bin,
 #   server_args, server_ld_path, kontext, cargo_home, pfad, verdecken
+# und für Claude Code statt Goose (goose_bin entfällt):
+#   programm = "claude", claude_bin, claude_sha256, claude_fenster, claude_ausgabe,
+#   claude_lesen, claude_werkzeuge
 # Sie wird beim ersten Lauf nach <ausgabe>/<konfiguration>/konfiguration.toml kopiert; jede
 # weitere Serie in denselben Ordner muss byte-gleich sein. Ihr SHA-256 steht in jedem Satz.
 #
@@ -33,7 +36,9 @@ while IFS= read -r zeile || [ -n "$zeile" ]; do
         s=${BASH_REMATCH[1]}
         case "$s" in
             konfiguration|provider|netz|modell|modell_sha256|goose_bin|proxy_bin|server_bin|\
-            server_args|server_ld_path|kontext|cargo_home|pfad|verdecken) ;;
+            server_args|server_ld_path|kontext|cargo_home|pfad|verdecken|\
+            programm|claude_bin|claude_sha256|claude_fenster|claude_ausgabe|claude_lesen|\
+            claude_werkzeuge) ;;
             *) fehler "$kdatei:$nr: unbekannter Schlüssel $s";;
         esac
         [ -z "${k[$s]+x}" ] || fehler "$kdatei:$nr: $s doppelt"
@@ -42,7 +47,14 @@ while IFS= read -r zeile || [ -n "$zeile" ]; do
         fehler "$kdatei:$nr: erwartet schluessel = \"wert\""
     fi
 done <"$kdatei"
-for s in konfiguration provider modell goose_bin; do
+programm=${k[programm]:-goose}
+case "$programm" in
+    goose) pflicht=(goose_bin);;
+    claude) pflicht=(claude_bin claude_sha256 claude_fenster claude_ausgabe claude_lesen
+        claude_werkzeuge);;
+    *) fehler "$kdatei: programm muss goose oder claude sein";;
+esac
+for s in konfiguration provider modell "${pflicht[@]}"; do
     [ -n "${k[$s]:-}" ] || fehler "$kdatei: $s fehlt"
 done
 konfig=${k[konfiguration]}
@@ -66,8 +78,15 @@ if [ -n "${k[modell_sha256]:-}" ]; then
     [ "$ist" = "${k[modell_sha256]}" ] || fehler "Modell: SHA-256 $ist statt ${k[modell_sha256]}"
 fi
 
-export K1_KONFIG="$konfig" K1_PROVIDER="${k[provider]}" K1_MODELL="${k[modell]}"
-export GOOSE_BIN="${k[goose_bin]}" K1_KONFIG_SHA256="$hash"
+if [ "$programm" = claude ]; then
+    ist=$(sha256sum "${k[claude_bin]}" | cut -d' ' -f1)
+    [ "$ist" = "${k[claude_sha256]}" ] || fehler "Claude Code: SHA-256 $ist statt ${k[claude_sha256]}"
+    export K1_CLAUDE_BIN="${k[claude_bin]}" K1_CLAUDE_FENSTER="${k[claude_fenster]}"
+    export K1_CLAUDE_AUSGABE="${k[claude_ausgabe]}" K1_CLAUDE_LESEN="${k[claude_lesen]}"
+    export K1_CLAUDE_WERKZEUGE="${k[claude_werkzeuge]}"
+fi
+export K1_PROGRAMM="$programm" K1_KONFIG="$konfig" K1_PROVIDER="${k[provider]}" K1_MODELL="${k[modell]}"
+export GOOSE_BIN="${k[goose_bin]:-}" K1_KONFIG_SHA256="$hash"
 [ -z "${k[netz]:-}" ] || export K1_NETZ="${k[netz]}"
 [ -z "${k[proxy_bin]:-}" ] || export PROXY_BIN="${k[proxy_bin]}"
 [ -z "${k[server_bin]:-}" ] || export K1_SERVER_BIN="${k[server_bin]}"

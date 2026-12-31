@@ -68,6 +68,37 @@ fn festgeschriebene_konfiguration_k1_ist_erlaubt() {
     assert!(toml.contains("kontext = \"32768\""));
 }
 
+/// Claude Code wird nur dann fair mit Goose verglichen, wenn Modell, Server und Werkzeuge gleich sind.
+#[test]
+fn konfiguration_cc1_wie_k1() {
+    let lesen = |datei: &str| {
+        fs::read_to_string(ablauf().join("konfiguration").join(datei)).expect("Konfiguration lesen")
+    };
+    let (k1, cc1) = (
+        lesen("K1-qwen3-coder-30b.toml"),
+        lesen("CC1-qwen3-coder-30b.toml"),
+    );
+    let zeile = |toml: &str, name: &str| {
+        toml.lines()
+            .find(|z| z.starts_with(&format!("{name} = ")))
+            .map(str::to_owned)
+            .unwrap_or_else(|| panic!("{name} fehlt"))
+    };
+    for name in [
+        "netz",
+        "modell",
+        "modell_sha256",
+        "server_bin",
+        "server_ld_path",
+        "server_args",
+        "kontext",
+        "cargo_home",
+        "pfad",
+    ] {
+        assert_eq!(zeile(&k1, name), zeile(&cc1, name));
+    }
+}
+
 #[test]
 fn gesperrte_serverargumente() {
     let selbst = [

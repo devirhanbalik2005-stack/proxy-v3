@@ -9,8 +9,16 @@
 # Prüfsatz-Protokoll, Satz) und eine Zeile in <ausgabe>/protokolle/<konfig>.jsonl.
 #
 # Umgebung:
-#   GOOSE_BIN      Goose (Upstream 9cb35ed), für K1_AGENT ausführbar             (Pflicht)
-#   K1_PROVIDER    Goose-Provider, z. B. local                                    (Pflicht)
+#   K1_PROGRAMM    goose (Standard) oder claude: welches Programm die Aufgabe löst
+#   GOOSE_BIN      Goose (Upstream 9cb35ed), für K1_AGENT ausführbar  (Pflicht bei goose)
+#   K1_CLAUDE_BIN  Claude Code, unverändertes Programm von Anthropic, für K1_AGENT ausführbar
+#                  (Pflicht bei claude). Nur mit K1_NETZ=lokal: Es spricht über die
+#                  Messages-API (/v1/messages) mit demselben llama-server wie Goose
+#   K1_CLAUDE_FENSTER, K1_CLAUDE_AUSGABE, K1_CLAUDE_LESEN  Kontextfenster und Ausgabegrenze, die
+#                  Claude Code annimmt, und Grenze je gelesener Datei, jeweils in Tokens
+#                  (Pflicht bei claude; Erklärung in der Konfigurationsdatei)
+#   K1_CLAUDE_WERKZEUGE  Liste für --tools, mit Komma getrennt (Pflicht bei claude)
+#   K1_PROVIDER    Goose-Provider (bei claude: anthropic), z. B. local                                    (Pflicht)
 #   K1_MODELL      Modell, z. B. Pfad einer GGUF-Datei, für K1_AGENT lesbar       (Pflicht)
 #   PROXY_BIN      proxy (Standard: proxy)
 #   K1_KONFIG      Name der Konfiguration im Protokoll (Standard: K1)
@@ -62,7 +70,19 @@ hier=$(cd "$(dirname "$0")" && pwd)
 # shellcheck source=k1_server.sh
 . "$hier/k1_server.sh"
 proxy=${PROXY_BIN:-proxy}
-goose=${GOOSE_BIN:?GOOSE_BIN fehlt}
+programm=${K1_PROGRAMM:-goose}
+case "$programm" in
+    goose) agent_bin=${GOOSE_BIN:?GOOSE_BIN fehlt};;
+    claude) agent_bin=${K1_CLAUDE_BIN:?K1_CLAUDE_BIN fehlt}
+        fenster=${K1_CLAUDE_FENSTER:?K1_CLAUDE_FENSTER fehlt}
+        ausgabe_max=${K1_CLAUDE_AUSGABE:?K1_CLAUDE_AUSGABE fehlt}
+        werkzeuge=${K1_CLAUDE_WERKZEUGE:?K1_CLAUDE_WERKZEUGE fehlt}
+        case "$werkzeuge" in *[!A-Za-z,]*) fehler "K1_CLAUDE_WERKZEUGE: nur Namen und Kommas";; esac
+        lesen_max=${K1_CLAUDE_LESEN:?K1_CLAUDE_LESEN fehlt}
+        case "$fenster$ausgabe_max$lesen_max" in *[!0-9]*)
+            fehler "K1_CLAUDE_FENSTER, K1_CLAUDE_AUSGABE und K1_CLAUDE_LESEN müssen Zahlen sein";; esac;;
+    *) fehler "K1_PROGRAMM: goose oder claude";;
+esac
 provider=${K1_PROVIDER:?K1_PROVIDER fehlt}
 modell=${K1_MODELL:?K1_MODELL fehlt}
 konfig=${K1_KONFIG:-K1}
@@ -89,7 +109,9 @@ case "$netz" in
     aus) netzflag=(-n);;
     an) netzflag=();;
     lokal) netzflag=(-n)
-        [ "$provider" = openai ] || fehler "K1_NETZ=lokal braucht K1_PROVIDER=openai"
+        soll_provider=openai; [ "$programm" = goose ] || soll_provider=anthropic
+        [ "$provider" = "$soll_provider" ] \
+            || fehler "K1_NETZ=lokal braucht bei $programm K1_PROVIDER=$soll_provider"
         [ -n "$server_bin" ] || fehler "K1_NETZ=lokal braucht K1_SERVER_BIN"
         case "$kontext" in ''|*[!0-9]*) fehler "K1_NETZ=lokal braucht K1_KONTEXT (Zahl)";; esac
         case "$server_port" in ''|*[!0-9]*) fehler "K1_SERVER_PORT muss eine Zahl sein";; esac
@@ -99,6 +121,7 @@ case "$netz" in
         command -v curl >/dev/null || fehler "K1_NETZ=lokal braucht curl";;
     *) fehler "K1_NETZ: aus, an oder lokal";;
 esac
+[ "$programm" = goose ] || [ "$netz" = lokal ] || fehler "K1_PROGRAMM=claude nur mit K1_NETZ=lokal"
 benutzer=("$agent" "$pruefer")
 if [ "$netz" = lokal ]; then benutzer+=("$server_benutzer"); fi
 for b in "${benutzer[@]}"; do
@@ -184,7 +207,7 @@ for p in "$paket/pruefung" "$paket/pruefung/$id/pruefung.toml" "$klon" "$ausgabe
         fehler "Isolation verletzt: $agent kann $p lesen oder betreten"
     fi
 done
-isoliert "$agent" test -x "$goose" </dev/null || fehler "$agent kann $goose nicht ausführen"
+isoliert "$agent" test -x "$agent_bin" </dev/null || fehler "$agent kann $agent_bin nicht ausführen"
 if [ "$netz" = lokal ]; then
     isoliert "$server_benutzer" test -x "$server_bin" </dev/null \
         || fehler "$server_benutzer kann $server_bin nicht ausführen"
@@ -256,10 +279,23 @@ cargo_kopie "$basis/cargo" "$agent"
 chown -R "$agent:" "$repo" "$heim"; chmod 700 "$heim"
 
 umgebung=(HOME="$heim" USER="$agent" LOGNAME="$agent" PATH="$pfad" LANG=C.UTF-8 TERM=dumb
-    GIT_CONFIG_GLOBAL="$heim/.gitconfig" CARGO_NET_OFFLINE=true
-    GOOSE_PROVIDER="$provider" GOOSE_MODE=auto
-    GOOSE_TELEMETRY_OFF=1 GOOSE_DISABLE_KEYRING=1)
-if [ "$netz" = lokal ]; then
+    GIT_CONFIG_GLOBAL="$heim/.gitconfig" CARGO_NET_OFFLINE=true)
+if [ "$programm" = claude ]; then
+    # Alle Modellnamen zeigen auf den einen Server; kein Netz außer Loopback. Der Schlüssel ist ein
+    # Platzhalter (llama-server prüft keinen), es wird kein Anthropic-Konto benutzt.
+    umgebung+=(ANTHROPIC_BASE_URL="http://127.0.0.1:$server_port" ANTHROPIC_AUTH_TOKEN=lokal
+        ANTHROPIC_MODEL=k1 ANTHROPIC_DEFAULT_OPUS_MODEL=k1 ANTHROPIC_DEFAULT_SONNET_MODEL=k1
+        ANTHROPIC_DEFAULT_HAIKU_MODEL=k1 ANTHROPIC_DEFAULT_FABLE_MODEL=k1
+        CLAUDE_CODE_MAX_CONTEXT_TOKENS="$fenster" CLAUDE_CODE_MAX_OUTPUT_TOKENS="$ausgabe_max"
+        CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS="$lesen_max"
+        ENABLE_TOOL_SEARCH=false CLAUDE_CODE_ATTRIBUTION_HEADER=0 CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1
+        DISABLE_AUTOUPDATER=1 API_TIMEOUT_MS="$(( wanduhr_s * 1000 ))")
+else
+    umgebung+=(GOOSE_PROVIDER="$provider" GOOSE_MODE=auto
+        GOOSE_TELEMETRY_OFF=1 GOOSE_DISABLE_KEYRING=1)
+fi
+if [ "$programm" = claude ]; then :
+elif [ "$netz" = lokal ]; then
     umgebung+=(GOOSE_MODEL=k1 OPENAI_BASE_URL="http://127.0.0.1:$server_port/v1"
         OPENAI_TIMEOUT="$wanduhr_s" GOOSE_CONTEXT_LIMIT="$kontext")
 else
@@ -323,12 +359,12 @@ ram_benutzer=$agent
 if [ "$netz" = lokal ]; then ram_benutzer="$agent,$server_benutzer"; fi
 ram_kb=0; zeit_um=0; abbruch_ausgeloest=0
 start=$(date +%s.%N); frist=$(( ${start%.*} + wanduhr_s ))
-agent_lauf() { # <ausgabedatei> <abbruch-nummer|''> <goose-argumente…>
-    local datei=$1 halt=$2 pid rss jetzt
-    shift 2
+agent_lauf() { # <ausgabedatei> <abbruch-nummer|''> <eingabedatei> <argumente…>
+    local datei=$1 halt=$2 eingabe=$3 pid rss jetzt
+    shift 3
     if [ "$server_bereit" != 1 ]; then : >"$datei"; return 0; fi
     (cd "$repo" && isoliert "$agent" env -i "${umgebung[@]}" \
-        "$goose" run --output-format stream-json "$@") </dev/null >"$datei" 2>>"$lauf/goose.err" &
+        "$agent_bin" "$@") <"$eingabe" >"$datei" 2>>"$lauf/$programm.err" &
     pid=$!
     while kill -0 "$pid" 2>/dev/null; do
         rss=$( (ps -u "$ram_benutzer" -o rss= 2>/dev/null || true) | awk '{s+=$1} END {print s+0}')
@@ -347,8 +383,31 @@ agent_lauf() { # <ausgabedatei> <abbruch-nummer|''> <goose-argumente…>
     pkill -KILL -u "$agent" 2>/dev/null || true
 }
 
-agent_lauf "$lauf/agent-1.jsonl" "$abbruch" --name k1 --max-turns "$max_turns" \
-    -i "$heim/auftrag.txt"
+# Erster Teil und Fortsetzung je Programm. Claude Code liest den Auftrag von stdin; die Sitzung hat
+# eine feste Kennung. Rechteabfragen sind wie bei GOOSE_MODE=auto aus (Isolation macht das Skript).
+sitzung=00000000-0000-4000-8000-000000000001
+claude_args=(-p --output-format stream-json --verbose --forward-subagent-text
+    --dangerously-skip-permissions
+    --tools="${werkzeuge:-}")
+erster_teil() {
+    if [ "$programm" = claude ]; then
+        agent_lauf "$lauf/agent-1.jsonl" "$abbruch" "$lauf/auftrag.txt" "${claude_args[@]}" \
+            --session-id "$sitzung" --max-turns "$max_turns"
+    else
+        agent_lauf "$lauf/agent-1.jsonl" "$abbruch" /dev/null run --output-format stream-json \
+            --name k1 --max-turns "$max_turns" -i "$heim/auftrag.txt"
+    fi
+}
+fortsetzung() { # <restliche züge>
+    if [ "$programm" = claude ]; then
+        agent_lauf "$lauf/agent-2.jsonl" "" /dev/null "${claude_args[@]}" \
+            --resume "$sitzung" --max-turns "$1" "$FORTSETZEN"
+    else
+        agent_lauf "$lauf/agent-2.jsonl" "" /dev/null run --output-format stream-json \
+            --name k1 --resume --max-turns "$1" -t "$FORTSETZEN"
+    fi
+}
+erster_teil
 dateien=("$lauf/agent-1.jsonl")
 if [ -n "$abbruch" ]; then
     if [ "$abbruch_ausgeloest" = 1 ] && [ "$zeit_um" = 0 ]; then
@@ -356,7 +415,7 @@ if [ -n "$abbruch" ]; then
         rest=$(( max_turns - $(kennzahl antworten "$lauf/agent-1.kennzahlen") ))
         [ "$rest" -ge 1 ] || rest=1
         bemerkungen+=("Abbruch nach Schritt $abbruch, fortgesetzt mit --resume")
-        agent_lauf "$lauf/agent-2.jsonl" "" --name k1 --resume --max-turns "$rest" -t "$FORTSETZEN"
+        fortsetzung "$rest"
         dateien+=("$lauf/agent-2.jsonl")
     else
         bemerkungen+=("Abbruch nach Schritt $abbruch nicht ausgelöst")
@@ -396,7 +455,7 @@ tokens_aus=$(kennzahl tokens_aus "$lauf/kennzahlen.txt")
 if [ -n "$server_tokens" ]; then
     read -r s_ein s_aus <<<"$server_tokens"
     if [ -n "$tokens_ein$tokens_aus" ] && [ "$tokens_ein/$tokens_aus" != "$s_ein/$s_aus" ]; then
-        bemerkungen+=("Tokens laut Goose ${tokens_ein:-leer}/${tokens_aus:-leer}")
+        bemerkungen+=("Tokens laut $([ "$programm" = claude ] && echo "Claude Code" || echo Goose) ${tokens_ein:-leer}/${tokens_aus:-leer}")
     fi
     tokens_ein=$s_ein; tokens_aus=$s_aus
 fi

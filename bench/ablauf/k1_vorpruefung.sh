@@ -20,7 +20,7 @@ hier=$(cd "$(dirname "$0")" && pwd)
 . "$hier/k1_server.sh"
 wert() { sed -n "s/^$1 = \"\(.*\)\"\$/\1/p" "$kdatei" | head -n1; }
 modell=$(wert modell); server_bin=$(wert server_bin); kontext=$(wert kontext)
-ld=$(wert server_ld_path); proxy=$(wert proxy_bin)
+ld=$(wert server_ld_path); proxy=$(wert proxy_bin); programm=$(wert programm)
 read -r -a sargs <<<"$(wert server_args)"
 [ -n "$modell" ] && [ -n "$server_bin" ] && [ -n "$kontext" ] || fehler "Konfiguration unvollständig"
 grund=$(k1_server_args_pruefen "${sargs[@]}") || fehler "server_args: $grund"
@@ -81,6 +81,17 @@ else
     notiz "Werkzeugaufruf: NICHT erkannt (siehe antwort-werkzeug.json)"
 fi
 anfrage "$v/antwort-kurz.json" '{"model":"k1","messages":[{"role":"user","content":"Zähle von 1 bis 50, durch Kommas getrennt."}]}'
+# Claude Code spricht nicht /v1/chat/completions, sondern die Messages-API.
+if [ "$programm" = claude ]; then
+    ip netns exec "$ns" curl -s -m 900 -H 'Content-Type: application/json' \
+        -d '{"model":"k1","max_tokens":512,"system":"Du nutzt Werkzeuge.","messages":[{"role":"user","content":"Lies die Datei README.md mit dem Werkzeug."},{"role":"system","content":"Arbeitsordner: /tmp"}],"tools":[{"name":"datei_lesen","description":"Liest eine Datei","input_schema":{"type":"object","properties":{"pfad":{"type":"string"}},"required":["pfad"]}}]}' \
+        http://127.0.0.1:8080/v1/messages >"$v/antwort-messages.json"
+    if grep -q '"tool_use"' "$v/antwort-messages.json" && grep -q 'datei_lesen' "$v/antwort-messages.json"; then
+        notiz "Werkzeugaufruf über /v1/messages: erkannt"
+    else
+        notiz "Werkzeugaufruf über /v1/messages: NICHT erkannt (siehe antwort-messages.json)"
+    fi
+fi
 notiz "Zeiten der kurzen Anfrage: $(grep -o '"timings":{[^}]*}' "$v/antwort-kurz.json" || echo fehlt)"
 weg; trap - EXIT
 "$nvsmi" --query-gpu=index,memory.used --format=csv,noheader,nounits >"$v/vram-danach.csv"
@@ -92,7 +103,7 @@ probe="$v/PROBE-GPU.toml"
 sed 's/^konfiguration = ".*"$/konfiguration = "PROBE-GPU"/' "$kdatei" >"$probe"
 grep -q '^konfiguration = "PROBE-GPU"$' "$probe" || fehler "abgeleitete Konfiguration fehlerhaft"
 notiz "Funktionsprobe A01, D01, E01 (PROBE-GPU, keine Messung)"
-K1_BEMERKUNG="Vorprüfung 4.D-6, keine Messung" "$hier/k1_serie.sh" "$paket" "$klone" "$ausgabe" \
+K1_BEMERKUNG="Vorprüfung ${programm:-4.D-6}, keine Messung" "$hier/k1_serie.sh" "$paket" "$klone" "$ausgabe" \
     "$probe" 1 A01 D01 E01 || notiz "Funktionsprobe mit Fehler beendet"
 
 # 4. Auswertung der Probesätze

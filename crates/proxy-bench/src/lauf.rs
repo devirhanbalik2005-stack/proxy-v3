@@ -1,5 +1,5 @@
 //! Hilfen für den Ablauf K1 (AP 4.D-5/4.D-6): Auftrag lesen, Ausgabe eines Agentenlaufs
-//! (Goose `--output-format json` oder `stream-json`) auswerten, Antwortschlüssel prüfen und
+//! (Goose `--output-format json` oder `stream-json`, Claude Code `stream-json`) auswerten, Antwortschlüssel prüfen und
 //! Protokollsätze bilden. Nur Dateien und Texte; gestartet wird hier nichts.
 
 use std::collections::BTreeMap;
@@ -102,7 +102,76 @@ fn zahl(v: &Value, name: &str) -> Option<u64> {
     v.get(name).and_then(Value::as_u64)
 }
 
-/// Liest die Ausgabe eines Goose-Laufs: ein JSON-Objekt (`--output-format json`) oder
+/// Eine Zeile `assistant` von Claude Code (`--output-format stream-json`): je Inhaltsblock eine
+/// Zeile, Blöcke derselben Antwort tragen dieselbe `message.id`. Antworten von Unteragenten
+/// (`parent_tool_use_id`) zählen als Antwort des Modells, ihr Text gilt aber nicht als Meldung des
+/// Agenten. Meldungen des Programms selbst (Modell `<synthetic>`) sind keine Antworten.
+fn claude_nachricht(v: &Value, aus: &mut LaufAusgabe) {
+    let Some(m) = v.get("message") else { return };
+    let inhalte: Vec<&Value> = m
+        .get("content")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .collect();
+    let text: String = inhalte
+        .iter()
+        .filter(|c| c.get("type").and_then(Value::as_str) == Some("text"))
+        .filter_map(|c| c.get("text").and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join("\n");
+    if m.get("model").and_then(Value::as_str) == Some("<synthetic>") {
+        aus.letzte_id = None;
+        aus.fehler.push(text);
+        return;
+    }
+    if inhalte.is_empty() {
+        return;
+    }
+    let unteragent = v.get("parent_tool_use_id").is_some_and(|p| !p.is_null());
+    let text = if unteragent { String::new() } else { text };
+    let id = m.get("id").and_then(Value::as_str).map(str::to_owned);
+    if id.is_some() && id == aus.letzte_id {
+        if let Some(letzter) = aus.texte.last_mut() {
+            if !letzter.is_empty() && !text.is_empty() {
+                letzter.push('\n');
+            }
+            letzter.push_str(&text);
+        }
+        return;
+    }
+    aus.letzte_id = id;
+    aus.antworten += 1;
+    aus.texte.push(text);
+}
+
+/// Die Zeile `result` am Ende eines Claude-Code-Laufs. Tokens: Summe über den Lauf, die Eingabe
+/// einschließlich der Teile aus dem Zwischenspeicher (so zählen auch Goose und der Server).
+fn claude_ergebnis(v: &Value, aus: &mut LaufAusgabe) {
+    let fehler = v.get("is_error").and_then(Value::as_bool).unwrap_or(false);
+    aus.status = Some(if fehler { "error" } else { "completed" }.into());
+    if fehler {
+        let grund = ["result", "terminal_reason", "subtype"]
+            .iter()
+            .find_map(|n| v.get(*n).and_then(Value::as_str).filter(|t| !t.is_empty()));
+        aus.fehler.push(grund.unwrap_or_default().to_owned());
+    }
+    if let Some(u) = v.get("usage") {
+        let ein = [
+            "input_tokens",
+            "cache_creation_input_tokens",
+            "cache_read_input_tokens",
+        ]
+        .iter()
+        .filter_map(|n| zahl(u, n))
+        .reduce(|a, b| a + b);
+        // Nach `--resume` meldet jeder Teil nur seine eigenen Tokens.
+        aus.tokens_ein = ein.map(|n| n + aus.tokens_ein.unwrap_or(0));
+        aus.tokens_aus = zahl(u, "output_tokens").map(|n| n + aus.tokens_aus.unwrap_or(0));
+    }
+}
+
+/// Liest die Ausgabe eines Agentenlaufs von Goose oder Claude Code: ein JSON-Objekt (`--output-format json`) oder
 /// JSON-Zeilen (`stream-json`). Zeilen, die kein JSON sind (z. B. das Startbanner von Goose auf
 /// stdout), werden übergangen.
 pub fn ausgabe_lesen(text: &str) -> LaufAusgabe {
@@ -140,6 +209,8 @@ pub fn ausgabe_lesen(text: &str) -> LaufAusgabe {
                 aus.tokens_ein = zahl(&v, "input_tokens");
                 aus.tokens_aus = zahl(&v, "output_tokens");
             }
+            Some("assistant") => claude_nachricht(&v, &mut aus),
+            Some("result") => claude_ergebnis(&v, &mut aus),
             Some("error") => {
                 aus.status = Some("error".into());
                 let text = v.get("error").and_then(Value::as_str).unwrap_or_default();
@@ -303,6 +374,45 @@ mod tests {
         assert_eq!(b.fehler, vec!["Model not found".to_owned()]);
         let c = ausgabe_lesen("{\"type\":\"error\",\"error\":\"weg\"}");
         assert_eq!(c.fehler, vec!["weg".to_owned()]);
+    }
+
+    #[test]
+    fn claude_code_ausgabe() {
+        let zeile = |id: &str, eltern: &str, inhalt: &str| {
+            format!("{{\"type\":\"assistant\",\"parent_tool_use_id\":{eltern},\"message\":{{\"id\":\"{id}\",\"model\":\"k1\",\"role\":\"assistant\",\"content\":[{inhalt}]}}}}\n")
+        };
+        let text = |t: &str| format!("{{\"type\":\"text\",\"text\":\"{t}\"}}");
+        let werkzeug = "{\"type\":\"tool_use\",\"id\":\"t\",\"name\":\"Bash\",\"input\":{}}";
+        let t = [
+            "{\"type\":\"system\",\"subtype\":\"init\"}\n".to_owned(),
+            zeile("a", "null", &text("SCHRITT 1 ERLEDIGT")),
+            zeile("a", "null", werkzeug),
+            "{\"type\":\"user\",\"message\":{\"role\":\"user\",\"content\":[{\"type\":\"tool_result\",\"content\":\"SCHRITT 9 ERLEDIGT\"}]}}\n".to_owned(),
+            zeile("u", "\"t\"", &text("SCHRITT 8 ERLEDIGT")),
+            zeile("b", "null", &text("SCHRITT 2 ERLEDIGT")),
+            "{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"result\":\"x\",\"usage\":{\"input_tokens\":10,\"cache_read_input_tokens\":30,\"output_tokens\":5}}\n".to_owned(),
+        ]
+        .concat();
+        let a = ausgabe_lesen(&t);
+        assert_eq!(a.status.as_deref(), Some("completed"));
+        assert_eq!(
+            (a.antworten, a.tokens_ein, a.tokens_aus),
+            (3, Some(40), Some(5))
+        );
+        assert_eq!(meldungen(&a.texte, "SCHRITT"), vec![1, 2]);
+        assert_eq!(a.letzte_antwort(), Some("SCHRITT 2 ERLEDIGT"));
+        // Fortgesetzte Sitzung: zwei `result`, die Tokens addieren sich.
+        let b = ausgabe_lesen(&[t.as_str(), t.as_str()].concat());
+        assert_eq!((b.tokens_ein, b.tokens_aus), (Some(80), Some(10)));
+    }
+
+    #[test]
+    fn claude_code_fehlerende() {
+        let t = "{\"type\":\"assistant\",\"message\":{\"id\":\"s\",\"model\":\"<synthetic>\",\"role\":\"assistant\",\"content\":[{\"type\":\"text\",\"text\":\"API Error\"}]}}\n{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":true,\"result\":\"API Error\",\"terminal_reason\":\"api_error\"}\n";
+        let a = ausgabe_lesen(t);
+        assert_eq!((a.antworten, a.status.as_deref()), (0, Some("error")));
+        assert_eq!(a.fehler, vec!["API Error".to_owned(); 2]);
+        assert_eq!((a.letzte_antwort(), a.tokens_ein), (None, None));
     }
 
     #[test]
