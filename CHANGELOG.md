@@ -871,6 +871,9 @@
   Einstellungsdatei, Vorgabe aus. Neu sind das Werkzeug `proxy_shell__shell`, die Arbeitskopie je Auftrag, eine Freigabe für bis zu
   200 Kommandos, Prüfpläne mit festem Kommando für CMake und Cargo (Planversion 7), die Prüfung in einer frischen Kopie, die
   Übernahme genau der geprüften Dateien und die Befehle `proxy-goose shell` und `proxy-goose uebernahme`.
+- `shelltest/`: Paket für den Test der Projekt-Shell auf dem eigenen Rechner. `proxy-shell-einrichten` legt den Container
+  `proxy.shelltest` an und gibt `NUL` nur für ihn frei, mit Rücknahme; `Shell-Test.ps1` prüft, richtet ein und startet die Angriffe
+  (`PSB_E2E_SHELL_ZIELRECHNER=ja`). Der Workflow `Shell-Paket` stellt jeden Schritt als Benutzer ohne Administratorrechte nach.
 
 ### Sicherheit
 - ADR-049: `shell` steht allein in einer Antwort, und solange ein Kommando läuft, ist die Kopie für andere Werkzeuge gesperrt.
