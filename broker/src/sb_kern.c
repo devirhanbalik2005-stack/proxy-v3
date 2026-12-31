@@ -439,6 +439,30 @@ int sb_umgebung_bauen(const sb_kontext *k, wchar_t *block, size_t n, const wchar
     return 1;
 }
 
+int sb_umgebung_bauen_shell(const sb_kontext *k, wchar_t *block, size_t n, const wchar_t *pfade)
+{
+    wchar_t sysroot[MAX_PATH];
+    int l;
+    DWORD r = GetEnvironmentVariableW(L"SystemRoot", sysroot, MAX_PATH);
+    if (r == 0 || r >= MAX_PATH || pfade == NULL || pfade[0] == L'\0' || k->lokal[0] == L'\0' ||
+        k->actemp[0] == L'\0' || n < 2) {
+        return 0;
+    }
+    /* %lc mit 0 waere kein verlaesslicher Trenner: Zeilenumbruch schreiben, dann ersetzen. In keinem Wert kann
+     * er vorkommen (sb_pfad_gueltig lehnt Zeichen unter 0x20 ab, die uebrigen Pfade kommen von Windows). */
+    l = swprintf(block, n, L"LOCALAPPDATA=%ls\nPATH=%ls;%ls\\System32;%ls\nSystemRoot=%ls\nTEMP=%ls\nTMP=%ls\n", k->lokal,
+                 pfade, sysroot, sysroot, sysroot, k->actemp, k->actemp);
+    if (l < 0 || (size_t)l + 1 > n) {
+        return 0;
+    }
+    for (r = 0; r < (DWORD)l; ++r) {
+        if (block[r] == L'\n') {
+            block[r] = L'\0';
+        }
+    }
+    return 1;   /* swprintf hat nach dem letzten Eintrag abgeschlossen: doppeltes Nullzeichen */
+}
+
 /* Gleiche Regel wie psb_umgebungswert_gueltig im Protokoll; hier unabhaengig davon (fail closed). Ohne '='
  * und ohne Nullzeichen kann ein Wert keinen weiteren Eintrag im Block erzeugen. */
 static int CargoWertGueltig(const wchar_t *s)
@@ -534,6 +558,8 @@ static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE j
     DWORD kind_richtlinie = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED;
     wchar_t *zeile = NULL;
     wchar_t *umgebung = NULL;
+    /* ADR-048: nur das Profil shell und das Testfeld lassen Kindprozesse zu */
+    const int kinder = a->profil == SB_PROFIL_SHELL || a->kinder_erlaubt_nur_test;
     int i, ok = 0;
 
     *fehler = 0;
@@ -559,7 +585,10 @@ static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE j
         goto ende;
     }
     *stelle = "Umgebungsblock (eigener Code, kein Windows-Aufruf)";
-    if (a->cargo_pkg_version == NULL && a->cargo_manifest_dir == NULL) {
+    if (a->profil == SB_PROFIL_SHELL) {
+        i = a->umgebung == 0 && a->cargo_pkg_version == NULL && a->cargo_manifest_dir == NULL &&
+            sb_umgebung_bauen_shell(k, umgebung, SB_UMGEBUNG_ZEICHEN, a->shell_pfade);
+    } else if (a->cargo_pkg_version == NULL && a->cargo_manifest_dir == NULL) {
         i = sb_umgebung_bauen(k, umgebung, SB_UMGEBUNG_ZEICHEN, a->ordner, a->umgebung);
     } else {
         i = a->umgebung == 0 && sb_umgebung_bauen_rust(k, umgebung, SB_UMGEBUNG_ZEICHEN, a->cargo_pkg_version,
@@ -594,7 +623,7 @@ static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE j
                                    NULL, NULL) ||
         !UpdateProcThreadAttribute(liste, 0, PROC_THREAD_ATTRIBUTE_HANDLE_LIST, erben,
                                    (std_ein == std_aus) ? sizeof(HANDLE) : sizeof erben, NULL, NULL) ||
-        (!a->kinder_erlaubt_nur_test &&
+        (!kinder &&
          !UpdateProcThreadAttribute(liste, 0, PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY, &kind_richtlinie,
                                     sizeof kind_richtlinie, NULL, NULL))) {
         *fehler = GetLastError();
@@ -612,7 +641,7 @@ static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE j
     if (CreateProcessW(a->programm, zeile, NULL, NULL, TRUE,
                        EXTENDED_STARTUPINFO_PRESENT | CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT |
                            /* ohne Konsole: conhost waere ein Kind und der Start scheitert (0xC0000142, M0) */
-                           (a->kinder_erlaubt_nur_test ? CREATE_NO_WINDOW : DETACHED_PROCESS),
+                           (kinder ? CREATE_NO_WINDOW : DETACHED_PROCESS),
                        umgebung, a->ordner, &si.StartupInfo, pi)) {
         *stelle = "AssignProcessToJobObject";
         if (AssignProcessToJobObject(job, pi->hProcess)) {
@@ -934,6 +963,8 @@ int sb_baum_leeren(const wchar_t *ordner, const wchar_t *ausser, int selbst, cha
 #define SB_PRUEF_TAKT_MS   250u      /* Gegenpruefung, weil Port-Meldungen nicht garantiert sind */
 #define SB_ENDE_FRIST_MS   10000u    /* so lange nach TerminateJobObject auf das Ende warten (PoC: 10 s) */
 
+#define SB_PLATTE_ORDNER 3   /* gezaehlte Ordner; leer = keiner. Den dritten gibt es nur im Profil shell */
+
 struct sb_lauf {
     HANDLE job;
     HANDLE port;
@@ -948,7 +979,7 @@ struct sb_lauf {
     ULONGLONG start_ms;
     Leser leser;
     /* SB-5: gemessene Ordner (leer = keiner) und Grenze in Bytes, 0 = keine */
-    wchar_t platte_ordner[2][MAX_PATH];
+    wchar_t platte_ordner[SB_PLATTE_ORDNER][MAX_PATH];
     unsigned long long platte;
     ULONGLONG platte_naechste;
 };
@@ -968,6 +999,37 @@ static void LaufSchliessen(sb_lauf *l)
     free(l);
 }
 
+/* ADR-048: Skripte schreiben, wohin sie duerfen. Deshalb zaehlt der ganze Paketordner des Containers, nicht nur
+ * <AC>\Temp, dazu die Arbeitskopie und der Laufordner. Auch was vorher darin lag, zaehlt mit: sonst koennte jeder
+ * Lauf neben Temp einen Rest ablegen, den der naechste nicht mehr sieht. */
+static int ShellPlatte(sb_lauf *l, const sb_kontext *k, const sb_auftrag *a)
+{
+    const wchar_t *weitere[2];
+    size_t l_ac;
+    int i, n = 1;
+    memset(l->platte_ordner, 0, sizeof l->platte_ordner);
+    if (k->acordner[0] == L'\0' || a->ordner == NULL) {
+        return 0;
+    }
+    wcscpy(l->platte_ordner[0], k->acordner);
+    l_ac = wcslen(k->acordner);
+    if (l_ac > 6 && _wcsicmp(k->acordner + l_ac - 3, L"\\AC") == 0) {
+        l->platte_ordner[0][l_ac - 3] = L'\0';   /* ...\Packages\<Name> */
+    }
+    weitere[0] = a->ordner;
+    weitere[1] = a->platte_auch;
+    for (i = 0; i < 2; ++i) {
+        if (weitere[i] == NULL || PfadIn(weitere[i], l->platte_ordner[0])) {
+            continue;
+        }
+        if (wcslen(weitere[i]) >= MAX_PATH) {
+            return 0;
+        }
+        wcscpy(l->platte_ordner[n++], weitere[i]);
+    }
+    return 1;
+}
+
 int sb_lauf_starten(const sb_kontext *k, const sb_auftrag *a, sb_lauf **aus, sb_ergebnis *e)
 {
     SECURITY_ATTRIBUTES sa;
@@ -975,6 +1037,7 @@ int sb_lauf_starten(const sb_kontext *k, const sb_auftrag *a, sb_lauf **aus, sb_
     PROCESS_INFORMATION pi;
     JOBOBJECT_ASSOCIATE_COMPLETION_PORT acp;
     sb_lauf *l;
+    size_t ausgabe_grenze;
 
     memset(e, 0, sizeof *e);
     memset(&pi, 0, sizeof pi);
@@ -984,8 +1047,15 @@ int sb_lauf_starten(const sb_kontext *k, const sb_auftrag *a, sb_lauf **aus, sb_
         e->startstelle = "Auftrag (Wartemodus)";
         return 0;
     }
+    ausgabe_grenze = a->ausgabe_grenze != 0 ? a->ausgabe_grenze : SB_AUSGABE_GRENZE;
+    if ((a->profil != SB_PROFIL_NACHWEIS && a->profil != SB_PROFIL_SHELL) ||
+        ausgabe_grenze > (a->profil == SB_PROFIL_SHELL ? SB_AUSGABE_MAX_SHELL : SB_AUSGABE_GRENZE)) {
+        e->startfehler = ERROR_INVALID_PARAMETER;
+        e->startstelle = "Auftrag (Profil)";
+        return 0;
+    }
     l = (sb_lauf *)calloc(1, sizeof *l);
-    e->ausgabe = (char *)calloc(1, SB_AUSGABE_GRENZE + 1);
+    e->ausgabe = (char *)calloc(1, ausgabe_grenze + 1);
     if (l == NULL || e->ausgabe == NULL) {
         free(l);
         e->startfehler = ERROR_NOT_ENOUGH_MEMORY;
@@ -1003,6 +1073,12 @@ int sb_lauf_starten(const sb_kontext *k, const sb_auftrag *a, sb_lauf **aus, sb_
         if (a->ordner != NULL && wcslen(a->ordner) < MAX_PATH && !PfadIn(a->ordner, k->actemp)) {
             wcscpy(l->platte_ordner[1], a->ordner);
         }
+    }
+    if (a->platte > 0 && a->profil == SB_PROFIL_SHELL && !ShellPlatte(l, k, a)) {
+        free(l);
+        e->startfehler = ERROR_INVALID_PARAMETER;
+        e->startstelle = "Auftrag (Plattengrenze)";
+        return 0;
     }
     sa.nLength = sizeof sa;
     sa.lpSecurityDescriptor = NULL;
@@ -1046,7 +1122,7 @@ int sb_lauf_starten(const sb_kontext *k, const sb_auftrag *a, sb_lauf **aus, sb_
 
     l->leser.lesen = l->lesen;
     l->leser.puffer = e->ausgabe;
-    l->leser.grenze = SB_AUSGABE_GRENZE;
+    l->leser.grenze = ausgabe_grenze;
     l->lese_thread = CreateThread(NULL, 0, LeserThread, &l->leser, 0, NULL);
     *aus = l;
     return 1;
@@ -1097,13 +1173,17 @@ static void GrenzenPruefen(sb_lauf *l, sb_ergebnis *e, int *laeuft, ULONGLONG *f
         }
     }
     if (l->platte > 0 && jetzt >= l->platte_naechste) {
-        unsigned long long a = 0, b = 0;
-        int ok = sb_belegung(l->platte_ordner[0], &a) && sb_belegung(l->platte_ordner[1], &b);
-        l->platte_naechste = jetzt + SB_PLATTE_TAKT_MS;
-        if (a + b > e->platte_max) {
-            e->platte_max = a + b;
+        unsigned long long summe = 0, teil = 0;
+        int i, ok = 1;
+        for (i = 0; ok && i < SB_PLATTE_ORDNER; ++i) {
+            ok = sb_belegung(l->platte_ordner[i], &teil);
+            summe += teil;
         }
-        if (!ok || a + b > l->platte) {
+        l->platte_naechste = jetzt + SB_PLATTE_TAKT_MS;
+        if (summe > e->platte_max) {
+            e->platte_max = summe;
+        }
+        if (!ok || summe > l->platte) {
             /* nicht messbar zaehlt wie ueberschritten (fail closed) */
             e->platte_grenze_erreicht = 1;
             e->ende = SB_ENDE_PLATTE;

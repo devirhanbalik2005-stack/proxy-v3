@@ -1,0 +1,1 @@
+{"v":3,"id":2,"op":"start","args":{"job_id":"3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f","approval_id":"task-7:approval.17","profil":"shell","kopie_id":"cccccccc-dddd-4eee-8fff-000000000000","skript_b64":"QGVjaG8gb2ZmDQplY2hvIGhhbGxvDQo=","grenzen":{"wandzeit_ms":600000,"cpu_ms":1200000,"prozesse":256,"speicher_prozess_mb":2048,"speicher_job_mb":4096},"warten":"job"}}

@@ -24,16 +24,17 @@ use crate::journal::{zeile_lesen, Zeile};
 use crate::protokoll::{
     Abbruch, Anker, Befund, Bindung, BrokerFehler, Ende, Ergebnis, FehlerCode, HelloErgebnis,
     Hex32, JobId, JournalPos, Modus, ModusErgebnis, OffenerZustand, Programmname, RecoverErgebnis,
-    RustUmgebung, Sha256Hex, StartAuftrag, Warten, Zustand, ZustandErgebnis,
+    RustUmgebung, Sha256Hex, ShellGrenzen, ShellZustand, StartAuftrag, Warten, Zustand,
+    ZustandErgebnis,
 };
 
 pub const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 pub const KONFIG: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 /// Broker- und Protokollversion, die das Modell in `hello` meldet.
-pub const BROKER: &str = "0.5.0";
-pub const PROTO: u32 = 2;
+pub const BROKER: &str = "0.7.0";
+pub const PROTO: u32 = 3;
 /// Version, ab der der Broker die Rust-Kette kennt (T-1b).
-pub const BROKER_RUST: &str = "0.6.0";
+pub const BROKER_RUST: &str = "0.7.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum M {
@@ -637,6 +638,11 @@ impl SandboxDienst for TestBroker {
             offener_zustand: m.offener_zustand,
             befund: m.befund,
             befund_sha256: m.befund_sha256,
+            shell: ShellZustand {
+                verfuegbar: false,
+                grund: "nicht konfiguriert".into(),
+                grenzen: ShellGrenzen::default(),
+            },
             programme: self
                 .programme
                 .iter()

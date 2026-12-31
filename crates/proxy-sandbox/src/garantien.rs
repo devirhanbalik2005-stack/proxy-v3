@@ -1,7 +1,7 @@
 //! Garantietabelle des Harness (B-2, Variante B, ADR-016).
 //!
-//! Der Harness führt eine feste Tabelle, gebunden an Backend, Protokollversion und
-//! Broker-Version. Sie meldet für jede Garantie `ENFORCED` (mit CI-Belegen) oder
+//! Der Harness führt feste Tabellen, gebunden an Backend, Protokollversion, Broker-Version und
+//! ab psb/3 an das Profil (ADR-048: `nachweis` oder `shell`). Sie meldet für jede Garantie `ENFORCED` (mit CI-Belegen) oder
 //! `NOT_SUPPORTED` (mit Grund). Die Tabelle setzt nichts durch; sie lässt Läufe nur zu
 //! oder lehnt sie vor jedem Zustandswechsel ab (fail closed):
 //! - unbekannte Broker- oder Protokollversion: alles `NOT_SUPPORTED`;
@@ -14,7 +14,7 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
-use crate::protokoll::Sha256Hex;
+use crate::protokoll::{Profil, Sha256Hex};
 
 /// Backend des Windows-Brokers (AppContainer und Job-Objekt).
 pub const BACKEND_WINDOWS: &str = "windows-appcontainer";
@@ -150,6 +150,25 @@ pub const MINDESTGARANTIEN: &[Garantie] = &[
 /// Zusätzlich verlangt bei jeder GCC-Kette.
 pub const KETTE_ZUSAETZLICH: &[Garantie] = &[Garantie::KettenordnerPruefung];
 
+/// Mindestgarantien im Profil `shell` (ADR-048). Es entfallen Kindprozesse, Programm-Allowlist und die Prüfung
+/// des Kettenordners.
+pub const MINDESTGARANTIEN_SHELL: &[Garantie] = &[
+    Garantie::NetzIpv4Extern,
+    Garantie::NetzLoopback,
+    Garantie::NetzUdp,
+    Garantie::NetzDns,
+    Garantie::SchreibenAusserhalb,
+    Garantie::LinkAusbruch,
+    Garantie::SpeicherProzess,
+    Garantie::SpeicherJob,
+    Garantie::CpuZeit,
+    Garantie::Wandzeit,
+    Garantie::Prozessanzahl,
+    Garantie::Ausgabelimit,
+    Garantie::Plattengrenze,
+    Garantie::AbbruchBeiVerbindungsverlust,
+];
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Eintrag {
@@ -162,7 +181,7 @@ pub struct Eintrag {
     /// Bei `NOT_SUPPORTED`: warum.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub grund: Option<String>,
-    /// CI-Belege: `e2e:<ID>`, `gcc:<ID>` oder `ctest:<ID>`.
+    /// CI-Belege: `e2e:<ID>`, `gcc:<ID>`, `ctest:<ID>` oder `shell:<ID>`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub belege: Vec<String>,
 }
@@ -173,6 +192,10 @@ struct Tabelle {
     backend: String,
     proto: u32,
     broker: String,
+    /// Ab psb/3 `nachweis` oder `shell`. Fehlt bei psb/2: diese Broker kannten nur `nachweis`, und ihre
+    /// Prüfsummen bleiben so gleich.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    profil: Option<Profil>,
     tabelle_version: u32,
     eintraege: Vec<Eintrag>,
 }
@@ -191,6 +214,7 @@ pub struct Garantien {
     pub backend: String,
     pub proto: u32,
     pub broker: String,
+    pub profil: Option<Profil>,
     /// 0, wenn die Tabelle die Gegenstelle nicht kennt (alles `NOT_SUPPORTED`).
     pub tabelle_version: u32,
     pub eintraege: Vec<Eintrag>,
@@ -209,6 +233,7 @@ impl Garantien {
             backend: t.backend,
             proto: t.proto,
             broker: t.broker,
+            profil: t.profil,
             tabelle_version: t.tabelle_version,
             eintraege: t.eintraege,
             sha256,
@@ -221,6 +246,7 @@ impl Garantien {
             backend: backend.into(),
             proto,
             broker: broker.into(),
+            profil: None,
             tabelle_version: 0,
             eintraege: Garantie::ALLE
                 .iter()
@@ -251,6 +277,7 @@ impl Garantien {
             backend: self.backend,
             proto: self.proto,
             broker: self.broker,
+            profil: self.profil,
             tabelle_version: self.tabelle_version,
             eintraege: self.eintraege,
         })
@@ -258,14 +285,18 @@ impl Garantien {
 
     /// Nachweis für das Ereignis `sandbox.angefordert` (F-3, additives Feld `garantien`).
     pub fn nachweis(&self, verlangt: &[Garantie]) -> serde_json::Value {
-        serde_json::json!({
+        let mut n = serde_json::json!({
             "backend": self.backend,
             "proto": self.proto,
             "broker": self.broker,
             "tabelle_version": self.tabelle_version,
             "sha256": self.sha256.as_str(),
             "verlangt": verlangt.iter().map(|g| g.to_string()).collect::<Vec<_>>(),
-        })
+        });
+        if let Some(p) = self.profil {
+            n["profil"] = serde_json::json!(p);
+        }
+        n
     }
 }
 
@@ -275,16 +306,23 @@ fn tabellen() -> Vec<Tabelle> {
     d.tabellen
 }
 
-/// Tabelle für eine Gegenstelle. Unbekannte Kombination oder kein Backend: alles
+/// Tabelle des Profils `nachweis` für eine Gegenstelle. Unbekannte Kombination oder kein Backend: alles
 /// `NOT_SUPPORTED` mit Grund.
 pub fn garantien(backend: &str, proto: u32, broker: &str) -> Garantien {
+    garantien_im_profil(backend, proto, broker, Profil::Nachweis)
+}
+
+/// Tabelle eines Profils. Belege des einen Profils gelten nie für das andere (ADR-048).
+pub fn garantien_im_profil(backend: &str, proto: u32, broker: &str, profil: Profil) -> Garantien {
     if backend != BACKEND_WINDOWS {
         return Garantien::unbekannt(backend, proto, broker, "kein Backend");
     }
-    match tabellen()
-        .into_iter()
-        .find(|t| t.backend == backend && t.proto == proto && t.broker == broker)
-    {
+    match tabellen().into_iter().find(|t| {
+        t.backend == backend
+            && t.proto == proto
+            && t.broker == broker
+            && t.profil.unwrap_or(Profil::Nachweis) == profil
+    }) {
         Some(t) => Garantien::aus(t),
         None => Garantien::unbekannt(
             backend,
@@ -325,6 +363,7 @@ mod tests {
     const PSB_H: &str = include_str!("../../../broker/include/psb.h");
     const E2E_RS: &str = include_str!("../tests/e2e.rs");
     const E2E_GCC_RS: &str = include_str!("../tests/e2e_gcc.rs");
+    const E2E_SHELL_RS: &str = include_str!("../tests/e2e_shell.rs");
     const C_TESTS: [&str; 2] = [
         include_str!("../../../broker/tests/test_appcontainer.c"),
         include_str!("../../../broker/tests/test_psb_win.c"),
@@ -352,6 +391,51 @@ mod tests {
             "Broker {v} ohne Eintrag in garantien/tabellen.json: Tabelle nachziehen (ADR-016)"
         );
         assert_eq!(g.broker, v);
+        assert_eq!(pruefen(&g, MINDESTGARANTIEN), Ok(()));
+        assert_eq!(pruefen(&g, KETTE_ZUSAETZLICH), Ok(()));
+        let s = garantien_im_profil(
+            BACKEND_WINDOWS,
+            crate::protokoll::VERSION,
+            &v,
+            Profil::Shell,
+        );
+        assert!(s.tabelle_version >= 1);
+        assert_eq!(pruefen(&s, MINDESTGARANTIEN_SHELL), Ok(()));
+    }
+
+    /// ADR-048: `shell` erfüllt die Mindestgarantien von `nachweis` nie, belegt nichts mit dessen Tests, und
+    /// psb/2-Broker haben keine Shell.
+    #[test]
+    fn profile_getrennt() {
+        let s = garantien_im_profil(BACKEND_WINDOWS, 3, "0.7.0", Profil::Shell);
+        let f = pruefen(&s, MINDESTGARANTIEN).expect_err("Kindprozesse und Allowlist fehlen");
+        assert!(
+            f.contains("Kindprozesse") && f.contains("ProgrammAllowlist"),
+            "{f}"
+        );
+        assert!(pruefen(&s, KETTE_ZUSAETZLICH).is_err());
+        for e in &s.eintraege {
+            assert!(e.belege.iter().all(|b| b.starts_with("shell:")), "{e:?}");
+        }
+        let n = garantien(BACKEND_WINDOWS, 3, "0.7.0");
+        assert!(n
+            .eintraege
+            .iter()
+            .flat_map(|e| &e.belege)
+            .all(|b| !b.starts_with("shell:")));
+        assert_ne!(n.sha256, s.sha256);
+        assert_eq!(s.nachweis(&[])["profil"], "shell");
+        assert_eq!(n.nachweis(&[])["profil"], "nachweis");
+        for v in ["0.5.0", "0.6.0"] {
+            let g = garantien_im_profil(BACKEND_WINDOWS, 2, v, Profil::Shell);
+            assert_eq!(g.tabelle_version, 0);
+        }
+        // Mindestgarantien von shell = die von nachweis ohne die zwei, die dort entfallen
+        let soll: Vec<_> = MINDESTGARANTIEN
+            .iter()
+            .filter(|g| !matches!(g, Garantie::Kindprozesse | Garantie::ProgrammAllowlist))
+            .collect();
+        assert_eq!(soll, MINDESTGARANTIEN_SHELL.iter().collect::<Vec<_>>());
     }
 
     /// T-2: Jede Tabelle enthält jede Garantie genau einmal in fester Reihenfolge,
@@ -379,9 +463,13 @@ mod tests {
             // Kombination eindeutig
             let gleich = ts
                 .iter()
-                .filter(|u| u.backend == t.backend && u.proto == t.proto && u.broker == t.broker)
+                .filter(|u| {
+                    (&u.backend, u.proto, &u.broker, u.profil)
+                        == (&t.backend, t.proto, &t.broker, t.profil)
+                })
                 .count();
             assert_eq!(gleich, 1, "doppelte Tabelle {}/{}", t.broker, t.proto);
+            assert_eq!(t.profil.is_some(), t.proto >= 3, "Profil ab psb/3 Pflicht");
         }
     }
 
@@ -397,6 +485,7 @@ mod tests {
                     let gefunden = match art {
                         "e2e" => E2E_RS.contains(&format!("\"{id} ok")),
                         "gcc" => E2E_GCC_RS.contains(&format!("\"{id} ok")),
+                        "shell" => E2E_SHELL_RS.contains(&format!("\"{id}\"")),
                         "ctest" => C_TESTS.iter().any(|c| c.contains(id)),
                         _ => panic!("{}: unbekannte Belegart {art}", e.garantie),
                     };
@@ -412,6 +501,7 @@ mod tests {
         for g in [
             garantien(BACKEND_WINDOWS, 2, "9.9.9"),
             garantien(BACKEND_WINDOWS, 3, "0.5.0"),
+            garantien(BACKEND_WINDOWS, 2, "0.7.0"),
             garantien(BACKEND_KEINS, 2, "0.5.0"),
             garantien("anderes", 2, "0.5.0"),
         ] {

@@ -22,6 +22,8 @@ extern "C" {
 #define PSB_SPERRE_NAME      L"broker.lock"
 #define PSB_LAUF_PRAEFIX     L"lauf_"
 #define PSB_KETTE_PRAEFIX    L"kette_"           /* AP 4: Arbeitsordner einer Kette */
+#define PSB_KOPIE_PRAEFIX    L"kopie_"           /* ADR-048: Arbeitskopie in shell.kopie_basis */
+#define PSB_SKRIPT_NAME      L"proxy.cmd"        /* ADR-048: Skript des Auftrags im Laufordner */
 #define PSB_PIPE_PRAEFIX     L"\\\\.\\pipe\\proxy-psb-"
 
 /* Rechte, die ein AppContainer an einem Programm oder dessen Ordner NICHT haben darf. */
@@ -45,6 +47,15 @@ int psb_win_zustand_pruefen(const wchar_t *zustand_basis, char *fehler, size_t f
 /* Arbeitsordner: existiert, Ordner, kein Reparse Point, kanonischer Pfad gleich, Platz fuer
  * \lauf_<job_id>. 1 = in Ordnung. */
 int psb_win_arbeit_pruefen(const wchar_t *arbeit_basis, char *fehler, size_t fehler_n);
+
+/* ADR-048: Ordner des Profils shell. kopie_basis besteht, ist kein Link und liegt nicht in <AC>\Temp (das der
+ * Broker leert); jeder Ordner aus shell.pfade besteht, ist kein Link und gibt AppContainern keine Schreibrechte.
+ * 1 = in Ordnung. */
+int psb_win_shell_pruefen(const sb_konfig *k, const sb_kontext *kx, char *fehler, size_t fehler_n);
+
+/* ADR-048, Punkt 8: laeuft cmd.exe im Container mit den Grenzen des Profils shell, und geht dort NUL zum Lesen und
+ * Schreiben auf? Aendert keine Rechte. Nur aufrufen, wenn kein Lauf aktiv ist. 1 = ja. */
+int psb_win_shell_probe(const sb_konfig *k, const sb_kontext *kx, char *fehler, size_t fehler_n);
 
 /* SB-7/SB-4: Reste frueherer Laeufe entfernen (<AC>\Temp, arbeit_basis), ohne Reparse Points zu folgen.
  * behalten (darf NULL sein): Eintrag in arbeit_basis, der bleibt (Ordner der offenen Kette, AP 4); andere

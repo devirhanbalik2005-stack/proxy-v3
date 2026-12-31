@@ -170,12 +170,18 @@ static int Zahl(const wchar_t *w, unsigned long long min, unsigned long long max
 /* ------------------------------------------------------------------------------------------ */
 enum {
     S_VERSION, S_NAME, S_SID, S_TOOLCHAIN, S_ARBEIT, S_ZUSTAND, S_WANDZEIT, S_CPU, S_PROZESSE, S_SPEICHER_P,
-    S_SPEICHER_J, S_PLATTE, S_ANZAHL
+    S_SPEICHER_J, S_PLATTE,
+    /* ADR-048: Profil shell, alle oder keiner */
+    S_SH_KOPIE, S_SH_PFADE, S_SH_WANDZEIT, S_SH_CPU, S_SH_PROZESSE, S_SH_SPEICHER_P, S_SH_SPEICHER_J, S_SH_PLATTE,
+    S_SH_AUSGABE, S_ANZAHL
 };
+#define S_PFLICHT S_SH_KOPIE   /* alle davor sind immer Pflicht */
 
 static const wchar_t *const SCHLUESSEL[S_ANZAHL] = {
     L"version", L"container_name", L"erwartete_sid", L"toolchain", L"arbeit_basis", L"zustand_basis",
-    L"wandzeit_ms", L"cpu_ms", L"prozesse", L"speicher_prozess_mb", L"speicher_job_mb", L"platte_mb"};
+    L"wandzeit_ms", L"cpu_ms", L"prozesse", L"speicher_prozess_mb", L"speicher_job_mb", L"platte_mb",
+    L"shell.kopie_basis", L"shell.pfade", L"shell.wandzeit_ms", L"shell.cpu_ms", L"shell.prozesse",
+    L"shell.speicher_prozess_mb", L"shell.speicher_job_mb", L"shell.platte_mb", L"shell.ausgabe_kb"};
 
 /* ------------------------------------------------------------------------------------------ */
 /* Allowlist (PE-6)                                                                           */
@@ -308,6 +314,115 @@ static int Kopie(wchar_t *ziel, size_t n, const wchar_t *quelle)
     return 1;
 }
 
+/* Zerlegt shell.pfade und ruft fuer jeden Ordner die Pruefung auf. verboten: Ordner, mit denen sich keiner
+ * ueberschneiden darf (NULL = nur die Form pruefen). */
+static int ShellPfade(const wchar_t *wert, const wchar_t *const *verboten, int verboten_n)
+{
+    wchar_t p[MAX_PATH];
+    int anzahl = 0, i;
+    if (wcslen(wert) >= SB_SHELL_PFADE_ZEICHEN) {
+        return 0;
+    }
+    for (;;) {
+        size_t l = wcscspn(wert, L";");
+        if (l == 0 || l >= MAX_PATH || ++anzahl > SB_SHELL_MAX_PFADE) {
+            return 0;
+        }
+        wmemcpy(p, wert, l);
+        p[l] = L'\0';
+        if (!sb_pfad_gueltig(p)) {
+            return 0;
+        }
+        for (i = 0; i < verboten_n; ++i) {
+            if (sb_pfad_in(p, verboten[i]) || sb_pfad_in(verboten[i], p)) {
+                return 0;
+            }
+        }
+        if (wert[l] == L'\0') {
+            return 1;
+        }
+        wert += l + 1;
+    }
+}
+
+/* ADR-048: Schluessel shell.* */
+static int ShellWert(sb_shell_konfig *sh, int s, const wchar_t *wert)
+{
+    unsigned long long zahl = 0;
+    switch (s) {
+    case S_SH_KOPIE:
+        return sb_pfad_gueltig(wert) && Kopie(sh->kopie_basis, MAX_PATH, wert);
+    case S_SH_PFADE:
+        return ShellPfade(wert, NULL, 0) && Kopie(sh->pfade, SB_SHELL_PFADE_ZEICHEN, wert);
+    case S_SH_WANDZEIT:
+        sh->wandzeit_ms = Zahl(wert, 1000ULL, 3600000ULL, &zahl) ? (DWORD)zahl : 0;
+        return sh->wandzeit_ms != 0;
+    case S_SH_CPU:
+        sh->cpu_ms = Zahl(wert, 1000ULL, 3600000ULL, &zahl) ? (DWORD)zahl : 0;
+        return sh->cpu_ms != 0;
+    case S_SH_PROZESSE:
+        sh->prozesse = Zahl(wert, 2ULL, SB_SHELL_MAX_PROZESSE, &zahl) ? (DWORD)zahl : 0;
+        return sh->prozesse != 0;
+    case S_SH_SPEICHER_P:
+        sh->speicher_prozess = Zahl(wert, 16ULL, 65536ULL, &zahl) ? (SIZE_T)zahl * SB_MB : 0;
+        return sh->speicher_prozess != 0;
+    case S_SH_SPEICHER_J:
+        sh->speicher_job = Zahl(wert, 16ULL, 262144ULL, &zahl) ? (SIZE_T)zahl * SB_MB : 0;
+        return sh->speicher_job != 0;
+    case S_SH_PLATTE:
+        sh->platte = Zahl(wert, 16ULL, 1048576ULL, &zahl) ? zahl * 1024ULL * 1024ULL : 0;
+        return sh->platte != 0;
+    default: /* S_SH_AUSGABE */
+        sh->ausgabe = Zahl(wert, 16ULL, 1024ULL, &zahl) ? (size_t)zahl * 1024 : 0;
+        return sh->ausgabe != 0;
+    }
+}
+
+/* ADR-048: Abschnitt shell.* als Ganzes. gesehen: Schluessel ab S_PFLICHT. */
+static int ShellPruefen(sb_konfig *k, const int *gesehen, char *fehler, size_t fn)
+{
+    const wchar_t *schreibbar[3];
+    int i, anzahl = 0;
+    for (i = S_PFLICHT; i < S_ANZAHL; ++i) {
+        anzahl += gesehen[i];
+    }
+    if (anzahl == 0) {
+        return 1;
+    }
+    for (i = S_PFLICHT; i < S_ANZAHL; ++i) {
+        if (!gesehen[i]) {
+            Meldung(fehler, fn, "Schluessel %ls fehlt (shell.* nur ganz oder gar nicht)", SCHLUESSEL[i]);
+            return 0;
+        }
+    }
+    if (k->shell.speicher_job < k->shell.speicher_prozess) {
+        Meldung(fehler, fn, "shell.speicher_job_mb ist kleiner als shell.speicher_prozess_mb");
+        return 0;
+    }
+    schreibbar[0] = k->arbeit_basis;
+    schreibbar[1] = k->zustand_basis;
+    schreibbar[2] = k->toolchain;
+    for (i = 0; i < 3; ++i) {
+        if (sb_pfad_in(k->shell.kopie_basis, schreibbar[i]) || sb_pfad_in(schreibbar[i], k->shell.kopie_basis)) {
+            Meldung(fehler, fn, "shell.kopie_basis ueberschneidet sich mit arbeit_basis, zustand_basis oder toolchain");
+            return 0;
+        }
+    }
+    for (i = 0; i < k->programme_n; ++i) {
+        if (sb_pfad_in(k->programm_pfad[i], k->shell.kopie_basis)) {
+            Meldung(fehler, fn, "Programm %ls liegt in shell.kopie_basis", k->programm_name[i]);
+            return 0;
+        }
+    }
+    schreibbar[2] = k->shell.kopie_basis;
+    if (!ShellPfade(k->shell.pfade, schreibbar, 3)) {
+        Meldung(fehler, fn, "shell.pfade ueberschneidet sich mit arbeit_basis, zustand_basis oder shell.kopie_basis");
+        return 0;
+    }
+    k->shell.vorhanden = 1;
+    return 1;
+}
+
 static int Zeile(sb_konfig *k, int *gesehen, wchar_t *z, unsigned zeilennr, char *fehler, size_t fn)
 {
     wchar_t *gleich, *schluessel, *wert, *ende;
@@ -358,6 +473,13 @@ static int Zeile(sb_konfig *k, int *gesehen, wchar_t *z, unsigned zeilennr, char
     if (*wert == L'\0') {
         Meldung(fehler, fn, "Zeile %u: Wert fehlt", zeilennr);
         return 0;
+    }
+    if (s >= S_PFLICHT) {
+        if (!ShellWert(&k->shell, s, wert)) {
+            Meldung(fehler, fn, "Zeile %u: %ls ungueltig oder ausserhalb des Bereichs", zeilennr, SCHLUESSEL[s]);
+            return 0;
+        }
+        return 1;
     }
     switch (s) {
     case S_VERSION:
@@ -504,7 +626,7 @@ int sb_konfig_aus_text(const char *text, size_t laenge, sb_konfig *k, char *fehl
         }
         z = nl + 1;
     }
-    for (i = 0; i < S_ANZAHL; ++i) {
+    for (i = 0; i < S_PFLICHT; ++i) {
         if (!gesehen[i]) {
             Meldung(fehler, fehler_n, "Schluessel %ls fehlt", SCHLUESSEL[i]);
             goto ende;
@@ -527,6 +649,9 @@ int sb_konfig_aus_text(const char *text, size_t laenge, sb_konfig *k, char *fehl
             Meldung(fehler, fehler_n, "Programm %ls liegt in arbeit_basis oder zustand_basis", k->programm_name[i]);
             goto ende;
         }
+    }
+    if (!ShellPruefen(k, gesehen, fehler, fehler_n)) {
+        goto ende;
     }
     ok = 1;
     Meldung(fehler, fehler_n, "in Ordnung");
@@ -638,11 +763,96 @@ void sb_konfig_auftrag(const sb_konfig *k, sb_auftrag *a, const wchar_t *ordner)
     a->platte = k->platte;
 }
 
+int sb_shell_programm(wchar_t *aus, size_t n)
+{
+    static const wchar_t datei[] = L"\\cmd.exe";
+    UINT l;
+    if (aus == NULL || n <= sizeof datei / sizeof datei[0]) {
+        return 0;
+    }
+    l = GetSystemDirectoryW(aus, (UINT)n);
+    if (l == 0 || l + sizeof datei / sizeof datei[0] > n) {
+        aus[0] = L'\0';
+        return 0;
+    }
+    wcscpy(aus + l, datei);
+    return sb_pfad_gueltig(aus);
+}
+
+int sb_konfig_auftrag_shell(const sb_konfig *k, sb_auftrag *a, const wchar_t *programm, const wchar_t *ordner)
+{
+    memset(a, 0, sizeof *a);
+    if (!k->shell.vorhanden) {
+        return 0;
+    }
+    a->profil = SB_PROFIL_SHELL;
+    a->programm = programm;
+    a->ordner = ordner;
+    a->wandzeit_ms = k->shell.wandzeit_ms;
+    a->cpu_ms = k->shell.cpu_ms;
+    a->prozesse = k->shell.prozesse;
+    a->speicher_prozess = k->shell.speicher_prozess;
+    a->speicher_job = k->shell.speicher_job;
+    a->platte = k->shell.platte;
+    a->ausgabe_grenze = k->shell.ausgabe;
+    a->shell_pfade = k->shell.pfade;
+    a->warten = SB_WARTEN_HAUPTPROZESS;
+    return 1;
+}
+
+/* ADR-048: Was nur im Profil shell gilt. Danach laufen dieselben Pruefungen wie im Profil nachweis, mit den
+ * Obergrenzen des Abschnitts shell.*. */
+static int ShellAuftragPruefen(const sb_konfig *k, const sb_auftrag *a, char *fehler, size_t fn)
+{
+    wchar_t cmd[MAX_PATH];
+    if (!k->shell.vorhanden) {
+        Meldung(fehler, fn, "die Konfiguration hat kein Profil shell");
+        return 0;
+    }
+    if (!sb_shell_programm(cmd, MAX_PATH) || a->programm == NULL || _wcsicmp(a->programm, cmd) != 0) {
+        Meldung(fehler, fn, "im Profil shell startet nur cmd.exe aus dem Systemordner");
+        return 0;
+    }
+    if (a->shell_pfade == NULL || wcscmp(a->shell_pfade, k->shell.pfade) != 0) {
+        Meldung(fehler, fn, "Ordner fuer PATH weichen von shell.pfade ab");
+        return 0;
+    }
+    if (a->ausgabe_grenze == 0 || a->ausgabe_grenze > k->shell.ausgabe) {
+        Meldung(fehler, fn, "Ausgabegrenze ausserhalb der Obergrenze");
+        return 0;
+    }
+    if (a->cargo_pkg_version != NULL || a->cargo_manifest_dir != NULL) {
+        Meldung(fehler, fn, "Umgebungswerte gibt es nur in der Rust-Kette");
+        return 0;
+    }
+    return 1;
+}
+
 int sb_auftrag_pruefen(const sb_konfig *k, const sb_auftrag *a, char *fehler, size_t fehler_n)
 {
+    sb_konfig grenzen;
     int i;
     if (k == NULL || a == NULL) {
         Meldung(fehler, fehler_n, "kein Auftrag");
+        return 0;
+    }
+    if (a->profil == SB_PROFIL_SHELL) {
+        if (!ShellAuftragPruefen(k, a, fehler, fehler_n)) {
+            return 0;
+        }
+        memset(&grenzen, 0, sizeof grenzen);
+        grenzen.wandzeit_ms = k->shell.wandzeit_ms;
+        grenzen.cpu_ms = k->shell.cpu_ms;
+        grenzen.prozesse = k->shell.prozesse;
+        grenzen.speicher_prozess = k->shell.speicher_prozess;
+        grenzen.speicher_job = k->shell.speicher_job;
+        grenzen.platte = k->shell.platte;
+        k = &grenzen;
+    } else if (a->profil != SB_PROFIL_NACHWEIS) {
+        Meldung(fehler, fehler_n, "unbekanntes Profil");
+        return 0;
+    } else if (a->ausgabe_grenze != 0 || a->shell_pfade != NULL || a->platte_auch != NULL) {
+        Meldung(fehler, fehler_n, "Felder des Profils shell im Profil nachweis");
         return 0;
     }
     if (!sb_pfad_gueltig(a->programm) || !sb_pfad_gueltig(a->ordner)) {
@@ -660,7 +870,7 @@ int sb_auftrag_pruefen(const sb_konfig *k, const sb_auftrag *a, char *fehler, si
         return 0;
     }
     if (a->kinder_erlaubt_nur_test != 0) {
-        Meldung(fehler, fehler_n, "Kindprozesse sind im Broker immer gesperrt (ADR-012)");
+        Meldung(fehler, fehler_n, "Kindprozesse sind im Broker immer gesperrt (ADR-012); das Testfeld gilt hier nie");
         return 0;
     }
     if (a->wandzeit_ms == 0 || a->wandzeit_ms > k->wandzeit_ms) {

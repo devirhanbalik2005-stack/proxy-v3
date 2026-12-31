@@ -44,6 +44,14 @@ extern "C" {
 #define SB_NAME_ZEICHEN     64                         /* AppContainer-Name, ohne Nullzeichen */
 #define SB_CARGO_WERT_ZEICHEN 128                      /* T-1b: CARGO_PKG_VERSION, CARGO_MANIFEST_DIR */
 
+#define SB_AUSGABE_MAX_SHELL ((size_t)1024 * 1024)     /* ADR-048: Obergrenze der Ausgabe im Profil shell */
+
+/* ADR-048: Profil eines Laufs. 0 ist das strenge Profil; jeder andere unbekannte Wert wird abgelehnt. */
+typedef enum {
+    SB_PROFIL_NACHWEIS = 0,       /* Kindprozesse gesperrt (ADR-012), Allowlist, Einzelschritte */
+    SB_PROFIL_SHELL = 1           /* Kindprozesse erlaubt; Startprogramm nur cmd.exe aus dem Systemordner */
+} sb_profil;
+
 /* Worauf das Warten endet (Paket 2). Beide Modi beenden am Ende ALLE Prozesse des Jobs. */
 typedef enum {
     SB_WARTEN_HAUPTPROZESS = 0,   /* wie im PoC: Ende des Hauptprozesses, Restprozesse werden beendet */
@@ -89,7 +97,7 @@ typedef struct {
     sb_warten warten;                           /* 0 = wie im PoC */
     /* S-1 (ADR-012): 0 = Kindprozesse gesperrt (CHILD_PROCESS_RESTRICTED, ohne Konsole). 1 nur fuer
      * test_appcontainer (Gegenproben K6a/K7/K8 der Job-Grenzen). Der Broker setzt das Feld nie; es ist
-     * weder ueber psb/2 noch ueber die Konfiguration erreichbar. */
+     * weder ueber das Protokoll noch ueber die Konfiguration erreichbar. */
     int kinder_erlaubt_nur_test;
     /* SB-5: Grenze fuer die Belegung von Arbeitsordner + <AC>\Temp in Bytes; 0 = keine (nur Tests). */
     unsigned long long platte;
@@ -97,6 +105,11 @@ typedef struct {
      * (dann bleibt der Umgebungsblock wie bisher). Regeln: sb_umgebung_bauen_rust. */
     const wchar_t *cargo_pkg_version;
     const wchar_t *cargo_manifest_dir;
+    /* ADR-048: nur sb_konfig_auftrag_shell setzt SB_PROFIL_SHELL. */
+    sb_profil profil;
+    const wchar_t *shell_pfade;                 /* nur shell: Ordner fuer PATH, mit ';' getrennt */
+    size_t ausgabe_grenze;                      /* 0 = SB_AUSGABE_GRENZE; mehr nur im Profil shell */
+    const wchar_t *platte_auch;                 /* nur shell: weiterer Ordner, der zur Plattengrenze zaehlt */
 } sb_auftrag;
 
 typedef struct {
@@ -105,7 +118,7 @@ typedef struct {
     const char *startstelle;                    /* wo der Start scheiterte */
     DWORD exitcode;
     int wandzeit_ueberschritten;
-    char *ausgabe;                              /* stdout+stderr, hoechstens SB_AUSGABE_GRENZE Bytes */
+    char *ausgabe;                              /* stdout+stderr, hoechstens ausgabe_grenze Bytes */
     size_t ausgabe_laenge;
     unsigned long long ausgabe_gesamt;
     int ausgabe_gekuerzt;
@@ -163,6 +176,9 @@ int sb_umgebung_bauen(const sb_kontext *k, wchar_t *block, size_t n, const wchar
  * im Code. Werte: 1..128 Zeichen [A-Za-z0-9._+/-], ohne "..", nicht mit '/' am Anfang; sonst 0. */
 int sb_umgebung_bauen_rust(const sb_kontext *k, wchar_t *block, size_t n, const wchar_t *cargo_pkg_version,
                            const wchar_t *cargo_manifest_dir);
+
+/* ADR-048: Block von Modus 0, aber PATH=<pfade>;<System32>;<Windows>, ohne die Toolchain der Einzelschritte. */
+int sb_umgebung_bauen_shell(const sb_kontext *k, wchar_t *block, size_t n, const wchar_t *pfade);
 
 /* Haengt ein Argument so an eine Befehlszeile an, dass CommandLineToArgvW und die C-Laufzeit es
  * unveraendert zuruecklesen (Paket 2, B-3). Leere Argumente und Argumente mit Leerzeichen, Tab,

@@ -1,4 +1,4 @@
-//! End-to-End-Tests: Rust-Harness <-> echter Broker (psb/2) <-> AppContainer (AP 3, Schritt 3.7,
+//! End-to-End-Tests: Rust-Harness <-> echter Broker (psb/3) <-> AppContainer (AP 3, Schritt 3.7,
 //! S3-1).
 //!
 //! Laufen NUR in der Windows-CI (Job `broker-e2e`) mit einem Wegwerf-AppContainer-Profil:
@@ -93,7 +93,7 @@ fn erteilen(tm: &mut TaskManager, befund: &Befund, sha: &Sha256Hex, art: Freigab
 fn roh(broker: &Broker, tm: &TaskManager) -> Client<PipeTransport> {
     let anker = anker_lesen(tm).expect("anker").map(|a| a.anker());
     let (c, hello) = broker.verbinden(anker.as_ref()).expect("verbinden");
-    assert_eq!(hello.proto, 2);
+    assert_eq!(hello.proto, 3);
     assert!(
         matches!(hello.modus, Modus::Bereit | Modus::Recovery),
         "{:?}",
@@ -257,7 +257,7 @@ fn broker_e2e() {
         .expect("anker")
         .expect("Anker nach Genesis");
     let (mut c, hello) = broker.verbinden(Some(&anker.anker())).expect("verbinden");
-    assert_eq!(hello.proto, 2);
+    assert_eq!(hello.proto, 3);
     assert_eq!(hello.modus, Modus::Bereit);
     assert_eq!(hello.programme, vec![prog()]);
     assert_eq!(hello.broker_id, anker.broker_id.as_str());
@@ -266,7 +266,7 @@ fn broker_e2e() {
         hello.befund_sha256,
         "Befund-Text wie im Broker"
     );
-    println!("E2E-01 ok: hello psb/2, broker {}", hello.broker);
+    println!("E2E-01 ok: hello psb/3, broker {}", hello.broker);
 
     // --- E2E-02: echo und Quoting der Argumente --------------------------------------------
     let (erg, text) = lauf_text(

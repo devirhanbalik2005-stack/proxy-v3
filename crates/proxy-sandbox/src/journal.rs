@@ -8,8 +8,16 @@
 use serde_json::{Map, Value};
 
 use crate::protokoll::{
-    approval_id_gueltig, Hex32, JobId, JournalPos, Programmname, Sha256Hex, Warten,
+    approval_id_gueltig, Hex32, JobId, JournalPos, Programmname, Sha256Hex, Warten, JOURNAL_FORMAT,
+    PROGRAMM_SHELL,
 };
+
+/// Zusaetzliche Felder eines Starts im Profil `shell` (ADR-048).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellStart {
+    pub kopie_id: JobId,
+    pub skript_sha256: Sha256Hex,
+}
 
 /// Inhalt einer Journalzeile.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -31,6 +39,8 @@ pub enum Zeile {
         approval_id: String,
         programm: Programmname,
         warten: Warten,
+        /// `None` im Profil `nachweis`.
+        shell: Option<ShellStart>,
     },
     Ende {
         job_id: JobId,
@@ -203,7 +213,7 @@ pub fn zeile_lesen(text_zeile: &str, nr: u64, vor: &Sha256Hex) -> Result<Gepruef
                 if nr != 1 {
                     return Err("genesis nur in Zeile 1".into());
                 }
-                if zahl(&m, "proto")? != 2 {
+                if zahl(&m, "proto")? != u64::from(JOURNAL_FORMAT) {
                     return Err("genesis: proto ist nicht 2".into());
                 }
                 text(&m, "broker")?;
@@ -226,8 +236,33 @@ pub fn zeile_lesen(text_zeile: &str, nr: u64, vor: &Sha256Hex) -> Result<Gepruef
                 }
             }
             "start" => {
-                feldmenge(&m, &["job_id", "approval_id", "programm", "warten"])?;
+                // ADR-048: im Profil shell nennt die Zeile zusaetzlich Arbeitskopie und Skript
+                let shell = if m.contains_key("profil") {
+                    feldmenge(
+                        &m,
+                        &[
+                            "job_id",
+                            "approval_id",
+                            "programm",
+                            "warten",
+                            "profil",
+                            "kopie_id",
+                            "skript_sha256",
+                        ],
+                    )?;
+                    if text(&m, "profil")? != "shell" || text(&m, "programm")? != PROGRAMM_SHELL {
+                        return Err("start: Profil oder Programm unbekannt".into());
+                    }
+                    Some(ShellStart {
+                        kopie_id: JobId::neu(text(&m, "kopie_id")?).map_err(|e| e.0)?,
+                        skript_sha256: sha(&m, "skript_sha256")?,
+                    })
+                } else {
+                    feldmenge(&m, &["job_id", "approval_id", "programm", "warten"])?;
+                    None
+                };
                 Zeile::Start {
+                    shell,
                     job_id: job(&m)?,
                     approval_id: approval(&m)?,
                     programm: Programmname::neu(text(&m, "programm")?).map_err(|e| e.0)?,
@@ -392,6 +427,45 @@ pub(crate) mod tests {
             sha256: h1.clone(),
         };
         assert!(zeilen_pruefen(&JournalPos::leer(), &[g.clone(), s], &falsch).is_err());
+    }
+
+    /// ADR-048: Startzeile im Profil shell. Feldmenge, Profil und Programm sind fest.
+    #[test]
+    fn start_im_profil_shell() {
+        let g = genesis();
+        let h1 = Sha256Hex::von_bytes(g.as_bytes());
+        let lesen = |felder: &[(&str, Value)]| {
+            let s = zeile(2, &h1, "start", felder);
+            let ziel = JournalPos {
+                n: 2,
+                sha256: Sha256Hex::von_bytes(s.as_bytes()),
+            };
+            zeilen_pruefen(&JournalPos::leer(), &[g.clone(), s], &ziel)
+        };
+        let felder: Vec<(&str, Value)> = vec![
+            ("job_id", JOB.into()),
+            ("approval_id", "17".into()),
+            ("programm", "cmd".into()),
+            ("warten", "hauptprozess".into()),
+            ("profil", "shell".into()),
+            ("kopie_id", "cccccccc-dddd-4eee-8fff-000000000000".into()),
+            ("skript_sha256", SHA.into()),
+        ];
+        let z = lesen(&felder).expect("gueltig");
+        assert!(matches!(
+            &z[1].zeile,
+            Zeile::Start { shell: Some(s), .. } if s.skript_sha256.as_str() == SHA
+        ));
+        for i in 5..7 {
+            let mut f = felder.clone();
+            f.remove(i);
+            assert!(lesen(&f).is_err(), "ohne {}", felder[i].0);
+        }
+        for (i, wert) in [(2, "hallo"), (4, "nachweis"), (5, "x"), (6, "ab")] {
+            let mut f = felder.clone();
+            f[i].1 = wert.into();
+            assert!(lesen(&f).is_err(), "{} = {wert}", felder[i].0);
+        }
     }
 
     #[test]

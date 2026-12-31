@@ -232,7 +232,7 @@ fn gcc_einzelschritte_e2e() {
     drop(c0);
     let anker = anker_lesen(&tm).expect("anker").expect("Anker");
     let (mut c, hello) = broker.verbinden(Some(&anker.anker())).expect("verbinden");
-    assert_eq!(hello.broker, "0.6.0");
+    assert_eq!(hello.broker, "0.7.0");
     let programme: Vec<Programmname> = hello.programme.clone();
     let namen: Vec<&str> = programme.iter().map(Programmname::as_str).collect();
     for n in ["gcc", "gxx", "cc1", "cc1plus", "as", "ld"] {

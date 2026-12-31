@@ -1,7 +1,10 @@
 /*
- * psb.h - Protokoll psb/2 zwischen Rust-Harness und Sandbox-Broker (AP 3, S3-1).
+ * psb.h - Protokoll psb/3 zwischen Rust-Harness und Sandbox-Broker (AP 3, S3-1).
  *
- * psb/2 ersetzt psb/1 vollstaendig (kein Parallelbetrieb, kein Rueckfall: Downgrade-Schutz). Neu:
+ * psb/3 (ADR-048) ersetzt psb/2 vollstaendig: jeder Startauftrag nennt sein Profil. Das Journal behaelt sein
+ * Format (PSB_JOURNAL_FORMAT); vorhandene Journale gelten weiter, eine Migration ist nicht noetig.
+ *
+ * psb/2 ersetzte psb/1 vollstaendig (kein Parallelbetrieb, kein Rueckfall: Downgrade-Schutz). Damals neu:
  * Journal-Genesis nur mit Freigabe, Broker-Identitaet, Anker des Harness, Abgleich, Integritaetsmodus,
  * an Befund und Nonce gebundene Freigaben, Journalposition in jeder Antwort.
  *
@@ -23,14 +26,18 @@
 extern "C" {
 #endif
 
-#define PSB_VERSION            2
-#define PSB_BROKER_VERSION     "0.6.0"
+#define PSB_VERSION            3
+#define PSB_JOURNAL_FORMAT     2       /* genesis.proto; unveraendert seit psb/2 */
+#define PSB_BROKER_VERSION     "0.7.0"
 #define PSB_MIN_NACHRICHT      2u
 #define PSB_MAX_NACHRICHT      65536u
 #define PSB_MAX_ARGV           128     /* AP 4: ld braucht ca. 40-60 */
 #define PSB_MAX_ARG_BYTES      4096u
 #define PSB_MAX_STUECK         32768u
-#define PSB_MAX_AUSGABE        65536u
+#define PSB_MAX_AUSGABE        65536u  /* Profil nachweis */
+#define PSB_MAX_AUSGABE_SHELL  1048576u /* Profil shell: Obergrenze von shell.ausgabe_kb */
+#define PSB_MAX_PROZESSE       64u
+#define PSB_MAX_PROZESSE_SHELL 256u
 #define PSB_MAX_WARTEN_MS      30000u
 #define PSB_MAX_PROGRAMME      16
 #define PSB_MAX_ID             9007199254740991ULL   /* 2^53 - 1 */
@@ -56,6 +63,11 @@ extern "C" {
 /* T-1b (ADR-046): Rust-Kette. Nur dieses Programm startet dort, und es startet nur dort. */
 #define PSB_PROGRAMM_RUST      "rustc"
 #define PSB_UMGEBUNGSWERT_BYTES 128u
+
+/* ADR-048: Profil eines Auftrags. 0 = nicht genannt; es gibt keine Vorgabe. */
+#define PSB_PROFIL_SHELL_NAME  "shell"
+#define PSB_PROGRAMM_SHELL     "cmd"   /* Name im Journal; kein Name der Allowlist, kein Feld der Anfrage */
+typedef enum { PSB_PROFIL_KEINS = 0, PSB_PROFIL_NACHWEIS = 1, PSB_PROFIL_SHELL = 2 } psb_profil;
 
 /* Art einer Kette. Sie bestimmt Dateiarten und Programm; ohne Angabe gilt C (GCC-Einzelschritte). */
 typedef enum { PSB_KETTE_C = 0, PSB_KETTE_RUST = 1 } psb_kettenart;
@@ -162,6 +174,9 @@ typedef struct {
     int umgebung_gesetzt;
     char cargo_pkg_version[PSB_UMGEBUNGSWERT_BYTES + 1];
     char cargo_manifest_dir[PSB_UMGEBUNGSWERT_BYTES + 1];
+    /* psb/3: start.profil (Pflicht). shell: kopie_id und das Skript in daten/daten_n; programm und argv leer. */
+    psb_profil profil;
+    char kopie_id[PSB_JOB_ID_ZEICHEN + 1];
 } psb_anfrage;
 
 /* Liest eine Anfrage (Inhalt eines Rahmens). PSB_OK oder PSB_E_SCHEMA / PSB_E_VERSION; dann steht in
@@ -233,6 +248,13 @@ typedef struct {
 /* Kanonischer Text des Befunds (siehe PROTOCOL.md 6.9). Liefert die Laenge (< n) oder 0. */
 size_t psb_befund_text(const psb_befund *b, char *ziel, size_t n);
 
+/* ADR-048: Zustand des Profils shell. verfuegbar = 0: grund nennt die Ursache, die Grenzen sind 0. */
+typedef struct {
+    int verfuegbar;
+    char grund[PSB_DETAIL_ZEICHEN + 1];        /* druckbares ASCII; "" wenn verfuegbar */
+    uint32_t wandzeit_ms, cpu_ms, prozesse, speicher_prozess_mb, speicher_job_mb, platte_mb, ausgabe_kb;
+} psb_shell;
+
 typedef struct {
     const char *konfig_sha256;
     const char *modus;                /* ohne_journal, abgleich, integritaet, bereit, recovery */
@@ -243,6 +265,7 @@ typedef struct {
     const char *const *programme;
     const psb_befund *befund;
     const char *befund_sha256;
+    const psb_shell *shell;
 } psb_hello_info;
 
 int psb_antwort_hello(uint64_t id, const psb_jpos *j, const psb_hello_info *h, unsigned char **aus, size_t *aus_n);
@@ -317,6 +340,10 @@ typedef struct {
     psb_kettenart kettenart;          /* T-1b: Art der offenen Kette (nur mit kette_id) */
     const char *cargo_pkg_version;    /* T-1b: beide gesetzt oder beide NULL; nur in der Rust-Kette */
     const char *cargo_manifest_dir;
+    psb_profil profil;                /* ADR-048; bei shell: programm "cmd", argc 0, keine Kette */
+    const char *kopie_id;             /* nur shell: Arbeitskopie <shell.kopie_basis>\kopie_<id> */
+    const unsigned char *skript;      /* nur shell */
+    size_t skript_n;
 } psb_start_auftrag;
 
 typedef struct psb_broker psb_broker;
@@ -363,6 +390,7 @@ typedef struct {
     uint32_t max_wandzeit_ms, max_cpu_ms, max_prozesse, max_speicher_prozess_mb, max_speicher_job_mb;
     int programme_n;
     char programme[PSB_MAX_PROGRAMME][PSB_PROGRAMM_ZEICHEN + 1];
+    psb_shell shell;                  /* ADR-048; leer = kein Profil shell */
 } psb_broker_konfig;
 
 typedef enum {

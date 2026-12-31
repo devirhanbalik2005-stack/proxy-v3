@@ -371,7 +371,15 @@ fn planen(
                 approval_id,
                 programm,
                 warten,
+                shell,
             } => {
+                // ADR-048: das Harness erteilt noch keine Auftraege im Profil shell, also kennt der Event Store
+                // keine Absicht dazu. Eine solche Zeile ist hier immer ein Widerspruch.
+                if shell.is_some() {
+                    return Err(format!(
+                        "Zeile {n}: start {job_id} im Profil shell ohne Absicht im Event Store"
+                    ));
+                }
                 let warten_text = match warten {
                     crate::protokoll::Warten::Job => "job",
                     crate::protokoll::Warten::Hauptprozess => "hauptprozess",

@@ -59,6 +59,7 @@ struct psb_broker {
     psb_ergebnis erg;
     unsigned char *ausgabe;
     size_t ausgabe_n;
+    size_t ausgabe_max;                      /* Obergrenze nach dem Profil des laufenden Auftrags */
     int recovery_beendet;                    /* recovery: offener Auftrag hat ein "ende" */
     /* AP 4: Kette (hoechstens eine; nicht im Journal, an den Broker-Prozess gebunden) */
     int kette;                               /* 0 = keine, 1 = bereitstellen, 2 = schritte */
@@ -349,6 +350,10 @@ static int JZeile(psb_broker *br, const char *zeile, size_t n, char *offen, int 
     static const JFeld f_oeffnen[] = {{"n"}, {"vor"}, {"zeit"}, {"art"}, {"konfig_sha256"}, {"broker"}};
     static const JFeld f_start[] = {{"n"}, {"vor"}, {"zeit"}, {"art"}, {"job_id"}, {"approval_id"}, {"programm"},
                                     {"warten"}};
+    /* ADR-048: Start im Profil shell. Zeilen des Profils nachweis bleiben, wie sie sind. */
+    static const JFeld f_start_shell[] = {{"n"}, {"vor"}, {"zeit"}, {"art"}, {"job_id"}, {"approval_id"}, {"programm"},
+                                          {"warten"}, {"profil"}, {"kopie_id"}, {"skript_sha256"}};
+    static const char *const profile[] = {PSB_PROFIL_SHELL_NAME, NULL};
     static const JFeld f_ende[] = {{"n"}, {"vor"}, {"zeit"}, {"art"}, {"job_id"}, {"ende"}, {"abbruch"},
                                    {"exit_code"}, {"ausgabe_sha256"}};
     static const JFeld f_release[] = {{"n"}, {"vor"}, {"zeit"}, {"art"}, {"job_id"}};
@@ -420,7 +425,7 @@ static int JZeile(psb_broker *br, const char *zeile, size_t n, char *offen, int 
         b = JText(z, "broker", &bn);
         vs = JText(z, "vorgaenger_sha256", &vsn);
         ap = JText(z, "approval_id", &apn);
-        if (!JFelder(z, f_genesis, 13) || !json_is_integer(pv) || json_integer_value(pv) != 2 ||
+        if (!JFelder(z, f_genesis, 13) || !json_is_integer(pv) || json_integer_value(pv) != PSB_JOURNAL_FORMAT ||
             !psb_hex32_gueltig(id, idn) || !psb_hex32_gueltig(non, nonn) || !psb_hex64_gueltig(bef, befn) ||
             !psb_hex64_gueltig(ks, ksn) || b == NULL || bn == 0 || bn > 31 || !psb_hex64_gueltig(vs, vsn) ||
             !json_is_integer(vn) || json_integer_value(vn) < 0 || !psb_approval_id_gueltig(ap, apn)) {
@@ -446,7 +451,22 @@ static int JZeile(psb_broker *br, const char *zeile, size_t n, char *offen, int 
         size_t apn = 0, prn = 0;
         ap = JText(z, "approval_id", &apn);
         pr = JText(z, "programm", &prn);
-        if (!JFelder(z, f_start, 8) || ap == NULL || !psb_approval_id_gueltig(ap, apn) || pr == NULL ||
+        if (json_object_get(z, "profil") != NULL) {
+            const char *ki, *sk;
+            size_t kin = 0, skn = 0;
+            ki = JText(z, "kopie_id", &kin);
+            sk = JText(z, "skript_sha256", &skn);
+            if (!JFelder(z, f_start_shell, 11) || !JEnum(z, "profil", profile) || pr == NULL ||
+                strcmp(pr, PSB_PROGRAMM_SHELL) != 0 || ki == NULL || !psb_job_id_gueltig(ki, kin) || sk == NULL ||
+                !psb_hex64_gueltig(sk, skn)) {
+                Detail(f, fn, "Journal Zeile %llu: start im Profil shell ungueltig", nr);
+                goto ende;
+            }
+        } else if (!JFelder(z, f_start, 8)) {
+            Detail(f, fn, "Journal Zeile %llu: start ungueltig", nr);
+            goto ende;
+        }
+        if (ap == NULL || !psb_approval_id_gueltig(ap, apn) || pr == NULL ||
             !psb_programmname_gueltig(pr, prn) || !JEnum(z, "warten", warten)) {
             Detail(f, fn, "Journal Zeile %llu: start ungueltig", nr);
             goto ende;
@@ -598,6 +618,14 @@ psb_broker *psb_broker_neu(const psb_broker_konfig *k, const psb_backend *b, int
         Detail(fehler, fehler_n, "Broker-Konfiguration unvollstaendig");
         return NULL;
     }
+    if (k->shell.verfuegbar &&
+        (k->shell.grund[0] != '\0' || k->shell.wandzeit_ms == 0 || k->shell.cpu_ms == 0 || k->shell.prozesse == 0 ||
+         k->shell.prozesse > PSB_MAX_PROZESSE_SHELL || k->shell.speicher_prozess_mb == 0 ||
+         k->shell.speicher_job_mb < k->shell.speicher_prozess_mb || k->shell.platte_mb == 0 ||
+         k->shell.ausgabe_kb == 0 || k->shell.ausgabe_kb > PSB_MAX_AUSGABE_SHELL / 1024)) {
+        Detail(fehler, fehler_n, "Profil shell: Grenzen unvollstaendig");
+        return NULL;
+    }
     for (i = 0; i < k->programme_n; ++i) {
         if (!psb_programmname_gueltig(k->programme[i], strlen(k->programme[i]))) {
             Detail(fehler, fehler_n, "Programmname %d ungueltig", i);
@@ -610,6 +638,17 @@ psb_broker *psb_broker_neu(const psb_broker_konfig *k, const psb_backend *b, int
         return NULL;
     }
     br->k = *k;
+    if (!br->k.shell.verfuegbar) {
+        char grund[PSB_DETAIL_ZEICHEN + 1];
+        size_t j;
+        memcpy(grund, k->shell.grund, sizeof grund);
+        grund[PSB_DETAIL_ZEICHEN] = '\0';
+        for (j = 0; grund[j] != '\0'; ++j) {
+            grund[j] = grund[j] >= 0x20 && grund[j] < 0x7F ? grund[j] : '?';   /* Pfade koennen Umlaute enthalten */
+        }
+        memset(&br->k.shell, 0, sizeof br->k.shell);
+        strcpy(br->k.shell.grund, grund[0] != '\0' ? grund : "nicht konfiguriert");
+    }
     br->b = *b;
     JournalVergessen(br);
     br->slot = PSB_SLOT_FREI;
@@ -740,8 +779,8 @@ int psb_broker_job_fertig(psb_broker *br, const psb_ergebnis *e, unsigned char *
         br->kaputt = 1;   /* darf nicht vorkommen: Zustand unklar, also beenden */
         return 0;
     }
-    if (ausgabe_n > PSB_MAX_AUSGABE) {
-        ausgabe_n = PSB_MAX_AUSGABE;
+    if (ausgabe_n > br->ausgabe_max) {
+        ausgabe_n = br->ausgabe_max;
     }
     br->erg = *e;
     br->erg.abbruch = e->ende == PSB_ENDE_ABBRUCH ? br->abbruch_grund : PSB_ABBRUCH_KEINER;
@@ -873,11 +912,26 @@ static int StartGescheitert(psb_broker *br)
 
 static int VerwaisteVerwerfen(psb_broker *br, Fehler *f);
 
+#define SHELL_KEIN_PROFIL "Profil shell nicht verfuegbar: "
+
+/* Zusaetzliche Journalfelder des Profils shell: welche Arbeitskopie, welches Skript. */
+static int JournalShell(psb_broker *br, json_t *z, const psb_anfrage *a)
+{
+    unsigned char hash[32];
+    char hex[65];
+    br->b.sha256(br->b.ctx, a->daten, a->daten_n, hash);
+    psb_hex(hash, 32, hex);
+    return Feld(z, "profil", json_string(PSB_PROFIL_SHELL_NAME)) && Feld(z, "kopie_id", json_string(a->kopie_id)) &&
+           Feld(z, "skript_sha256", json_string(hex));
+}
+
 static int OpStart(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned char **aus, size_t *aus_n)
 {
     psb_start_auftrag s;
     psb_code c;
     json_t *z;
+    const char *programm;
+    uint32_t max_wandzeit, max_cpu, max_prozesse, max_speicher_p, max_speicher_j;
     int i, bekannt = 0;
     if (br->slot != PSB_SLOT_FREI) {
         return Fehl(f, PSB_BUSY, "Slot belegt");
@@ -893,6 +947,31 @@ static int OpStart(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned cha
     if (a->kette_gesetzt ? (br->kette == 0 || strcmp(a->kette_id, br->kette_id) != 0) : br->kette != 0) {
         return Fehl(f, PSB_E_STATE, a->kette_gesetzt ? "kette_id ist nicht die offene Kette"
                                                      : "Kette offen: start nur mit ihrer kette_id");
+    }
+    programm = a->programm;
+    max_wandzeit = br->k.max_wandzeit_ms;
+    max_cpu = br->k.max_cpu_ms;
+    max_prozesse = br->k.max_prozesse;
+    max_speicher_p = br->k.max_speicher_prozess_mb;
+    max_speicher_j = br->k.max_speicher_job_mb;
+    if (a->profil == PSB_PROFIL_SHELL) {
+        /* ADR-048: keine Allowlist, dafuer genau ein Startprogramm; eigene Grenzen; nie bei offener Kette */
+        if (!br->k.shell.verfuegbar) {
+            char t[sizeof SHELL_KEIN_PROFIL + PSB_DETAIL_ZEICHEN];
+            memcpy(t, SHELL_KEIN_PROFIL, sizeof SHELL_KEIN_PROFIL - 1);
+            strcpy(t + sizeof SHELL_KEIN_PROFIL - 1, br->k.shell.grund);
+            return Fehl(f, PSB_E_SETUP, t);
+        }
+        programm = PSB_PROGRAMM_SHELL;
+        max_wandzeit = br->k.shell.wandzeit_ms;
+        max_cpu = br->k.shell.cpu_ms;
+        max_prozesse = br->k.shell.prozesse;
+        max_speicher_p = br->k.shell.speicher_prozess_mb;
+        max_speicher_j = br->k.shell.speicher_job_mb;
+        goto grenzen;
+    }
+    if (a->profil != PSB_PROFIL_NACHWEIS) {
+        return Fehl(f, PSB_E_SCHEMA, "args.profil: unbekannt");   /* schon beim Lesen abgelehnt */
     }
     for (i = 0; i < br->k.programme_n; ++i) {
         if (strcmp(br->k.programme[i], a->programm) == 0) {
@@ -911,19 +990,26 @@ static int OpStart(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned cha
     if (a->umgebung_gesetzt && (!a->kette_gesetzt || br->kettenart != PSB_KETTE_RUST)) {
         return Fehl(f, PSB_E_STATE, "umgebung nur in der Rust-Kette");
     }
+grenzen:
     memset(&s, 0, sizeof s);
-    if (!Wirksam(&a->grenzen.wandzeit_ms, br->k.max_wandzeit_ms, &s.wandzeit_ms) ||
-        !Wirksam(&a->grenzen.cpu_ms, br->k.max_cpu_ms, &s.cpu_ms) ||
-        !Wirksam(&a->grenzen.prozesse, br->k.max_prozesse, &s.prozesse) ||
-        !Wirksam(&a->grenzen.speicher_prozess_mb, br->k.max_speicher_prozess_mb, &s.speicher_prozess_mb) ||
-        !Wirksam(&a->grenzen.speicher_job_mb, br->k.max_speicher_job_mb, &s.speicher_job_mb)) {
+    if (!Wirksam(&a->grenzen.wandzeit_ms, max_wandzeit, &s.wandzeit_ms) ||
+        !Wirksam(&a->grenzen.cpu_ms, max_cpu, &s.cpu_ms) ||
+        !Wirksam(&a->grenzen.prozesse, max_prozesse, &s.prozesse) ||
+        !Wirksam(&a->grenzen.speicher_prozess_mb, max_speicher_p, &s.speicher_prozess_mb) ||
+        !Wirksam(&a->grenzen.speicher_job_mb, max_speicher_j, &s.speicher_job_mb)) {
         return Fehl(f, PSB_E_LIMIT, "Grenze ueber der Obergrenze der Konfiguration");
     }
     if (s.speicher_job_mb < s.speicher_prozess_mb) {
         return Fehl(f, PSB_E_LIMIT, "speicher_job_mb kleiner als speicher_prozess_mb");
     }
     s.job_id = a->job_id;
-    s.programm = a->programm;
+    s.programm = programm;
+    s.profil = a->profil;
+    if (a->profil == PSB_PROFIL_SHELL) {
+        s.kopie_id = a->kopie_id;
+        s.skript = a->daten;
+        s.skript_n = a->daten_n;
+    }
     s.argc = a->argc;
     s.argv = a->argv;
     s.warten_job = a->warten_job;
@@ -937,8 +1023,9 @@ static int OpStart(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned cha
     /* Zuerst das Journal: ein Absturz ab hier fuehrt beim naechsten Start in den Modus recovery. */
     z = ZeileNeu(br, "start");
     if (!Feld(z, "job_id", json_string(a->job_id)) || !Feld(z, "approval_id", json_string(a->approval_id)) ||
-        !Feld(z, "programm", json_string(a->programm)) ||
-        !Feld(z, "warten", json_string(a->warten_job ? "job" : "hauptprozess"))) {
+        !Feld(z, "programm", json_string(programm)) ||
+        !Feld(z, "warten", json_string(a->warten_job ? "job" : "hauptprozess")) ||
+        (a->profil == PSB_PROFIL_SHELL && !JournalShell(br, z, a))) {
         json_decref(z);
         br->kaputt = 1;
         return Fehl(f, PSB_E_INTERNAL, "Journal: Zeile nicht erzeugbar");
@@ -955,6 +1042,7 @@ static int OpStart(psb_broker *br, const psb_anfrage *a, Fehler *f, unsigned cha
         br->kette = 2;   /* ab dem ersten Schritt keine Eingaben mehr */
     }
     br->slot = PSB_SLOT_LAEUFT;
+    br->ausgabe_max = a->profil == PSB_PROFIL_SHELL ? (size_t)br->k.shell.ausgabe_kb * 1024 : PSB_MAX_AUSGABE;
     br->abbruch_grund = PSB_ABBRUCH_KEINER;
     memset(&br->erg, 0, sizeof br->erg);
     free(br->ausgabe);
@@ -1111,6 +1199,7 @@ static int HelloInfo(psb_broker *br, psb_hello_info *hi, psb_befund *bf, char bh
     hi->offener_beendet = br->recovery_beendet;
     hi->programme_n = br->k.programme_n;
     hi->programme = namen;
+    hi->shell = &br->k.shell;
     hi->befund = bf;
     hi->befund_sha256 = bh;
     return 1;
@@ -1268,7 +1357,7 @@ static int OpJournalAnlegen(psb_broker *br, const psb_anfrage *a, Fehler *f, uns
     JournalVergessen(br);
     br->journal_version = 2;
     z = ZeileNeu(br, "genesis");
-    if (!Feld(z, "proto", json_integer(PSB_VERSION)) || !Feld(z, "broker_id", json_string(neue_id)) ||
+    if (!Feld(z, "proto", json_integer(PSB_JOURNAL_FORMAT)) || !Feld(z, "broker_id", json_string(neue_id)) ||
         !Feld(z, "approval_id", json_string(a->approval_id)) || !Feld(z, "nonce", json_string(a->nonce)) ||
         !Feld(z, "befund_sha256", json_string(a->befund_sha256)) ||
         !Feld(z, "konfig_sha256", json_string(br->k.konfig_sha256)) ||

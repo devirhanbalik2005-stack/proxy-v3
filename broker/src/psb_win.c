@@ -508,6 +508,9 @@ struct psb_win {
     unsigned char *lese_daten;
     size_t lese_n;
     char lese_sha[65];
+    /* ADR-048 */
+    int shell;                             /* der laufende Auftrag hat das Profil shell */
+    HANDLE kopie_h;                        /* Arbeitskopie, waehrend des Laufs ohne FILE_SHARE_DELETE offen */
 };
 
 static int B_Journal(void *ctx, const char *zeile, size_t n)
@@ -644,6 +647,258 @@ int psb_win_aufraeumen(const sb_konfig *k, const sb_kontext *kx, const wchar_t *
     } while (FindNextFileW(h, &d));
     FindClose(h);
     return ok;
+}
+
+/* ------------------------------------------------------------------------------------------ */
+/* ADR-048: Profil shell                                                                      */
+/* ------------------------------------------------------------------------------------------ */
+int psb_win_shell_pruefen(const sb_konfig *k, const sb_kontext *kx, char *f, size_t fn)
+{
+    const wchar_t *wert = k->shell.pfade;
+    wchar_t p[MAX_PATH];
+    HANDLE h;
+    if (!k->shell.vorhanden) {
+        Meldung(f, fn, "nicht konfiguriert");
+        return 0;
+    }
+    if (wcslen(k->shell.kopie_basis) + 1 + wcslen(PSB_KOPIE_PRAEFIX) + PSB_JOB_ID_ZEICHEN > SB_PFAD_MAX) {
+        Meldung(f, fn, "shell.kopie_basis zu lang");
+        return 0;
+    }
+    if (kx->actemp[0] == L'\0' || sb_pfad_in(k->shell.kopie_basis, kx->actemp) ||
+        sb_pfad_in(kx->actemp, k->shell.kopie_basis)) {
+        Meldung(f, fn, "shell.kopie_basis liegt in <AC>\\Temp; dieser Ordner wird vor jedem Start geleert");
+        return 0;
+    }
+    h = OrdnerOeffnen(k->shell.kopie_basis, f, fn, "shell.kopie_basis");
+    if (h == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    CloseHandle(h);
+    for (;;) {
+        size_t l = wcscspn(wert, L";");
+        int ok;
+        if (l == 0 || l >= MAX_PATH) {
+            Meldung(f, fn, "shell.pfade ungueltig");
+            return 0;
+        }
+        wmemcpy(p, wert, l);
+        p[l] = L'\0';
+        if (sb_pfad_in(p, kx->acordner)) {
+            Meldung(f, fn, "Ordner aus shell.pfade liegt im AppContainer-Profil");
+            return 0;
+        }
+        h = OrdnerOeffnen(p, f, fn, "Ordner aus shell.pfade");
+        if (h == INVALID_HANDLE_VALUE) {
+            return 0;
+        }
+        ok = DaclPruefen(h, PSB_SCHREIBRECHTE, f, fn, "Ordner aus shell.pfade");
+        CloseHandle(h);
+        if (!ok) {
+            return 0;
+        }
+        if (wert[l] == L'\0') {
+            return 1;
+        }
+        wert += l + 1;
+    }
+}
+
+int psb_win_shell_probe(const sb_konfig *k, const sb_kontext *kx, char *f, size_t fn)
+{
+    /* Gelingt eine Umleitung nicht, laeuft das naechste Kommando nicht: 42 heisst, dass beide gelangen. */
+    static const wchar_t *const zeile[] = {L"/d", L"/c", L"type", L"NUL&&echo", L"x>NUL&&exit", L"42"};
+    wchar_t cmd[MAX_PATH];
+    sb_auftrag a;
+    sb_ergebnis e;
+    size_t i;
+    int ok;
+    if (!sb_shell_programm(cmd, MAX_PATH) || !sb_konfig_auftrag_shell(k, &a, cmd, k->arbeit_basis)) {
+        Meldung(f, fn, "cmd.exe nicht bestimmbar");
+        return 0;
+    }
+    for (i = 0; i < sizeof zeile / sizeof zeile[0]; ++i) {
+        a.argumente[i] = zeile[i];
+    }
+    a.wandzeit_ms = a.wandzeit_ms > 30000 ? 30000 : a.wandzeit_ms;
+    if (!sb_auftrag_pruefen(k, &a, f, fn)) {
+        return 0;
+    }
+    sb_ausfuehren(kx, &a, &e);
+    ok = e.gestartet && e.ende == SB_ENDE_NORMAL && e.exitcode == 42 && e.alle_beendet;
+    if (!e.gestartet) {
+        Meldung(f, fn, "cmd.exe startet im Container nicht (%s, Fehler %lu)",
+                e.startstelle != NULL ? e.startstelle : "Start", (unsigned long)e.startfehler);
+    } else if (!ok) {
+        Meldung(f, fn, "NUL geht im Container nicht auf (Ende %d, Exit %lu); Einrichtung fehlt", (int)e.ende,
+                (unsigned long)e.exitcode);
+    }
+    sb_ergebnis_frei(&e);
+    return ok;
+}
+
+/* Legt den Laufordner <arbeit_basis>\lauf_<job_id> an. Er muss neu sein. */
+static psb_code LaufordnerAnlegen(const psb_win *w, const char *job_id, wchar_t ordner[MAX_PATH], uint32_t *win32,
+                                  char *detail, size_t dn)
+{
+    size_t l, i;
+    if (swprintf(ordner, MAX_PATH, L"%ls\\%ls", w->k->arbeit_basis, PSB_LAUF_PRAEFIX) < 0) {
+        Meldung(detail, dn, "Laufordner zu lang");
+        return PSB_E_SETUP;
+    }
+    l = wcslen(ordner);
+    for (i = 0; i < PSB_JOB_ID_ZEICHEN && l + 1 < MAX_PATH; ++i) {
+        ordner[l++] = (wchar_t)(unsigned char)job_id[i];
+    }
+    ordner[l] = L'\0';
+    if (!sb_pfad_gueltig(ordner) || !CreateDirectoryW(ordner, NULL)) {
+        *win32 = GetLastError();
+        Meldung(detail, dn, "Laufordner nicht angelegt");
+        return PSB_E_SETUP;
+    }
+    return PSB_OK;
+}
+
+/* Prueft die Arbeitskopie und haelt sie offen: ohne FILE_SHARE_DELETE kann sie waehrend des Laufs niemand
+ * umbenennen, loeschen oder durch einen Link ersetzen. Der Broker legt sie nicht an und loescht sie nie. */
+static int KopieOeffnen(psb_win *w, const char *kopie_id, wchar_t ordner[MAX_PATH], char *f, size_t fn)
+{
+    wchar_t id[PSB_JOB_ID_ZEICHEN + 1];
+    HANDLE h, pruef;
+    size_t i;
+    if (kopie_id == NULL || !psb_job_id_gueltig(kopie_id, strlen(kopie_id))) {
+        Meldung(f, fn, "kopie_id ungueltig");
+        return 0;
+    }
+    for (i = 0; i <= PSB_JOB_ID_ZEICHEN; ++i) {
+        id[i] = (wchar_t)(unsigned char)kopie_id[i];
+    }
+    if (swprintf(ordner, MAX_PATH, L"%ls\\%ls%ls", w->k->shell.kopie_basis, PSB_KOPIE_PRAEFIX, id) < 0 ||
+        !sb_pfad_gueltig(ordner)) {
+        Meldung(f, fn, "Arbeitskopie: Pfad zu lang");
+        return 0;
+    }
+    /* erst festhalten, dann pruefen. FILE_LIST_DIRECTORY ist noetig: ein Handle nur fuer Attribute nimmt nicht
+     * an der Freigabepruefung teil und schuetzt den Namen nicht. */
+    h = CreateFileW(ordner, FILE_LIST_DIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                    NULL, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+    if (h == INVALID_HANDLE_VALUE) {
+        Meldung(f, fn, "Arbeitskopie fehlt oder ist nicht oeffenbar (Fehler %lu)", (unsigned long)GetLastError());
+        return 0;
+    }
+    pruef = OrdnerOeffnen(ordner, f, fn, "Arbeitskopie");
+    if (pruef == INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+        return 0;
+    }
+    CloseHandle(pruef);
+    w->kopie_h = h;
+    return 1;
+}
+
+static void KopieSchliessen(psb_win *w)
+{
+    if (w->kopie_h != NULL) {
+        CloseHandle(w->kopie_h);
+        w->kopie_h = NULL;
+    }
+}
+
+/* Nach einem Lauf im Profil shell: vor dem Start war arbeit_basis leer (psb_win_aufraeumen), also stammt jeder
+ * Eintrag aus diesem Lauf, auch ein fremder Name. Bliebe er liegen, verweigerte der Broker jeden weiteren Start. */
+static int NachShellAufraeumen(const psb_win *w, char *f, size_t fn)
+{
+    return sb_baum_leeren(w->k->arbeit_basis, NULL, 0, f, fn) && psb_win_aufraeumen(w->k, w->kx, NULL, f, fn);
+}
+
+static psb_code LaufBeginnen(psb_win *w, const sb_auftrag *a, uint32_t *win32, char *detail, size_t dn);
+
+static psb_code ShellStarten(psb_win *w, const psb_start_auftrag *s, uint32_t *win32, char *detail, size_t dn)
+{
+    wchar_t cmd[MAX_PATH], kopie[MAX_PATH], lauf[MAX_PATH], skript[MAX_PATH];
+    HANDLE h;
+    DWORD n = 0;
+    sb_auftrag a;
+    char f[256];
+    psb_code c;
+    int ok;
+    /* unabhaengig von der Sitzungslogik (fail closed) */
+    if (strcmp(s->programm, PSB_PROGRAMM_SHELL) != 0 || s->argc != 0 || s->cargo_pkg_version != NULL ||
+        s->cargo_manifest_dir != NULL || s->skript == NULL || s->skript_n == 0 || s->skript_n > PSB_MAX_STUECK) {
+        Meldung(detail, dn, "Auftrag im Profil shell ungueltig");
+        return PSB_E_SETUP;
+    }
+    if (s->kette_id != NULL || w->kette_h != NULL) {
+        Meldung(detail, dn, "Profil shell nicht bei offener Kette");
+        return PSB_E_STATE;
+    }
+    if (!sb_shell_programm(cmd, MAX_PATH) || !sb_konfig_auftrag_shell(w->k, &a, cmd, NULL)) {
+        Meldung(detail, dn, "Profil shell nicht konfiguriert");
+        return PSB_E_SETUP;
+    }
+    a.wandzeit_ms = s->wandzeit_ms;
+    a.cpu_ms = s->cpu_ms;
+    a.prozesse = s->prozesse;
+    a.speicher_prozess = (SIZE_T)s->speicher_prozess_mb * SB_MB;
+    a.speicher_job = (SIZE_T)s->speicher_job_mb * SB_MB;
+    a.warten = s->warten_job ? SB_WARTEN_JOB : SB_WARTEN_HAUPTPROZESS;
+    /* Ordner vor jedem Start erneut pruefen, wie die Programme der Allowlist */
+    if (!psb_win_shell_pruefen(w->k, w->kx, f, sizeof f)) {
+        Meldung(detail, dn, "%s", f);
+        return PSB_E_PATH;
+    }
+    if (!psb_win_aufraeumen(w->k, w->kx, NULL, f, sizeof f)) {
+        Meldung(detail, dn, "Rest frueherer Laeufe: %s", f);
+        return PSB_E_SETUP;
+    }
+    if (!KopieOeffnen(w, s->kopie_id, kopie, f, sizeof f)) {
+        Meldung(detail, dn, "%s", f);
+        return PSB_E_PATH;
+    }
+    c = LaufordnerAnlegen(w, s->job_id, lauf, win32, detail, dn);
+    if (c != PSB_OK) {
+        KopieSchliessen(w);
+        return c;
+    }
+    if (swprintf(skript, MAX_PATH, L"%ls\\%ls", lauf, PSB_SKRIPT_NAME) < 0) {
+        Meldung(detail, dn, "Skriptpfad zu lang");
+        KopieSchliessen(w);
+        return PSB_E_SETUP;
+    }
+    h = CreateFileW(skript, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                    NULL);
+    ok = h != INVALID_HANDLE_VALUE && WriteFile(h, s->skript, (DWORD)s->skript_n, &n, NULL) && n == (DWORD)s->skript_n;
+    if (!ok) {
+        *win32 = GetLastError();
+    }
+    if (h != INVALID_HANDLE_VALUE) {
+        CloseHandle(h);
+    }
+    if (!ok) {
+        Meldung(detail, dn, "Skript nicht geschrieben");
+        KopieSchliessen(w);
+        return PSB_E_SETUP;
+    }
+    a.argumente[0] = L"/d";
+    a.argumente[1] = L"/c";
+    a.argumente[2] = skript;
+    a.ordner = kopie;
+    a.platte_auch = lauf;
+    /* cmd.exe zerlegt den Pfad selbst. arbeit_basis kommt aus der Konfiguration; Sonderzeichen darin lehnt der
+     * Broker ab, statt sie zu maskieren. Leerzeichen sind erlaubt: cmd /c behaelt genau ein Paar
+     * Anfuehrungszeichen, wenn dazwischen kein Sonderzeichen steht und der Text ein Programm nennt. */
+    if (wcspbrk(skript, L"&()^%!=,;'`~+@[]{}") != NULL) {
+        Meldung(detail, dn, "arbeit_basis enthaelt Zeichen, die cmd.exe auswertet");
+        KopieSchliessen(w);
+        return PSB_E_PATH;
+    }
+    w->shell = 1;
+    c = LaufBeginnen(w, &a, win32, detail, dn);
+    if (c != PSB_OK) {
+        w->shell = 0;
+        KopieSchliessen(w);
+    }
+    return c;
 }
 
 static wchar_t *Breit(const char *utf8)
@@ -1040,6 +1295,39 @@ static psb_code B_KetteSchliessen(void *ctx, uint32_t *win32, char *detail, size
     return PSB_OK;
 }
 
+/* Letzte Pruefung gegen die Obergrenzen, Start im Container und Warte-Thread; fuer beide Profile gleich. */
+static psb_code LaufBeginnen(psb_win *w, const sb_auftrag *a, uint32_t *win32, char *detail, size_t dn)
+{
+    char f[256];
+    if (!sb_auftrag_pruefen(w->k, a, f, sizeof f)) {
+        Meldung(detail, dn, "%s", f);
+        return PSB_E_LIMIT;
+    }
+    memset(&w->erg, 0, sizeof w->erg);
+    ResetEvent(w->fertig);
+    w->start_ms = GetTickCount64();
+    if (!sb_lauf_starten(w->kx, a, &w->lauf, &w->erg)) {
+        *win32 = w->erg.startfehler;
+        Meldung(detail, dn, "%s", w->erg.startstelle != NULL ? w->erg.startstelle : "Start");
+        sb_ergebnis_frei(&w->erg);
+        w->lauf = NULL;
+        return PSB_E_START;
+    }
+    w->arbeiter = CreateThread(NULL, 0, Arbeiter, w, 0, NULL);
+    if (w->arbeiter == NULL) {
+        /* ohne Warte-Thread kein sauberes Ende: abbrechen und hier warten */
+        *win32 = GetLastError();
+        sb_lauf_abbrechen(w->lauf);
+        sb_lauf_warten(w->lauf, &w->erg);
+        sb_lauf_frei(w->lauf);
+        sb_ergebnis_frei(&w->erg);
+        w->lauf = NULL;
+        Meldung(detail, dn, "Warte-Thread nicht gestartet");
+        return PSB_E_START;
+    }
+    return PSB_OK;
+}
+
 static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32, char *detail, size_t dn)
 {
     psb_win *w = (psb_win *)ctx;
@@ -1055,6 +1343,13 @@ static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
     memset(argv_w, 0, sizeof argv_w);
     *win32 = 0;
     LeseVergessen(w);
+    if (s->profil == PSB_PROFIL_SHELL) {
+        return ShellStarten(w, s, win32, detail, dn);
+    }
+    if (s->profil != PSB_PROFIL_NACHWEIS || s->kopie_id != NULL || s->skript != NULL) {
+        Meldung(detail, dn, "Profil fehlt oder passt nicht zum Auftrag");
+        return PSB_E_SETUP;
+    }
     if (s->kette_id != NULL && w->kette_h == NULL) {
         Meldung(detail, dn, "keine Kette offen");
         return PSB_E_SETUP;
@@ -1157,54 +1452,13 @@ static psb_code B_Starten(void *ctx, const psb_start_auftrag *s, uint32_t *win32
         goto ordner_fertig;
     }
     /* Laufordner: muss neu sein */
-    if (swprintf(ordner, MAX_PATH, L"%ls\\%ls", w->k->arbeit_basis, PSB_LAUF_PRAEFIX) < 0) {
-        Meldung(detail, dn, "Laufordner zu lang");
-        c = PSB_E_SETUP;
-        goto ende;
-    }
-    l = wcslen(ordner);
-    for (i = 0; i < PSB_JOB_ID_ZEICHEN && l + 1 < MAX_PATH; ++i) {
-        ordner[l++] = (wchar_t)(unsigned char)s->job_id[i];
-    }
-    ordner[l] = L'\0';
-    if (!sb_pfad_gueltig(ordner) || !CreateDirectoryW(ordner, NULL)) {
-        *win32 = GetLastError();
-        Meldung(detail, dn, "Laufordner nicht angelegt");
-        c = PSB_E_SETUP;
+    c = LaufordnerAnlegen(w, s->job_id, ordner, win32, detail, dn);
+    if (c != PSB_OK) {
         goto ende;
     }
 ordner_fertig:
     a.ordner = ordner;
-    if (!sb_auftrag_pruefen(w->k, &a, f, sizeof f)) {
-        Meldung(detail, dn, "%s", f);
-        c = PSB_E_LIMIT;
-        goto ende;
-    }
-    memset(&w->erg, 0, sizeof w->erg);
-    ResetEvent(w->fertig);
-    w->start_ms = GetTickCount64();
-    if (!sb_lauf_starten(w->kx, &a, &w->lauf, &w->erg)) {
-        *win32 = w->erg.startfehler;
-        Meldung(detail, dn, "%s", w->erg.startstelle != NULL ? w->erg.startstelle : "Start");
-        sb_ergebnis_frei(&w->erg);
-        w->lauf = NULL;
-        c = PSB_E_START;
-        goto ende;
-    }
-    w->arbeiter = CreateThread(NULL, 0, Arbeiter, w, 0, NULL);
-    if (w->arbeiter == NULL) {
-        /* ohne Warte-Thread kein sauberes Ende: abbrechen und hier warten */
-        *win32 = GetLastError();
-        sb_lauf_abbrechen(w->lauf);
-        sb_lauf_warten(w->lauf, &w->erg);
-        sb_lauf_frei(w->lauf);
-        sb_ergebnis_frei(&w->erg);
-        w->lauf = NULL;
-        Meldung(detail, dn, "Warte-Thread nicht gestartet");
-        c = PSB_E_START;
-        goto ende;
-    }
-    c = PSB_OK;
+    c = LaufBeginnen(w, &a, win32, detail, dn);
 ende:
     if (programm != INVALID_HANDLE_VALUE) {
         CloseHandle(programm);
@@ -1243,7 +1497,11 @@ int psb_win_job_pruefen(psb_win *w)
     {
         /* SB-7: sofort aufraeumen; misslingt es, verweigert der naechste Start (E_SETUP). */
         char rest[256];
-        if (!psb_win_aufraeumen(w->k, w->kx, w->kette_h != NULL ? w->kette_name : NULL, rest, sizeof rest)) {
+        const int shell = w->shell;
+        w->shell = 0;
+        KopieSchliessen(w);
+        if (!(shell ? NachShellAufraeumen(w, rest, sizeof rest)
+                    : psb_win_aufraeumen(w->k, w->kx, w->kette_h != NULL ? w->kette_name : NULL, rest, sizeof rest))) {
             fprintf(stderr, "psb: Aufraeumen nach dem Lauf unvollstaendig: %s\n", rest);
         }
     }
@@ -1331,6 +1589,7 @@ void psb_win_frei(psb_win *w)
         sb_ergebnis_frei(&w->erg);
     }
     LeseVergessen(w);
+    KopieSchliessen(w);
     if (w->kette_h != NULL) {
         CloseHandle(w->kette_h);   /* der Ordner bleibt; das Aufraeumen beim naechsten Start entfernt ihn */
     }

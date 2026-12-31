@@ -741,16 +741,79 @@ static int Umgebung(json_t *u, psb_anfrage *a, char *d, size_t dn)
     return 1;
 }
 
+/* ADR-048: args.profil. Pflicht, genau zwei Werte, keine Vorgabe. */
+static int Profil(json_t *o, psb_anfrage *a, char *d, size_t dn)
+{
+    const char *s = NULL;
+    size_t n = 0;
+    if (!json_is_object(o)) {
+        Detail(d, dn, "args: kein Objekt");
+        return 0;
+    }
+    if (json_object_get(o, "profil") == NULL) {
+        Detail(d, dn, "args.profil: fehlt");
+        return 0;
+    }
+    if (!Text(o, "profil", &s, &n, "args", d, dn)) {
+        return 0;
+    }
+    if (n == 8 && memcmp(s, "nachweis", 8) == 0) {
+        a->profil = PSB_PROFIL_NACHWEIS;
+    } else if (n == 5 && memcmp(s, "shell", 5) == 0) {
+        a->profil = PSB_PROFIL_SHELL;
+    } else {
+        Detail(d, dn, "args.profil: unbekannt");
+        return 0;
+    }
+    return 1;
+}
+
+/* Skript des Profils shell: 1..PSB_MAX_STUECK Bytes, ohne Nullbyte (cmd.exe laese dahinter anders weiter). */
+static int Skript(json_t *o, psb_anfrage *a, char *d, size_t dn)
+{
+    const char *s = NULL;
+    size_t n = 0;
+    if (!Text(o, "skript_b64", &s, &n, "args", d, dn)) {
+        return 0;
+    }
+    if (n == 0 || n > 4 * ((PSB_MAX_STUECK + 2) / 3)) {
+        Detail(d, dn, "args.skript_b64: 1..%u Bytes", PSB_MAX_STUECK);
+        return 0;
+    }
+    a->daten = (unsigned char *)malloc(3 * (n / 4) + 1);
+    if (a->daten == NULL) {
+        Detail(d, dn, "kein Speicher");
+        return 0;
+    }
+    if (!psb_base64_lesen(s, n, a->daten, &a->daten_n) || a->daten_n == 0 || a->daten_n > PSB_MAX_STUECK) {
+        Detail(d, dn, "args.skript_b64: kein kanonisches Base64 mit 1..%u Bytes", PSB_MAX_STUECK);
+        return 0;
+    }
+    if (memchr(a->daten, 0, a->daten_n) != NULL) {
+        Detail(d, dn, "args.skript_b64: Nullbyte im Skript");
+        return 0;
+    }
+    return 1;
+}
+
 static int ArgsStart(json_t *o, psb_anfrage *a, char *d, size_t dn)
 {
-    static const Feld f[] = {{"job_id", 1}, {"approval_id", 1}, {"programm", 1}, {"argv", 1},
+    static const Feld f[] = {{"job_id", 1}, {"approval_id", 1}, {"profil", 1},   {"programm", 1}, {"argv", 1},
                              {"grenzen", 0}, {"warten", 1},      {"kette_id", 0}, {"umgebung", 0}};
+    static const Feld fs[] = {{"job_id", 1},     {"approval_id", 1}, {"profil", 1}, {"kopie_id", 1},
+                              {"skript_b64", 1}, {"grenzen", 0},     {"warten", 1}};
     static const Feld fg[] = {{"wandzeit_ms", 0}, {"cpu_ms", 0}, {"prozesse", 0}, {"speicher_prozess_mb", 0},
                               {"speicher_job_mb", 0}};
     const char *s = NULL;
     size_t n = 0, i;
     json_t *argv, *g, *el;
-    if (!FelderPruefen(o, f, 8, "args", d, dn) || !JobId(o, a, d, dn)) {
+    int shell;
+    if (!Profil(o, a, d, dn)) {
+        return 0;
+    }
+    shell = a->profil == PSB_PROFIL_SHELL;
+    if (!(shell ? FelderPruefen(o, fs, 7, "args", d, dn) : FelderPruefen(o, f, 9, "args", d, dn)) ||
+        !JobId(o, a, d, dn)) {
         return 0;
     }
     if (json_object_get(o, "kette_id") != NULL && !KetteId(o, a, d, dn)) {
@@ -767,6 +830,20 @@ static int ArgsStart(json_t *o, psb_anfrage *a, char *d, size_t dn)
         return 0;
     }
     memcpy(a->approval_id, s, n + 1);
+    if (shell) {
+        if (!Text(o, "kopie_id", &s, &n, "args", d, dn)) {
+            return 0;
+        }
+        if (!psb_job_id_gueltig(s, n)) {
+            Detail(d, dn, "args.kopie_id: ungueltig");
+            return 0;
+        }
+        memcpy(a->kopie_id, s, n + 1);
+        if (!Skript(o, a, d, dn)) {
+            return 0;
+        }
+        goto grenzen;
+    }
     if (!Text(o, "programm", &s, &n, "args", d, dn)) {
         return 0;
     }
@@ -794,12 +871,13 @@ static int ArgsStart(json_t *o, psb_anfrage *a, char *d, size_t dn)
         memcpy(a->argv[i], json_string_value(el), n + 1);
         a->argc = (int)i + 1;
     }
+grenzen:
     g = json_object_get(o, "grenzen");
     if (g != NULL) {
         if (!FelderPruefen(g, fg, 5, "args.grenzen", d, dn) ||
             !Grenze(g, "wandzeit_ms", 3600000u, &a->grenzen.wandzeit_ms, d, dn) ||
             !Grenze(g, "cpu_ms", 3600000u, &a->grenzen.cpu_ms, d, dn) ||
-            !Grenze(g, "prozesse", 64u, &a->grenzen.prozesse, d, dn) ||
+            !Grenze(g, "prozesse", shell ? PSB_MAX_PROZESSE_SHELL : PSB_MAX_PROZESSE, &a->grenzen.prozesse, d, dn) ||
             !Grenze(g, "speicher_prozess_mb", 65536u, &a->grenzen.speicher_prozess_mb, d, dn) ||
             !Grenze(g, "speicher_job_mb", 262144u, &a->grenzen.speicher_job_mb, d, dn)) {
             return 0;
@@ -836,7 +914,7 @@ static int ArgsOutput(json_t *o, psb_anfrage *a, char *d, size_t dn)
 {
     static const Feld f[] = {{"job_id", 1}, {"offset", 1}, {"laenge", 1}};
     return FelderPruefen(o, f, 3, "args", d, dn) && JobId(o, a, d, dn) &&
-           U32(o, "offset", 0, PSB_MAX_AUSGABE, &a->offset, "args", d, dn) &&
+           U32(o, "offset", 0, PSB_MAX_AUSGABE_SHELL, &a->offset, "args", d, dn) &&
            U32(o, "laenge", 1, PSB_MAX_STUECK, &a->laenge, "args", d, dn);
 }
 
@@ -1262,6 +1340,26 @@ static int ModusFelder(json_t *r, const psb_hello_info *hi)
     return Setze(r, "befund", BefundJson(hi->befund)) && Setze(r, "befund_sha256", json_string(hi->befund_sha256));
 }
 
+static json_t *ShellJson(const psb_shell *s)
+{
+    json_t *o = json_object(), *g = json_object();
+    if (o == NULL || g == NULL || s == NULL || !Setze(g, "wandzeit_ms", json_integer(s->wandzeit_ms)) ||
+        !Setze(g, "cpu_ms", json_integer(s->cpu_ms)) || !Setze(g, "prozesse", json_integer(s->prozesse)) ||
+        !Setze(g, "speicher_prozess_mb", json_integer(s->speicher_prozess_mb)) ||
+        !Setze(g, "speicher_job_mb", json_integer(s->speicher_job_mb)) ||
+        !Setze(g, "platte_mb", json_integer(s->platte_mb)) || !Setze(g, "ausgabe_kb", json_integer(s->ausgabe_kb)) ||
+        !Setze(o, "verfuegbar", json_boolean(s->verfuegbar)) || !Setze(o, "grund", json_string(s->grund))) {
+        json_decref(o);
+        json_decref(g);
+        return NULL;
+    }
+    if (!Setze(o, "grenzen", g)) {
+        json_decref(o);
+        return NULL;
+    }
+    return o;
+}
+
 int psb_antwort_hello(uint64_t id, const psb_jpos *j, const psb_hello_info *hi, unsigned char **aus, size_t *aus_n)
 {
     json_t *r = json_object(), *liste = json_array();
@@ -1272,6 +1370,7 @@ int psb_antwort_hello(uint64_t id, const psb_jpos *j, const psb_hello_info *hi, 
     for (i = 0; ok && i < hi->programme_n; ++i) {
         ok = json_array_append_new(liste, json_string(hi->programme[i])) == 0;
     }
+    ok = ok && Setze(r, "shell", ShellJson(hi->shell));
     if (!ok || !Setze(r, "programme", liste)) {
         if (!ok) {
             json_decref(liste);

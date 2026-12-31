@@ -1,6 +1,9 @@
-//! psb/2: Nachrichten zwischen Harness und Sandbox-Broker.
+//! psb/3: Nachrichten zwischen Harness und Sandbox-Broker.
 //!
-//! psb/2 ersetzt psb/1 vollstaendig (kein Downgrade): jede Antwort traegt die Journal-Position
+//! psb/3 (ADR-048) ersetzt psb/2 vollstaendig: jeder Startauftrag nennt sein Profil, `nachweis` oder
+//! `shell`. Das Journal behaelt sein Format ([`JOURNAL_FORMAT`]).
+//!
+//! psb/2 ersetzte psb/1 vollstaendig (kein Downgrade): jede Antwort traegt die Journal-Position
 //! `journal {n, sha256}`, `hello` kann den Anker des Harness mitgeben, und Genesis, Recovery und
 //! das Aufheben des Integritaetsmodus brauchen eine an den Befund gebundene Freigabe (AP 3, S3-1).
 //!
@@ -15,7 +18,9 @@ use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 
 /// Protokollversion.
-pub const VERSION: u32 = 2;
+pub const VERSION: u32 = 3;
+/// Format des Broker-Journals (`genesis.proto`), unveraendert seit psb/2.
+pub const JOURNAL_FORMAT: u32 = 2;
 /// Laengste Journalzeile (wie im Broker).
 pub const MAX_JOURNAL_ZEILE: usize = 4096;
 /// Hoechstens so viele Zeilen je `journal_lesen`.
@@ -31,6 +36,12 @@ pub const MAX_ARG_BYTES: usize = 4096;
 /// Groesstes Stueck bei `output`, groesste gespeicherte Ausgabe.
 pub const MAX_STUECK: u32 = 32768;
 pub const MAX_AUSGABE: u32 = 65536;
+/// Groesste gespeicherte Ausgabe im Profil `shell` (ADR-048).
+pub const MAX_AUSGABE_SHELL: u32 = 1024 * 1024;
+/// Laengstes Skript eines Auftrags im Profil `shell`.
+pub const MAX_SKRIPT: usize = 32768;
+/// Programm in der Journalzeile eines Auftrags im Profil `shell`.
+pub const PROGRAMM_SHELL: &str = "cmd";
 /// Laengste Wartezeit je `wait`.
 pub const MAX_WARTEN_MS: u32 = 30000;
 /// AP 4: Dateiname in einer Kette (Bytes), Segmente, Bytes je Segment.
@@ -42,9 +53,9 @@ pub const MAX_KETTE_DATEIEN: usize = 256;
 pub const MAX_KETTE_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_DATEI_BYTES: u64 = 64 * 1024 * 1024;
 
-/// Fehler beim Lesen einer Antwort: der Broker verhaelt sich nicht nach psb/2.
+/// Fehler beim Lesen einer Antwort: der Broker verhaelt sich nicht nach psb/3.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
-#[error("psb/2 verletzt: {0}")]
+#[error("psb/3 verletzt: {0}")]
 pub struct ProtokollFehler(pub String);
 
 fn fehler(s: impl Into<String>) -> ProtokollFehler {
@@ -369,7 +380,8 @@ pub struct Grenzen {
 }
 
 impl Grenzen {
-    fn pruefen(&self) -> Result<(), ProtokollFehler> {
+    /// `max_prozesse`: 64 im Profil `nachweis`, 256 im Profil `shell`.
+    fn pruefen(&self, max_prozesse: u32) -> Result<(), ProtokollFehler> {
         let bereich = |v: Option<u32>, max: u32, name: &str| match v {
             Some(x) if x == 0 || x > max => {
                 Err(fehler(format!("grenzen.{name} ausserhalb 1..{max}")))
@@ -378,7 +390,7 @@ impl Grenzen {
         };
         bereich(self.wandzeit_ms, 3_600_000, "wandzeit_ms")?;
         bereich(self.cpu_ms, 3_600_000, "cpu_ms")?;
-        bereich(self.prozesse, 64, "prozesse")?;
+        bereich(self.prozesse, max_prozesse, "prozesse")?;
         bereich(self.speicher_prozess_mb, 65536, "speicher_prozess_mb")?;
         bereich(self.speicher_job_mb, 262_144, "speicher_job_mb")
     }
@@ -396,6 +408,30 @@ pub struct StartAuftrag {
     pub warten: Warten,
     /// AP 4: Schritt der offenen Kette (Broker 0.5.0).
     pub kette_id: Option<JobId>,
+}
+
+/// Ein Auftrag im Profil `shell` (ADR-048): ein Skript fuer `cmd.exe` in einer Arbeitskopie. Programm und
+/// Argumente bestimmt der Broker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShellAuftrag {
+    pub job_id: JobId,
+    pub approval_id: String,
+    /// Arbeitskopie `<shell.kopie_basis>\kopie_<id>`; das Harness legt sie vorher an.
+    pub kopie_id: JobId,
+    /// Inhalt der Skriptdatei, 1 bis [`MAX_SKRIPT`] Bytes ohne Nullbyte.
+    pub skript: Vec<u8>,
+    pub grenzen: Option<Grenzen>,
+    pub warten: Warten,
+}
+
+/// Profil eines Startauftrags (psb/3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Profil {
+    /// Kindprozesse gesperrt, Allowlist, Einzelschritte.
+    Nachweis,
+    /// Kindprozesse erlaubt (ADR-048).
+    Shell,
 }
 
 #[derive(Serialize)]
@@ -499,6 +535,7 @@ fn umgebungswert_gueltig(s: &str) -> bool {
 struct StartArgs<'a> {
     job_id: &'a JobId,
     approval_id: &'a str,
+    profil: Profil,
     programm: &'a Programmname,
     argv: &'a [String],
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -508,6 +545,18 @@ struct StartArgs<'a> {
     kette_id: Option<&'a JobId>,
     #[serde(skip_serializing_if = "Option::is_none")]
     umgebung: Option<&'a RustUmgebung>,
+}
+
+#[derive(Serialize)]
+struct ShellArgs<'a> {
+    job_id: &'a JobId,
+    approval_id: &'a str,
+    profil: Profil,
+    kopie_id: &'a JobId,
+    skript_b64: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    grenzen: Option<&'a Grenzen>,
+    warten: Warten,
 }
 
 #[derive(Serialize)]
@@ -587,7 +636,7 @@ pub(crate) fn start_anfrage_rust(
         return Err(fehler("approval_id ungueltig"));
     }
     if let Some(g) = &a.grenzen {
-        g.pruefen()?;
+        g.pruefen(64)?;
     }
     anfrage(
         id,
@@ -595,12 +644,39 @@ pub(crate) fn start_anfrage_rust(
         StartArgs {
             job_id: &a.job_id,
             approval_id: &a.approval_id,
+            profil: Profil::Nachweis,
             programm: &a.programm,
             argv: &a.argv,
             grenzen: a.grenzen.as_ref(),
             warten: a.warten,
             kette_id: a.kette_id.as_ref(),
             umgebung,
+        },
+    )
+}
+
+/// `start` im Profil `shell` (ADR-048).
+pub(crate) fn shell_anfrage(id: u64, a: &ShellAuftrag) -> Result<Vec<u8>, ProtokollFehler> {
+    if a.skript.is_empty() || a.skript.len() > MAX_SKRIPT || a.skript.contains(&0) {
+        return Err(fehler("Skript leer, zu lang oder mit Nullbyte"));
+    }
+    if !approval_id_gueltig(&a.approval_id) {
+        return Err(fehler("approval_id ungueltig"));
+    }
+    if let Some(g) = &a.grenzen {
+        g.pruefen(256)?;
+    }
+    anfrage(
+        id,
+        "start",
+        ShellArgs {
+            job_id: &a.job_id,
+            approval_id: &a.approval_id,
+            profil: Profil::Shell,
+            kopie_id: &a.kopie_id,
+            skript_b64: base64_schreiben(&a.skript),
+            grenzen: a.grenzen.as_ref(),
+            warten: a.warten,
         },
     )
 }
@@ -817,6 +893,49 @@ pub enum OffenerZustand {
     Beendet,
 }
 
+/// Grenzen des Profils `shell` aus der Broker-Konfiguration; alle 0, wenn es keine Shell gibt.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShellGrenzen {
+    pub wandzeit_ms: u32,
+    pub cpu_ms: u32,
+    pub prozesse: u32,
+    pub speicher_prozess_mb: u32,
+    pub speicher_job_mb: u32,
+    pub platte_mb: u32,
+    pub ausgabe_kb: u32,
+}
+
+/// Zustand des Profils `shell` (ADR-048). Ist es aus, nennt `grund` die Ursache.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ShellZustand {
+    pub verfuegbar: bool,
+    pub grund: String,
+    pub grenzen: ShellGrenzen,
+}
+
+impl ShellZustand {
+    fn pruefen(&self) -> Result<(), ProtokollFehler> {
+        let g = &self.grenzen;
+        let ok = if self.verfuegbar {
+            self.grund.is_empty()
+                && ![g.wandzeit_ms, g.cpu_ms, g.prozesse, g.platte_mb].contains(&0)
+                && ![g.speicher_prozess_mb, g.speicher_job_mb, g.ausgabe_kb].contains(&0)
+                && g.prozesse <= 256
+                && g.speicher_job_mb >= g.speicher_prozess_mb
+                && g.ausgabe_kb <= MAX_AUSGABE_SHELL / 1024
+        } else {
+            druckbar(&self.grund, 200) && !self.grund.is_empty() && *g == ShellGrenzen::default()
+        };
+        if ok {
+            Ok(())
+        } else {
+            Err(fehler("hello.shell ungueltig"))
+        }
+    }
+}
+
 /// Antwort auf `hello`.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -833,6 +952,7 @@ pub struct HelloErgebnis {
     pub offener_zustand: Option<OffenerZustand>,
     pub befund: Befund,
     pub befund_sha256: Sha256Hex,
+    pub shell: ShellZustand,
     pub programme: Vec<Programmname>,
 }
 
@@ -1050,12 +1170,13 @@ impl Pruefen for ZeilenErgebnis {
 impl Pruefen for HelloErgebnis {
     fn pruefen(&self) -> Result<(), ProtokollFehler> {
         if self.proto != VERSION {
-            return Err(fehler("hello.proto ist nicht 2"));
+            return Err(fehler("hello.proto ist nicht 3"));
         }
         if self.befund.konfig_sha256 != self.konfig_sha256 {
             return Err(fehler("befund.konfig_sha256 passt nicht"));
         }
         self.modus_ergebnis().pruefen()?;
+        self.shell.pruefen()?;
         let version_ok = !self.broker.is_empty()
             && self.broker.len() <= 31
             && self.broker.bytes().all(|b| {
@@ -1073,7 +1194,7 @@ impl Pruefen for HelloErgebnis {
 
 impl Pruefen for Ergebnis {
     fn pruefen(&self) -> Result<(), ProtokollFehler> {
-        if self.ausgabe_gespeichert > MAX_AUSGABE
+        if self.ausgabe_gespeichert > MAX_AUSGABE_SHELL
             || u64::from(self.ausgabe_gespeichert) > self.ausgabe_erzeugt
         {
             return Err(fehler("ergebnis.ausgabe_gespeichert ungueltig"));
@@ -1096,7 +1217,7 @@ impl Pruefen for ZustandErgebnis {
 impl Pruefen for OutputErgebnis {
     fn pruefen(&self) -> Result<(), ProtokollFehler> {
         let daten = base64_lesen(&self.daten_b64)?;
-        if self.gespeichert > MAX_AUSGABE
+        if self.gespeichert > MAX_AUSGABE_SHELL
             || self.offset > self.gespeichert
             || daten.len() > MAX_STUECK as usize
             || self.offset as usize + daten.len() > self.gespeichert as usize
@@ -1177,7 +1298,7 @@ pub struct Antwort<T> {
     pub inhalt: Result<T, BrokerFehler>,
 }
 
-/// Liest eine Antwort samt Journal-Position. `Err`, wenn die Antwort psb/2 verletzt.
+/// Liest eine Antwort samt Journal-Position. `Err`, wenn die Antwort psb/3 verletzt.
 pub fn antwort_lesen_pos<T: DeserializeOwned + Pruefen>(
     daten: &[u8],
     erwartete_id: u64,
@@ -1185,7 +1306,7 @@ pub fn antwort_lesen_pos<T: DeserializeOwned + Pruefen>(
     if daten.len() < MIN_NACHRICHT || daten.len() > MAX_NACHRICHT {
         return Err(fehler("Antwortlaenge ausserhalb 2..65536"));
     }
-    // serde_json duldet Leerraum vor und nach dem Wert; psb/2 nicht.
+    // serde_json duldet Leerraum vor und nach dem Wert; psb/3 nicht.
     if daten.first() != Some(&b'{') || daten.last() != Some(&b'}') {
         return Err(fehler(
             "Antwort beginnt nicht mit '{' oder endet nicht mit '}'",
@@ -1328,8 +1449,8 @@ mod tests {
         let j = job();
         let mut erzeugt = std::collections::BTreeMap::new();
         let hello = HelloArgs {
-            proto_min: 2,
-            proto_max: 2,
+            proto_min: 3,
+            proto_max: 3,
             client: "proxy-sandbox/0.2.0",
             token: TOKEN,
             anker: None,
@@ -1341,8 +1462,8 @@ mod tests {
             sha256: Sha256Hex::neu(SHA_HALLO).expect("sha"),
         };
         let hello_anker = HelloArgs {
-            proto_min: 2,
-            proto_max: 2,
+            proto_min: 3,
+            proto_max: 3,
             client: "proxy-sandbox/0.2.0",
             token: TOKEN,
             anker: Some(&anker),
@@ -1423,6 +1544,59 @@ mod tests {
             kette_id: None,
         };
         erzeugt.insert("start_voll.json", start_anfrage(2, &voll));
+        // ADR-048: Profil shell
+        let shell = ShellAuftrag {
+            job_id: j.clone(),
+            approval_id: "17".into(),
+            kopie_id: JobId::neu("cccccccc-dddd-4eee-8fff-000000000000").expect("kopie"),
+            skript: b"@echo off\r\necho hallo\r\n".to_vec(),
+            grenzen: None,
+            warten: Warten::Hauptprozess,
+        };
+        erzeugt.insert("start_shell.json", shell_anfrage(2, &shell));
+        let grenzen = ShellAuftrag {
+            approval_id: "task-7:approval.17".into(),
+            grenzen: Some(Grenzen {
+                wandzeit_ms: Some(600_000),
+                cpu_ms: Some(1_200_000),
+                prozesse: Some(256),
+                speicher_prozess_mb: Some(2048),
+                speicher_job_mb: Some(4096),
+            }),
+            warten: Warten::Job,
+            ..shell.clone()
+        };
+        erzeugt.insert("start_shell_grenzen.json", shell_anfrage(2, &grenzen));
+        for skript in [Vec::new(), vec![b'a'; MAX_SKRIPT + 1], b"a\0b".to_vec()] {
+            assert!(shell_anfrage(
+                2,
+                &ShellAuftrag {
+                    skript,
+                    ..shell.clone()
+                }
+            )
+            .is_err());
+        }
+        assert!(start_anfrage(
+            2,
+            &StartAuftrag {
+                grenzen: grenzen.grenzen.clone(),
+                ..voll.clone()
+            }
+        )
+        .is_err());
+        erzeugt.insert(
+            "output_spaet.json",
+            anfrage(
+                2,
+                "output",
+                OutputArgs {
+                    job_id: &j,
+                    offset: 1_048_576,
+                    laenge: 1,
+                },
+            ),
+        );
         erzeugt.insert("status.json", anfrage(2, "status", JobArgs { job_id: &j }));
         erzeugt.insert(
             "wait.json",
@@ -1741,9 +1915,9 @@ mod tests {
         // falsche id
         assert!(antwort_lesen::<ZustandErgebnis>(&d, 4).is_err());
         // id 0 nur bei trennenden Codes
-        let busy0 = br#"{"v":2,"id":0,"ok":false,"journal":{"n":0,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"},"error":{"code":"BUSY","detail":"","win32":0}}"#;
+        let busy0 = br#"{"v":3,"id":0,"ok":false,"journal":{"n":0,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"},"error":{"code":"BUSY","detail":"","win32":0}}"#;
         assert!(antwort_lesen::<ZustandErgebnis>(busy0, 2).is_err());
-        let schema0 = br#"{"v":2,"id":0,"ok":false,"journal":{"n":0,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"},"error":{"code":"E_SCHEMA","detail":"","win32":0}}"#;
+        let schema0 = br#"{"v":3,"id":0,"ok":false,"journal":{"n":0,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"},"error":{"code":"E_SCHEMA","detail":"","win32":0}}"#;
         assert!(matches!(
             antwort_lesen::<ZustandErgebnis>(schema0, 2),
             Ok(Err(BrokerFehler {
@@ -1756,7 +1930,7 @@ mod tests {
         mit_leer.push(b' ');
         assert!(antwort_lesen::<ZustandErgebnis>(&mit_leer, 3).is_err());
         // \u0000 in einem Text
-        let nul = br#"{"v":2,"id":2,"ok":false,"journal":{"n":0,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"},"error":{"code":"BUSY","detail":"a\u0000","win32":0}}"#;
+        let nul = br#"{"v":3,"id":2,"ok":false,"journal":{"n":0,"sha256":"0000000000000000000000000000000000000000000000000000000000000000"},"error":{"code":"BUSY","detail":"a\u0000","win32":0}}"#;
         assert!(antwort_lesen::<ZustandErgebnis>(nul, 2).is_err());
     }
 

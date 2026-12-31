@@ -331,6 +331,163 @@ static void test_auftrag(void)
     PRUEFE(sb_auftrag_pruefen(&k, &a, fehler, sizeof fehler) == 0);
 }
 
+/* ADR-048: Abschnitt shell.* */
+static const char *const SHELL_ZEILEN[] = {
+    "shell.kopie_basis = E:\\sandbox\\kopien",
+    "shell.pfade = E:\\werkzeuge\\cmake\\bin;E:\\werkzeuge\\gcc\\bin",
+    "shell.wandzeit_ms = 600000",
+    "shell.cpu_ms = 1200000",
+    "shell.prozesse = 256",
+    "shell.speicher_prozess_mb = 2048",
+    "shell.speicher_job_mb = 4096",
+    "shell.platte_mb = 2048",
+    "shell.ausgabe_kb = 1024",
+};
+#define ANZAHL_SHELL ((int)(sizeof SHELL_ZEILEN / sizeof SHELL_ZEILEN[0]))
+
+static int shell_laden(int ersetze, const char *ersatz, sb_konfig *k, char *fehler, size_t fn)
+{
+    char zusatz[2048], text[4096];
+    size_t pos = 0;
+    int i;
+    zusatz[0] = '\0';
+    for (i = 0; i < ANZAHL_SHELL; ++i) {
+        const char *z = i == ersetze ? ersatz : SHELL_ZEILEN[i];
+        int r;
+        if (z == NULL) {
+            continue;
+        }
+        r = snprintf(zusatz + pos, sizeof zusatz - pos, "%s\n", z);
+        if (r < 0 || (size_t)r >= sizeof zusatz - pos) {
+            return -1;
+        }
+        pos += (size_t)r;
+    }
+    if (!text_bauen(text, sizeof text, -1, NULL, zusatz)) {
+        return -1;
+    }
+    return sb_konfig_aus_text(text, strlen(text), k, fehler, fn);
+}
+
+static void test_shell(void)
+{
+    static const struct {
+        int zeile;
+        const char *wert;
+    } schlecht[] = {
+        {0, "shell.kopie_basis = kopien"},
+        {0, "shell.kopie_basis = E:\\sandbox"},                       /* enthaelt arbeit_basis */
+        {0, "shell.kopie_basis = E:\\sandbox\\arbeit\\kopien"},
+        {0, "shell.kopie_basis = e:\\SANDBOX\\Zustand"},
+        {0, "shell.kopie_basis = E:\\werkzeuge\\gcc\\kopien"},        /* Toolchain */
+        {0, "shell.kopie_basis = E:\\werkzeuge\\cmake"},              /* enthaelt einen Ordner fuer PATH */
+        {1, "shell.pfade = "},
+        {1, "shell.pfade = E:\\a;"},
+        {1, "shell.pfade = ;E:\\a"},
+        {1, "shell.pfade = E:\\a;;E:\\b"},
+        {1, "shell.pfade = E:\\a; E:\\b"},
+        {1, "shell.pfade = relativ"},
+        {1, "shell.pfade = E:\\sandbox\\arbeit\\bin"},
+        {1, "shell.pfade = E:\\sandbox\\kopien"},
+        {1, "shell.pfade = E:\\a;E:\\sandbox\\zustand"},
+        {1, "shell.pfade = E:\\1;E:\\2;E:\\3;E:\\4;E:\\5;E:\\6;E:\\7;E:\\8;E:\\9"},
+        {2, "shell.wandzeit_ms = 999"},
+        {2, "shell.wandzeit_ms = 3600001"},
+        {3, "shell.cpu_ms = 0"},
+        {4, "shell.prozesse = 1"},
+        {4, "shell.prozesse = 257"},
+        {5, "shell.speicher_prozess_mb = 15"},
+        {6, "shell.speicher_job_mb = 1024"},                          /* kleiner als je Prozess */
+        {7, "shell.platte_mb = 15"},
+        {8, "shell.ausgabe_kb = 15"},
+        {8, "shell.ausgabe_kb = 1025"},
+        {8, "shell.ausgabe_kb = 64\nshell.ausgabe_kb = 64"},
+        {8, "shell.ausgabe_kb = 64\nshell.cmd = E:\\x\\cmd.exe"},     /* Startprogramm ist nicht einstellbar */
+    };
+    sb_konfig k, ohne;
+    sb_auftrag a;
+    char f[256];
+    wchar_t cmd[MAX_PATH];
+    size_t i;
+    int j;
+    /* ohne Abschnitt: gueltig und keine Shell */
+    PRUEFE(laden(-1, NULL, NULL, &ohne) == 1 && ohne.shell.vorhanden == 0);
+    PRUEFE(shell_laden(-1, NULL, &k, f, sizeof f) == 1);
+    PRUEFE(k.shell.vorhanden == 1 && wcscmp(k.shell.kopie_basis, L"E:\\sandbox\\kopien") == 0 &&
+           wcscmp(k.shell.pfade, L"E:\\werkzeuge\\cmake\\bin;E:\\werkzeuge\\gcc\\bin") == 0);
+    PRUEFE(k.shell.wandzeit_ms == 600000 && k.shell.cpu_ms == 1200000 && k.shell.prozesse == 256 &&
+           k.shell.speicher_prozess == 2048 * SB_MB && k.shell.speicher_job == 4096 * SB_MB &&
+           k.shell.platte == 2048ULL * 1024 * 1024 && k.shell.ausgabe == 1024 * 1024);
+    /* die Grenzen des Profils nachweis bleiben */
+    PRUEFE(k.wandzeit_ms == 120000 && k.prozesse == 8);
+    /* jeder Schluessel ist Pflicht, wenn einer da ist */
+    for (j = 0; j < ANZAHL_SHELL; ++j) {
+        PRUEFE(shell_laden(j, NULL, &k, f, sizeof f) == 0 && ist_leer(&k) && strstr(f, "nur ganz oder gar nicht"));
+    }
+    for (i = 0; i < sizeof schlecht / sizeof schlecht[0]; ++i) {
+        int r = shell_laden(schlecht[i].zeile, schlecht[i].wert, &k, f, sizeof f);
+        if (r != 0) {
+            fprintf(stderr, "angenommen: %s\n", schlecht[i].wert);
+        }
+        PRUEFE(r == 0 && ist_leer(&k));
+    }
+
+    /* Auftrag */
+    PRUEFE(shell_laden(-1, NULL, &k, f, sizeof f) == 1);
+    PRUEFE(sb_shell_programm(cmd, MAX_PATH) == 1);
+    PRUEFE(sb_programm_verboten(cmd) == 1);                       /* fuer nachweis bleibt cmd.exe verboten */
+    PRUEFE(sb_shell_programm(cmd, 4) == 0);
+    PRUEFE(sb_shell_programm(cmd, MAX_PATH) == 1);
+    PRUEFE(sb_konfig_auftrag_shell(&ohne, &a, cmd, L"E:\\sandbox\\kopien\\kopie_1") == 0);
+    PRUEFE(sb_konfig_auftrag_shell(&k, &a, cmd, L"E:\\sandbox\\kopien\\kopie_1") == 1);
+    PRUEFE(a.profil == SB_PROFIL_SHELL && a.kinder_erlaubt_nur_test == 0);
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 1);
+    PRUEFE(sb_auftrag_pruefen(&ohne, &a, f, sizeof f) == 0);       /* Konfiguration ohne Shell */
+    a.kinder_erlaubt_nur_test = 1;
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+    a.kinder_erlaubt_nur_test = 0;
+    a.programm = L"E:\\werkzeuge\\cmd.exe";
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+    a.programm = NULL;
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+    a.programm = cmd;
+    a.shell_pfade = L"E:\\anders";
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+    a.shell_pfade = k.shell.pfade;
+    a.ausgabe_grenze = k.shell.ausgabe + 1;
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+    a.ausgabe_grenze = 0;
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+    a.ausgabe_grenze = k.shell.ausgabe;
+    a.cargo_pkg_version = L"0.1.0";
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+    a.cargo_pkg_version = NULL;
+    a.prozesse = k.shell.prozesse + 1;
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+    a.prozesse = k.shell.prozesse;
+    a.platte = 0;
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+    a.platte = k.shell.platte;
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 1);
+    a.profil = (sb_profil)2;
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+    /* nachweis: keine Felder des Profils shell, eigene Grenzen */
+    sb_konfig_auftrag(&k, &a, L"E:\\sandbox\\arbeit\\lauf_1");
+    a.programm = L"E:\\werkzeuge\\gcc\\bin\\gcc.exe";
+    PRUEFE(a.profil == SB_PROFIL_NACHWEIS && sb_auftrag_pruefen(&k, &a, f, sizeof f) == 1);
+    a.shell_pfade = k.shell.pfade;
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+    a.shell_pfade = NULL;
+    a.ausgabe_grenze = 1024;
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+    a.ausgabe_grenze = 0;
+    a.platte_auch = L"E:\\x";
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+    a.platte_auch = NULL;
+    a.prozesse = 9;                                              /* Grenze von nachweis, nicht von shell */
+    PRUEFE(sb_auftrag_pruefen(&k, &a, f, sizeof f) == 0);
+}
+
 static int datei_schreiben(const wchar_t *pfad, const char *text)
 {
     HANDLE h = CreateFileW(pfad, GENERIC_WRITE, 0, NULL, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, NULL);
@@ -399,6 +556,7 @@ int main(void)
     test_abgelehnt_roh();
     test_allowlist();
     test_auftrag();
+    test_shell();
     test_datei();
     printf("sb_konfig: %d Pruefungen, %d Fehler\n", g_geprueft, g_fehler);
     return g_fehler == 0 ? 0 : 1;

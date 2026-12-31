@@ -988,11 +988,11 @@ pub(crate) mod tests {
                 "Garantie SpeicherJob: NOT_SUPPORTED (Test)",
             ),
             (
-                garantien::garantien(BACKEND_WINDOWS, 2, "9.9.9"),
-                "Tabelle kennt Broker 9.9.9/psb 2 nicht",
+                garantien::garantien(BACKEND_WINDOWS, 3, "9.9.9"),
+                "Tabelle kennt Broker 9.9.9/psb 3 nicht",
             ),
             (
-                garantien::garantien(garantien::BACKEND_KEINS, 2, "0.5.0"),
+                garantien::garantien(garantien::BACKEND_KEINS, 3, "0.7.0"),
                 "NOT_SUPPORTED (kein Backend)",
             ),
         ] {
@@ -1030,7 +1030,7 @@ pub(crate) mod tests {
         assert_eq!(p.len(), 1);
         assert_eq!(p[0]["garantien"], voll.nachweis(MINDESTGARANTIEN));
         assert_eq!(p[0]["garantien"]["tabelle_version"], 1);
-        assert_eq!(p[0]["garantien"]["broker"], "0.5.0");
+        assert_eq!(p[0]["garantien"]["broker"], "0.7.0");
         assert_eq!(p[0]["garantien"]["sha256"], voll.sha256.as_str());
     }
 
@@ -1053,7 +1053,7 @@ pub(crate) mod tests {
             .contains("nicht verbunden"));
         c.hello("00", None).expect("hello");
         let g = SandboxDienst::garantien(&c);
-        assert_eq!((g.proto, g.broker.as_str()), (2, "0.6.0"));
+        assert_eq!((g.proto, g.broker.as_str()), (3, "0.7.0"));
         if cfg!(windows) {
             assert_eq!(g.tabelle_version, 1);
             assert_eq!(garantien::pruefen(&g, MINDESTGARANTIEN), Ok(()));
