@@ -323,6 +323,13 @@ Beides ist aus, solange Sie es nicht angeben, und ändert nichts an Aufträgen, 
 Die Freigabeliste nennt beides, die Dateien liegen im Ergebnis. Blöcke, die verglichen werden sollen,
 laufen alle mit denselben Angaben. Der Bericht entsteht danach mit `proxy diagnose auswerten`.
 
+### Rust-Aufgaben
+
+Ohne weitere Angabe laufen C01 bis C06, E02 und F02 ohne Prüfplan. Mit `-RustPaket <sha256>` am Messblock übersetzt `rustc` sie im
+Container; Tests laufen dort nicht. Dafür den Ordner `proxy-k2-rust` aus dem gleichnamigen Artefakt dorthin legen, wo der Container
+lesen und ausführen, aber nicht schreiben darf (wie `$PrueflingOrdner`), und in `broker.conf` vor Schritt 8 die Zeile
+`programm.rustc = <Ordner>\bin\rustc.exe` ergänzen. Den Hash nennt die dritte Zeile von `SHA256SUMS.txt` in diesem Ordner.
+
 ## Wenn etwas anhält
 
 - **„Seed … statt …“:** Der Server läuft mit der falschen Wiederholung. Server beenden (M5), mit der

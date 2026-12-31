@@ -956,6 +956,20 @@ fn faelle_aus_den_messungen() {
             }
         }
     });
+    // Rezept der Neumessung (bench/k2/vorlage-rust.json, mit -Dwarnings): keine Referenzlösung wird
+    // aufgehalten, ein Baufehler schon
+    let vorlage = include_str!("../../../../bench/k2/vorlage-rust.json");
+    let vorlage: serde_json::Value = serde_json::from_str(vorlage).expect("vorlage");
+    let optionen: Vec<String> =
+        serde_json::from_value(vorlage["rezepte"][0]["optionen"].clone()).expect("optionen");
+    let kaputt = alle.iter().find(|f| !f.fehler.is_empty());
+    let referenzen: Vec<_> = alle.iter().filter(|f| f.name.starts_with("ref-")).collect();
+    assert_eq!(referenzen.len(), 7);
+    for f in referenzen.into_iter().chain(kaputt) {
+        if let Err(e) = mit_optionen(f, d.path(), &sha, &optionen) {
+            maengel.push(format!("vorlage-rust, {}: {e}", f.name));
+        }
+    }
     assert!(maengel.is_empty(), "{}", maengel.join("\n\n"));
     println!(
         "RUST-FAELLE ok: {} Faelle, {rot} mit Baufehlern",
@@ -965,10 +979,20 @@ fn faelle_aus_den_messungen() {
 
 #[cfg(unix)]
 fn ein_fall(f: &faelle::Fall, rust_ordner: &std::path::Path, sha: &str) -> Result<(), String> {
+    mit_optionen(f, rust_ordner, sha, &[s(faelle::OPTION)])
+}
+
+#[cfg(unix)]
+fn mit_optionen(
+    f: &faelle::Fall,
+    rust_ordner: &std::path::Path,
+    sha: &str,
+    optionen: &[String],
+) -> Result<(), String> {
     let mut a = Aufbau::neu();
     a.ort = ort(rust_ordner.to_str().expect("utf8")).1;
     let mut r = rezept(Some(sha));
-    r.optionen = vec![s(faelle::OPTION)];
+    r.optionen = optionen.to_vec();
     a.freigeben(r);
     let l = a.lauf(&f.dateien).map_err(|e| e.to_string())?;
     let st = stand_lesen(&a.tm, &l.ziehung.kind).ok_or(format!("Kette endete: {l:?}"))?;

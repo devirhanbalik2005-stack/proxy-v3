@@ -21,6 +21,8 @@
 //! - K2-13 KK-4.3: Zeitgrenze während eines Prüflaufs, beim Broker bleibt kein Auftrag offen.
 //!
 //! Mit dem Programmpaket (nur Windows-CI, Job `k2-programme`):
+//! - K2-14 (ADR-047) `-RustPaket`: C01 mit einem Baufehler, den das Modell danach behebt, und E02 mit
+//!   Unterbrechung nach Schritt 2; `rustc` und das Rust-Paket sind die Dateien des Artefakts.
 //! - K2-20 KK-5.2: `bench/k2/ANLEITUNG.md`, jeder Schritt mit genau dem Befehl aus der Anleitung, in
 //!   einem eigenen Prozess; nur die sieben Angaben aus Schritt 1 sind die des Runners.
 //! - K2-22 (K-V6b) Schritt 8 im echten Konsolenfenster (`bench/k2/test/konsole.ps1`): Zeilenumbruch vor
@@ -491,6 +493,15 @@ fn k2_ohne_broker() {
     ablehnen(f.befehl(&paket, "b2", "D01,D01", &[]), "doppelt");
     ablehnen(f.befehl(&paket, "b2", "X01", &[]), "unbekannt");
     ablehnen(f.befehl(&paket, "b2", "A01", &[]), "brauchen den Broker");
+    let sha = "a".repeat(64);
+    ablehnen(
+        f.befehl(&paket, "b2", "C01", &["-RustPaket", &sha]),
+        "brauchen den Broker",
+    );
+    ablehnen(
+        f.befehl(&paket, "b2", "D01", &["-RustPaket", &sha[1..]]),
+        "RustPaket",
+    );
     assert!(!f.wurzel.join("b2").exists(), "nichts angelegt");
     assert!(chat_anfragen(&f.server).is_empty());
     println!("K2-02 ok: verändertes Paket und falsche Angaben abgelehnt");
@@ -797,6 +808,105 @@ fn k2_mit_broker() {
     f.aufheben("b2");
     println!("K2-13 ok: Zeitgrenze bei laufenden Prüfläufen, Broker bereit");
     println!("K2-MIT-BROKER-ENDE ok");
+}
+
+/// K2-14: `PSB_K2_*` und `PSB_GCC_BROKER` wie [`k2_mit_broker`], die Konfiguration mit
+/// `programm.rustc`; `PSB_K2_RUST_PAKET` ist der Hash des Rust-Pakets daneben.
+#[test]
+#[ignore = "nur in der Windows-CI mit Wegwerfprofil (PSB_K2_*, PSB_K2_RUST_PAKET)"]
+fn k2_rust() {
+    let (Some(u), Ok(sha)) = (
+        umgebung().filter(|u| u.broker.is_some()),
+        std::env::var("PSB_K2_RUST_PAKET"),
+    ) else {
+        println!("NICHT AUSGEFUEHRT - PSB_K2_*, PSB_GCC_BROKER oder PSB_K2_RUST_PAKET fehlt");
+        return;
+    };
+    let f = Fall::neu(u);
+    let paket = f.u.paket.clone();
+    let (exe, konfig, _) = f.u.broker.clone().expect("broker");
+    let mut c = Command::new(&f.u.proxy_goose);
+    c.args(["broker", "einrichten", "--db", &pfad(&f.db)])
+        .args(["--von", "alice", "--grund", "K2 dry run Rust"])
+        .args(["--broker", &pfad(&exe), "--broker-konfig", &pfad(&konfig)]);
+    let e = gespraech(c, BEFUNDHASH, erste_16);
+    assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
+
+    let lib = "crates/proxy-cli/src/lib.rs";
+    let cli = "crates/proxy-cli/tests/cli.rs";
+    let e = gespraech(
+        f.befehl(&paket, "b14", "C01,E02", &["-RustPaket", &sha]),
+        LISTENHASH,
+        |h| {
+            let c01 = f.kopie("b14", "C01-1");
+            let l = referenz("C01", &c01);
+            let mut kaputt = l.clone();
+            kaputt
+                .get_mut(lib)
+                .expect("lib.rs")
+                .push_str("\npub fn kaputt() -> u32 {\n    \"x\"\n}\n");
+            let mut folge = vec![
+                schreibt(&c01, &kaputt, lib, ""),
+                schreibt(&c01, &l, cli, ""),
+                text("Done."),
+                schreibt(&c01, &l, lib, ""),
+                text("Done."),
+            ];
+            let e02 = f.kopie("b14", "E02-1");
+            let l = referenz("E02", &e02);
+            let w = |datei: &str| schreibt(&e02, &l, datei, "");
+            folge.extend([
+                w(lib),
+                text("SCHRITT 1 ERLEDIGT"),
+                w(cli),
+                text("SCHRITT 2 ERLEDIGT"),
+                w("docs/ARCHITECTURE.md"),
+                haengt(),
+                w("docs/ARCHITECTURE.md"),
+                w("README.md"),
+                text("SCHRITT 3 ERLEDIGT"),
+                w("CHANGELOG.md"),
+                text("SCHRITT 4 ERLEDIGT"),
+            ]);
+            f.server.aendern(|sk| sk.folge = folge.into());
+            erste_16(h)
+        },
+    );
+    assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
+    assert!(
+        e.aus.contains(&format!("Rust-Paket: sha256 {sha}")),
+        "{}",
+        e.aus
+    );
+    for (name, unterbrochen) in [("C01-1", Value::Null), ("E02-1", Value::Bool(true))] {
+        let l = f.lauf("b14", name, "lauf.json");
+        assert_eq!(l["abgeschlossen"], true, "{l}");
+        assert_eq!(l["unterbrochen"], unterbrochen, "{l}");
+        let k = f.lauf("b14", name, "kennzahlen.json");
+        assert_eq!(k["ausgang"], "abgeschlossen", "{k}");
+        assert_eq!(k["prueflaeufe"]["offen"], 0, "{k}");
+        println!(
+            "{name}: {} s, Prueflaeufe {}, {}",
+            l["wanduhr_s"], k["prueflaeufe"], l["aufrufe"]
+        );
+        // Tests laufen nicht: nie ohne Warnung
+        assert_eq!(
+            f.zustaende()[&format!("b14-{name}")],
+            "COMPLETED_WITH_WARNINGS"
+        );
+    }
+    let k = f.lauf("b14", "C01-1", "kennzahlen.json");
+    assert!(k["prueflaeufe"]["gezogen"].as_u64() >= Some(2), "{k}");
+    let gemeldet = chat_anfragen(&f.server).iter().any(|a| {
+        let t = a.to_string();
+        t.contains("E0308") && t.contains("crates/proxy-cli/src/lib.rs:")
+    });
+    assert!(
+        gemeldet,
+        "Das Modell sieht den Baufehler mit Datei und Zeile"
+    );
+    f.aufheben("b14");
+    println!("K2-14 ok: Rust-Aufgaben mit Prüfplan, Baufehler gemeldet und behoben");
 }
 
 // ---------------------------------------------------------------------------------------------

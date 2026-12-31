@@ -33,6 +33,12 @@ Diagnose (AP 4.L), beides nur auf Wunsch und nur beobachtend:
   -Ressourcen <exe>      proxy-ressourcen misst neben den Laeufen und schreibt ressourcen.jsonl. Faellt
                          es aus, laufen die Laeufe weiter; die Freigabeliste nennt beides.
 
+Rust (ADR-047), nur auf Wunsch:
+  -RustPaket <sha256>    Aufgaben in Rust bekommen Arbeitsplan und Pruefplan: rustc uebersetzt im
+                         Container, Tests laufen dort nicht. Braucht programm.rustc in der
+                         Broker-Konfiguration und daneben rust-pakete\<sha256>. Ohne diese Angabe laufen sie
+                         wie in K2 bis K3b ohne Pruefplan.
+
 Laeuft unter Windows PowerShell 5.1 und PowerShell 7. Nur ASCII, damit 5.1 die Datei ohne BOM richtig
 liest.
 #>
@@ -52,6 +58,7 @@ param(
     [string]$Konfiguration = 'K2',
     [ValidateSet('aus', 'technik', 'inhalte')][string]$Spur = 'aus',
     [string]$Ressourcen = '',
+    [string]$RustPaket = '',
     # Nur fuer Trockenlaeufe (Konfiguration TROCKEN*): anderes Profil, andere Zeitgrenze
     [string]$TestProfil = '',
     [int]$TestWanduhr = 0
@@ -263,6 +270,15 @@ if ($Aufgaben -ne '') {
     if (@($namen | Select-Object -Unique).Count -ne $namen.Count) { throw 'Aufgabe doppelt genannt' }
     $liste = @($namen | ForEach-Object { $n = $_; $liste | Where-Object { $_.id -ceq $n } })
 }
+if ($RustPaket -ne '') {
+    if ($RustPaket -cnotmatch '^[0-9a-f]{64}$') { throw 'RustPaket: SHA-256 mit 64 Zeichen 0-9, a-f' }
+    foreach ($a in $liste) {
+        if ($null -eq $a.rust) { continue }
+        $a.arbeitsplan = $a.rust.arbeitsplan
+        $a.vorlage = 'rust'
+        $a.halt_nach_planschritt = $a.rust.halt_nach_planschritt
+    }
+}
 if ($Broker -eq '' -and @($liste | Where-Object { $null -ne $_.vorlage }).Count -gt 0) {
     throw 'Aufgaben mit Pruefplan brauchen den Broker'
 }
@@ -327,6 +343,9 @@ foreach ($a in $liste) {
                 Hash = $e.sha256; Bis = '' })
         $vorlage = Join-Path $lauf 'vorlage.json'
         Einsetzen "vorlagen/$($a.vorlage).json" $vorlage '@ARBEITSORDNER@' $kopie.Replace('\', '\\')
+        if ($a.vorlage -ceq 'rust') {
+            Schreiben $vorlage ([IO.File]::ReadAllText($vorlage, $Utf8)).Replace('@RUST_PAKET@', $RustPaket)
+        }
         $e = Goose (@('plan', 'vorlegen', '--db', $EventStore, '--task', $task, '--vorlage', $vorlage) +
             $BrokerArgumente)
         [void]$freigaben.Add([ordered]@{ Lauf = $name; Task = $task; Art = 'pruefplan'
@@ -345,6 +364,7 @@ $zeilen = @(
     "Profil: sha256 $(Hash-Datei $profil)"
 )
 foreach ($p in $programme.Keys) { $zeilen += "${p}: sha256 $(Hash-Datei $programme[$p])" }
+if ($RustPaket -ne '') { $zeilen += "Rust-Paket: sha256 $RustPaket" }
 if ($Spur -cne 'aus') { $zeilen += "Diagnose-Spur: $Spur" }
 $zeilen += ''
 foreach ($f in $freigaben) {
@@ -386,7 +406,7 @@ Write-Host "$($freigaben.Count) Freigaben eingetragen."
 Schreiben (Join-Path $ordner 'block.json') (Als-Json ([ordered]@{
             format = 1; block = $Block; konfiguration = $Konfiguration; wiederholung = $Wiederholung
             von = $Von; aufgabenpaket_sha256 = $daten.aufgabenpaket_sha256
-            messpaket_sha256 = (Hash-Datei $manifest); freigabeliste_sha256 = $listenHash
+            messpaket_sha256 = (Hash-Datei $manifest); rust_paket = $RustPaket; freigabeliste_sha256 = $listenHash
             laeufe = @($plaene | ForEach-Object { $_.Name })
         }))
 

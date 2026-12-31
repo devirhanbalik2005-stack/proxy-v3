@@ -65,7 +65,7 @@ for ordner in "$paket"/aufgaben/*/; do
     "$proxy" bench auftrag --paket "$paket" --id "$id" > "$ziel/auftraege/$id.txt"
 
     # F-K8: clib-Aufgaben mit Prüfplan und Arbeitsplan, die übrigen (C, D, E02, F02) ohne
-    plan=null; vorlage=null; halt=null
+    plan=null; vorlage=null; halt=null; rust=null
     case $gruppe in
         A | B) plan=ein-schritt; vorlage=core;;
         E | F) if [ "$repo" = clib ]; then plan=$id; vorlage=core; fi;;
@@ -73,15 +73,24 @@ for ordner in "$paket"/aufgaben/*/; do
     if [ "$id" = B05 ]; then vorlage=meta; fi
     # F-K9: Planschritt, der Schritt 2 des Auftrags enthält; danach wird unterbrochen
     if [ "$gruppe" = E ] && [ "$plan" != null ]; then halt=s2; fi
+    # Rust-Aufgaben (ADR-047): Mit -RustPaket nutzt k2_block.ps1 diese Pläne, sonst läuft die Aufgabe
+    # wie in K2 bis K3b ohne Prüfplan. Vorlage: vorlagen/rust.json
+    if [ "$repo" = proxy-v3 ]; then
+        case $gruppe in
+            C) rust='{"arbeitsplan":"ein-schritt","halt_nach_planschritt":null}';;
+            E) rust='{"arbeitsplan":"'$id'","halt_nach_planschritt":"s2"}';;
+            F) rust='{"arbeitsplan":"'$id'","halt_nach_planschritt":null}';;
+        esac
+    fi
     aufgaben=$(jq -c --arg id "$id" --arg gruppe "$gruppe" --arg repo "$repo" \
         --arg plan "$plan" --arg vorlage "$vorlage" --arg halt "$halt" \
-        --arg abbruch "$(wert abbruch_nach_schritt)" \
+        --argjson rust "$rust" --arg abbruch "$(wert abbruch_nach_schritt)" \
         --argjson wanduhr "$(wert wanduhr_s)" --argjson turns "$(wert max_turns)" \
         --argjson tokens "$(wert max_tokens)" '
         def leer: if . == "null" or . == "" then null else . end;
         . + [{id: $id, gruppe: $gruppe, projekt: $repo, arbeitsplan: ($plan | leer),
               vorlage: ($vorlage | leer), abbruch_nach_schritt: ($abbruch | leer),
-              halt_nach_planschritt: ($halt | leer), wanduhr_s: $wanduhr, max_turns: $turns,
+              halt_nach_planschritt: ($halt | leer), rust: $rust, wanduhr_s: $wanduhr, max_turns: $turns,
               max_tokens: $tokens}]' <<<"$aufgaben")
 done
 
@@ -90,7 +99,7 @@ jq --arg h "$paket_hash" --argjson w "$(sed -n 's/^wiederholungen *= *//p' "$pak
     '{format: 1, aufgabenpaket_sha256: $h, wiederholungen: $w, aufgaben: .}' <<<"$aufgaben" \
     > "$ziel/paket.json"
 cp "$hier"/arbeitsplaene/*.json "$ziel/arbeitsplaene/"
-for v in core meta; do cp "$hier/vorlage-$v.json" "$ziel/vorlagen/$v.json"; done
+for v in core meta rust; do cp "$hier/vorlage-$v.json" "$ziel/vorlagen/$v.json"; done
 cp "$hier/regeln.toml" "$hier/k2_block.ps1" "$ziel/"
 # Dateien für die VM als Archiv: k2/ kommt dort neben ablauf/ (ANLEITUNG.md, M2)
 mkdir -p "$ziel/server" "$arbeit/vm/k2"

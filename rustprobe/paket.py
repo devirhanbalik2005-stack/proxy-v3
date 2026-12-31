@@ -21,6 +21,19 @@ import tempfile
 from pathlib import Path
 
 MAKROS = (".dll", ".so", ".dylib")
+# Makros sind DLLs, die `rustc` im Container laedt. Mit MSVC braeuchten sie sonst vcruntime140.dll, die ein
+# Rechner ohne die Laufzeit von Visual C++ nicht hat. RUSTFLAGS erreicht sie wegen `--target` nicht.
+HUELLE = """use std::{env, process};
+fn main() {
+    let mut a: Vec<_> = env::args_os().skip(1).collect();
+    let makro = a.windows(2).any(|w| w[0] == "--crate-type" && w[1] == "proc-macro");
+    if makro {
+        a.push("-Ctarget-feature=+crt-static".into());
+    }
+    let s = process::Command::new(&a[0]).args(&a[1..]).status().expect("rustc");
+    process::exit(s.code().unwrap_or(1));
+}
+"""
 
 
 def ausgabe(zeile, ordner, **mehr):
@@ -38,6 +51,12 @@ def bauen(projekt, bau, ziel):
     heim = os.environ.get("CARGO_HOME") or str(Path.home() / ".cargo")
     umgebung = dict(os.environ, CARGO_TARGET_DIR=str(bau), CARGO_INCREMENTAL="0",
                     CARGO_ENCODED_RUSTFLAGS=f"--remap-path-prefix={heim}=cargo")
+    if ziel.endswith("-windows-msvc"):
+        bau.mkdir(parents=True, exist_ok=True)
+        quelle, huelle = bau / "huelle.rs", bau / "huelle.exe"
+        quelle.write_text(HUELLE, encoding="utf-8")
+        subprocess.run(["rustc", "--edition=2021", "-o", str(huelle), str(quelle)], cwd=projekt, check=True)
+        umgebung["RUSTC_WRAPPER"] = str(huelle)
     zeile = ["cargo", "check", "--workspace", "--all-targets", "--locked", "--target", ziel, "--message-format=json"]
     dateien = {}
     for z in ausgabe(zeile, projekt, env=umgebung).splitlines():

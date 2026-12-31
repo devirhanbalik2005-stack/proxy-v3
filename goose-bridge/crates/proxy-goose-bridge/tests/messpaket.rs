@@ -22,7 +22,7 @@ fn lesen(datei: &str) -> String {
     std::fs::read_to_string(k2().join(datei)).unwrap_or_else(|e| panic!("{datei}: {e}"))
 }
 
-/// F-K8: ein Schritt mit dem ganzen Auftrag, E01 vier, E03 drei (2 und 3 zusammen), F01 fünf,
+/// F-K8: ein Schritt mit dem ganzen Auftrag, E01 und E02 vier, E03 drei (2 und 3 zusammen), F01 und F02 fünf,
 /// immer in Reihe und in der Rolle `coder`; `arbeitsplan vorlegen` nimmt jeden an.
 #[test]
 fn arbeitsplaene_lassen_sich_vorlegen() {
@@ -35,9 +35,23 @@ fn arbeitsplaene_lassen_sich_vorlegen() {
     dateien.sort();
     assert_eq!(
         dateien,
-        ["E01.json", "E03.json", "F01.json", "ein-schritt.json"]
+        [
+            "E01.json",
+            "E02.json",
+            "E03.json",
+            "F01.json",
+            "F02.json",
+            "ein-schritt.json"
+        ]
     );
-    for (name, schritte) in [("ein-schritt", 1), ("E01", 4), ("E03", 3), ("F01", 5)] {
+    for (name, schritte) in [
+        ("ein-schritt", 1),
+        ("E01", 4),
+        ("E02", 4),
+        ("E03", 3),
+        ("F01", 5),
+        ("F02", 5),
+    ] {
         let task = format!("b1-{name}-1");
         let auftrag = a.wurzel.join("auftrag.txt");
         std::fs::write(&auftrag, "Auftrag").expect("auftrag");
@@ -94,7 +108,11 @@ fn arbeitsplaene_lassen_sich_vorlegen() {
 /// Der Messablauf setzt den Arbeitsordner als JSON-Text ein (unter Windows mit `\\`).
 #[test]
 fn pruefplan_vorlagen_mit_eingesetztem_ordner() {
-    for name in ["vorlage-core.json", "vorlage-meta.json"] {
+    for name in [
+        "vorlage-core.json",
+        "vorlage-meta.json",
+        "vorlage-rust.json",
+    ] {
         let text = lesen(name);
         assert_eq!(text.matches("@ARBEITSORDNER@").count(), 1, "{name}");
         let ordner = gemeinsam::wurzel();

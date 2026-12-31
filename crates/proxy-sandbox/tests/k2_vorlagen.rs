@@ -1,26 +1,27 @@
 //! AP 4.K-a, K-V2 (F-K8): Die Prüfplan-Vorlagen der Messung K2 (`bench/k2/vorlage-*.json`) sind
-//! gültige Pläne der Versionen 5 und 3. Dass sie zu `clib` passen, prüft die CI (Job `k2-paket` und
+//! gültige Pläne der Versionen 5, 3 und 6 (Rust, nur mit `-RustPaket`). Dass sie zu `clib` passen, prüft die CI (Job `k2-paket` und
 //! VERIFY-13 bis VERIFY-15 mit echtem Broker); hier wird nichts gebaut und nichts gemessen.
 
 use proxy_sandbox::harness::BrokerInfo;
 use proxy_sandbox::protokoll::Programmname;
 use proxy_sandbox::pruefplan::{
-    Abdeckung, PlanVorlage, PlanZiel, Pruefplan, Rezept, MAX_PLAN_BYTES, PLAN_VERSION_ABBILDUNG,
-    PLAN_VERSION_TESTPROGRAMME, PRUEFLING,
+    Abdeckung, PlanSprache, PlanVorlage, PlanZiel, Pruefplan, Rezept, MAX_PLAN_BYTES,
+    PLAN_VERSION_ABBILDUNG, PLAN_VERSION_RUST, PLAN_VERSION_TESTPROGRAMME, PRUEFLING,
 };
 
 const CORE: &str = include_str!("../../../bench/k2/vorlage-core.json");
 const META: &str = include_str!("../../../bench/k2/vorlage-meta.json");
+const RUST: &str = include_str!("../../../bench/k2/vorlage-rust.json");
 const JETZT: i64 = 1_765_400_000_000;
 
 fn plan(text: &str) -> Pruefplan {
     assert!(text.contains("\"@ARBEITSORDNER@\""));
     let text = text.replace("@ARBEITSORDNER@", "E:\\\\K2\\\\laeufe\\\\B01-1");
     let broker = BrokerInfo {
-        version: "0.5.0".into(),
+        version: "0.6.0".into(),
         konfig_sha256: "0".repeat(64),
     };
-    let programme: Vec<Programmname> = ["gcc", "cc1", "as", "ld", PRUEFLING]
+    let programme: Vec<Programmname> = ["gcc", "cc1", "as", "ld", "rustc", PRUEFLING]
         .iter()
         .map(|p| Programmname::neu(p).expect("Name"))
         .collect();
@@ -164,4 +165,32 @@ fn vorlage_meta_baut_nur() {
     mit_projektwarnungen(r);
     assert!(r.beigaben.is_empty() && r.test.is_none());
     assert_eq!(r.ziel, PlanZiel::Programm("clib_meta.exe".into()));
+}
+
+/// ADR-047: übersetzt alle Pakete unter `crates/` und deren Tests, startet nichts. Dass die
+/// Referenzlösungen damit bestehen, prüft `faelle_aus_den_messungen`.
+#[test]
+fn vorlage_rust_uebersetzt_nur() {
+    let sha = "a".repeat(64);
+    assert_eq!(RUST.matches("@RUST_PAKET@").count(), 1);
+    let p = plan(&RUST.replace("@RUST_PAKET@", &sha));
+    assert_eq!(p.version, PLAN_VERSION_RUST);
+    assert_eq!(p.gueltig_bis_ms, JETZT + 24 * 60 * 60 * 1000);
+    let r = &p.rezepte[0];
+    let PlanSprache::Rust(rust) = &r.sprache else {
+        panic!("{:?}", r.sprache)
+    };
+    assert_eq!(rust.pakete, ["crates/*"]);
+    assert_eq!(rust.rust_paket.as_deref(), Some(sha.as_str()));
+    // wie `clippy -- -D warnings` und `unsafe_code = "forbid"` im Projekt
+    assert_eq!(r.optionen, ["-Dwarnings", "-Dunsafe_code"]);
+    assert!(r.test.is_none() && r.testprogramme.is_none());
+    // ohne eingesetzten Hash entsteht kein Plan
+    let broker = BrokerInfo {
+        version: "0.6.0".into(),
+        konfig_sha256: "0".repeat(64),
+    };
+    let rustc = [Programmname::neu("rustc").expect("Name")];
+    let offen = PlanVorlage::aus_json(RUST).and_then(|v| v.plan(JETZT, &broker, 1, &rustc));
+    assert!(offen.is_err());
 }

@@ -2726,6 +2726,13 @@ nicht anders angegeben.
 - **Folgen:** Ein Prüfplan mit Rust braucht Broker 0.6.0 mit `programm.rustc` und den Rust-Ordner. Beides gibt es auf keinem Rechner des
   Nutzers; Vorlage, Anleitung und angepasste Beschreibungen der Werkzeuge wären Schritt 3 mit eigener Freigabe. Bis dahin ist der Weg
   vorhanden, aber nicht in Gebrauch.
+- **Schritt 3, Messablauf (31.12.2026):** `bench/k2/vorlage-rust.json` prüft `crates/*` mit `-Dwarnings` und `-Dunsafe_code`; alle
+  sieben Musterlösungen in Rust bestehen damit. `k2_block.ps1 -RustPaket <sha256>` gibt den Aufgaben C01 bis C06, E02 und F02 diesen
+  Prüfplan und einen Arbeitsplan; ohne die Angabe laufen sie wie bisher ungeprüft. Der CI-Job `k2-programme` baut den Rust-Ordner
+  (Artefakt `proxy-k2-rust-<commit>`, mit `SHA256SUMS.txt`) und lässt C01 und E02 mit genau diesen Dateien laufen (`K2-14`). Makros im
+  Rust-Paket sind unter Windows statisch gegen die Laufzeit von Visual C++ gebunden, damit der Zielrechner sie nicht braucht. Die
+  Beschreibung von `proxy_verify__build` nennt `rustc` und sagt, dass Tests und Clippy in Rust nicht laufen. Für Projekte außerhalb der
+  Messung (`proxy-goose projekt neu`) gibt es weiter keine Vorlage für Rust.
 - **Verworfen:** `cargo` im Container (startet Kindprozesse, führt Bauskripte aus); eigenes Feld für Rust neben der Sprache (jeder
   vorhandene Test, der ein Rezept baut, hätte sich geändert); nicht prüfbare Pakete als Fehler melden (das Modell könnte sie nicht
   beheben); Rust-Paket ins Repository legen (54 MB, je Compiler und Ziel neu).

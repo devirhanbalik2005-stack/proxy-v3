@@ -1,0 +1,29 @@
+{
+  "version": 6,
+  "projekt": "proxy-v3",
+  "arbeitsordner": "@ARBEITSORDNER@",
+  "rezepte": [
+    {
+      "name": "rust",
+      "sprache": {
+        "rust": {
+          "pakete": [
+            "crates/*"
+          ],
+          "rust_paket": "@RUST_PAKET@"
+        }
+      },
+      "dateien": [],
+      "quellen": [],
+      "optionen": [
+        "-Dwarnings",
+        "-Dunsafe_code"
+      ],
+      "link_optionen": [],
+      "ziel": {
+        "objekte": true
+      }
+    }
+  ],
+  "gueltigkeit_minuten": 1440
+}

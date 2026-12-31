@@ -1,0 +1,49 @@
+{
+  "format": 1,
+  "task": "@TASK@",
+  "ziel": "Den Auftrag in seinen vier Schritten umsetzen.",
+  "schritte": [
+    {
+      "id": "s1",
+      "titel": "Schritt 1: Befehl in lib.rs",
+      "beschreibung": "Bearbeite in diesem Schritt nur Schritt 1 des Auftrags.\nSchritt 1: Befehl in crates/proxy-cli/src/lib.rs, mit Usage-Text und Modul-Doku.",
+      "abhaengig_von": [],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s2",
+      "titel": "Schritt 2: Test in cli.rs",
+      "beschreibung": "Bearbeite in diesem Schritt nur Schritt 2 des Auftrags.\nSchritt 2: Test in crates/proxy-cli/tests/cli.rs.",
+      "abhaengig_von": [
+        "s1"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s3",
+      "titel": "Schritt 3: Doku",
+      "beschreibung": "Bearbeite in diesem Schritt nur Schritt 3 des Auftrags.\nSchritt 3: Doku in docs/ARCHITECTURE.md (Abschnitt proxy-cli) und README.md.",
+      "abhaengig_von": [
+        "s2"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s4",
+      "titel": "Schritt 4: CHANGELOG",
+      "beschreibung": "Bearbeite in diesem Schritt nur Schritt 4 des Auftrags.\nSchritt 4: Eintrag in CHANGELOG.md im obersten Abschnitt [Unveröffentlicht] unter Hinzugefügt.",
+      "abhaengig_von": [
+        "s3"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    }
+  ]
+}

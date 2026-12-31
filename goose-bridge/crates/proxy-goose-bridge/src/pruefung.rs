@@ -120,7 +120,8 @@ pub const MAX_OHNE_ZIEHUNG: usize = 2;
 pub const TOR_PRAEFIX: &str = "[proxy check]";
 
 const BESCHREIBUNG: &str = "Build the project with the approved check plan of this task: \
-compile (and link, if the plan says so) with GCC inside the proxy sandbox. If the approved plan \
+compile (and link, if the plan says so) inside the proxy sandbox, C and C++ with GCC, Rust with \
+rustc. For Rust it compiles the code and its tests but runs no test and no Clippy. If the approved plan \
 has a test step for the recipe, the built program then runs once inside the sandbox with the \
 arguments of the plan and passes only if it exits with code 0; nothing else is executed. A \
 build of changed files uses one run of the approved quota; for unchanged files you get the \

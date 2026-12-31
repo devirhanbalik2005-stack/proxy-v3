@@ -1051,6 +1051,8 @@ jobs:
       PROFIL: proxy.psb.ci.k2
       TC: C:\Program Files\proxy-k2-gcc
       PAKET: ${{ github.workspace }}\k2-programme\proxy-k2-programme
+      RUST: ${{ github.workspace }}\k2-rust\proxy-k2-rust
+      PYTHONUTF8: "1"
       ZIEL: x86_64-pc-windows-msvc
       RUST_MIN_STACK: "8388608"
       GOOSE_DISABLE_KEYRING: "1"
@@ -1123,6 +1125,58 @@ jobs:
           path: k2-programme
           retention-days: 30
           if-no-files-found: error
+      # ADR-047: rustc und die fremden Pakete der eingefrorenen Basis fuer `k2_block.ps1 -RustPaket`.
+      # Eigenes Artefakt, damit das Programmpaket klein bleibt.
+      - name: Rust-Ordner zusammenstellen (rustc, Standardbibliothek, Rust-Paket)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $basis = 'e32301cfcdf1fc751b3c96c8bae1b20d571b6d17'
+          git fetch --depth=1 --no-tags origin $basis
+          if ($LASTEXITCODE -ne 0) { throw "git fetch: $LASTEXITCODE" }
+          python rustprobe\faelle.py . "$env:RUNNER_TEMP\faelle"
+          if ($LASTEXITCODE -ne 0) { throw "faelle.py: $LASTEXITCODE" }
+          $sha = python rustprobe\paket.py "$env:RUNNER_TEMP\faelle\ref-C01" "$env:RUST\rust-pakete"
+          if ($LASTEXITCODE -ne 0) { throw "paket.py: $LASTEXITCODE" }
+          $sys = rustc --print sysroot
+          if ($LASTEXITCODE -ne 0) { throw "rustc: $LASTEXITCODE" }
+          $lib = "lib\rustlib\$env:ZIEL\lib"
+          New-Item -ItemType Directory -Force "$env:RUST\bin", "$env:RUST\$lib" | Out-Null
+          Copy-Item "$sys\bin\rustc.exe", "$sys\bin\*.dll" "$env:RUST\bin"
+          Copy-Item "$sys\$lib\*" "$env:RUST\$lib"
+          # COPYRIGHT und die Lizenztexte von rustc; die Lizenz jedes fremden Pakets nennt rust-paket.json
+          Copy-Item -Recurse "$sys\share\doc\rust" "$env:RUST\LIZENZEN-rust"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $pe = Get-ChildItem -Recurse -File $env:RUST | Where-Object { '.exe', '.dll' -contains $_.Extension }
+          $bericht = @(); $fehler = 0
+          foreach ($f in $pe) {
+            $aus = & $dumpbin /nologo /dependents $f.FullName
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin $($f.Name)" }
+            $bericht += "$($f.Name):"
+            foreach ($d in $aus | ForEach-Object { if ($_ -match '^\s+(\S+\.dll)\s*$') { $Matches[1] } } | Sort-Object -Unique) {
+              $gut = (Test-Path (Join-Path $f.DirectoryName $d)) -or $d -match '^(api-ms-win-core-|api-ms-win-security-|ext-ms-win-)' -or
+                ($d -notmatch '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-|concrt|vccorlib)' -and
+                 (Test-Path "$env:SystemRoot\System32\$d"))
+              if (-not $gut) { $fehler++ }
+              $bericht += "  $d  $(if ($gut) { 'ok' } else { 'NICHT ERLAUBT' })"
+            }
+          }
+          $bericht | Tee-Object "$env:RUST\ABHAENGIGKEITEN.txt"
+          if ($fehler -ne 0) { throw "$fehler unzulaessige DLL-Abhaengigkeiten" }
+          $kopf = @("# commit ${{ github.sha }}", "# ci-lauf ${{ github.run_id }} versuch ${{ github.run_attempt }}", "# rust-paket $sha")
+          $zeilen = Get-ChildItem -Recurse -File $env:RUST | Sort-Object FullName | ForEach-Object {
+            "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.FullName.Substring($env:RUST.Length + 1).Replace('\', '/'))" }
+          ($kopf + $zeilen) | Set-Content -Encoding ascii "$env:RUST\SHA256SUMS.txt"
+          "Groesse: {0:N0} MB, {1} Dateien" -f ((Get-ChildItem $env:RUST -Recurse -File | Measure-Object Length -Sum).Sum / 1MB), $zeilen.Count
+          "Rust-Paket: $sha"
+          "SHA-256 von SHA256SUMS.txt (Rust): $((Get-FileHash "$env:RUST\SHA256SUMS.txt").Hash.ToLowerInvariant())"
+          "PSB_K2_RUST_PAKET=$sha" >> $env:GITHUB_ENV
+      - uses: actions/upload-artifact@v7
+        with:
+          name: proxy-k2-rust-${{ github.sha }}
+          path: k2-rust
+          retention-days: 30
+          if-no-files-found: error
       - uses: msys2/setup-msys2@v2
         id: msys2
         with:
@@ -1161,6 +1215,8 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "psb_ci_profil: $LASTEXITCODE" }
           $sid = ($aus | Select-String '^SID=(.+)$').Matches[0].Groups[1].Value
           "PSB_K2_SID=$sid" >> $env:GITHUB_ENV
+          $ac = ($aus | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value
+          "PSB_K2_AC=$ac" >> $env:GITHUB_ENV
           $env:RUSTFLAGS = '-C target-feature=+crt-static'
           cd goose-bridge
           # `cargo test --example` baute nur das Testprogramm des Beispiels
@@ -1168,6 +1224,41 @@ jobs:
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           cargo test -p proxy-goose-bridge --release --locked --target $env:ZIEL --test e2e_k2_block --no-run
           exit $LASTEXITCODE
+      # Eigenes Arbeits- und Zustandsverzeichnis. Der Rust-Ordner ist eine Kopie der Artefaktdateien, die unter
+      # Program Files Lesen und Ausfuehren fuer AppContainer erbt.
+      - name: Rust-Aufgaben im Messablauf (K2-14, Windows PowerShell 5.1; Skript-Server statt Modell, keine Messung)
+        env:
+          PSB_ERHOEHT_ERLAUBT: ci
+          PSB_K2_SHELL: powershell.exe
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $rust = 'C:\Program Files\proxy-k2-rust'
+          robocopy $env:RUST $rust /E /NFL /NDL /NJH /NJS /R:1 /W:1
+          if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }
+          $global:LASTEXITCODE = 0
+          $pruefling = 'C:\Program Files\proxy-k2-rust-pruefling'
+          $arbeit = "$env:PSB_K2_AC\Temp\psb-k2-rust"
+          $zustand = "$env:RUNNER_TEMP\psb-k2-rust-zustand"
+          New-Item -ItemType Directory -Force $pruefling, $arbeit, $zustand | Out-Null
+          Copy-Item "$env:PAKET\psb_testprog.exe" "$pruefling\pruefling.exe"
+          $t = [IO.File]::ReadAllText("$env:PAKET\broker.conf.vorlage")
+          $t = $t.Replace('@CONTAINER_NAME@', $env:PROFIL).Replace('@ERWARTETE_SID@', $env:PSB_K2_SID)
+          $t = $t.Replace('@TOOLCHAIN@', $env:TC).Replace('@ARBEIT@', $arbeit)
+          $t = $t.Replace('@ZUSTAND@', $zustand).Replace('@PRUEFLING@', "$pruefling\pruefling.exe")
+          $env:PSB_K2_KONFIG = "$env:RUNNER_TEMP\psb-k2-rust.conf"
+          [IO.File]::WriteAllText($env:PSB_K2_KONFIG, $t.TrimEnd() + "`nprogramm.rustc = $rust\bin\rustc.exe`n")
+          $env:PSB_K2_PRUEFLING = "$pruefling\pruefling.exe"
+          $env:PSB_GCC_BROKER = "$env:PAKET\proxy-sandbox-broker.exe"
+          $env:PSB_K2_PROXY = "$env:PAKET\proxy.exe"
+          $env:PSB_K2_PROXY_GOOSE = "$PWD\goose-bridge\target\$env:ZIEL\release\examples\proxy-goose-ci.exe"
+          Expand-Archive "$env:PAKET\k2-messpaket.zip" "$env:RUNNER_TEMP\k2-rust-messpaket"
+          $env:PSB_K2_PAKET = "$env:RUNNER_TEMP\k2-rust-messpaket\k2-messpaket"
+          $env:PSB_K2_ERGEBNIS = "$env:RUNNER_TEMP\k2-rust-ergebnis"
+          $env:RUSTFLAGS = '-C target-feature=+crt-static'
+          cd goose-bridge
+          cargo test -p proxy-goose-bridge --release --locked --target $env:ZIEL --test e2e_k2_block -- --ignored --exact k2_rust --nocapture 2>&1 | Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($aus | Select-String 'K2-14 ok')) { throw 'K2-14 fehlt' }
       # Als Benutzer: das Artefakt liegt im Ordner Downloads, die Messung im Benutzerprofil
       - name: Anleitung Schritt fuer Schritt nachstellen (KK-5.2, Windows PowerShell 5.1)
         env:

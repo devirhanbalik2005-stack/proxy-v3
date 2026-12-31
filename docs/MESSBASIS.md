@@ -258,6 +258,12 @@ Laufzeit und legt Broker, Platzhalter, Messpaket, Vorlage der Broker-Konfigurati
 aus, bis zum Probelauf mit A01, C01, D01 und E01 (`K2-20`), und die Blöcke der Messung bis zur
 Freigabeliste mit 30 Aufgaben, die sie dann ablehnt (`K2-21`).
 
+**Rust-Aufgaben (ADR-047), nur auf Wunsch.** In K2 bis K3b liefen C01 bis C06, E02 und F02 ohne Prüfplan. Mit
+`k2_block.ps1 -RustPaket <sha256>` bekommen sie die Vorlage `vorlage-rust.json` und einen Arbeitsplan: `rustc` übersetzt im
+Container Code und Tests, führt aber keine Tests aus. E02 wird dann wie E01 im Zug nach Planschritt 2 unterbrochen, nicht nach der
+Meldung im Text. Ergebnisse mit und ohne diese Angabe sind verschiedene Konfigurationen des Proxy; `block.json` nennt den Hash
+(`rust_paket`). `rustc` und das Rust-Paket liefert das Artefakt `proxy-k2-rust-<commit>` (`K2-14`).
+
 **Modellserver (AP 4.K-b, ADR-029).** `server/k2_server.sh <konfiguration.toml> <wiederholung> <ordner>`
 startet `llama-server` in der VM `k1-bench` mit der festgeschriebenen Datei von K1, in einem
 Netz-Namensraum nur mit Loopback, auf einer Socket-Datei. `server/k2_relais.pl` nimmt auf

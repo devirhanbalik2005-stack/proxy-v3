@@ -1,0 +1,60 @@
+{
+  "format": 1,
+  "task": "@TASK@",
+  "ziel": "Die Befehlsgruppe proxy tasks in den fünf Teilaufgaben des Auftrags bauen.",
+  "schritte": [
+    {
+      "id": "s1",
+      "titel": "Teilaufgabe 1: tasks create",
+      "beschreibung": "Bearbeite in diesem Schritt nur Teilaufgabe 1 des Auftrags (tasks create), mit allem, was der Auftrag dafür verlangt.",
+      "abhaengig_von": [],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s2",
+      "titel": "Teilaufgabe 2: tasks transition",
+      "beschreibung": "Bearbeite in diesem Schritt nur Teilaufgabe 2 des Auftrags (tasks transition), mit allem, was der Auftrag dafür verlangt.",
+      "abhaengig_von": [
+        "s1"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s3",
+      "titel": "Teilaufgabe 3: tasks approve",
+      "beschreibung": "Bearbeite in diesem Schritt nur Teilaufgabe 3 des Auftrags (tasks approve), mit allem, was der Auftrag dafür verlangt.",
+      "abhaengig_von": [
+        "s2"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s4",
+      "titel": "Teilaufgabe 4: tasks list",
+      "beschreibung": "Bearbeite in diesem Schritt nur Teilaufgabe 4 des Auftrags (tasks list), mit allem, was der Auftrag dafür verlangt.",
+      "abhaengig_von": [
+        "s3"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    },
+    {
+      "id": "s5",
+      "titel": "Teilaufgabe 5: tasks show, Usage-Text und Doku",
+      "beschreibung": "Bearbeite in diesem Schritt nur Teilaufgabe 5 des Auftrags (tasks show, Usage-Text und Doku), mit allem, was der Auftrag dafür verlangt.",
+      "abhaengig_von": [
+        "s4"
+      ],
+      "dateien": [],
+      "kriterien": [],
+      "rolle": "coder"
+    }
+  ]
+}
