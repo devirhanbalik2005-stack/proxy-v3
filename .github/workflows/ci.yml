@@ -498,7 +498,110 @@ jobs:
           & "build-broker\Release\psb_ci_profil.exe" entfernen $env:PROFIL
           Remove-Item -Recurse -Force "C:\Program Files\proxy-psb-ci" -ErrorAction SilentlyContinue
 
-  # GCC-Einzelschritt-Controller (AP 4, ADR-015): Rust-Harness -> Broker 0.6.0 -> AppContainer mit
+  # ADR-048: Profil shell am echten Broker, mit den Angriffen aus shellprobe/. Wegwerfprofil auf einem
+  # Wegwerfrechner; der Test richtet NUL fuer genau diese SID ein. Rechte nur auf neue Ordner unter C:\psw.
+  broker-shell:
+    name: broker shell (windows-2025, Profil shell)
+    needs: stufe
+    if: needs.stufe.outputs.code == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SB_CI_WEGWERFPROFIL: "1"
+      PSB_ERHOEHT_ERLAUBT: ci
+      PROFIL: proxy.psb.ci.shell2
+      TC: C:\Program Files\proxy-shell
+    steps:
+      - uses: actions/checkout@v7
+      - name: Install pinned toolchain
+        run: rustup toolchain install --profile minimal
+      - name: Broker und Angriffsprogramm bauen (MSVC)
+        run: |
+          cmake -S shellprobe -B build-shell -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-shell --config Release --target angriff psb_ci_profil psb_testprog proxy-sandbox-broker
+          exit $LASTEXITCODE
+      - name: Rust-Tests bauen
+        run: cargo build -p proxy-sandbox --test e2e_shell --locked
+      - name: Werkzeuge als Kopie, lesbar fuer AppContainer (keine ACL-Aenderung)
+        run: |
+          function Kopie($von, $nach) {
+            robocopy $von $nach /E /NFL /NDL /NJH /NJS /R:1 /W:1 /MT:16 | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "robocopy $von $LASTEXITCODE" }
+          }
+          Kopie "C:\mingw64" "$env:TC\gcc"
+          $name = "1.95.0-x86_64-pc-windows-gnu"
+          rustup toolchain install $name --profile minimal --no-self-update
+          if ($LASTEXITCODE -ne 0) { throw "rustup $name" }
+          Kopie (Split-Path (Split-Path (rustup which --toolchain $name rustc))) "$env:TC\rust"
+          New-Item -ItemType Directory -Force "$env:TC\angriff" | Out-Null
+          Copy-Item "build-shell\Release\angriff.exe", "build-shell\broker\Release\psb_testprog.exe" "$env:TC\angriff"
+          exit 0
+      - name: Wegwerfprofil, Ordner und Konfiguration
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $aus = & "build-shell\broker\Release\psb_ci_profil.exe" anlegen $env:PROFIL
+          if ($LASTEXITCODE -ne 0) { throw "psb_ci_profil: $LASTEXITCODE" }
+          $sid = ($aus | Select-String '^SID=(.+)$').Matches[0].Groups[1].Value
+          $ac = ($aus | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Force C:\psw\arbeit, C:\psw\arbeit2, C:\psw\kopien | Out-Null
+          icacls C:\psw /grant "*${sid}:(RX)" | Out-Null
+          foreach ($o in "arbeit", "arbeit2", "kopien") { icacls "C:\psw\$o" /grant "*${sid}:(OI)(CI)(F)" | Out-Null }
+          function Konfig($name, $arbeit, $zusatz) {
+            $zustand = Join-Path $env:RUNNER_TEMP "psb-zustand-$name"
+            New-Item -ItemType Directory -Force $zustand | Out-Null
+            $datei = Join-Path $env:RUNNER_TEMP "psb-$name.conf"
+            $text = @(
+              "version = 1", "container_name = $env:PROFIL", "erwartete_sid = $sid", "toolchain = $env:TC\angriff",
+              "arbeit_basis = $arbeit", "zustand_basis = $zustand", "wandzeit_ms = 60000", "cpu_ms = 60000",
+              "prozesse = 8", "speicher_prozess_mb = 256", "speicher_job_mb = 512", "platte_mb = 64",
+              "programm.testprog = $env:TC\angriff\psb_testprog.exe"
+            ) + $zusatz -join "`n"
+            [IO.File]::WriteAllText($datei, $text + "`n", [Text.UTF8Encoding]::new($false))
+            Write-Host $text
+            $datei
+          }
+          $shell = @(
+            "shell.kopie_basis = C:\psw\kopien",
+            "shell.pfade = C:\Program Files\CMake\bin;$env:TC\gcc\bin;$env:TC\rust\bin",
+            "shell.wandzeit_ms = 900000", "shell.cpu_ms = 1800000", "shell.prozesse = 64",
+            "shell.speicher_prozess_mb = 2048", "shell.speicher_job_mb = 4096", "shell.platte_mb = 512",
+            "shell.ausgabe_kb = 1024"
+          )
+          "PSB_E2E_SHELL_KONFIG=$(Konfig 'shell' 'C:\psw\arbeit' $shell)" >> $env:GITHUB_ENV
+          "PSB_E2E_SHELL_KONFIG_ZWEI=$(Konfig 'zwei' 'C:\psw\arbeit2' @())" >> $env:GITHUB_ENV
+          "PSB_E2E_SHELL_KOPIEN=C:\psw\kopien" >> $env:GITHUB_ENV
+          "PSB_E2E_SHELL_WERKZEUGE=$env:TC" >> $env:GITHUB_ENV
+          "PSB_E2E_SHELL_AC=$ac" >> $env:GITHUB_ENV
+          "PSB_E2E_SHELL_SID=$sid" >> $env:GITHUB_ENV
+          "PSB_E2E_BROKER=$((Resolve-Path "build-shell\broker\Release\proxy-sandbox-broker.exe").Path)" >> $env:GITHUB_ENV
+      - name: Angriffe und Grenzen gegen den echten Broker
+        run: |
+          cargo test -p proxy-sandbox --test e2e_shell --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (-not ($aus | Select-String 'S-ENDE ok')) { throw "E2E shell nicht vollstaendig ausgefuehrt" }
+          $skript = '.\crates\proxy-sandbox\garantien\Belege-Pruefen.ps1'
+          & $skript -Art shell -Ausgabe $aus
+          $ohne = @($aus | Where-Object { "$_" -notmatch 'S-NETZ ok' })
+          $erkannt = $false
+          try { & $skript -Art shell -Ausgabe $ohne } catch { $erkannt = $true; Write-Host "Gegenprobe: $_" }
+          if (-not $erkannt) { throw "T-5 Gegenprobe: fehlender Beleg S-NETZ nicht erkannt" }
+      - name: Journal anzeigen
+        if: always()
+        run: Get-Content (Join-Path $env:RUNNER_TEMP "psb-zustand-shell\jobs.log") -ErrorAction SilentlyContinue
+      - name: Aufraeumen
+        if: always()
+        run: |
+          if (Test-Path "build-shell\broker\Release\psb_ci_profil.exe") {
+            & "build-shell\broker\Release\psb_ci_profil.exe" entfernen $env:PROFIL
+          }
+          Remove-Item -Recurse -Force $env:TC -ErrorAction SilentlyContinue
+          exit 0
+
+  # GCC-Einzelschritt-Controller (AP 4, ADR-015): Rust-Harness -> Broker 0.7.0 -> AppContainer mit
   # Kind-Richtlinie (ADR-012) -> GCC 15.2.0 (MSYS2 UCRT64, signiert aus dem MSYS2-Archiv). Jeder
   # Compiler-, Assembler- und Linker-Aufruf ist ein eigener Broker-Auftrag. Wegwerfprofil, eigener
   # Wegwerf-Zustandsordner; keine ACL-Aenderung (Toolchain als Kopie unter "C:\Program Files").

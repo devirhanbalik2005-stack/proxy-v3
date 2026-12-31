@@ -1,13 +1,13 @@
 # B-2 T-5 (ADR-016): Jeder Beleg eines ENFORCED-Eintrags in tabellen.json muss im selben
 # CI-Lauf bestanden sein. Aufruf mit der Belegart und der Ausgabe des Testschritts:
-#   e2e, gcc  Zeile "<ID> ok" in der Ausgabe von cargo test (--nocapture).
+#   e2e, gcc, shell  Zeile "<ID> ok" in der Ausgabe von cargo test (--nocapture).
 #   ctest     Ausgabe von "ctest -V" (der Aufrufer prueft den Exit-Code): Der CTest mit dem Fall
 #             ist bestanden (K -> sb_kern_appcontainer, W- -> psb_windows_unit), und kein Beleg ist
 #             als "NICHT AUSGEFUEHRT" gemeldet. Eine Meldung ohne Fall-ID (ganzer Test uebersprungen)
 #             gilt fuer alle Belege.
 # Bricht mit throw ab, wenn ein Beleg fehlt; nennt sonst die Zahl der geprueften Belege.
 param(
-    [Parameter(Mandatory)] [ValidateSet('e2e', 'gcc', 'ctest')] [string] $Art,
+    [Parameter(Mandatory)] [ValidateSet('e2e', 'gcc', 'ctest', 'shell')] [string] $Art,
     [Parameter(Mandatory)] [AllowEmptyCollection()] [AllowEmptyString()] [string[]] $Ausgabe
 )
 $ErrorActionPreference = 'Stop'

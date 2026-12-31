@@ -2096,7 +2096,7 @@ mod tests {
         b.konfig_sha256 = KONFIG.replace('f', "e");
         assert!(p.broker_pruefen(&b, 1).is_err());
         let mut b = broker();
-        b.version = s("0.7.0");
+        b.version = s("0.6.0");
         assert!(p.broker_pruefen(&b, 1).is_err());
         assert!(p.broker_pruefen(&broker(), 2).is_err());
     }
@@ -3502,7 +3502,7 @@ mod tests {
   ],
   "max_laeufe": 8,
   "gueltig_bis_ms": {},
-  "broker": {{ "version": "0.7.0", "konfig_sha256": "{KONFIG}" }},
+  "broker": {{ "version": "0.6.0", "konfig_sha256": "{KONFIG}" }},
   "tabelle_version": 1
 }}"#,
             JETZT + STANDARD_GUELTIGKEIT_MS

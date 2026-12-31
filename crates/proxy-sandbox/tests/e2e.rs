@@ -260,6 +260,9 @@ fn broker_e2e() {
     assert_eq!(hello.proto, 3);
     assert_eq!(hello.modus, Modus::Bereit);
     assert_eq!(hello.programme, vec![prog()]);
+    // ADR-048: ohne Abschnitt shell.* gibt es keine Shell
+    assert!(!hello.shell.verfuegbar);
+    assert_eq!(hello.shell.grund, "nicht konfiguriert");
     assert_eq!(hello.broker_id, anker.broker_id.as_str());
     assert_eq!(
         hello.befund.sha256(),
