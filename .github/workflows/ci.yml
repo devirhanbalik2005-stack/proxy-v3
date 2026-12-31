@@ -522,7 +522,11 @@ jobs:
         run: |
           cmake -S shellprobe -B build-shell -A x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build-shell --config Release --target angriff psb_ci_profil psb_testprog proxy-sandbox-broker
+          cmake --build build-shell --config Release --target angriff psb_ci_profil psb_testprog
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake -S broker -B build-broker -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-broker --config Release --target proxy-sandbox-broker
           exit $LASTEXITCODE
       - name: Rust-Tests bauen
         run: cargo build -p proxy-sandbox --test e2e_shell --locked
@@ -577,7 +581,7 @@ jobs:
           "PSB_E2E_SHELL_WERKZEUGE=$env:TC" >> $env:GITHUB_ENV
           "PSB_E2E_SHELL_AC=$ac" >> $env:GITHUB_ENV
           "PSB_E2E_SHELL_SID=$sid" >> $env:GITHUB_ENV
-          "PSB_E2E_BROKER=$((Resolve-Path "build-shell\broker\Release\proxy-sandbox-broker.exe").Path)" >> $env:GITHUB_ENV
+          "PSB_E2E_BROKER=$((Resolve-Path "build-broker\Release\proxy-sandbox-broker.exe").Path)" >> $env:GITHUB_ENV
       - name: Angriffe und Grenzen gegen den echten Broker
         run: |
           cargo test -p proxy-sandbox --test e2e_shell --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
