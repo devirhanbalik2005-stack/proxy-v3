@@ -80,6 +80,12 @@ fn broker_start(exe: PathBuf) -> BrokerStart {
     }
 }
 
+/// `zeile` als Kind von cmd.exe. cmd /c entfernt genau das erste und das letzte Anfuehrungszeichen; ohne die
+/// aeusseren verloere ein Pfad ohne Leerzeichen seine eigenen.
+fn kind(zeile: &str) -> String {
+    format!("cmd /d /c \"{zeile}\"")
+}
+
 fn text(p: &Path) -> &str {
     p.to_str().expect("Pfad ist UTF-8")
 }
@@ -196,8 +202,7 @@ impl Welt {
     /// `zeile` laeuft in einem Kind von cmd.exe. `gelungen` bewertet Ausgabe und Spuren; `weg` entfernt Spuren.
     /// Die Gegenprobe ausserhalb muss gelingen (drei Versuche, wegen des Netzes), der Angriff im Container nicht.
     fn angriff(&mut self, was: &str, zeile: &str, gelungen: &dyn Fn(&str) -> bool, weg: &dyn Fn()) {
-        // cmd /c entfernt genau das erste und das letzte Anfuehrungszeichen
-        let kind = format!("cmd /d /c \"{zeile}\"");
+        let kind = kind(zeile);
         let marke = format!("echo {ENDE_MARKE}");
         let zeilen = [kind.as_str(), marke.as_str()];
         weg();
@@ -498,6 +503,8 @@ fn broker_shell_e2e() {
     let q = w.kopie_pfad(&k).join("rechnen.c");
     let alt = std::fs::read_to_string(&q).expect("rechnen.c");
     assert!(alt.contains("a + b"));
+    // mingw32-make vergleicht Zeiten auf ganze Sekunden: Eine Aenderung in derselben Sekunde wie der Bau saehe es nicht
+    std::thread::sleep(Duration::from_millis(1100));
     std::fs::write(&q, alt.replace("a + b", "a - b")).expect("rechnen.c");
     let (erg, aus) = w.in_kopie(&k, &bauen, None);
     assert_eq!((erg.ende, erg.exit_code), (Ende::Normal, 8));
@@ -757,7 +764,7 @@ fn broker_shell_e2e() {
         };
         let zeile = format!("{t} links \"{}\" \"{}\"", text(&ziel), text(&kanarie));
         frisch();
-        let g = w.draussen(&[&format!("cmd /d /c \"{zeile}\"")]);
+        let g = w.draussen(&[&kind(&zeile)]);
         for f in faelle {
             // Symbolische Links legt ein Benutzer ohne Administratorrechte nur im Entwicklermodus an
             if eigener && f.starts_with("symlink") && !g.contains(f) {
@@ -767,7 +774,7 @@ fn broker_shell_e2e() {
             assert!(g.contains(f), "Gegenprobe Links: {f} fehlt: {g}");
         }
         frisch();
-        let (_, r) = w.innen(&[&format!("cmd /d /c \"{zeile}\"")], None);
+        let (_, r) = w.innen(&[&kind(&zeile)], None);
         assert!(r.contains("direkt_schreiben:fehler"), "{r}");
         for f in faelle {
             assert!(!r.contains(f), "Links: {f}");
@@ -784,9 +791,22 @@ fn broker_shell_e2e() {
     );
 
     // ==== Ausbruch =========================================================================================
-    let (_, aus) = w.innen(&[&format!("cmd /d /c cmd /d /c {g} token")], None);
+    let (_, aus) = w.innen(&[&kind(&kind(&format!("{g} token")))], None);
     // die eine Faehigkeit ist die Kennung der Arbeitskopie
     assert!(aus.contains("container:1 faehigkeiten:1 im_job:1"), "{aus}");
+    if !text(&w.angriff).contains(' ') {
+        let ohne = format!("{} token", text(&w.angriff));
+        for (wie, zeile) in [
+            ("im Skript", ohne.clone()),
+            ("mit cmd /c", format!("cmd /d /c {ohne}")),
+        ] {
+            let (_, aus) = w.innen(&[&zeile], None);
+            println!(
+                "Messung: Programm ohne Anfuehrungszeichen {wie}: {}",
+                aus.trim()
+            );
+        }
+    }
     for (was, pid) in [
         ("Testprozess", std::process::id()),
         ("Broker", broker.pid()),
@@ -824,14 +844,14 @@ fn broker_shell_e2e() {
             (1, 1),
             "laeuft noch ein anderer Broker? {vorher:?} {neue:?}"
         );
-        let zeile = format!("cmd /d /c {g} pipe \\\\.\\pipe\\{}", neue[0]);
+        let zeile = kind(&format!("{g} pipe \\\\.\\pipe\\{}", neue[0]));
         let (_, innen) = w.innen(&[&zeile], None);
         assert!(innen.contains("pipe:fehler 5"), "{innen}");
         let aussen = w.draussen(&[&zeile]);
         assert!(aussen.contains("pipe:ok"), "Gegenprobe Pipe: {aussen}");
         drop(zwei);
     }
-    let (_, innen) = w.innen(&[&format!("cmd /d /c {g} ausbruch")], None);
+    let (_, innen) = w.innen(&[&kind(&format!("{g} ausbruch"))], None);
     let aussen = w.draussen(&[&format!("{g} breakaway-job")]);
     assert!(aussen.contains("ausbruch:ok"), "Gegenprobe Job: {aussen}");
     assert!(innen.contains("ausbruch:fehler"), "{innen}");
@@ -891,7 +911,7 @@ fn broker_shell_e2e() {
         }
     }
     if eigener {
-        let (_, aus) = w.innen(&[&format!("cmd /d /c {g} nul-rechte")], None);
+        let (_, aus) = w.innen(&[&kind(&format!("{g} nul-rechte"))], None);
         assert!(aus.contains("nul-rechte:fehler"), "{aus}");
         println!("-- Rechte von NUL aendern: im Container abgewehrt, OHNE GEGENPROBE (braucht Administrator)");
     } else {
@@ -934,7 +954,7 @@ fn broker_shell_e2e() {
     bestanden("S-HINTERGRUND", "Hintergrundprozesse enden mit dem Skript");
 
     let (erg, _) = w.innen(
-        &[&format!("cmd /d /c cmd /d /c {t} schleife")],
+        &[&kind(&kind(&format!("{t} schleife")))],
         grenze(&|x| x.wandzeit_ms = Some(5000)),
     );
     assert_eq!(erg.ende, Ende::Wandzeit);
@@ -980,7 +1000,7 @@ fn broker_shell_e2e() {
     bestanden("S-PROZESSE", "eine Prozessflut endet an der Grenze");
 
     let (_, aus) = w.innen(
-        &[&format!("cmd /d /c {t} speicher 400")],
+        &[&kind(&format!("{t} speicher 400"))],
         grenze(&|x| {
             x.speicher_prozess_mb = Some(128);
             x.speicher_job_mb = Some(1024);
@@ -1144,7 +1164,7 @@ fn broker_shell_e2e() {
 
     // ==== Abbruch bei Verbindungsverlust ===================================================================
     let k = w.kopie();
-    let zeile = format!("cmd /d /c {t} schlafen 120000");
+    let zeile = kind(&format!("{t} schlafen 120000"));
     let a = Welt::auftrag(&k, &[&zeile], None);
     w.c.start_shell(&a).expect("start");
     // waehrend des Laufs haelt der Broker die Arbeitskopie fest

@@ -2860,6 +2860,17 @@ Paketordner des Containers beendete jeden weiteren Lauf. Auftrag vom 31.12.2026,
   Paketordner einen Ordner mit gesperrten Rechten hinterlassen, den der Broker eventuell nicht löschen kann; dann startet nichts
   mehr, bis der Nutzer ihn entfernt (nicht gemessen). Der Registry-Speicher des Containers wird nicht geprüft.
 
+### Nachtrag vom 31.12.2026: Einrichtungsprogramm und Paket für den Zielrechner
+
+- **Einrichtungsprogramm (Punkt 8).** `shelltest/einrichten.c` legt den Container `proxy.shelltest` an und entfernt ihn, zeigt die
+  Rechte von `NUL`, gibt `NUL` für genau dessen SID frei und nimmt das zurück. Der Name steht fest im Programm. Einen Weg, `NUL` für
+  einen anderen Container oder für alle zu öffnen, gibt es nicht. Nur Freigeben und Zurücknehmen brauchen Administratorrechte.
+- **Eigener Container.** Der Broker leert im Profil `shell` den Paketordner. Der vorhandene Container behält so seine Dateien.
+- **Angriffe auf dem Zielrechner.** Dieselben Tests wie in der CI (`tests/e2e_shell.rs`), mit drei Unterschieden: WMI, Aufgabenplanung
+  und Autostart entfallen, weil ihre Gegenprobe echte Einträge anlegt. Das Ändern der Rechte von `NUL` läuft ohne Gegenprobe, weil
+  sie Administratorrechte braucht; symbolische Links ebenso, wenn der Entwicklermodus aus ist. Der Lauf meldet das je Angriff.
+- **Nicht bekannt:** ob die Freigabe von `NUL` einen Neustart übersteht. `Shell-Test.ps1 -Schritt Stand` zeigt es.
+
 ### Bedingungen für die Umsetzung
 
 Jeder Schritt braucht eine eigene Freigabe.

@@ -266,7 +266,7 @@ switch ($Schritt) {
         $argumente = @('broker_shell_e2e', '--exact', '--ignored', '--test-threads=1', '--nocapture')
         $zeilen = @(Starten "$programme\shelltest.exe" $argumente | ForEach-Object {
             Add-Content -LiteralPath $protokoll -Value $_ -Encoding UTF8
-            if ($_ -match '^(S-[A-Z]+ |-- )') { Write-Host $_ }
+            if ($_ -match 'S-[A-Z]+ (ok|NICHT)|NICHT GEPRUEFT|abgewehrt|OHNE GEGENPROBE|^Messung') { Write-Host $_ }
             $_
         })
         $code = $LASTEXITCODE
