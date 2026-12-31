@@ -441,13 +441,15 @@ start   "args":{"job_id":"<UUID>","approval_id":"17","profil":"shell","kopie_id"
         "result":{"job_id":"...","zustand":"laeuft"}
 ```
 
-* Programm und Argumente bestimmt der Broker: immer `cmd.exe` aus dem Systemordner von Windows mit `/d /c <Skript>`.
+* Programm und Argumente bestimmt der Broker: immer `cmd.exe` aus dem Systemordner von Windows mit `/d /c call <Skript>`.
 * `kopie_id`: Arbeitskopie `<shell.kopie_basis>\kopie_<kopie_id>`. Sie muss bestehen und darf kein Link sein (`E_PATH`). Der
   Broker legt sie nicht an, leert sie nicht und loescht sie nicht. Waehrend des Laufs haelt er sie offen: niemand kann sie
   umbenennen oder ersetzen.
 * `skript_b64`: Inhalt der Skriptdatei, 1..32768 Bytes ohne Nullbyte (`E_SCHEMA`). Der Broker schreibt sie als `proxy.cmd` in
   einen neuen Laufordner; Arbeitsordner des Skripts ist die Arbeitskopie. Der Inhalt wird nicht geprueft: was im Container
   laufen darf, begrenzen Container und Job, nicht der Text.
+* `cd` mit einem absoluten Pfad scheitert im Skript mit „Access is denied“, solange der Container die Wurzel des Laufwerks
+  nicht auflisten darf. Relative Pfade und absolute Pfade in anderen Kommandos sind davon nicht betroffen.
 * `grenzen`: wie bei `nachweis`, aber mit den Obergrenzen aus `shell.*`; `prozesse` bis 256.
 * Umgebung: `LOCALAPPDATA`, `PATH` (`shell.pfade`, dahinter System32 und Windows), `SystemRoot`, `TEMP`, `TMP`. Nichts aus der
   Umgebung des Harness.

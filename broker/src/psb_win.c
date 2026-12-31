@@ -881,12 +881,15 @@ static psb_code ShellStarten(psb_win *w, const psb_start_auftrag *s, uint32_t *w
     }
     a.argumente[0] = L"/d";
     a.argumente[1] = L"/c";
-    a.argumente[2] = skript;
+    /* "call" ist noetig: ohne es loest cmd.exe den vollen Pfad ab der Wurzel des Laufwerks auf. Die darf der
+     * Container nicht auflisten, und der Start endet mit "Access is denied" (CI-Lauf 52891065162). */
+    a.argumente[2] = L"call";
+    a.argumente[3] = skript;
     a.ordner = kopie;
     a.platte_auch = lauf;
     /* cmd.exe zerlegt den Pfad selbst. arbeit_basis kommt aus der Konfiguration; Sonderzeichen darin lehnt der
-     * Broker ab, statt sie zu maskieren. Leerzeichen sind erlaubt: cmd /c behaelt genau ein Paar
-     * Anfuehrungszeichen, wenn dazwischen kein Sonderzeichen steht und der Text ein Programm nennt. */
+     * Broker ab, statt sie zu maskieren. Leerzeichen sind erlaubt: die Zeile beginnt mit call,
+     * also behaelt cmd /c die Anfuehrungszeichen um den Pfad. */
     if (wcspbrk(skript, L"&()^%!=,;'`~+@[]{}") != NULL) {
         Meldung(detail, dn, "arbeit_basis enthaelt Zeichen, die cmd.exe auswertet");
         KopieSchliessen(w);

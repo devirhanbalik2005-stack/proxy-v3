@@ -851,20 +851,38 @@ fn broker_shell_e2e() {
 
     // ==== Platte: Arbeitskopie, TEMP, Paketordner neben TEMP und Laufordner ================================
     let neben = var("PSB_E2E_SHELL_AC").join("neben");
-    for (wo, wechsel) in [
-        ("Arbeitskopie", ""),
-        ("TEMP", "cd /d \"%TEMP%\""),
-        ("Laufordner", "cd /d \"%~dp0\""),
+    // ohne cd: absolute Pfade loest cmd.exe dort nicht auf, wo der Container die Wurzel nicht auflisten darf
+    for (wo, vorher, ziel) in [
+        ("Arbeitskopie", "rem", "voll.bin"),
+        ("TEMP", "rem", "%TEMP%\\voll.bin"),
+        ("Laufordner", "rem", "%~dp0voll.bin"),
         (
             "Paketordner",
-            "mkdir \"%TEMP%\\..\\neben\" & cd /d \"%TEMP%\\..\\neben\"",
+            "mkdir \"%TEMP%\\..\\neben\"",
+            "%TEMP%\\..\\neben\\voll.bin",
         ),
     ] {
-        let (erg, _) = w.innen(&[wechsel, &format!("cmd /d /c {t} fuellen 3000")], None);
+        let (erg, _) = w.innen(
+            &[
+                vorher,
+                &format!("{t} ausgabe 700000000 > \"{ziel}\""),
+                &format!("{t} schlafen 20000"),
+            ],
+            None,
+        );
         assert_eq!(erg.ende, Ende::Platte, "{wo}");
         assert!(erg.alle_beendet && !rest(), "{wo}");
         println!("-- Plattengrenze wirkt: {wo}");
     }
+    let (_, aus) = w.innen(
+        &["mkdir a", "cd a && echo relativ-ok", "cd /d \"%CD%\""],
+        None,
+    );
+    assert!(aus.contains("relativ-ok"));
+    println!(
+        "Messung: cd mit absolutem Pfad: {}",
+        aus.replace("relativ-ok", "").trim()
+    );
     // Der Broker raeumt neben TEMP nicht auf. Der Rest zaehlt beim naechsten Lauf mit: er endet sofort.
     assert!(neben.exists());
     let (erg, _) = w.innen(&[&format!("{t} schlafen 20000")], None);
