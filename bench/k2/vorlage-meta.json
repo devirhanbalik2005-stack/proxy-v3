@@ -1,5 +1,5 @@
 {
-  "version": 3,
+  "version": 5,
   "projekt": "clib",
   "arbeitsordner": "@ARBEITSORDNER@",
   "rezepte": [
@@ -10,15 +10,67 @@
         {
           "von": "tools/clib_meta/src",
           "nach": "meta"
+        },
+        {
+          "von": "tools/clib_meta/tests/unit",
+          "nach": "unit"
+        },
+        {
+          "von": "tests/framework",
+          "nach": "fw"
+        }
+      ],
+      "beigaben": [
+        {
+          "name": "huelle.h",
+          "inhalt": "/* Check plan: one test program of clib_meta. Its tests run one by one, see alle.c. */\n#include \"clib_test.h\"\nextern int pruefplan_testen(const ClibTestCase *faelle, size_t anzahl);\n#undef CLIB_TEST_MAIN\n#define CLIB_TEST_MAIN(...)                                                            \\\n    int PROGRAMM_MAIN(PROGRAMM_NR)(void);                                              \\\n    int PROGRAMM_MAIN(PROGRAMM_NR)(void)                                               \\\n    {                                                                                  \\\n        static const ClibTestCase faelle_[] = {__VA_ARGS__};                           \\\n        return pruefplan_testen(faelle_, sizeof faelle_ / sizeof faelle_[0]);          \\\n    }\n#define PROGRAMM_MAIN_(nr) main_##nr\n#define PROGRAMM_MAIN(nr) PROGRAMM_MAIN_(nr)\n#define META_TEST_FIXTURES \"fixtures\"\n#define META_TEST_CORE_JSON \"library.json\"\n#define META_TEST_OUT \"out\"\n#include PROGRAMM_DATEI\n"
+        },
+        {
+          "name": "h_main.c",
+          "inhalt": "/* Check plan: main.c of clib_meta is compiled with all warnings, but alle.c starts the program. */\nint main(int argc, char **argv) __asm__(\"clib_meta_main\");\n#include \"meta/main.c\"\n"
+        },
+        {
+          "name": "alle.c",
+          "inhalt": "/* Check plan: runs the unit tests of clib_meta. The sandbox has no project files: a test that opens a\n   file ends there and is listed as not run. */\n#include <setjmp.h>\n#include <stdio.h>\n#include <stdlib.h>\n\n#include \"clib_test.h\"\n\n#define PROGRAMM(nr, name, datei) extern int main_##nr(void);\n#include \"programme.inc\"\n#undef PROGRAMM\n\nint pruefplan_testen(const ClibTestCase *faelle, size_t anzahl);\n\nstatic jmp_buf ruecksprung;\nstatic int im_test;\nstatic int fertig;\nstatic size_t gelaufen;\nstatic size_t ausgelassen;\nstatic const char *namen[8]; /* die ersten ausgelassenen Tests */\n\n/* -Dfopen=pruefplan_fopen: this is the fopen of all sources in this program */\nFILE *fopen(const char *restrict name, const char *restrict modus)\n{\n    (void)name;\n    (void)modus;\n    if (im_test) longjmp(ruecksprung, 1);\n    return NULL;\n}\n\nint pruefplan_testen(const ClibTestCase *faelle, size_t anzahl)\n{\n    static size_t i;\n    static int rot;\n    rot = 0;\n    for (i = 0; i < anzahl; i++)\n    {\n        if (setjmp(ruecksprung) == 0)\n        {\n            im_test = 1;\n            if (clib_test_run(&faelle[i], 1, 0, NULL) != 0) rot = 1;\n            gelaufen++;\n        }\n        else\n        {\n            printf(\"[ NOT RUN ] %s: opens a file\\n\", faelle[i].name);\n            if (ausgelassen < sizeof namen / sizeof namen[0]) namen[ausgelassen] = faelle[i].name;\n            ausgelassen++;\n        }\n        im_test = 0;\n    }\n    return rot;\n}\n\nstatic void ende(void)\n{\n    if (!fertig)\n    {\n        printf(\"FAILED: a test called exit before all tests ran\\n\");\n        _Exit(1);\n    }\n}\n\nstatic int starten(int (*programm)(void), const char *datei)\n{\n    if (programm() == 0) return 0;\n    printf(\"FAILED: %s\\n\", datei);\n    fertig = 1;\n    return 1;\n}\n\nint main(void)\n{\n    size_t i;\n    setvbuf(stdout, NULL, _IONBF, 0);\n    atexit(ende);\n#define PROGRAMM(nr, name, datei) if (starten(main_##nr, datei) != 0) return 1;\n#include \"programme.inc\"\n#undef PROGRAMM\n    fertig = 1;\n    if (gelaufen == 0)\n    {\n        printf(\"FAILED: no test ran\\n\");\n        return 1;\n    }\n    if (ausgelassen > 0)\n    {\n        printf(\"NOT CHECKED: %zu tests that open files, which the sandbox does not have:\", ausgelassen);\n        for (i = 0; i < ausgelassen && i < sizeof namen / sizeof namen[0]; i++) printf(\" %s\", namen[i]);\n        printf(\"\\n\");\n    }\n    printf(\"%zu tests passed\\n\", gelaufen);\n    return 0;\n}\n"
         }
       ],
       "dateien": [
         "meta/*.c",
-        "meta/*.h"
+        "meta/*.h",
+        "unit/*.c",
+        "unit/*.h",
+        "fw/*.c",
+        "fw/*.h",
+        "huelle.h",
+        "h_main.c",
+        "alle.c"
       ],
       "quellen": [
-        "meta/*.c"
+        "meta/check.c",
+        "meta/cscan.c",
+        "meta/generate.c",
+        "meta/json.c",
+        "meta/util.c",
+        "fw/clib_test.c",
+        "h_main.c",
+        "alle.c"
       ],
+      "testprogramme": {
+        "muster": [
+          "unit/test_*.c"
+        ],
+        "huelle": "huelle.h",
+        "einzeln": [
+          "meta/check.c",
+          "meta/cscan.c",
+          "meta/generate.c",
+          "meta/json.c",
+          "meta/util.c",
+          "fw/clib_test.c",
+          "h_main.c",
+          "alle.c"
+        ]
+      },
       "optionen": [
         "-std=c11",
         "-Wall",
@@ -35,11 +87,19 @@
         "-Werror",
         "-O0",
         "-g",
-        "-Imeta"
+        "-Dfopen=pruefplan_fopen",
+        "-Imeta",
+        "-Ifw"
       ],
-      "link_optionen": [],
+      "link_optionen": [
+        "-lm"
+      ],
       "ziel": {
-        "programm": "clib_meta.exe"
+        "programm": "tests.exe"
+      },
+      "test": {
+        "argumente": [],
+        "wandzeit_s": 60
       }
     }
   ],

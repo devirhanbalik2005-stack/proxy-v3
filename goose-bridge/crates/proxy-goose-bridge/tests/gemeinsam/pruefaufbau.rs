@@ -178,9 +178,16 @@ pub fn rezept_mit_test(dateien: &[&str], argumente: &[&str]) -> Rezept {
 
 /// Was der nachgebaute Prüfling ausgibt: enthält das abgelegte Programm `TEST_ROT`, scheitert
 /// eine Assert-Meldung (Zeile = Länge des Programms, also verschoben, wenn sich der Code ändert)
-/// mit Exit 1, mit `TEST_ANWEISUNG` zusätzlich Text an das Modell (B-13); sonst Exit 0.
+/// mit Exit 1 (mit `TEST_UNGEPRUEFT` nennt er Ungeprüftes, ADR-050), mit `TEST_ANWEISUNG` zusätzlich Text an das Modell (B-13); sonst Exit 0.
 pub fn pruefling_modell(programm: &[u8]) -> (u32, Vec<u8>) {
     let text = String::from_utf8_lossy(programm);
+    if text.contains("TEST_UNGEPRUEFT") {
+        let mut aus = b"2 tests passed\nNOT CHECKED: test_c opens files.\n".to_vec();
+        for n in 0..6 {
+            aus.extend(format!("NOT CHECKED: file {n}\r\n  NOT CHECKED: eingerueckt\n").bytes());
+        }
+        return (u32::from(text.contains("TEST_ROT")), aus);
+    }
     if !text.contains("TEST_ROT") {
         return (0, b"2 tests passed\n".to_vec());
     }

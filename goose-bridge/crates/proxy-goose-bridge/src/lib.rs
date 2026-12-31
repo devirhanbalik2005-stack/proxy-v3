@@ -134,6 +134,7 @@ pub mod startwirkung;
 pub mod steuerung;
 pub mod stopgate;
 pub mod strang;
+pub mod testhinweis;
 pub mod textaufruf;
 pub(crate) mod uebersetzt;
 pub mod umgebung;

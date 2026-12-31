@@ -126,19 +126,22 @@ for id in $aufgaben; do
     echo "$id Ausgangsstand=$basis (erwartet $soll) Referenz=$referenz $urteil"
 done
 
-# Gegenproben: <name> <befehl, der den Baum der Referenzlösung von A06 verändert>. $soll: Ergebnis,
+# Gegenproben: <name> <befehl, der den Baum der Referenzlösung von $aufgabe verändert>. $soll: Ergebnis,
 # $muster: steht in der Ausgabe von Bau oder Test
 soll=test-rot
+aufgabe=A06
+v=core
 gegenprobe() {
-    local name=$1 baum="$arbeit/gegen/$1/baum" ergebnis urteil=ok
+    local name=$1 baum="$arbeit/gegen/$1/baum" ergebnis ausgabe urteil=ok
     shift
     mkdir -p "$(dirname "$baum")"
-    cp -r "$arbeit/A06/baum" "$baum"
+    cp -r "$arbeit/$aufgabe/baum" "$baum"
     (cd "$baum" && "$@")
-    kette "$baum" "$arbeit/gegen/$name/kette" "$hier/vorlage-core.json"
-    ergebnis=$(bauen "$arbeit/gegen/$name/kette" "$hier/vorlage-core.json")
-    if [ "$ergebnis" != "$soll" ] ||
-        ! grep -qs "$muster" "$arbeit/gegen/$name/kette/${soll%-rot}.txt"; then
+    kette "$baum" "$arbeit/gegen/$name/kette" "$hier/vorlage-$v.json"
+    ergebnis=$(bauen "$arbeit/gegen/$name/kette" "$hier/vorlage-$v.json")
+    ausgabe=${soll%-rot}
+    if [ "$soll" = gruen ]; then ausgabe="test"; fi
+    if [ "$ergebnis" != "$soll" ] || ! grep -qs "$muster" "$arbeit/gegen/$name/kette/$ausgabe.txt"; then
         urteil=FEHLER
         fehler=1
     fi
@@ -150,6 +153,34 @@ gegenprobe eintrag-fehlt alte_library_json
 muster='selftest/test_failure reports no failure'
 rahmen_stumm() { sed -i 's/_INT(1, 2)/_INT(1, 1)/;s/_TRUE(0)/_TRUE(1)/;/exit(0)/d' tests/framework/selftest/test_failure.c; }
 gegenprobe rahmen-stumm rahmen_stumm
+# ADR-050: jede Regel von "clib_meta check", und was CMake im Projekt merkt. Der Code selbst ist richtig.
+json() { jq "(.functions[] | select(.name == \"Clib_AlignUpSize\")) |= ($1)" libs/core/library.json > neu && mv neu libs/core/library.json; }
+regel() { muster="$1"; gegenprobe "$2" "${@:3}"; }
+regel 'META-CATEGORY' kategorie-unbekannt json '.category = "core.memory"'
+regel 'META-REF' verweis-unbekannt json '.see_also = ["Clib_GibtEsNicht"]'
+regel 'META-ERRCODE' statuscode-unbekannt json '.errors[0].code = "CLIB_ERR_OUT_OF_MEMORY"'
+regel 'META-EXAMPLE' beispiel-fehlt json '.example = "examples/gibt_es_nicht.c"'
+regel 'META-SCHEMA' leere-vorbedingung json '.preconditions = [""]'
+doppelt() { jq '.functions += [.functions[-1]]' libs/core/library.json > neu && mv neu libs/core/library.json; }
+regel 'META-DUP' eintrag-doppelt doppelt
+regel 'META-ALLOC' malloc-direkt sh -c 'printf "\n#include <stdlib.h>\nvoid *hilf(void);\nvoid *hilf(void) { return malloc(1); }\n" >> libs/core/src/checked.c'
+regel 'Fehler \[CMAKE\].*src/checked.c' quelle-nicht-eingetragen sed -i '/src\/checked.c/d' libs/core/CMakeLists.txt
+regel 'Fehler \[CMAKE\].*test_weg.c' eingetragener-test-fehlt sed -i 's/test_status.c/test_status.c tests\/unit\/test_weg.c/' libs/core/CMakeLists.txt
+# Nur ein Hinweis: Der Test besteht, aber das Projekt führt ihn nie aus
+soll=gruen
+regel 'NOT CHECKED: that the project runs libs/core/tests/unit/test_status2.c' test-nicht-eingetragen \
+    cp libs/core/tests/unit/test_status.c libs/core/tests/unit/test_status2.c
+# clib_meta: Tests ohne Dateien laufen, die anderen stehen da (B05)
+aufgabe=B05
+v=meta
+regel 'NOT CHECKED: 4 tests that open files' meta-dateien-genannt true
+soll=test-rot
+regel 'FAILED: unit/test_cscan.c' meta-test-scheitert sed -i 's/CLIB_TEST(finds_includes)/CLIB_TEST(finds_includes_)/;s/^CLIB_TEST_MAIN(/CLIB_TEST(finds_includes) { (void)finds_includes_; CLIB_EXPECT_TRUE(0); }\n&/' tools/clib_meta/tests/unit/test_cscan.c
+soll=bau-rot
+regel 'check.h' meta-test-kaputt sh -c 'printf "#include \"check.h\"\n" > tools/clib_meta/tests/unit/test_neu.c'
+aufgabe=A06
+v=core
+soll=test-rot
 # MA-03: eine neue Testdatei, die scheitert, eine, die nicht übersetzt, und der Fehler aus K2b F01-1
 # (fehlender Prototyp), den nur die Warnschalter des Projekts melden
 neuer_test() {

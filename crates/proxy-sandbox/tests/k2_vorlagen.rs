@@ -1,12 +1,12 @@
 //! AP 4.K-a, K-V2 (F-K8): Die Prüfplan-Vorlagen der Messung K2 (`bench/k2/vorlage-*.json`) sind
-//! gültige Pläne der Versionen 5, 3 und 6 (Rust, nur mit `-RustPaket`). Dass sie zu `clib` passen, prüft die CI (Job `k2-paket` und
-//! VERIFY-13 bis VERIFY-15 mit echtem Broker); hier wird nichts gebaut und nichts gemessen.
+//! gültige Pläne der Versionen 5 und 6 (Rust, nur mit `-RustPaket`). Dass sie zu `clib` passen, prüft die CI (Job `k2-paket` und
+//! VERIFY-13 bis VERIFY-18 mit echtem Broker); hier wird nichts gebaut und nichts gemessen.
 
 use proxy_sandbox::harness::BrokerInfo;
 use proxy_sandbox::protokoll::Programmname;
 use proxy_sandbox::pruefplan::{
     Abdeckung, PlanSprache, PlanVorlage, PlanZiel, Pruefplan, Rezept, MAX_PLAN_BYTES,
-    PLAN_VERSION_ABBILDUNG, PLAN_VERSION_RUST, PLAN_VERSION_TESTPROGRAMME, PRUEFLING,
+    PLAN_VERSION_RUST, PLAN_VERSION_TESTPROGRAMME, PRUEFLING,
 };
 
 const CORE: &str = include_str!("../../../bench/k2/vorlage-core.json");
@@ -73,6 +73,9 @@ fn vorlage_core_ist_ein_plan_der_version_5_mit_testlauf() {
     // Testdateien und Beispiele, die es bei der Freigabe noch nicht gibt
     for datei in [
         "libs/core/library.json",
+        "libs/core/CMakeLists.txt",
+        "schemas/categories.json",
+        "docs/TECH_DEBT.md",
         "tests/framework/selftest/test_failure.c",
         "libs/core/tests/unit/test_reallocate_memory_leak.c",
         "libs/core/examples/checked_sizes.c",
@@ -95,7 +98,7 @@ fn vorlage_core_ist_ein_plan_der_version_5_mit_testlauf() {
         assert!(!b.inhalt.contains("versteckt"), "{}", b.name);
     }
     // weit unter der Grenze der Freigabe
-    assert!(p.kanonisch().len() < MAX_PLAN_BYTES / 4);
+    assert!(p.kanonisch().len() < MAX_PLAN_BYTES / 2);
 }
 
 /// MA-03: Was der Kern zu den Testprogrammen erzeugt, im Wortlaut. bench/k2/vorlagen_pruefen.sh bildet
@@ -156,15 +159,36 @@ fn erzeugte_dateien_der_vorlage_core() {
     );
 }
 
+/// ADR-050: Die Unit-Tests von `clib_meta` gehören zum Rezept, auch neue; jede Quelle wird übersetzt.
 #[test]
-fn vorlage_meta_baut_nur() {
+fn vorlage_meta_mit_testlauf() {
     let p = plan(META);
-    assert_eq!(p.version, PLAN_VERSION_ABBILDUNG);
+    assert_eq!(p.version, PLAN_VERSION_TESTPROGRAMME);
     let r = &p.rezepte[0];
     assert_eq!(r.name, "meta");
     mit_projektwarnungen(r);
-    assert!(r.beigaben.is_empty() && r.test.is_none());
-    assert_eq!(r.ziel, PlanZiel::Programm("clib_meta.exe".into()));
+    assert!(r.test.is_some());
+    assert_eq!(r.ziel, PlanZiel::Programm("tests.exe".into()));
+    for datei in [
+        "tools/clib_meta/src/main.c",
+        "tools/clib_meta/src/check.c",
+        "tools/clib_meta/tests/unit/test_neu.c",
+    ] {
+        assert_eq!(r.abdeckung(datei, false), Abdeckung::Uebersetzt, "{datei}");
+    }
+    // eine neue Quelle steht nicht im Rezept: gelesen, nicht übersetzt
+    assert_eq!(
+        r.abdeckung("tools/clib_meta/src/neu.c", false),
+        Abdeckung::NurGelesen
+    );
+    assert_eq!(
+        r.abdeckung("tools/clib_meta/tests/CMakeLists.txt", false),
+        Abdeckung::Nicht
+    );
+    for b in &r.beigaben {
+        assert!(b.inhalt.contains("/*"), "{}", b.name);
+        assert!(!b.inhalt.contains("versteckt"), "{}", b.name);
+    }
 }
 
 /// ADR-047: übersetzt alle Pakete unter `crates/` und deren Tests, startet nichts. Dass die

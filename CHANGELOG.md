@@ -871,6 +871,9 @@
   Einstellungsdatei, Vorgabe aus. Neu sind das Werkzeug `proxy_shell__shell`, die Arbeitskopie je Auftrag, eine Freigabe für bis zu
   200 Kommandos, Prüfpläne mit festem Kommando für CMake und Cargo (Planversion 7), die Prüfung in einer frischen Kopie, die
   Übernahme genau der geprüften Dateien und die Befehle `proxy-goose shell` und `proxy-goose uebernahme`.
+- ADR-050: Die Vorlage `core` prüft alle Regeln von `clib_meta check` und die Quellen in `CMakeLists.txt`, die Vorlage `meta` baut die
+  Unit-Tests von `clib_meta` und führt sie aus. Zeilen `NOT CHECKED: ` eines bestandenen Testlaufs stehen in der Antwort an das Modell
+  und als Warnung am Stop-Gate.
 - `shelltest/`: Paket für den Test der Projekt-Shell auf dem eigenen Rechner. `proxy-shell-einrichten` legt den Container
   `proxy.shelltest` an und gibt `NUL` nur für ihn frei, mit Rücknahme; `Shell-Test.ps1` prüft, richtet ein und startet die Angriffe
   (`PSB_E2E_SHELL_ZIELRECHNER=ja`). Der Workflow `Shell-Paket` stellt jeden Schritt als Benutzer ohne Administratorrechte nach.

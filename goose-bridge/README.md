@@ -773,6 +773,10 @@ Dateien nennen, die keine Quellen sind (`einzeldateien`:
 sie als Daten (`#embed`, ab GCC 15). Jede steht mit ihrem echten Pfad im
 freigegebenen Plan; Richtlinie, Links und Größe werden wie bei Quellen geprüft.
 
+ADR-050: Beginnt eine Zeile eines bestandenen Testlaufs mit `NOT CHECKED: `,
+steht sie in der Antwort an das Modell und als Warnung am Stop-Gate, höchstens
+fünf je Lauf. Ein Prüfprogramm nennt damit, was es nicht prüfen konnte.
+
 Paket 1, MA-03 (Prüfplan Version 5, ADR-033): Ein Rezept darf `testprogramme`
 nennen (`muster`, `huelle`, `einzeln`). Jede Datei nach `muster` hat ein eigenes
 `main`; der Kern erzeugt dazu je eine kleine Quelle und die Liste

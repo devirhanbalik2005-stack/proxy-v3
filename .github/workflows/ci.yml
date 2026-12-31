@@ -901,7 +901,7 @@ jobs:
           cargo test -p proxy-goose-bridge --test e2e_verify --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if (-not ($aus | Select-String 'VERIFY-ENDE ok')) { throw "E2E von proxy_verify nicht vollstaendig ausgefuehrt" }
-          foreach ($k in @('VERIFY-06 ok', 'VERIFY-08 ok', 'VERIFY-09 ok', 'VERIFY-10 ok', 'VERIFY-11 ok', 'VERIFY-13 ok', 'VERIFY-14 ok', 'VERIFY-15 ok', 'VERIFY-16 ok')) {
+          foreach ($k in @('VERIFY-06 ok', 'VERIFY-08 ok', 'VERIFY-09 ok', 'VERIFY-10 ok', 'VERIFY-11 ok', 'VERIFY-13 ok', 'VERIFY-14 ok', 'VERIFY-15 ok', 'VERIFY-16 ok', 'VERIFY-17 ok', 'VERIFY-18 ok')) {
             if (-not ($aus | Select-String $k)) { throw "4.E-b, 4.K-a: $k fehlt" }
           }
       - name: proxy-goose zug E2E (4.G G-V5, Broker ueber den Launcher, Skript-Server statt Modell)

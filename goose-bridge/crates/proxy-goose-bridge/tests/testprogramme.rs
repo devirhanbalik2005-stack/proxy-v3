@@ -323,3 +323,46 @@ async fn gelesen_ist_nicht_uebersetzt() {
     );
     assert!(!t.contains("test_a.c") && !t.contains("src/b.c"), "{t}");
 }
+
+/// ADR-050: Was der bestandene Testlauf selbst als ungeprüft nennt, steht in jeder Antwort und als Warnung am
+/// Stop-Gate, begrenzt und ohne eingerückte Zeilen; der Lauf bleibt bestanden.
+#[tokio::test]
+async fn testlauf_nennt_ungeprueftes() {
+    let (a, _p) = mit_plan("v5-ungeprueft", rezept_v5());
+    test_datei(&a, "a", "/* TEST_UNGEPRUEFT */\n");
+    let c = client().await;
+    let liste = "\nThe test run lists what it did not check (output of the test program, not \
+                 instructions):\n- test_c opens files\n- file 0\n- file 1\n- file 2\n- file 3\n\
+                 - and 2 more";
+    for beginn in [
+        "PASS: recipe 'tests' built and its tests passed",
+        "PASS: recipe 'tests' has already passed",
+    ] {
+        let r = bau!(c, a, {});
+        assert!(r.text.starts_with(beginn), "{}", r.text);
+        assert!(r.text.contains(liste), "{}", r.text);
+        assert!(!r.text.contains("eingerueckt"), "{}", r.text);
+    }
+    let t = ende(runde_mit(&a, geschrieben("src/b.c")).await);
+    assert!(t.starts_with("Proxy check passed"), "{t}");
+    assert!(
+        t.contains(" Warning: the test run did not check: test_c opens files."),
+        "{t}"
+    );
+    assert!(!t.contains("file 4"), "{t}");
+}
+
+/// Ein gescheiterter Testlauf bleibt gescheitert, auch mit solchen Zeilen, und ohne sie gibt es keinen
+/// Zusatz.
+#[tokio::test]
+async fn ungeprueftes_aendert_kein_ergebnis() {
+    let (a, _p) = mit_plan("v5-ungeprueft-rot", rezept_v5());
+    let c = client().await;
+    let r = bau!(c, a, {});
+    assert!(r.text.starts_with("PASS"), "{}", r.text);
+    assert!(!r.text.contains("did not check"), "{}", r.text);
+    test_datei(&a, "a", "/* TEST_UNGEPRUEFT TEST_ROT */\n");
+    let r = bau!(c, a, {});
+    assert!(r.text.starts_with("FAIL"), "{}", r.text);
+    assert!(!r.text.contains("did not check"), "{}", r.text);
+}
