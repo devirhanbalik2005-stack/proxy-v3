@@ -44,6 +44,14 @@ extern "C" {
 #define SB_NAME_ZEICHEN     64                         /* AppContainer-Name, ohne Nullzeichen */
 #define SB_CARGO_WERT_ZEICHEN 128                      /* T-1b: CARGO_PKG_VERSION, CARGO_MANIFEST_DIR */
 
+#define SB_AUSGABE_MAX_SHELL ((size_t)1024 * 1024)     /* ADR-048: Obergrenze der Ausgabe im Profil shell */
+
+/* ADR-048: Profil eines Laufs. 0 ist das strenge Profil; jeder andere unbekannte Wert wird abgelehnt. */
+typedef enum {
+    SB_PROFIL_NACHWEIS = 0,       /* Kindprozesse gesperrt (ADR-012), Allowlist, Einzelschritte */
+    SB_PROFIL_SHELL = 1           /* Kindprozesse erlaubt; Startprogramm nur cmd.exe aus dem Systemordner */
+} sb_profil;
+
 /* Worauf das Warten endet (Paket 2). Beide Modi beenden am Ende ALLE Prozesse des Jobs. */
 typedef enum {
     SB_WARTEN_HAUPTPROZESS = 0,   /* wie im PoC: Ende des Hauptprozesses, Restprozesse werden beendet */
@@ -89,7 +97,7 @@ typedef struct {
     sb_warten warten;                           /* 0 = wie im PoC */
     /* S-1 (ADR-012): 0 = Kindprozesse gesperrt (CHILD_PROCESS_RESTRICTED, ohne Konsole). 1 nur fuer
      * test_appcontainer (Gegenproben K6a/K7/K8 der Job-Grenzen). Der Broker setzt das Feld nie; es ist
-     * weder ueber psb/2 noch ueber die Konfiguration erreichbar. */
+     * weder ueber das Protokoll noch ueber die Konfiguration erreichbar. */
     int kinder_erlaubt_nur_test;
     /* SB-5: Grenze fuer die Belegung von Arbeitsordner + <AC>\Temp in Bytes; 0 = keine (nur Tests). */
     unsigned long long platte;
@@ -97,6 +105,14 @@ typedef struct {
      * (dann bleibt der Umgebungsblock wie bisher). Regeln: sb_umgebung_bauen_rust. */
     const wchar_t *cargo_pkg_version;
     const wchar_t *cargo_manifest_dir;
+    /* ADR-048: nur sb_konfig_auftrag_shell setzt SB_PROFIL_SHELL. */
+    sb_profil profil;
+    const wchar_t *shell_pfade;                 /* nur shell: Ordner fuer PATH, mit ';' getrennt */
+    size_t ausgabe_grenze;                      /* 0 = SB_AUSGABE_GRENZE; mehr nur im Profil shell */
+    const wchar_t *platte_auch;                 /* nur shell: weiterer Ordner, der zur Plattengrenze zaehlt */
+    /* nur shell: Kennung der Arbeitskopie als einzige Faehigkeit des Containers (S-1-15-3-1024-<8 Werte>); NULL = keine.
+     * Windows verbindet damit kein Recht: sie oeffnet nur Ordner, deren DACL genau diese SID nennt. */
+    PSID faehigkeit;
 } sb_auftrag;
 
 typedef struct {
@@ -105,7 +121,7 @@ typedef struct {
     const char *startstelle;                    /* wo der Start scheiterte */
     DWORD exitcode;
     int wandzeit_ueberschritten;
-    char *ausgabe;                              /* stdout+stderr, hoechstens SB_AUSGABE_GRENZE Bytes */
+    char *ausgabe;                              /* stdout+stderr, hoechstens ausgabe_grenze Bytes */
     size_t ausgabe_laenge;
     unsigned long long ausgabe_gesamt;
     int ausgabe_gekuerzt;
@@ -137,7 +153,8 @@ int sb_belegung(const wchar_t *ordner, unsigned long long *summe);
  * Point zu folgen: Junctions, Symlinks und Mount Points werden als Eintrag geloescht, ihr Ziel bleibt
  * unberuehrt; harte Links verlieren nur diesen Namen; alternative Datenstroeme gehen mit der Datei.
  * Schreibgeschuetzte Eintraege werden trotzdem geloescht. ausser (darf NULL sein): ein direkter Eintrag
- * von ordner, der bleibt. Voraussetzung: kein Prozess des Containers laeuft mehr (keine Wettlaeufe).
+ * von ordner, der bleibt. Ist ordner eine Datei, wird sie mit selbst = 1
+ * geloescht. Ordner unterhalb von 64 Ebenen werden dafuer nach oben verschoben. Voraussetzung: kein Prozess des Containers laeuft mehr (keine Wettlaeufe).
  * 1 = alles entfernt; 0 = Rest geblieben (fehler beschreibt den ersten). */
 int sb_baum_leeren(const wchar_t *ordner, const wchar_t *ausser, int selbst, char *fehler, size_t fehler_n);
 
@@ -164,6 +181,9 @@ int sb_umgebung_bauen(const sb_kontext *k, wchar_t *block, size_t n, const wchar
 int sb_umgebung_bauen_rust(const sb_kontext *k, wchar_t *block, size_t n, const wchar_t *cargo_pkg_version,
                            const wchar_t *cargo_manifest_dir);
 
+/* ADR-048: Block von Modus 0, aber PATH=<pfade>;<System32>;<Windows>, ohne die Toolchain der Einzelschritte. */
+int sb_umgebung_bauen_shell(const sb_kontext *k, wchar_t *block, size_t n, const wchar_t *pfade);
+
 /* Haengt ein Argument so an eine Befehlszeile an, dass CommandLineToArgvW und die C-Laufzeit es
  * unveraendert zuruecklesen (Paket 2, B-3). Leere Argumente und Argumente mit Leerzeichen, Tab,
  * Zeilenumbruch oder '"' werden in Anfuehrungszeichen gesetzt; Backslashes vor '"' und am Ende werden
@@ -180,6 +200,10 @@ HANDLE sb_job_erzeugen(const sb_auftrag *a);
 
 /* Grundwerte des PoC: 120 s Wandzeit, 60 s CPU, 8 Prozesse, 512 MB je Prozess, 1 GB je Job. */
 void sb_auftrag_grundwerte(sb_auftrag *a, const wchar_t *ordner);
+
+/* 1 = sid hat die Form S-1-15-3-1024-<8 Werte>, die der Broker fuer Arbeitskopien bildet. Damit ist jede Faehigkeit
+ * ausgeschlossen, an die Windows Rechte bindet und die eine kurze SID hat (S-1-15-3-1 ff., z. B. Netz). */
+int sb_faehigkeit_gueltig(PSID sid);
 
 /* Startet einen Auftrag. 1 = gestartet (*lauf gesetzt), 0 = Start gescheitert (Angaben in *e, *lauf
  * NULL). *e muss bis sb_lauf_warten dasselbe Objekt bleiben (die Ausgabe wird dorthin geschrieben). */

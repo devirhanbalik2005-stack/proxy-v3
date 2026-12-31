@@ -21,6 +21,20 @@
  *   platte_mb           = 16..1048576     (SB-5: Arbeitsordner + <AC>\Temp, ab AP 3 F6)
  *   programm.<name>     = absoluter Pfad einer .exe  (1..16 Eintraege, ab Paket 3, PE-6)
  *
+ * Profil shell (ADR-048): entweder fehlen alle Schluessel, dann gibt es keine Shell, oder alle stehen da:
+ *
+ *   shell.kopie_basis         = absoluter Pfad  X:\...  (Arbeitskopien kopie_<id>; der Broker loescht dort nie;
+ *                               AppContainer duerfen dort hoechstens lesen, jede Kopie nennt ihre Kennung, psb_win.h)
+ *   shell.pfade               = 1..8 absolute Pfade, mit ';' getrennt, ohne Leerraum (PATH im Container)
+ *   shell.wandzeit_ms, shell.cpu_ms, shell.speicher_prozess_mb, shell.speicher_job_mb, shell.platte_mb
+ *                             = Bereiche wie oben
+ *   shell.prozesse            = 2..256
+ *   shell.ausgabe_kb          = 16..1024
+ *
+ * kopie_basis darf arbeit_basis, zustand_basis und toolchain weder enthalten noch darin liegen; dasselbe gilt fuer
+ * jeden Ordner aus shell.pfade gegenueber den drei Schreib- und Zustandsordnern. Das Startprogramm steht nicht in
+ * der Konfiguration: es ist immer cmd.exe aus dem Systemordner.
+ *
  * Allowlist (PE-6): <name> aus [a-z0-9_-], 1..32 Zeichen, eindeutig. Der Pfad muss auf .exe enden und
  * darf keine Shell und kein Skript-Host sein (sb_programm_verboten). Er darf weder in arbeit_basis noch
  * in zustand_basis liegen; arbeit_basis und zustand_basis duerfen sich nicht enthalten. Die Pruefung
@@ -46,6 +60,24 @@ extern "C" {
 #define SB_MAX_PROGRAMME         16
 #define SB_PROGRAMMNAME_ZEICHEN  32
 
+#define SB_SHELL_PFADE_ZEICHEN   2048
+#define SB_SHELL_MAX_PFADE       8
+#define SB_SHELL_MAX_PROZESSE    256
+
+/* Grenzen und Ordner des Profils shell (ADR-048). vorhanden = 0: keine Shell. */
+typedef struct {
+    int vorhanden;
+    wchar_t kopie_basis[MAX_PATH];
+    wchar_t pfade[SB_SHELL_PFADE_ZEICHEN];
+    DWORD wandzeit_ms;
+    DWORD cpu_ms;
+    DWORD prozesse;
+    SIZE_T speicher_prozess;    /* Bytes */
+    SIZE_T speicher_job;        /* Bytes */
+    unsigned long long platte;  /* Bytes */
+    size_t ausgabe;             /* Bytes */
+} sb_shell_konfig;
+
 typedef struct {
     wchar_t container_name[SB_NAME_ZEICHEN + 1];
     wchar_t erwartete_sid[SB_SID_ZEICHEN + 1];
@@ -61,6 +93,7 @@ typedef struct {
     int programme_n;
     wchar_t programm_name[SB_MAX_PROGRAMME][SB_PROGRAMMNAME_ZEICHEN + 1];
     wchar_t programm_pfad[SB_MAX_PROGRAMME][MAX_PATH];
+    sb_shell_konfig shell;
 } sb_konfig;
 
 /* Liest die Konfiguration aus einem UTF-8-Text. 1 = gueltig, 0 = abgelehnt; dann steht in fehler
@@ -96,9 +129,17 @@ int sb_konfig_programm(const sb_konfig *k, const wchar_t *name);
 /* Fuellt einen Auftrag mit den Obergrenzen der Konfiguration. */
 void sb_konfig_auftrag(const sb_konfig *k, sb_auftrag *a, const wchar_t *ordner);
 
+/* ADR-048: Pfad von cmd.exe im Systemordner von Windows, das einzige Startprogramm des Profils shell. 1 = bestimmt. */
+int sb_shell_programm(wchar_t *aus, size_t n);
+
+/* Fuellt einen Auftrag im Profil shell mit dessen Obergrenzen. programm: aus sb_shell_programm.
+ * 1 = gefuellt, 0 = die Konfiguration hat kein Profil shell (dann ist der Auftrag leer). */
+int sb_konfig_auftrag_shell(const sb_konfig *k, sb_auftrag *a, const wchar_t *programm, const wchar_t *ordner);
+
 /* Prueft einen Auftrag gegen die Obergrenzen: 1 = zulaessig, 0 = abgelehnt (mit Meldung).
  * Verlangt: Programm und Ordner als gueltige Pfade, 1 <= Wert <= Obergrenze fuer Wandzeit, CPU,
- * Prozesse und Speicher, Umgebungsmodus 0 (Diagnosemodi nicht ueber den Broker). */
+ * Prozesse und Speicher, Umgebungsmodus 0 (Diagnosemodi nicht ueber den Broker). Im Profil shell gelten die
+ * Obergrenzen des Abschnitts shell.*, und das Programm muss cmd.exe aus dem Systemordner sein. */
 int sb_auftrag_pruefen(const sb_konfig *k, const sb_auftrag *a, char *fehler, size_t fehler_n);
 
 #ifdef __cplusplus

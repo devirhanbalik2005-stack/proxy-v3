@@ -861,8 +861,27 @@
   eines Rust-Pakets). Der Proxy ruft `rustc` je Paket über die Rust-Kette auf, ohne `cargo` und Bauskripte, und meldet Fehler mit
   Datei, Zeile und Vorschlag. Tests und Clippy laufen nicht: Ein Auftrag endet höchstens mit Warnung, der Bericht schreibt
   „übersetzt, Tests nicht ausgeführt“. Fremde Pakete baut `rustprobe/paket.py` einmal vorab. Eine Vorlage für den Einsatz fehlt noch.
+- ADR-048 (Text freigegeben am 31.12.2026, 02:21 UTC): Broker 0.7.0 und Protokoll psb/3. Jeder Startauftrag nennt sein Profil.
+  `nachweis` verhält sich wie bisher, `shell` führt ein Skript mit `cmd.exe` und Kindprozessen in einer Arbeitskopie aus, mit
+  eigenen Grenzen (`shell.*`). In `proxy-sandbox` neu: `start_shell`, `HelloErgebnis::shell` und je Profil eine Garantietabelle.
+  Ein Broker mit psb/2 wird abgelehnt, das Journal gilt ohne Migration weiter. Der Proxy nutzt die Shell noch nicht.
+- ADR-048, Nachtrag: Jede Arbeitskopie hat eine eigene Kennung (`proxy_sandbox::arbeitskopie::anlegen`), und der Broker leert den
+  Paketordner des Containers vor und nach jedem Lauf im Profil `shell`.
+- ADR-049 (freigegeben am 31.12.2026, 12:38 UTC): Projekt-Shell im geführten Auftrag, mit `shell = an` in der
+  Einstellungsdatei, Vorgabe aus. Neu sind das Werkzeug `proxy_shell__shell`, die Arbeitskopie je Auftrag, eine Freigabe für bis zu
+  200 Kommandos, Prüfpläne mit festem Kommando für CMake und Cargo (Planversion 7), die Prüfung in einer frischen Kopie, die
+  Übernahme genau der geprüften Dateien und die Befehle `proxy-goose shell` und `proxy-goose uebernahme`.
 
 ### Sicherheit
+- ADR-049: `shell` steht allein in einer Antwort, und solange ein Kommando läuft, ist die Kopie für andere Werkzeuge gesperrt.
+  Baudateien, vorhandene Skripte und Löschungen kommen nur nach einem Ja zur ganzen Liste ins Projekt, `.git`, Programme und
+  Bibliotheken nie. Die Shell von Goose bleibt gesperrt (Fälle AM-1 bis AM-10).
+- ADR-048: Ohne den Abschnitt `shell.*` oder ohne die Freigabe von `NUL` für die SID des Containers bleibt die Shell aus. Der
+  Broker setzt keine Rechte. Belege des Profils `nachweis` gelten nie für `shell`. Der Abgleich im Harness lehnt eine
+  Journalzeile des Profils `shell` ab, solange der Proxy keine solchen Aufträge erteilt.
+- ADR-048, Nachtrag: Ein Skript liest und schreibt nur noch in seiner eigenen Arbeitskopie. Der Broker lehnt Kopien ab, die anderen
+  Containern offen stehen. Ersetzt ein Skript den Ordner des Containers durch einen Link, löscht der Broker dort nichts mehr, auch
+  nicht im Profil `nachweis`. Ein mehr als 64 Ebenen tiefer Rest sperrt keinen Start mehr.
 - ADR-047: Fremde Pakete und ihre Makros kommen nur aus einem Rust-Paket, dessen Hash im freigegebenen Prüfplan steht; vor jeder
   Kette prüft der Proxy jede Datei darin. Eigene Bauskripte und Makro-Pakete laufen nie, ein Rezept kann keine Schalter nennen, die
   etwas laden oder ausführen, und Links im Projekt halten vor dem Lauf an.

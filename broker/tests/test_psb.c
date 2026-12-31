@@ -16,6 +16,9 @@
  *   P-11 Rust-Kette (T-1b, ADR-046): Dateiarten je Kette, rustc nur dort und nichts anderes, zwei feste
  *        Umgebungswerte, Art und Werte ueberleben weder Schritt, Kette noch Verbindung
  *
+ *   P-12 Profil shell (psb/3, ADR-048): ohne Konfiguration kein Start; eigene Grenzen, eigene Ausgabe, keine
+ *        Kette; Journalzeile mit Arbeitskopie und Hash des Skripts, auch nach Neustart lesbar
+ *
  * Aufruf: test_psb <Ordner broker/protocol/beispiele>
  */
 #include "psb.h"
@@ -225,6 +228,7 @@ static void AntwortGueltig(const char *ordner, const char *name)
     unsigned char *soll = Lesen(ordner, name, &n), *ist = NULL;
     psb_ergebnis e = ErgebnisBeispiel();
     psb_hello_info hi;
+    psb_shell sh;
     psb_befund bf;
     psb_jpos jp, *j = &jp;
     const char *zwei[] = {"hallo", "gcc_15-2"}, *eins[] = {"hallo"};
@@ -252,9 +256,25 @@ static void AntwortGueltig(const char *ordner, const char *name)
     hi.broker_id = BROKER_ID;
     hi.befund = &bf;
     hi.befund_sha256 = SHA_LEER;
+    memset(&sh, 0, sizeof sh);
+    strcpy(sh.grund, "nicht konfiguriert");
+    hi.shell = &sh;
     if (strcmp(name, "hello__bereit.json") == 0) {
         hi.programme_n = 2;
         hi.programme = zwei;
+        ok = psb_antwort_hello(1, j, &hi, &ist, &m);
+    } else if (strcmp(name, "hello__shell.json") == 0) {
+        sh.verfuegbar = 1;
+        sh.grund[0] = '\0';
+        sh.wandzeit_ms = 600000;
+        sh.cpu_ms = 1200000;
+        sh.prozesse = 64;
+        sh.speicher_prozess_mb = 2048;
+        sh.speicher_job_mb = 4096;
+        sh.platte_mb = 4096;
+        sh.ausgabe_kb = 1024;
+        hi.programme_n = 1;
+        hi.programme = eins;
         ok = psb_antwort_hello(1, j, &hi, &ist, &m);
     } else if (strcmp(name, "hello__recovery.json") == 0) {
         hi.modus = "recovery";
@@ -641,6 +661,7 @@ static psb_backend Backend(Attrappe *a)
     return b;
 }
 
+static int g_mit_shell = 0;   /* P-12: 1 = Profil shell verfuegbar */
 static int g_mit_rustc = 0;   /* T-1b: 1 = Allowlist zusaetzlich mit rustc */
 
 static psb_broker_konfig Konfig(void)
@@ -662,6 +683,16 @@ static psb_broker_konfig Konfig(void)
     strcpy(k.programme[1], "gcc");
     if (g_mit_rustc) {
         strcpy(k.programme[k.programme_n++], PSB_PROGRAMM_RUST);
+    }
+    if (g_mit_shell) {
+        k.shell.verfuegbar = 1;
+        k.shell.wandzeit_ms = 600000;
+        k.shell.cpu_ms = 1200000;
+        k.shell.prozesse = 64;
+        k.shell.speicher_prozess_mb = 2048;
+        k.shell.speicher_job_mb = 4096;
+        k.shell.platte_mb = 4096;
+        k.shell.ausgabe_kb = 128;
     }
     return k;
 }
@@ -689,7 +720,7 @@ static char g_anker[512];   /* "" oder ,"anker":{...} fuer Hello */
 static const char *Hello(int id, const char *token)
 {
     snprintf(g_anfrage, sizeof g_anfrage,
-             "{\"v\":2,\"id\":%d,\"op\":\"hello\",\"args\":{\"proto_min\":2,\"proto_max\":2,\"client\":\"t\","
+             "{\"v\":3,\"id\":%d,\"op\":\"hello\",\"args\":{\"proto_min\":3,\"proto_max\":3,\"client\":\"t\","
              "\"token\":\"%s\"%s}}",
              id, token, g_anker);
     return g_anfrage;
@@ -720,7 +751,7 @@ static const char *Wert(const char *ant, const char *name, char *ziel, size_t n)
 static const char *Bindung(int id, const char *op, const char *nonce, const char *befund, const char *extra)
 {
     snprintf(g_anfrage, sizeof g_anfrage,
-             "{\"v\":2,\"id\":%d,\"op\":\"%s\",\"args\":{\"approval_id\":\"9\",\"nonce\":\"%s\","
+             "{\"v\":3,\"id\":%d,\"op\":\"%s\",\"args\":{\"approval_id\":\"9\",\"nonce\":\"%s\","
              "\"befund_sha256\":\"%s\"%s}}",
              id, op, nonce, befund, extra);
     return g_anfrage;
@@ -729,7 +760,7 @@ static const char *Bindung(int id, const char *op, const char *nonce, const char
 static const char *AbgleichEnde(int id, unsigned long long n, const char *sha)
 {
     snprintf(g_anfrage, sizeof g_anfrage,
-             "{\"v\":2,\"id\":%d,\"op\":\"abgleich_ende\",\"args\":{\"n\":%llu,\"sha256\":\"%s\"}}", id, n, sha);
+             "{\"v\":3,\"id\":%d,\"op\":\"abgleich_ende\",\"args\":{\"n\":%llu,\"sha256\":\"%s\"}}", id, n, sha);
     return g_anfrage;
 }
 
@@ -753,15 +784,15 @@ static unsigned long long JN(const char *ant, char sha[65])
 static const char *Start(int id, const char *job, const char *programm, const char *extra)
 {
     snprintf(g_anfrage, sizeof g_anfrage,
-             "{\"v\":2,\"id\":%d,\"op\":\"start\",\"args\":{\"job_id\":\"%s\",\"approval_id\":\"17\","
-             "\"programm\":\"%s\",\"argv\":[\"a\",\"b c\"]%s,\"warten\":\"hauptprozess\"}}",
+             "{\"v\":3,\"id\":%d,\"op\":\"start\",\"args\":{\"job_id\":\"%s\",\"approval_id\":\"17\","
+             "\"profil\":\"nachweis\",\"programm\":\"%s\",\"argv\":[\"a\",\"b c\"]%s,\"warten\":\"hauptprozess\"}}",
              id, job, programm, extra);
     return g_anfrage;
 }
 
 static const char *Op(int id, const char *op, const char *job, const char *extra)
 {
-    snprintf(g_anfrage, sizeof g_anfrage, "{\"v\":2,\"id\":%d,\"op\":\"%s\",\"args\":{\"job_id\":\"%s\"%s}}", id, op,
+    snprintf(g_anfrage, sizeof g_anfrage, "{\"v\":3,\"id\":%d,\"op\":\"%s\",\"args\":{\"job_id\":\"%s\"%s}}", id, op,
              job, extra);
     return g_anfrage;
 }
@@ -915,7 +946,7 @@ static void TestGrundlagen(void)
 static const char *RecoverAnfrage(int id, const char *job, const char *nonce, const char *befund)
 {
     snprintf(g_anfrage, sizeof g_anfrage,
-             "{\"v\":2,\"id\":%d,\"op\":\"recover\",\"args\":{\"job_id\":\"%s\",\"grund\":\"geprueft\","
+             "{\"v\":3,\"id\":%d,\"op\":\"recover\",\"args\":{\"job_id\":\"%s\",\"grund\":\"geprueft\","
              "\"approval_id\":\"9\",\"nonce\":\"%s\",\"befund_sha256\":\"%s\"}}",
              id, job, nonce, befund);
     return g_anfrage;
@@ -958,7 +989,7 @@ static void TestSitzung(void)
     PRUEFE(Senden(br, Op(1, "status", JOB, ""), ant, sizeof ant) == PSB_F_TRENNEN && Enthaelt(ant, "E_SEQUENCE"));
     /* Schemafehler: id 0, trennen */
     psb_sitzung_neu(br);
-    PRUEFE(Senden(br, "{\"v\":2,\"id\":1,\"op\":\"hello\",\"args\":{}}", ant, sizeof ant) == PSB_F_TRENNEN);
+    PRUEFE(Senden(br, "{\"v\":3,\"id\":1,\"op\":\"hello\",\"args\":{}}", ant, sizeof ant) == PSB_F_TRENNEN);
     PRUEFE(Enthaelt(ant, "\"id\":0") && Enthaelt(ant, "E_SCHEMA"));
     /* Downgrade: psb/1 wird abgelehnt (Huelle und Protokollbereich) */
     psb_sitzung_neu(br);
@@ -967,7 +998,7 @@ static void TestSitzung(void)
                   ant, sizeof ant) == PSB_F_TRENNEN);
     PRUEFE(Enthaelt(ant, "E_VERSION"));
     psb_sitzung_neu(br);
-    PRUEFE(Senden(br, "{\"v\":2,\"id\":1,\"op\":\"hello\",\"args\":{\"proto_min\":1,\"proto_max\":1,\"client\":\"t\","
+    PRUEFE(Senden(br, "{\"v\":3,\"id\":1,\"op\":\"hello\",\"args\":{\"proto_min\":1,\"proto_max\":1,\"client\":\"t\","
                       "\"token\":\"00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff\"}}",
                   ant, sizeof ant) == PSB_F_TRENNEN);
     PRUEFE(Enthaelt(ant, "E_VERSION"));
@@ -1349,9 +1380,9 @@ static void TestIntegritaet(void)
     PRUEFE(Senden(br, Bindung(id++, "journal_anlegen", non, befund, ""), ant, sizeof ant) == 0 &&
            Enthaelt(ant, "E_STATE") && a.angelegt == 1);
     /* journal_lesen liefert die Genesis-Zeile roh */
-    snprintf(g_anfrage, sizeof g_anfrage, "{\"v\":2,\"id\":%d,\"op\":\"journal_lesen\",\"args\":{\"ab\":1}}", id++);
+    snprintf(g_anfrage, sizeof g_anfrage, "{\"v\":3,\"id\":%d,\"op\":\"journal_lesen\",\"args\":{\"ab\":1}}", id++);
     PRUEFE(Senden(br, g_anfrage, ant, sizeof ant) == 0 && Enthaelt(ant, "\"ab\":1,\"zeilen\":[\"{\\\"n\\\":1,"));
-    snprintf(g_anfrage, sizeof g_anfrage, "{\"v\":2,\"id\":%d,\"op\":\"journal_lesen\",\"args\":{\"ab\":3}}", id++);
+    snprintf(g_anfrage, sizeof g_anfrage, "{\"v\":3,\"id\":%d,\"op\":\"journal_lesen\",\"args\":{\"ab\":3}}", id++);
     PRUEFE(Senden(br, g_anfrage, ant, sizeof ant) == 0 && Enthaelt(ant, "E_LIMIT"));
     n = JN(ant, sha);
     PRUEFE(n == 1);
@@ -1368,10 +1399,10 @@ static void TestIntegritaet(void)
         Wert(ant, "befund_sha256", befund, sizeof befund);
         /* integritaet_melden: nur mit dem aktuellen Befund */
         snprintf(g_anfrage, sizeof g_anfrage,
-                 "{\"v\":2,\"id\":2,\"op\":\"integritaet_melden\",\"args\":{\"befund_sha256\":\"%s\"}}", SHA_LEER);
+                 "{\"v\":3,\"id\":2,\"op\":\"integritaet_melden\",\"args\":{\"befund_sha256\":\"%s\"}}", SHA_LEER);
         PRUEFE(Senden(br, g_anfrage, ant, sizeof ant) == 0 && Enthaelt(ant, "E_FREIGABE"));
         snprintf(g_anfrage, sizeof g_anfrage,
-                 "{\"v\":2,\"id\":3,\"op\":\"integritaet_melden\",\"args\":{\"befund_sha256\":\"%s\"}}", befund);
+                 "{\"v\":3,\"id\":3,\"op\":\"integritaet_melden\",\"args\":{\"befund_sha256\":\"%s\"}}", befund);
         PRUEFE(Senden(br, g_anfrage, ant, sizeof ant) == 0 && Enthaelt(ant, "\"modus\":\"integritaet\"") &&
                Enthaelt(ant, "\"grund\":\"harness_befund\""));
         psb_broker_frei(br);
@@ -1566,7 +1597,7 @@ static const char J5[] = "55555555-5555-4555-8555-555555555555";
 
 static const char *KOp(int id, const char *op, const char *kette, const char *extra)
 {
-    snprintf(g_anfrage, sizeof g_anfrage, "{\"v\":2,\"id\":%d,\"op\":\"%s\",\"args\":{\"kette_id\":\"%s\"%s}}", id, op,
+    snprintf(g_anfrage, sizeof g_anfrage, "{\"v\":3,\"id\":%d,\"op\":\"%s\",\"args\":{\"kette_id\":\"%s\"%s}}", id, op,
              kette, extra);
     return g_anfrage;
 }
@@ -1574,7 +1605,7 @@ static const char *KOp(int id, const char *op, const char *kette, const char *ex
 static const char *KSchreiben(int id, const char *kette, const char *name, unsigned long long off, const char *b64)
 {
     snprintf(g_anfrage, sizeof g_anfrage,
-             "{\"v\":2,\"id\":%d,\"op\":\"datei_schreiben\",\"args\":{\"kette_id\":\"%s\",\"name\":\"%s\","
+             "{\"v\":3,\"id\":%d,\"op\":\"datei_schreiben\",\"args\":{\"kette_id\":\"%s\",\"name\":\"%s\","
              "\"offset\":%llu,\"daten_b64\":\"%s\"}}",
              id, kette, name, off, b64);
     return g_anfrage;
@@ -1583,7 +1614,7 @@ static const char *KSchreiben(int id, const char *kette, const char *name, unsig
 static const char *KLesen(int id, const char *kette, const char *name, unsigned long long off, unsigned laenge)
 {
     snprintf(g_anfrage, sizeof g_anfrage,
-             "{\"v\":2,\"id\":%d,\"op\":\"datei_lesen\",\"args\":{\"kette_id\":\"%s\",\"name\":\"%s\","
+             "{\"v\":3,\"id\":%d,\"op\":\"datei_lesen\",\"args\":{\"kette_id\":\"%s\",\"name\":\"%s\","
              "\"offset\":%llu,\"laenge\":%u}}",
              id, kette, name, off, laenge);
     return g_anfrage;
@@ -1762,8 +1793,8 @@ static void TestKette(void)
             o += (size_t)snprintf(gross + o, sizeof gross - o, "%s\"a%d\"", i == 0 ? "" : ",", i);
         }
         snprintf(g_anfrage, sizeof g_anfrage,
-                 "{\"v\":2,\"id\":%d,\"op\":\"start\",\"args\":{\"job_id\":\"%s\",\"approval_id\":\"1\","
-                 "\"programm\":\"hallo\",\"argv\":[%s],\"warten\":\"job\"}}",
+                 "{\"v\":3,\"id\":%d,\"op\":\"start\",\"args\":{\"job_id\":\"%s\",\"approval_id\":\"1\","
+                 "\"profil\":\"nachweis\",\"programm\":\"hallo\",\"argv\":[%s],\"warten\":\"job\"}}",
                  id, JOB2, gross);
         {
             psb_anfrage q;
@@ -1776,8 +1807,8 @@ static void TestKette(void)
                 o += (size_t)snprintf(gross + o, sizeof gross - o, "%s\"a%d\"", i == 0 ? "" : ",", i);
             }
             snprintf(g_anfrage, sizeof g_anfrage,
-                     "{\"v\":2,\"id\":%d,\"op\":\"start\",\"args\":{\"job_id\":\"%s\",\"approval_id\":\"1\","
-                     "\"programm\":\"hallo\",\"argv\":[%s],\"warten\":\"job\"}}",
+                     "{\"v\":3,\"id\":%d,\"op\":\"start\",\"args\":{\"job_id\":\"%s\",\"approval_id\":\"1\","
+                     "\"profil\":\"nachweis\",\"programm\":\"hallo\",\"argv\":[%s],\"warten\":\"job\"}}",
                      id, JOB2, gross);
             PRUEFE(psb_anfrage_lesen((const unsigned char *)g_anfrage, strlen(g_anfrage), &q, d, sizeof d) == PSB_OK &&
                    q.argc == 128);
@@ -2111,6 +2142,126 @@ static void TestRustKette(void)
     printf("P-11: Rust-Kette geprueft\n");
 }
 
+static const char *ShellStart(int id, const char *job, const char *extra)
+{
+    snprintf(g_anfrage, sizeof g_anfrage,
+             "{\"v\":3,\"id\":%d,\"op\":\"start\",\"args\":{\"job_id\":\"%s\",\"approval_id\":\"17\","
+             "\"profil\":\"shell\",\"kopie_id\":\"%s\",\"skript_b64\":\"ZWNobyBoYWxsbw==\"%s,"
+             "\"warten\":\"hauptprozess\"}}",
+             id, job, KETTE4, extra);
+    return g_anfrage;
+}
+
+static void GrosseAusgabe(Attrappe *a, size_t n)
+{
+    psb_ergebnis e;
+    unsigned char *aus = (unsigned char *)calloc(1, n);
+    memset(&e, 0, sizeof e);
+    e.alle_beendet = 1;
+    e.ausgabe_erzeugt = n;
+    psb_broker_job_fertig(a->br, &e, aus, n);
+}
+
+static void TestShell(void)
+{
+    static Attrappe a, b;
+    char ant[8192], f[256];
+    const char *zeile;
+    psb_broker *br;
+    psb_broker_konfig k;
+    psb_backend be;
+    int id = 1, zeilen;
+    /* ohne Abschnitt in der Konfiguration: hello nennt den Grund, kein Start, keine Journalzeile */
+    memset(&a, 0, sizeof a);
+    br = Betrieb(&a, &id);
+    PRUEFE(br != NULL);
+    if (br == NULL) {
+        return;
+    }
+    zeilen = a.zeilen;
+    PRUEFE(Senden(br, ShellStart(id++, J3, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_SETUP") &&
+           Enthaelt(ant, "Profil shell nicht verfuegbar: nicht konfiguriert"));
+    PRUEFE(a.gestartet == 0 && a.zeilen == zeilen);
+    psb_broker_frei(br);
+
+    g_mit_shell = 1;
+    memset(&a, 0, sizeof a);
+    br = Betrieb(&a, &id);
+    PRUEFE(br != NULL);
+    if (br == NULL) {
+        g_mit_shell = 0;
+        return;
+    }
+    /* cmd ist kein Name der Allowlist: im Profil nachweis startet es nie */
+    PRUEFE(Senden(br, Start(id++, J3, "cmd", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "Allowlist"));
+    /* Grenzen: die des Profils shell, nicht die des Profils nachweis (8 Prozesse, 60 s) */
+    PRUEFE(Senden(br, ShellStart(id++, J3, ",\"grenzen\":{\"prozesse\":65}"), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "E_LIMIT"));
+    PRUEFE(Senden(br, ShellStart(id++, J3, ",\"grenzen\":{\"wandzeit_ms\":600001}"), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "E_LIMIT"));
+    PRUEFE(a.gestartet == 0);
+    /* offene Kette: keine Shell, sie liefe mit denselben Rechten auf dem Ordner der Kette */
+    PRUEFE(Senden(br, KOp(id++, "kette_oeffnen", KETTE, ""), ant, sizeof ant) == 0);
+    PRUEFE(Senden(br, ShellStart(id++, J3, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "E_STATE"));
+    PRUEFE(Senden(br, KOp(id++, "kette_schliessen", KETTE, ""), ant, sizeof ant) == 0);
+    PRUEFE(a.gestartet == 0);
+    /* Start: nur Skript und Arbeitskopie, kein Programm des Aufrufers */
+    PRUEFE(Senden(br, ShellStart(id++, J3, ",\"grenzen\":{\"prozesse\":64}"), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "laeuft"));
+    PRUEFE(a.gestartet == 1 && a.letzter.profil == PSB_PROFIL_SHELL && a.letzter.argc == 0 &&
+           a.letzter.skript_n == 10 && a.letzter.prozesse == 64 && a.letzter.wandzeit_ms == 600000 &&
+           a.letzter.speicher_job_mb == 4096 && a.letzter.kette_id == NULL);
+    a.journal[a.journal_n] = '\0';
+    zeile = strstr(a.journal, J3);
+    PRUEFE(zeile != NULL && Enthaelt(zeile, "\"programm\":\"cmd\",\"warten\":\"hauptprozess\",\"profil\":\"shell\","
+                                            "\"kopie_id\":\"") &&
+           Enthaelt(zeile, KETTE4) && Enthaelt(zeile, "\"skript_sha256\":\""));
+    PRUEFE(!Enthaelt(a.journal, "ZWNo") && !Enthaelt(a.journal, "echo"));
+    /* ein zweiter Auftrag, gleich welchen Profils, wartet nicht: BUSY */
+    PRUEFE(Senden(br, Start(id++, J4, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "BUSY"));
+    PRUEFE(Senden(br, ShellStart(id++, J4, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "BUSY"));
+    /* Ausgabe: Grenze des Profils (128 KB) */
+    GrosseAusgabe(&a, 200000);
+    PRUEFE(Senden(br, Op(id++, "status", J3, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "\"ausgabe_gespeichert\":131072"));
+    PRUEFE(Senden(br, Op(id++, "output", J3, ",\"offset\":131000,\"laenge\":32768"), ant, sizeof ant) == 0 &&
+           Enthaelt(ant, "\"gespeichert\":131072"));
+    PRUEFE(Senden(br, Op(id++, "release", J3, ""), ant, sizeof ant) == 0);
+    /* danach gilt im Profil nachweis wieder die alte Grenze */
+    PRUEFE(Senden(br, Start(id++, J4, "hallo", ""), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
+    PRUEFE(a.letzter.profil == PSB_PROFIL_NACHWEIS && a.letzter.skript == NULL && a.letzter.kopie_id == NULL &&
+           a.letzter.prozesse == 8);
+    GrosseAusgabe(&a, 200000);
+    PRUEFE(Senden(br, Op(id++, "status", J4, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "\"ausgabe_gespeichert\":65536"));
+    PRUEFE(Senden(br, Op(id++, "release", J4, ""), ant, sizeof ant) == 0);
+    /* Absturz waehrend der Shell: der Neustart liest die Zeile und geht in recovery, auch wenn das Profil fehlt */
+    PRUEFE(Senden(br, ShellStart(id++, J5, ""), ant, sizeof ant) == 0 && Enthaelt(ant, "laeuft"));
+    psb_broker_frei(br);
+    g_mit_shell = 0;
+    memset(&b, 0, sizeof b);
+    br = Neustart(&a, &b, &id, ant, sizeof ant);
+    PRUEFE(br != NULL && Enthaelt(ant, "\"modus\":\"recovery\"") && Enthaelt(ant, J5));
+    psb_broker_frei(br);
+    /* veraenderte Zeile: anderes Programm im Profil shell */
+    a.journal[a.journal_n] = '\0';
+    {
+        char *p = strstr(a.journal, "\"programm\":\"cmd\"");
+        PRUEFE(p != NULL);
+        if (p != NULL) {
+            p[12] = 'x';
+            memset(&b, 0, sizeof b);
+            PRUEFE(Neu(&b, a.journal, a.journal_n, f, sizeof f) == NULL && Enthaelt(f, "Profil shell"));
+        }
+    }
+    /* verfuegbar ohne vollstaendige Grenzen: der Broker startet nicht */
+    g_mit_shell = 1;
+    k = Konfig();
+    g_mit_shell = 0;
+    k.shell.platte_mb = 0;
+    be = Backend(&b);
+    PRUEFE(psb_broker_neu(&k, &be, 0, NULL, 0, f, sizeof f) == NULL && Enthaelt(f, "shell"));
+    printf("P-12: Profil shell geprueft\n");
+}
+
 int main(int argc, char **argv)
 {
     char ordner[1024];
@@ -2154,6 +2305,7 @@ int main(int argc, char **argv)
     TestKette();
     TestRustRegeln();
     TestRustKette();
+    TestShell();
     TestMutationen(200000);
 
     printf("%d Pruefungen, %d Fehler\n", g_geprueft, g_fehler);

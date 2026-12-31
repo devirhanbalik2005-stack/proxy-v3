@@ -22,6 +22,8 @@ extern "C" {
 #define PSB_SPERRE_NAME      L"broker.lock"
 #define PSB_LAUF_PRAEFIX     L"lauf_"
 #define PSB_KETTE_PRAEFIX    L"kette_"           /* AP 4: Arbeitsordner einer Kette */
+#define PSB_KOPIE_PRAEFIX    L"kopie_"           /* ADR-048: Arbeitskopie in shell.kopie_basis */
+#define PSB_SKRIPT_NAME      L"proxy.cmd"        /* ADR-048: Skript des Auftrags im Laufordner */
 #define PSB_PIPE_PRAEFIX     L"\\\\.\\pipe\\proxy-psb-"
 
 /* Rechte, die ein AppContainer an einem Programm oder dessen Ordner NICHT haben darf. */
@@ -38,6 +40,17 @@ int psb_win_sha256(const void *d, size_t n, unsigned char aus[32]);
  * erlaubt). */
 int psb_win_dacl_ohne_appcontainer(PACL dacl, int dacl_vorhanden, ACCESS_MASK maske);
 
+/* ADR-048: Kennung einer Arbeitskopie, S-1-15-3-1024-<8 Werte>. Die Werte sind SHA-256 von "proxy-psb-kopie-v1:<kopie_id>"
+ * als acht 32-Bit-Zahlen, niedrigstes Byte zuerst. Wer die Arbeitskopie anlegt, gibt genau dieser SID Rechte; ein Lauf
+ * bekommt sie als einzige Faehigkeit und erreicht damit keine andere Arbeitskopie. 1 = berechnet. */
+typedef struct {
+    DWORD wert[(SECURITY_MAX_SID_SIZE + sizeof(DWORD) - 1) / sizeof(DWORD)];
+} psb_kopie_sid;
+int psb_win_kopie_sid(const char *kopie_id, psb_kopie_sid *aus);
+/* DACL einer Arbeitskopie: unter allen AppContainer-SIDs hat nur sid Rechte, auch bei vererbten Eintraegen, und sid hat
+ * welche. 1 = ja. */
+int psb_win_dacl_nur_kopie(PACL dacl, int dacl_vorhanden, PSID sid);
+
 /* Zustandsordner (PE-5): existiert, ist ein Ordner, kein Reparse Point, kanonischer Pfad gleich dem
  * konfigurierten, DACL ohne jeden Eintrag fuer AppContainer. 1 = in Ordnung. */
 int psb_win_zustand_pruefen(const wchar_t *zustand_basis, char *fehler, size_t fehler_n);
@@ -46,11 +59,25 @@ int psb_win_zustand_pruefen(const wchar_t *zustand_basis, char *fehler, size_t f
  * \lauf_<job_id>. 1 = in Ordnung. */
 int psb_win_arbeit_pruefen(const wchar_t *arbeit_basis, char *fehler, size_t fehler_n);
 
+/* ADR-048: Ordner des Profils shell. kopie_basis besteht, ist kein Link, gibt AppContainern keine Schreibrechte und liegt
+ * nicht im Paketordner des Containers (den der Broker leert); arbeit_basis liegt dort hoechstens in <AC>\Temp; jeder Ordner aus shell.pfade besteht, ist kein Link und gibt AppContainern keine Schreibrechte.
+ * 1 = in Ordnung. */
+int psb_win_shell_pruefen(const sb_konfig *k, const sb_kontext *kx, char *fehler, size_t fehler_n);
+
+/* ADR-048, Punkt 8: laeuft cmd.exe im Container mit den Grenzen des Profils shell, und geht dort NUL zum Lesen und
+ * Schreiben auf? Aendert keine Rechte. Nur aufrufen, wenn kein Lauf aktiv ist. 1 = ja. */
+int psb_win_shell_probe(const sb_konfig *k, const sb_kontext *kx, char *fehler, size_t fehler_n);
+
 /* SB-7/SB-4: Reste frueherer Laeufe entfernen (<AC>\Temp, arbeit_basis), ohne Reparse Points zu folgen.
  * behalten (darf NULL sein): Eintrag in arbeit_basis, der bleibt (Ordner der offenen Kette, AP 4); andere
  * lauf_* und kette_* werden entfernt. 1 = nichts uebrig. Nur aufrufen, wenn kein Lauf aktiv ist. */
 int psb_win_aufraeumen(const sb_konfig *k, const sb_kontext *kx, const wchar_t *behalten, char *fehler,
                        size_t fehler_n);
+
+/* ADR-048: dasselbe fuer das Profil shell. Entfernt zusaetzlich alles im Paketordner des Containers (Packages\<Name>), was
+ * nicht zum Geruest von Windows gehoert, leert die Ordner des Geruests und stellt <AC>\Temp wieder her, wenn ein Skript
+ * den Ordner geloescht oder durch einen Link ersetzt hat. nach_lauf = 1: arbeit_basis ganz leeren. */
+int psb_win_shell_aufraeumen(const sb_konfig *k, const sb_kontext *kx, int nach_lauf, char *fehler, size_t fehler_n);
 
 /* Programm der Allowlist (PE-6) pruefen und offen halten: normale Datei, kein Reparse Point, kanonischer
  * Pfad gleich dem konfigurierten (keine Links, Junctions, 8.3-Namen, SUBST im Pfad), nicht im

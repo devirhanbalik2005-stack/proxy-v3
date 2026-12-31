@@ -27,7 +27,7 @@ use crate::client::SandboxFehler;
 use crate::garantien::{Garantie, KETTE_ZUSAETZLICH, MINDESTGARANTIEN};
 use crate::harness::{
     auftrag_ausfuehren, ende_name, lauf_vorpruefen, warten_text, Ablauf, BrokerInfo, HarnessFehler,
-    SandboxDienst,
+    SandboxDienst, Startart,
 };
 use crate::protokoll::{
     dateiname_gueltig, eingabename_gueltig, Ende, Ergebnis, Grenzen, JobId, Programmname,
@@ -738,8 +738,7 @@ impl Kette<'_, '_> {
         let r = auftrag_ausfuehren(
             &mut self.ab,
             dienst,
-            &auftrag,
-            umgebung,
+            Startart::Programm(&auftrag, umgebung),
             max_dauer,
             self.abbruch,
             &|f, _| {

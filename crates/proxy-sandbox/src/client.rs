@@ -1,8 +1,8 @@
-//! Client fuer psb/2: Rahmen, id-Folge, Antworten und Journal-Positionen pruefen.
+//! Client fuer psb/3: Rahmen, id-Folge, Antworten und Journal-Positionen pruefen.
 //!
 //! Der Client ist vom Transport getrennt, damit er ohne Windows getestet werden kann. Er haelt
 //! sich an die Regel "eine Anfrage, eine Antwort": die naechste Anfrage geht erst nach der Antwort
-//! auf die vorige hinaus. Jede Verletzung von psb/2 durch den Broker beendet die Verbindung im
+//! auf die vorige hinaus. Jede Verletzung von psb/3 durch den Broker beendet die Verbindung im
 //! Client (danach nur noch [`SandboxFehler::Getrennt`]).
 
 use std::time::Duration;
@@ -16,8 +16,9 @@ use crate::protokoll::{
     GeschriebenErgebnis, HelloArgs, HelloErgebnis, IntegritaetMeldenArgs, JobArgs, JobId,
     JournalLesenArgs, JournalPos, KetteArgs, KetteArtArgs, KetteErgebnis, KettenArt, KettenPhase,
     ModusErgebnis, OutputArgs, OutputErgebnis, ProtokollFehler, Pruefen, RecoverArgs,
-    RecoverErgebnis, RustUmgebung, Sha256Hex, StartAuftrag, WaitArgs, ZeilenErgebnis,
-    ZustandErgebnis, MAX_DATEI_BYTES, MAX_NACHRICHT, MAX_STUECK, MAX_WARTEN_MS, MIN_NACHRICHT,
+    RecoverErgebnis, RustUmgebung, Sha256Hex, ShellAuftrag, StartAuftrag, WaitArgs, ZeilenErgebnis,
+    ZustandErgebnis, MAX_AUSGABE, MAX_AUSGABE_SHELL, MAX_DATEI_BYTES, MAX_NACHRICHT, MAX_STUECK,
+    MAX_WARTEN_MS, MIN_NACHRICHT,
 };
 
 /// Fehler eines Transports.
@@ -43,7 +44,7 @@ pub enum SandboxFehler {
     /// Der Broker hat die Anfrage mit einem Fehlercode abgelehnt.
     #[error("Broker: {} ({}, win32 {})", code_text(.0.code), .0.detail, .0.win32)]
     Broker(BrokerFehler),
-    /// Der Broker hat gegen psb/2 verstossen (Verbindung beendet).
+    /// Der Broker hat gegen psb/3 verstossen (Verbindung beendet).
     #[error(transparent)]
     Protokoll(#[from] ProtokollFehler),
     /// Keine Antwort in der Frist (Verbindung beendet).
@@ -104,13 +105,15 @@ pub struct Ausgabe {
     pub sha256: Sha256Hex,
 }
 
-/// psb/2-Client ueber einem Transport.
+/// psb/3-Client ueber einem Transport.
 pub struct Client<T: Transport> {
     transport: Option<T>,
     naechste_id: u64,
     position: Option<JournalPos>,
     /// Protokoll- und Broker-Version aus dem letzten erfolgreichen `hello` (B-2).
     gegenstelle: Option<(u32, String)>,
+    /// Obergrenze der Ausgabe nach dem Profil des zuletzt gestarteten Auftrags.
+    max_ausgabe: u32,
 }
 
 impl<T: Transport> Client<T> {
@@ -121,6 +124,7 @@ impl<T: Transport> Client<T> {
             naechste_id: 1,
             position: None,
             gegenstelle: None,
+            max_ausgabe: MAX_AUSGABE,
         }
     }
 
@@ -353,7 +357,19 @@ impl<T: Transport> Client<T> {
 
     pub fn start(&mut self, auftrag: &StartAuftrag) -> Result<ZustandErgebnis, SandboxFehler> {
         let id = self.id();
-        self.gestartet(protokoll::start_anfrage(id, auftrag), id, auftrag)
+        self.max_ausgabe = MAX_AUSGABE;
+        self.gestartet(protokoll::start_anfrage(id, auftrag), id, &auftrag.job_id)
+    }
+
+    /// Auftrag im Profil `shell` (ADR-048). Freigabe, Arbeitskopie und Garantien prueft der Aufrufer
+    /// ([`crate::shelllauf`]).
+    pub fn start_shell(
+        &mut self,
+        auftrag: &ShellAuftrag,
+    ) -> Result<ZustandErgebnis, SandboxFehler> {
+        let id = self.id();
+        self.max_ausgabe = MAX_AUSGABE_SHELL;
+        self.gestartet(protokoll::shell_anfrage(id, auftrag), id, &auftrag.job_id)
     }
 
     /// Schritt einer Rust-Kette mit den zwei Umgebungswerten (Broker ab 0.6.0, ADR-046).
@@ -364,17 +380,18 @@ impl<T: Transport> Client<T> {
     ) -> Result<ZustandErgebnis, SandboxFehler> {
         let id = self.id();
         let anfrage = protokoll::start_anfrage_rust(id, auftrag, Some(umgebung));
-        self.gestartet(anfrage, id, auftrag)
+        self.max_ausgabe = MAX_AUSGABE;
+        self.gestartet(anfrage, id, &auftrag.job_id)
     }
 
     fn gestartet(
         &mut self,
         anfrage: Result<Vec<u8>, ProtokollFehler>,
         id: u64,
-        auftrag: &StartAuftrag,
+        job: &JobId,
     ) -> Result<ZustandErgebnis, SandboxFehler> {
         let r: ZustandErgebnis = self.austausch(anfrage, id, ANTWORT_FRIST)?;
-        self.gleicher_job(&r.job_id, &auftrag.job_id)?;
+        self.gleicher_job(&r.job_id, job)?;
         Ok(r)
     }
 
@@ -454,6 +471,10 @@ impl<T: Transport> Client<T> {
             if r.offset as usize != daten.len() || erwartet.as_ref().is_some_and(|e| *e != kopf) {
                 self.trennen();
                 return Err(ProtokollFehler("output: Stuecke passen nicht zusammen".into()).into());
+            }
+            if r.gespeichert > self.max_ausgabe {
+                self.trennen();
+                return Err(ProtokollFehler("output: mehr als das Profil erlaubt".into()).into());
             }
             erwartet = Some(kopf);
             daten.extend_from_slice(&stueck);
@@ -750,7 +771,7 @@ pub(crate) mod tests {
     }
 
     fn ok(id: u64, j: &str, result: &str) -> String {
-        format!(r#"{{"v":2,"id":{id},"ok":true,{j},"result":{result}}}"#)
+        format!(r#"{{"v":3,"id":{id},"ok":true,{j},"result":{result}}}"#)
     }
 
     fn auftrag() -> StartAuftrag {
@@ -808,7 +829,7 @@ pub(crate) mod tests {
         let mut c = Client::neu(Attrappe::neu(&[&hello_text()]));
         assert_eq!(c.gegenstelle(), None);
         c.hello("00", None).expect("hello");
-        assert_eq!(c.gegenstelle(), Some((2, "0.6.0")));
+        assert_eq!(c.gegenstelle(), Some((3, "0.7.0")));
         // keine Antwort mehr: Verbindung verloren
         let job = JobId::neu(JOB).expect("ok");
         assert!(c.status(&job).is_err());
@@ -836,10 +857,10 @@ pub(crate) mod tests {
     fn busy_trennt_nicht_schema_schon() {
         let t = Attrappe::neu(&[
             &format!(
-                r#"{{"v":2,"id":1,"ok":false,{J7},"error":{{"code":"BUSY","detail":"Slot belegt","win32":0}}}}"#
+                r#"{{"v":3,"id":1,"ok":false,{J7},"error":{{"code":"BUSY","detail":"Slot belegt","win32":0}}}}"#
             ),
             &format!(
-                r#"{{"v":2,"id":0,"ok":false,{J7},"error":{{"code":"E_SCHEMA","detail":"x","win32":0}}}}"#
+                r#"{{"v":3,"id":0,"ok":false,{J7},"error":{{"code":"E_SCHEMA","detail":"x","win32":0}}}}"#
             ),
         ]);
         let mut c = Client::neu(t);
@@ -892,8 +913,8 @@ pub(crate) mod tests {
         c.hello("00", None).expect("hello");
         c.status(&JobId::neu(JOB).expect("ok")).expect("status");
         let t = c.transport.as_ref().expect("verbunden");
-        assert!(t.gesendet[0].starts_with(br#"{"v":2,"id":1,"op":"hello""#));
-        assert!(t.gesendet[1].starts_with(br#"{"v":2,"id":2,"op":"status""#));
+        assert!(t.gesendet[0].starts_with(br#"{"v":3,"id":1,"op":"hello""#));
+        assert!(t.gesendet[1].starts_with(br#"{"v":3,"id":2,"op":"status""#));
     }
 
     #[test]

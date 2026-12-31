@@ -40,13 +40,19 @@ use proxy_tasks::{
 };
 use serde_json::{json, Value};
 
+use crate::garantien::{pruefen, MINDESTGARANTIEN_SHELL};
 use crate::gcc::{auftrag_pruefen, gcc_kette_ausfuehren, GccAuftrag, GccBericht};
 use crate::harness::{pruefling_starten, BrokerInfo, HarnessFehler, Lauf, SandboxDienst};
+use crate::projektkopie::{skript, Projektkopie};
 use crate::protokoll::{Ende, Grenzen, JobId, Programmname, Sha256Hex, Warten};
 use crate::pruefling::PrueflingAblage;
-use crate::pruefplan::{dateistand, PlanZiel, Pruefplan, Rezept, Testschritt, PRUEFLING};
+use crate::pruefplan::{
+    dateistand, ziehung_pruefen_kommando, Kommandorezept, PlanZiel, Pruefplan, Rezept, Testschritt,
+    PRUEFLING,
+};
 use crate::rustkette::{rust_kette_ausfuehren, RustAuftrag, RustBericht};
 use crate::rustpaket::RustOrt;
+use crate::shelllauf::{self, Kommando, ShellOrt};
 
 /// Name des Nachweises für die gebaute Kette (Referenz: Kettenkennung).
 pub const BUILD_NACHWEIS: &str = "build";
@@ -54,6 +60,8 @@ pub const BUILD_NACHWEIS: &str = "build";
 pub const STANDARD_SCHRITT: Duration = Duration::from_secs(300);
 /// Gesamtfrist je Kette, wenn der Aufrufer nichts anderes angibt.
 pub const STANDARD_KETTE: Duration = Duration::from_secs(20 * 60);
+/// ADR-049: Ereignis am Prüf-Task vor dem Start eines Prüfkommandos.
+pub const PRUEFKOMMANDO_BEGONNEN: &str = "sandbox.pruefkommando_begonnen";
 /// Präfix der Prüf-Tasks: `<haupt>.pruef-<n>`.
 pub const KIND_PRAEFIX: &str = ".pruef-";
 /// AP 4.E-b: Endung des Test-Task eines Prüf-Task: `<prüf-task>.test`.
@@ -548,7 +556,7 @@ pub fn kettenlaeufe(tm: &TaskManager, haupt: &str) -> Result<Vec<Kettenlauf>, St
             .task_events(&t.id)
             .map_err(|e| e.to_string())?
             .into_iter()
-            .find(|e| e.kind == "sandbox.kette_begonnen");
+            .find(|e| e.kind == "sandbox.kette_begonnen" || e.kind == PRUEFKOMMANDO_BEGONNEN);
         let Some(e) = begonnen else { continue };
         let p: Value = serde_json::from_str(&e.payload).map_err(|e| e.to_string())?;
         let z = &p["pruefplan"];
@@ -640,7 +648,18 @@ pub fn ausfuehren<'a>(
     ablage: Option<&mut dyn PrueflingAblage>,
 ) -> Result<Prueflauf, PruefFehler> {
     ausfuehren_mit(
-        tm, haupt, frei, wahl, vorhanden, dienst, programme, broker, fristen, abbruch, ablage, None,
+        tm,
+        haupt,
+        frei,
+        wahl,
+        vorhanden,
+        dienst,
+        programme,
+        broker,
+        fristen,
+        abbruch,
+        ablage,
+        Werkzeugorte::default(),
     )
 }
 
@@ -676,8 +695,16 @@ impl Kettenauftrag {
     }
 }
 
-/// Wie [`ausfuehren`]; `rust`: Ordner der Rust-Werkzeuge aus der Broker-Konfiguration. Ein Rezept für
-/// Rust (T-1b, ADR-047) braucht ihn. Was der Lauf je Paket ergab, steht danach unter
+/// Ordner aus der Broker-Konfiguration, die nur einzelne Rezepte brauchen.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Werkzeugorte<'a> {
+    /// Rust-Werkzeuge, für ein Rezept für Rust (T-1b, ADR-047).
+    pub rust: Option<&'a RustOrt>,
+    /// Arbeitskopien der Shell, für ein Prüfkommando (ADR-049).
+    pub shell: Option<&'a ShellOrt>,
+}
+
+/// Wie [`ausfuehren`], mit den Ordnern, die ein Rezept für Rust oder ein Prüfkommando braucht. Was der Lauf je Paket ergab, steht danach unter
 /// [`crate::rustkette::stand_lesen`]; `gcc_version` nennt bei ihm die Version von `rustc`.
 #[allow(clippy::too_many_arguments)]
 pub fn ausfuehren_mit<'a>(
@@ -692,7 +719,7 @@ pub fn ausfuehren_mit<'a>(
     fristen: Fristen,
     abbruch: &AtomicBool,
     ablage: Option<&mut dyn PrueflingAblage>,
-    rust: Option<&RustOrt>,
+    orte: Werkzeugorte<'_>,
 ) -> Result<Prueflauf, PruefFehler> {
     // 1. ohne Ziehung: Rezept, Auftrag, Broker (W-8); bei Testschritt Ablage und Allowlist
     let wahl = wahl.into();
@@ -714,6 +741,17 @@ pub fn ausfuehren_mit<'a>(
             "ein Programmstart braucht ein Testprogramm",
         ));
     }
+    if let Some(k) = r.sprache.kommando() {
+        let lage = Kommandolage {
+            haupt,
+            frei,
+            rezept: r,
+            kommando: k,
+        };
+        return pruefkommando(
+            tm, &lage, &wahl, vorhanden, dienst, broker, abbruch, orte.shell,
+        );
+    }
     let a = if r.sprache.rust().is_some() {
         if wahl.testprogramm.is_some() {
             return Err(PruefFehler::vorher(format!(
@@ -721,7 +759,7 @@ pub fn ausfuehren_mit<'a>(
                 r.name
             )));
         }
-        let ort = rust.ok_or_else(|| {
+        let ort = orte.rust.ok_or_else(|| {
             PruefFehler::vorher("die Broker-Konfiguration nennt keinen Ordner fuer rustc")
         })?;
         let a = r
@@ -747,44 +785,8 @@ pub fn ausfuehren_mit<'a>(
     let stand = dateistand(a.dateien());
 
     // 2. Prüf-Task anlegen und ziehen
-    let sys = Principal::System;
-    let kind = kind_kennung(tm, haupt).map_err(PruefFehler::vorher)?;
-    tm.create(&kind, &format!("Prueflauf {name}"), Some(haupt), &[], &sys)
-        .map_err(|e| PruefFehler::vorher(format!("Pruef-Task nicht angelegt: {e}")))?;
-    for z in [
-        TaskState::Analyzing,
-        TaskState::Planning,
-        TaskState::AwaitingApproval,
-    ] {
-        if let Err(e) = tm.transition(&kind, z, uebergang(format!("Prueflauf {name}")), &sys) {
-            let grund = format!("Pruef-Task {kind}: {e}");
-            abbrechen(tm, &kind, &grund);
-            return Err(PruefFehler::vorher(grund));
-        }
-    }
-    let grund = format!("Prueflauf {name} (Pruefplan {})", frei.plan.sha256());
-    let (aid, schritt) = (frei.approval_id, frei.schritt.as_deref());
-    let gezogen = if frei.start {
-        tm.draw_program_start(&kind, aid, schritt, &grund, &sys)
-    } else {
-        tm.draw_check_run_for(&kind, aid, schritt, &grund, &sys)
-    };
-    let draw = match gezogen {
-        Ok((_, d)) => d,
-        Err(e) => {
-            let grund = format!("keine Ziehung: {e}");
-            let ziehung_fehlt = grund.clone();
-            tm.transition(&kind, TaskState::Cancelled, uebergang(ziehung_fehlt), &sys)
-                .map_err(|e2| PruefFehler::vorher(format!("{grund}; Abbruch: {e2}")))?;
-            return Err(PruefFehler::vorher(grund));
-        }
-    };
-    let ziehung = Ziehung {
-        kind: kind.clone(),
-        k: draw.k,
-        max_laeufe: draw.max_runs,
-        rest: draw.remaining(),
-    };
+    let ziehung = ziehen(tm, haupt, frei, &name)?;
+    let kind = ziehung.kind.clone();
 
     // 3. Kette
     let kette = match &a {
@@ -859,7 +861,7 @@ pub fn ausfuehren_mit<'a>(
                 TransitionInput {
                     reason: format!(
                         "Prueflauf {}/{}: Rezept {name} {was}",
-                        draw.k, draw.max_runs
+                        ziehung.k, ziehung.max_laeufe
                     ),
                     evidence: vec![
                         nachweis(BUILD_NACHWEIS, kette_id.as_str()),
@@ -868,7 +870,7 @@ pub fn ausfuehren_mit<'a>(
                     ],
                     ..Default::default()
                 },
-                &sys,
+                &Principal::System,
             )
             .map_err(|e| PruefFehler {
                 grund: format!("Pruef-Task {kind} nicht abgeschlossen: {e}"),
@@ -913,6 +915,259 @@ pub fn ausfuehren_mit<'a>(
             })
         }
     }
+}
+
+/// Legt den Prüf-Task `<haupt>.pruef-<n>` an und zieht ihn aus der Freigabe des Prüfplans.
+fn ziehen(
+    tm: &mut TaskManager,
+    haupt: &str,
+    frei: &Freigegeben,
+    name: &str,
+) -> Result<Ziehung, PruefFehler> {
+    let sys = Principal::System;
+    let kind = kind_kennung(tm, haupt).map_err(PruefFehler::vorher)?;
+    tm.create(&kind, &format!("Prueflauf {name}"), Some(haupt), &[], &sys)
+        .map_err(|e| PruefFehler::vorher(format!("Pruef-Task nicht angelegt: {e}")))?;
+    for z in [
+        TaskState::Analyzing,
+        TaskState::Planning,
+        TaskState::AwaitingApproval,
+    ] {
+        if let Err(e) = tm.transition(&kind, z, uebergang(format!("Prueflauf {name}")), &sys) {
+            let grund = format!("Pruef-Task {kind}: {e}");
+            abbrechen(tm, &kind, &grund);
+            return Err(PruefFehler::vorher(grund));
+        }
+    }
+    let grund = format!("Prueflauf {name} (Pruefplan {})", frei.plan.sha256());
+    let (aid, schritt) = (frei.approval_id, frei.schritt.as_deref());
+    let gezogen = if frei.start {
+        tm.draw_program_start(&kind, aid, schritt, &grund, &sys)
+    } else {
+        tm.draw_check_run_for(&kind, aid, schritt, &grund, &sys)
+    };
+    let draw = match gezogen {
+        Ok((_, d)) => d,
+        Err(e) => {
+            let grund = format!("keine Ziehung: {e}");
+            let ziehung_fehlt = grund.clone();
+            tm.transition(&kind, TaskState::Cancelled, uebergang(ziehung_fehlt), &sys)
+                .map_err(|e2| PruefFehler::vorher(format!("{grund}; Abbruch: {e2}")))?;
+            return Err(PruefFehler::vorher(grund));
+        }
+    };
+    Ok(Ziehung {
+        kind: kind.clone(),
+        k: draw.k,
+        max_laeufe: draw.max_runs,
+        rest: draw.remaining(),
+    })
+}
+
+/// Angaben zu einem Prüfkommando (ADR-049).
+struct Kommandolage<'a> {
+    haupt: &'a str,
+    frei: &'a Freigegeben,
+    rezept: &'a Rezept,
+    kommando: &'a Kommandorezept,
+}
+
+/// ADR-049: ein Lauf eines Prüfkommandos in einer frischen Arbeitskopie, die danach verschwindet. Er steht wie
+/// ein Testlauf im Event Store (`sandbox.test_ausgabe` am Prüf-Task selbst).
+#[allow(clippy::too_many_arguments)]
+fn pruefkommando(
+    tm: &mut TaskManager,
+    l: &Kommandolage<'_>,
+    wahl: &Laufwahl<'_>,
+    vorhanden: &[(String, Vec<u8>)],
+    dienst: &mut dyn SandboxDienst,
+    broker: &BrokerInfo,
+    abbruch: &AtomicBool,
+    ort: Option<&ShellOrt>,
+) -> Result<Prueflauf, PruefFehler> {
+    let frei = l.frei;
+    let (dateien, _) = l
+        .rezept
+        .auswahl_fuer(vorhanden, wahl.testprogramm)
+        .map_err(PruefFehler::vorher)?;
+    let ort = ort.ok_or_else(|| {
+        PruefFehler::vorher("die Broker-Konfiguration nennt keinen Ordner fuer Arbeitskopien")
+    })?;
+    frei.plan
+        .broker_pruefen(broker, dienst.garantien().tabelle_version)
+        .map_err(PruefFehler::vorher)?;
+    pruefen(&dienst.garantien_shell(), MINDESTGARANTIEN_SHELL).map_err(PruefFehler::vorher)?;
+    let skript = skript(&l.kommando.text).map_err(PruefFehler::vorher)?;
+    let kopie = Projektkopie::mit(&ort.kopie_basis, &dateien).map_err(PruefFehler::vorher)?;
+    let ergebnis = pruefkommando_in(tm, l, &dateien, &kopie, skript, dienst, broker, abbruch);
+    if let Err(g) = kopie.entfernen() {
+        let _ = tm.record(
+            l.haupt,
+            "sandbox.kopie_uebrig",
+            json!({ "grund": g }),
+            &Principal::System,
+        );
+    }
+    ergebnis
+}
+
+#[allow(clippy::too_many_arguments)]
+fn pruefkommando_in(
+    tm: &mut TaskManager,
+    l: &Kommandolage<'_>,
+    dateien: &[(String, Vec<u8>)],
+    kopie: &Projektkopie,
+    skript: Vec<u8>,
+    dienst: &mut dyn SandboxDienst,
+    broker: &BrokerInfo,
+    abbruch: &AtomicBool,
+) -> Result<Prueflauf, PruefFehler> {
+    let sys = Principal::System;
+    let name = l.rezept.name.as_str();
+    let stand = dateistand(dateien);
+    let ziehung = ziehen(tm, l.haupt, l.frei, name)?;
+    let kind = ziehung.kind.clone();
+    let fehler = |grund: String| PruefFehler {
+        grund,
+        ziehung: Some(ziehung.clone()),
+    };
+    // Die Ziehung gehoert zu genau diesem Plan und Kommando (wie bei einer Kette)
+    let gebunden = tm
+        .ready_draw(&kind)
+        .map_err(|e| e.to_string())
+        .and_then(|z| z.ok_or_else(|| "keine Ziehung".to_owned()))
+        .and_then(|z| {
+            let tabelle = dienst.garantien().tabelle_version;
+            ziehung_pruefen_kommando(tm, &z, name, broker, tabelle)
+        })
+        .and_then(|k| {
+            (k == *l.kommando)
+                .then_some(())
+                .ok_or_else(|| "das Kommando steht so nicht im Pruefplan".to_owned())
+        })
+        .and_then(|()| {
+            tm.record(
+                &kind,
+                PRUEFKOMMANDO_BEGONNEN,
+                json!({
+                    "kommando": l.kommando.text,
+                    "kopie_id": kopie.id.as_str(),
+                    "dateien": dateien.len(),
+                    "pruefplan": {
+                        "sha256": l.frei.plan.sha256().as_str(),
+                        "k": ziehung.k,
+                        "max_laeufe": ziehung.max_laeufe,
+                        "rezept": name,
+                        "dateistand": stand.as_str(),
+                    },
+                }),
+                &sys,
+            )
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+        });
+    if let Err(g) = gebunden {
+        abbrechen(tm, &kind, &g);
+        return Err(fehler(g));
+    }
+    let k = Kommando {
+        text: &l.kommando.text,
+        skript,
+        kopie_id: kopie.id.clone(),
+        wandzeit: Duration::from_secs(u64::from(l.kommando.wandzeit_s)),
+    };
+    let b = match shelllauf::lauf(tm, &kind, &k, dienst, broker, abbruch) {
+        Ok(b) => b,
+        Err(e) => {
+            let g = e.to_string();
+            abbrechen(tm, &kind, &g);
+            return Err(fehler(g));
+        }
+    };
+    if b.endzustand != TaskState::Validating {
+        return Err(fehler("der Lauf wurde abgebrochen".into()));
+    }
+    let e = &b.ergebnis;
+    let ausgabe = String::from_utf8_lossy(&b.ausgabe.daten).into_owned();
+    let bestanden = shelllauf::gelungen(e);
+    let grund = format!(
+        "Prueflauf {}/{}: Rezept {name}, Kommando endete {} mit Exit {}",
+        ziehung.k,
+        ziehung.max_laeufe,
+        ende_wort(e.ende),
+        e.exit_code
+    );
+    let belege = if bestanden {
+        [
+            (BUILD_NACHWEIS, b.job_id.as_str()),
+            (FILE_STATE_EVIDENCE, stand.as_str()),
+            (RECIPE_EVIDENCE, name),
+        ]
+        .map(|(check, reference)| Evidence {
+            check: check.to_owned(),
+            status: CheckStatus::Passed,
+            reference: reference.to_owned(),
+        })
+        .to_vec()
+    } else {
+        Vec::new()
+    };
+    tm.atomic(|t| {
+        t.record(
+            &kind,
+            "sandbox.test_ausgabe",
+            json!({
+                "test_task": kind,
+                "ende": ende_wort(e.ende),
+                "exit_code": e.exit_code,
+                "ausgabe_auszug": auszug(&b.ausgabe.daten),
+            }),
+            &sys,
+        )?;
+        t.transition(
+            &kind,
+            if bestanden {
+                TaskState::Completed
+            } else {
+                TaskState::Failed
+            },
+            TransitionInput {
+                reason: grund.clone(),
+                evidence: belege,
+                ..Default::default()
+            },
+            &sys,
+        )?;
+        Ok(())
+    })
+    .map_err(|x| fehler(format!("Pruef-Task {kind} nicht abgeschlossen: {x}")))?;
+    Ok(Prueflauf {
+        rezept: name.to_owned(),
+        testprogramm: None,
+        dateistand: stand.clone(),
+        dateien: dateien.len(),
+        quellen: 0,
+        ergebnis: if bestanden {
+            PruefErgebnis::Bestanden {
+                kette_id: b.job_id.clone(),
+                gcc_version: String::new(),
+                nachweis: format!("{kind}:{}", stand.as_str()),
+                test: None,
+            }
+        } else {
+            PruefErgebnis::Gescheitert {
+                grund,
+                endzustand: TaskState::Failed,
+                ausgabe,
+                test: Some(TestFehlschlag {
+                    test_task: kind.clone(),
+                    ende: ende_wort(e.ende).to_owned(),
+                    exit_code: e.exit_code,
+                }),
+            }
+        },
+        ziehung: ziehung.clone(),
+    })
 }
 
 /// AP 4.E-b: Angaben eines Prüflaufs für den Testlauf.
@@ -2492,5 +2747,146 @@ mod tests {
         assert!(e.text.contains("vorhanden: test_a"), "{e}");
         let e = testprogramm_lesen(&rezept_mit_test(&[]), &d, "test_a").expect_err("ohne");
         assert_eq!(e.art, Fehlerart::OhneTestprogramme);
+    }
+
+    /// ADR-049: Plan mit einem Pruefkommando und ein Broker, dessen Shell `modell` ist.
+    fn kommandolage(
+        max: u32,
+        modell: crate::testbroker::ShellModell,
+    ) -> (tempfile::TempDir, TaskManager, TestBroker, ShellOrt) {
+        let (d, mut tm) = manager();
+        let mut b = broker_mit_gcc(&mut tm);
+        b.shell = Some(modell);
+        let mut r = rezept("tests", &[]);
+        r.sprache = PlanSprache::Kommando(Kommandorezept {
+            text: s("cargo test --offline"),
+            wandzeit_s: 60,
+        });
+        r.dateien.clear();
+        r.optionen.clear();
+        let p = plan_in_version(&tm, &b, max, vec![r], 7);
+        vorlegen(&mut tm, &p, true);
+        let basis = d.path().join("kopien");
+        std::fs::create_dir(&basis).expect("basis");
+        let ort = ShellOrt {
+            kopie_basis: basis,
+            pfade: Vec::new(),
+        };
+        (d, tm, b, ort)
+    }
+
+    fn kommando_los(
+        tm: &mut TaskManager,
+        b: &mut TestBroker,
+        ort: Option<&ShellOrt>,
+        inhalt: &str,
+    ) -> Result<Prueflauf, PruefFehler> {
+        let frei = freigegebener_plan(tm, "h").expect("frei");
+        let programme = b.programmnamen();
+        ausfuehren_mit(
+            tm,
+            "h",
+            &frei,
+            None,
+            &[
+                (s("src/lib.rs"), inhalt.as_bytes().to_vec()),
+                (s("Cargo.toml"), b"[package]".to_vec()),
+            ],
+            b,
+            &programme,
+            &info(),
+            Fristen::default(),
+            &AtomicBool::new(false),
+            None,
+            Werkzeugorte {
+                shell: ort,
+                ..Default::default()
+            },
+        )
+    }
+
+    /// ADR-049: Das Pruefkommando laeuft in einer frischen Kopie mit genau den genannten Dateien; bestanden
+    /// zaehlt als Nachweis fuer Rezept und Dateistand, gescheitert wie ein Testlauf.
+    #[test]
+    fn pruefkommando_in_frischer_kopie() {
+        let basis = std::sync::Arc::new(std::sync::Mutex::new(std::path::PathBuf::new()));
+        let b2 = basis.clone();
+        let (_d, mut tm, mut b, ort) = kommandolage(
+            4,
+            Box::new(move |a| {
+                let k = Projektkopie::unter(&b2.lock().expect("basis"), a.kopie_id.clone());
+                assert!(!k.quelle().join("spur").exists(), "Kopie nicht frisch");
+                std::fs::write(k.quelle().join("spur"), "x").expect("spur");
+                assert!(k.quelle().join("Cargo.toml").is_file());
+                let t = std::fs::read(k.quelle().join("src/lib.rs")).expect("lib.rs");
+                let skript = String::from_utf8_lossy(&a.skript).into_owned();
+                assert!(skript.ends_with("cargo test --offline\r\n"), "{skript}");
+                (u32::from(t == b"kaputt") * 101, t)
+            }),
+        );
+        *basis.lock().expect("basis") = ort.kopie_basis.clone();
+        let l = kommando_los(&mut tm, &mut b, Some(&ort), "gut").expect("lauf");
+        assert!(
+            matches!(l.ergebnis, PruefErgebnis::Bestanden { .. }),
+            "{l:?}"
+        );
+        assert_eq!((l.dateien, l.rezept.as_str()), (2, "tests"));
+        let t = tm.get("h.pruef-1").expect("t");
+        assert_eq!(t.state, TaskState::Completed);
+        let laeufe = kettenlaeufe(&tm, "h").expect("laeufe");
+        assert_eq!(laeufe[0].dateistand, l.dateistand.as_str());
+        assert!(fehler_fingerabdruck(&tm, "h.pruef-1").is_none());
+        for n in 2..=3 {
+            let l = kommando_los(&mut tm, &mut b, Some(&ort), "kaputt").expect("lauf");
+            assert!(
+                matches!(&l.ergebnis, PruefErgebnis::Gescheitert { test: Some(t), ausgabe, .. }
+                    if t.exit_code == 101 && ausgabe == "kaputt"),
+                "{l:?}"
+            );
+            assert!(fehler_fingerabdruck(&tm, &format!("h.pruef-{n}")).is_some());
+        }
+        // Ende durch eine Grenze ist auch mit Exit 0 kein Nachweis
+        b.shell_ende = Some(crate::protokoll::Ende::Wandzeit);
+        let l = kommando_los(&mut tm, &mut b, Some(&ort), "gut").expect("lauf");
+        assert!(matches!(l.ergebnis, PruefErgebnis::Gescheitert { .. }));
+        // Kontingent verbraucht: kein weiterer Lauf, keine Kopie bleibt
+        freigegebener_plan(&tm, "h").expect_err("verbraucht");
+        assert_eq!(b.shell_auftraege.len(), 4);
+        assert_eq!(
+            std::fs::read_dir(&ort.kopie_basis).expect("basis").count(),
+            0
+        );
+        assert!(tm.projection_matches_events().expect("rebuild"));
+    }
+
+    /// Ohne Ort der Kopien wird nichts gezogen; ohne Shell im Broker besteht nichts.
+    #[test]
+    fn pruefkommando_ohne_shell() {
+        let (_d, mut tm, mut b, ort) = kommandolage(2, Box::new(|_| (0, Vec::new())));
+        let f = kommando_los(&mut tm, &mut b, None, "gut").expect_err("kein Ort");
+        assert!(f.ziehung.is_none(), "{f:?}");
+        assert!(kettenlaeufe(&tm, "h").expect("laeufe").is_empty());
+        // Lehnt erst der Broker ab, scheitert der Lauf und zaehlt; bestanden ist er nie
+        b.shell = None;
+        let f = kommando_los(&mut tm, &mut b, Some(&ort), "gut").expect_err("keine Shell");
+        assert!(f.ziehung.is_some(), "{f:?}");
+        assert!(tm.get("h.pruef-1").expect("t").state != TaskState::Completed);
+        assert_eq!(
+            std::fs::read_dir(&ort.kopie_basis).expect("basis").count(),
+            0
+        );
+    }
+
+    /// Geht der Broker im Pruefkommando verloren, gilt der Lauf als ungewiss, nicht als bestanden.
+    #[test]
+    fn pruefkommando_mit_verlorenem_broker() {
+        let (_d, mut tm, mut b, ort) = kommandolage(2, Box::new(|_| (0, Vec::new())));
+        b.verloren_bei_start = Some(b.starts + 1);
+        let f = kommando_los(&mut tm, &mut b, Some(&ort), "gut").expect_err("verloren");
+        assert!(f.ziehung.is_some(), "{f:?}");
+        assert_eq!(
+            tm.get("h.pruef-1").expect("t").state,
+            TaskState::RecoveryRequired
+        );
     }
 }

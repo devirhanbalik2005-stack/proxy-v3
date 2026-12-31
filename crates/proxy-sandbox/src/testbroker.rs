@@ -4,7 +4,7 @@
 //! es darf nur unter `[dev-dependencies]` eingeschaltet werden, nie unter `[dependencies]`
 //! (geprueft in `tests/architektur.rs`).
 //!
-//! Bildet die psb/2-Regeln von `psb_broker.c` nach (Modi, Anker-Pruefung, Befund, gebundene
+//! Bildet die psb/3-Regeln von `psb_broker.c` nach (Modi, Anker-Pruefung, Befund, gebundene
 //! Freigaben, Journalzeilen mit Hash-Kette). Es ist **kein** Nachweis fuer den echten Broker; den
 //! liefern `test_psb` (C) und die Windows-E2E-Tests. Ein Absturz wird simuliert, indem ein neuer
 //! `TestBroker` aus den Zeilen des alten entsteht.
@@ -23,17 +23,18 @@ use crate::harness::SandboxDienst;
 use crate::journal::{zeile_lesen, Zeile};
 use crate::protokoll::{
     Abbruch, Anker, Befund, Bindung, BrokerFehler, Ende, Ergebnis, FehlerCode, HelloErgebnis,
-    Hex32, JobId, JournalPos, Modus, ModusErgebnis, OffenerZustand, Programmname, RecoverErgebnis,
-    RustUmgebung, Sha256Hex, StartAuftrag, Warten, Zustand, ZustandErgebnis,
+    Hex32, JobId, JournalPos, Modus, ModusErgebnis, OffenerZustand, Profil, Programmname,
+    RecoverErgebnis, RustUmgebung, Sha256Hex, ShellAuftrag, ShellGrenzen, ShellZustand,
+    StartAuftrag, Warten, Zustand, ZustandErgebnis, PROGRAMM_SHELL,
 };
 
 pub const TOKEN: &str = "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff";
 pub const KONFIG: &str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 /// Broker- und Protokollversion, die das Modell in `hello` meldet.
-pub const BROKER: &str = "0.5.0";
-pub const PROTO: u32 = 2;
+pub const BROKER: &str = "0.7.0";
+pub const PROTO: u32 = 3;
 /// Version, ab der der Broker die Rust-Kette kennt (T-1b).
-pub const BROKER_RUST: &str = "0.6.0";
+pub const BROKER_RUST: &str = "0.7.0";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum M {
@@ -69,6 +70,10 @@ pub type RustSimulator = Box<
         ) -> (u32, Vec<u8>)
         + Send,
 >;
+
+/// ADR-049: Modell der Shell: bekommt den Auftrag, liefert Exit-Code und Ausgabe (und darf in der Arbeitskopie
+/// arbeiten, die es kennt).
+pub type ShellModell = Box<dyn FnMut(&ShellAuftrag) -> (u32, Vec<u8>) + Send>;
 
 /// Kette im Modell (AP 4).
 pub struct ModellKette {
@@ -115,6 +120,12 @@ pub struct TestBroker {
     /// bleibt der des Programms).
     pub ende_statt_normal: Option<Ende>,
     ende_lauf: Option<Ende>,
+    /// ADR-049: Modell der Shell; ohne Modell meldet `hello` keine.
+    pub shell: Option<ShellModell>,
+    /// Alle Auftraege im Profil `shell`.
+    pub shell_auftraege: Vec<ShellAuftrag>,
+    /// Ende, das der Broker bei Kommandos statt `normal` meldet.
+    pub shell_ende: Option<Ende>,
     pub starts: usize,
     pub verloren_bei_start: Option<usize>,
     pub geschlossen: usize,
@@ -175,6 +186,9 @@ impl TestBroker {
             einzellauf: None,
             ende_statt_normal: None,
             ende_lauf: None,
+            shell: None,
+            shell_auftraege: Vec::new(),
+            shell_ende: None,
             gekuerzt_bei: None,
             gekuerzt: false,
             starts: 0,
@@ -596,6 +610,86 @@ impl TestBroker {
     }
 }
 
+impl TestBroker {
+    /// Zustand der Shell wie in `hello`.
+    pub fn shell_zustand(&self) -> ShellZustand {
+        if self.shell.is_none() {
+            return ShellZustand {
+                verfuegbar: false,
+                grund: "nicht konfiguriert".into(),
+                grenzen: ShellGrenzen::default(),
+            };
+        }
+        ShellZustand {
+            verfuegbar: true,
+            grund: String::new(),
+            grenzen: ShellGrenzen {
+                wandzeit_ms: 600_000,
+                cpu_ms: 1_200_000,
+                prozesse: 64,
+                speicher_prozess_mb: 2048,
+                speicher_job_mb: 4096,
+                platte_mb: 2048,
+                ausgabe_kb: 1024,
+            },
+        }
+    }
+
+    fn shell_starten(&mut self, a: &ShellAuftrag) -> Result<ZustandErgebnis, SandboxFehler> {
+        if let Err(e) = self.betrieb() {
+            return self.antwort(Err(e));
+        }
+        if self.slot != Slot::Frei {
+            return self.antwort(Err(fehl(FehlerCode::Busy, "Slot belegt")));
+        }
+        if self.jobs.contains(&a.job_id.to_string()) {
+            return self.antwort(Err(fehl(FehlerCode::Duplicate, "job_id")));
+        }
+        self.verwaiste_verwerfen();
+        if self.kette.is_some() {
+            return self.antwort(Err(fehl(FehlerCode::State, "Kette offen")));
+        }
+        if self.shell.is_none() {
+            return self.antwort(Err(fehl(FehlerCode::Setup, "nicht konfiguriert")));
+        }
+        let warten = match a.warten {
+            Warten::Job => "job",
+            Warten::Hauptprozess => "hauptprozess",
+        };
+        self.schreiben(
+            "start",
+            &[
+                ("job_id", a.job_id.as_str().into()),
+                ("approval_id", a.approval_id.as_str().into()),
+                ("programm", PROGRAMM_SHELL.into()),
+                ("warten", warten.into()),
+                ("profil", "shell".into()),
+                ("kopie_id", a.kopie_id.as_str().into()),
+                (
+                    "skript_sha256",
+                    Sha256Hex::von_bytes(&a.skript).as_str().into(),
+                ),
+            ],
+        );
+        self.jobs.push(a.job_id.to_string());
+        self.shell_auftraege.push(a.clone());
+        self.slot = Slot::Laeuft(a.job_id.clone());
+        self.abbruch = false;
+        self.waits = 0;
+        self.starts += 1;
+        self.gekuerzt = false;
+        self.ende_lauf = self.shell_ende;
+        if let Some(m) = self.shell.as_mut() {
+            (self.exit_code, self.ausgabe_daten) = m(a);
+        }
+        if self.verloren_bei_start == Some(self.starts) {
+            return Err(SandboxFehler::BrokerVerloren("Testbroker: Pipe zu".into()));
+        }
+        let z = self.zustand(&a.job_id);
+        self.antwort(Ok(z))
+    }
+}
+
 impl SandboxDienst for TestBroker {
     fn hello(
         &mut self,
@@ -637,6 +731,7 @@ impl SandboxDienst for TestBroker {
             offener_zustand: m.offener_zustand,
             befund: m.befund,
             befund_sha256: m.befund_sha256,
+            shell: self.shell_zustand(),
             programme: self
                 .programme
                 .iter()
@@ -812,6 +907,19 @@ impl SandboxDienst for TestBroker {
         umgebung: &RustUmgebung,
     ) -> Result<ZustandErgebnis, SandboxFehler> {
         self.starten(a, Some(umgebung))
+    }
+
+    fn start_shell(&mut self, a: &ShellAuftrag) -> Result<ZustandErgebnis, SandboxFehler> {
+        self.shell_starten(a)
+    }
+
+    fn garantien_shell(&self) -> Garantien {
+        garantien::garantien_im_profil(
+            garantien::BACKEND_WINDOWS,
+            PROTO,
+            &self.version,
+            Profil::Shell,
+        )
     }
 
     fn wait(&mut self, job: &JobId, _timeout_ms: u32) -> Result<ZustandErgebnis, SandboxFehler> {

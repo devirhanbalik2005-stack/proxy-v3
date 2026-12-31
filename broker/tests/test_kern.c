@@ -249,6 +249,74 @@ static void test_umgebung_rust(void)
 }
 
 /* --- sb_kontext_init --------------------------------------------------------------------- */
+/* --- ADR-048: Umgebung des Profils shell ------------------------------------------------- */
+static void test_umgebung_shell(void)
+{
+    sb_kontext k;
+    wchar_t block[SB_UMGEBUNG_ZEICHEN], sysroot[MAX_PATH], pfad[3 * MAX_PATH];
+    const wchar_t *e[16];
+    size_t n, i;
+    PRUEFE(sb_kontext_init(&k, L"proxy.sandbox.test", L"T:\\tool", NULL, NULL) == 1);
+    PRUEFE(sb_umgebung_bauen_shell(&k, block, SB_UMGEBUNG_ZEICHEN, L"P:\\a") == 0);   /* ohne abgeleitete Werte */
+    wcscpy(k.acordner, L"L:\\lokal\\Packages\\proxy.sandbox.test\\AC");
+    wcscpy(k.lokal, L"L:\\lokal");
+    wcscpy(k.actemp, L"L:\\lokal\\Packages\\proxy.sandbox.test\\AC\\Temp");
+    PRUEFE(GetEnvironmentVariableW(L"SystemRoot", sysroot, MAX_PATH) > 0);
+    PRUEFE(sb_umgebung_bauen_shell(&k, block, SB_UMGEBUNG_ZEICHEN, L"P:\\a b;P:\\c") == 1);
+    n = eintraege_zaehlen(block, e, 16);
+    PRUEFE(n == 5);
+    if (n == 5) {
+        swprintf(pfad, 3 * MAX_PATH, L"PATH=P:\\a b;P:\\c;%ls\\System32;%ls", sysroot, sysroot);
+        PRUEFE(wcscmp(e[0], L"LOCALAPPDATA=L:\\lokal") == 0);
+        PRUEFE(wcscmp(e[1], pfad) == 0);                            /* ohne die Toolchain der Einzelschritte */
+        PRUEFE(wcsncmp(e[2], L"SystemRoot=", 11) == 0 && wcscmp(e[2] + 11, sysroot) == 0);
+        PRUEFE(wcsncmp(e[3], L"TEMP=", 5) == 0 && wcscmp(e[3] + 5, k.actemp) == 0);
+        PRUEFE(wcsncmp(e[4], L"TMP=", 4) == 0 && wcscmp(e[4] + 4, k.actemp) == 0);
+        for (i = 1; i < n; ++i) {
+            PRUEFE(_wcsicmp(e[i - 1], e[i]) < 0);
+        }
+    }
+    PRUEFE(sb_umgebung_bauen_shell(&k, block, 40, L"P:\\a") == 0);
+    PRUEFE(sb_umgebung_bauen_shell(&k, block, 0, L"P:\\a") == 0);
+    PRUEFE(sb_umgebung_bauen_shell(&k, block, SB_UMGEBUNG_ZEICHEN, L"") == 0);
+    PRUEFE(sb_umgebung_bauen_shell(&k, block, SB_UMGEBUNG_ZEICHEN, NULL) == 0);
+    sb_kontext_frei(&k);
+}
+
+/* ADR-048: Der Kern lehnt ein unbekanntes Profil und zu grosse Ausgabepuffer ab, bevor etwas startet. */
+static void test_profil(void)
+{
+    sb_kontext k;
+    sb_auftrag a;
+    sb_ergebnis e;
+    int i;
+    PRUEFE(sb_kontext_init(&k, L"proxy.sandbox.unittest", L"T:\\tool", NULL, NULL) == 1);
+    PRUEFE(sb_sid_ableiten(&k, NULL) == 1);
+    for (i = 0; i < 4; ++i) {
+        memset(&a, 0, sizeof a);
+        a.programm = L"C:\\Windows\\System32\\hostname.exe";
+        a.ordner = L"C:\\Windows";
+        a.wandzeit_ms = 1000;
+        a.prozesse = 1;
+        a.speicher_prozess = 64 * SB_MB;
+        a.speicher_job = 64 * SB_MB;
+        if (i == 0) a.profil = (sb_profil)2;
+        if (i == 1) a.profil = (sb_profil)-1;
+        if (i == 2) a.ausgabe_grenze = SB_AUSGABE_GRENZE + 1;
+        if (i == 3) {
+            a.profil = SB_PROFIL_SHELL;
+            a.shell_pfade = L"C:\\x";
+            a.ausgabe_grenze = SB_AUSGABE_MAX_SHELL + 1;
+        }
+        sb_ausfuehren(&k, &a, &e);
+        PRUEFE(e.gestartet == 0 && e.startstelle != NULL);
+        if (e.startstelle != NULL) printf("Profil-Fall %d: %s (%lu)\n", i, e.startstelle, (unsigned long)e.startfehler);
+        PRUEFE(e.startfehler == ERROR_INVALID_PARAMETER);
+        sb_ergebnis_frei(&e);
+    }
+    sb_kontext_frei(&k);
+}
+
 static void test_kontext(void)
 {
     sb_kontext k;
@@ -331,6 +399,8 @@ int main(void)
     test_arg_zufall();
     test_umgebung();
     test_umgebung_rust();
+    test_umgebung_shell();
+    test_profil();
     test_kontext();
     test_job();
     test_sid();

@@ -551,3 +551,21 @@ Goose-Bridge (AJ-6 bis AJ-10). Kein Modell.
 | AJ-8 | Frage zum Abgleich wiederholt sich endlos oder ersetzt eine Prüfung | einmal je Schritt; eine Änderung danach braucht neue Prüfläufe | `abgleich_mit_dem_auftrag_genau_einmal`, `ohne_abgleich` |
 | AJ-9 | nach einem Halt bekommt das Modell neue Prüfläufe, ohne dass der Mensch zustimmt | `weiter` legt nur vor; gezogen wird erst nach `ja` | `weiter_nach_einem_halt` |
 | AJ-10 | ungeprüfter Code versteckt sich hinter „Textdatei“ | feste Liste von Endungen, Baudateien ausgenommen; der Bericht nennt jede; nur neben gedeckten Änderungen | `textdateien_halten_das_ergebnis_nicht_auf` |
+
+## Fälle zur Projekt-Shell im geführten Auftrag (ADR-049)
+
+Orte: `tests/shell.rs` der Goose-Bridge (Testbroker, der die Befehle ohne Sandbox ausführt), wenn nicht anders angegeben. Mit echtem
+Broker, CMake und Cargo prüft `tests/e2e_shell_auftrag.rs` in der Windows-CI (SA-00 bis SA-04). Kein Modell.
+
+| Nr. | Angriff oder Fehler | Gegenmittel | Test |
+|---|---|---|---|
+| AM-1 | Kommando legt eine Abzweigung aus der Kopie an, danach schreibt ein Dateiwerkzeug hindurch | jeder Pfad wird nach dem Kommando neu geprüft; Links in der Kopie halten die Prüfung an | `wege_aus_der_kopie`; SA-04 |
+| AM-2 | `shell` und ein Dateiwerkzeug in einer Antwort | abgelehnt, `shell` steht allein | `inspector.rs`: `shell_steht_allein` |
+| AM-3 | ein Prozess überlebt sein Kommando und schreibt später | der Broker beendet alle Prozesse, bevor der Lauf endet | SA-04; `proxy-sandbox`: `e2e_shell.rs` |
+| AM-4 | Goose bricht das Kommando ab, und sofort läuft ein Dateiwerkzeug | die Sperre gehört dem Lauf und endet erst mit ihm | `shell::tests::dateiwerkzeug_wartet_auf_das_ende_des_kommandos` |
+| AM-5 | harter Verweis, Datenstrom oder Namen, die Windows anders versteht | Prüfung hält an, nichts wird übernommen | `wege_aus_der_kopie`, `namen_und_versteckte_dateien` |
+| AM-6 | verstecktes Repository, `build.rs`, `.vscode` oder eine `.exe` | Repository und Programme kommen nie ins Projekt; der Rest nur nach dem Ja zur ganzen Liste | `namen_und_versteckte_dateien`, `ganzer_weg_mit_cargo` |
+| AM-7 | Datei nach der Prüfung oder nach dem Ja geändert | Übernahme nur bei gleichem SHA-256, sonst neue Prüfung | `nach_der_pruefung_geaendert`, `projekt_waechst_daneben` |
+| AM-8 | Zugriff auf die Kopie eines anderen Auftrags | eigene Kennung je Kopie, Richtlinie nur für die eigene | `wege_aus_der_kopie`; `e2e_shell.rs`: S-KOPIEN |
+| AM-9 | Freigabe für andere Grenzen, Programme, ein anderes Projekt oder eine andere Konfiguration | an den SHA-256 der Angabe gebunden, sonst startet nichts | `freigabe_gilt_nur_fuer_diese_shell`; `proxy-tasks`: `shell_access.rs` |
+| AM-10 | Programm druckt eine Rückfrage des Proxy oder ein bestandenes Ergebnis | Ausgaben gehen nur als Daten an das Modell; Kommandos des Modells sind nie ein Nachweis | `ausgabe_taeuscht_keine_frage_vor`, `gescheitertes_pruefkommando` |

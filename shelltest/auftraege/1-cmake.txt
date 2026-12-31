@@ -1,0 +1,3 @@
+Ergänze in rechnen.c und rechnen.h eine Funktion "int groesste(const int *werte, int anzahl)", die den größten Wert zurückgibt. Bei anzahl 0 liefert sie 0.
+Beispiel: Für die Werte 3, 9, -2 ist das Ergebnis 9.
+Lege dafür eine neue Testdatei test_groesste.c an und trage den Test in CMakeLists.txt ein, so wie die vorhandenen Tests.

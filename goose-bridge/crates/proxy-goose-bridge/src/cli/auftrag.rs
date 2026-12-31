@@ -45,7 +45,7 @@ use crate::bereiche::{self, Bereiche};
 use crate::bericht::{self, fremde_zeilen, ortszeit, saeubern, Ergebnis, FREMD};
 use crate::einsicht;
 use crate::einstellungen::{self, Diagnose, Einstellungen};
-use crate::projekt::{self, zeige, Projekt, ORDNER};
+use crate::projekt::{self, zeige, Bauart, Projekt, ORDNER};
 use crate::zug::MODELLFEHLER;
 
 /// So viele Zeichen des SHA-256 tippt der Mensch hinter `ja`, wo eine Frage sie verlangt.
@@ -72,6 +72,13 @@ const WEITER_PLANEN: [(&str, &str); 3] = [
 const GANZER_AUFTRAG: &str =
     "Setze den ganzen Auftrag um, mit einem Testprogramm in tests für das \
 neue Verhalten.";
+/// Wie [`GANZER_AUFTRAG`], wenn CMake oder Cargo das Projekt baut.
+const GANZER_AUFTRAG_KOMMANDO: &str =
+    "Setze den ganzen Auftrag um, mit Tests für das neue Verhalten, die das Prüfkommando ausführt.";
+/// Beschreibung des Schritts nach einem Nein zu den Dateien der Arbeitskopie (ADR-049).
+const WEITER_NACH_NEIN: &str = "Der Mensch hat die Änderungen an Baudateien oder die Löschungen \
+abgelehnt. In der Arbeitskopie steht noch alles so da. Nimm zurück, was er nicht will, und setze den \
+Auftrag ohne das um.";
 /// Beschreibung des Schritts, der nach einem Halt weitermacht (ADR-043).
 const WEITER_NACH_HALT: &str = "Der vorige Schritt endete ohne bestandenen Prüflauf. Die Dateien sind \
 so, wie er sie hinterließ. Baue zuerst, behebe den ersten Fehler und setze dann den ganzen Auftrag zu \
@@ -172,7 +179,13 @@ pub(super) fn auftrag(
         b.projekt_frei(&projekt.ordner)?;
         projekt.laufwerk = true;
     }
-    if !ORDNER.iter().any(|o| projekt.ordner.join(o).is_dir()) {
+    // ADR-049: Mit Projekt-Shell baut CMake oder Cargo; ohne sie ändert sich nichts
+    let bauart = if e.shell {
+        Bauart::von(&projekt.ordner)
+    } else {
+        Bauart::C
+    };
+    if bauart == Bauart::C && !ORDNER.iter().any(|o| projekt.ordner.join(o).is_dir()) {
         return Err(format!(
             "In {ordner} gibt es keinen der Ordner app, src und tests. Legen Sie zuerst die \
              Vorlage an:\n  proxy-goose projekt neu --ordner {pfad}",
@@ -184,6 +197,7 @@ pub(super) fn auftrag(
     let mut f = Fuehrung {
         e,
         projekt,
+        bauart,
         bereiche,
         von,
         eingabe,
@@ -285,6 +299,7 @@ enum Antwort {
 struct Fuehrung<'a> {
     e: Einstellungen,
     projekt: Projekt,
+    bauart: Bauart,
     /// Bestimmt beim Start; `None`: Das Modell bleibt im Projekt.
     bereiche: Option<Bereiche>,
     von: String,
@@ -547,8 +562,13 @@ impl Fuehrung<'_> {
         let damals = self.auftragsprojekt(wf)?;
         let mut p = self.projekt.clone();
         p.arbeitsbereich = p.arbeitsbereich.and(damals.arbeitsbereich);
+        let shell = if self.e.shell && p.arbeitsbereich.is_some() {
+            projekt::regel_shell()
+        } else {
+            String::new()
+        };
         if !damals.laufwerk {
-            return self.ablegen(wf, "regeln.toml", &projekt::regeln(&p));
+            return self.ablegen(wf, "regeln.toml", &(projekt::regeln(&p) + &shell));
         }
         let bereiche = self.bereiche.as_ref();
         let freigaben = {
@@ -560,7 +580,26 @@ impl Fuehrung<'_> {
             Some(b) => projekt::regeln_mit(&p, b, &freigaben),
             None => projekt::regeln(&p),
         };
-        self.ablegen(wf, "regeln.toml", &text)
+        self.ablegen(wf, "regeln.toml", &(text + &shell))
+    }
+
+    /// Bekommt der Auftrag eine Projekt-Shell? Wie der Zugriff auf Laufwerke wächst das nicht nachträglich
+    /// über den Arbeitsordner hinaus, mit dem der Auftrag entstand.
+    fn mit_shell(&self, wf: &str) -> Result<bool, String> {
+        Ok(self.e.shell && self.auftragsprojekt(wf)?.arbeitsbereich.is_some())
+    }
+
+    /// Der Auftrag arbeitet in einer Arbeitskopie (auch, wenn die Shell inzwischen ausgeschaltet ist).
+    fn in_kopie(&self, wf: &str) -> Result<bool, String> {
+        crate::shellkopie::mit_shell(&lesend(&self.e.event_store)?, wf)
+    }
+
+    fn ganzer_auftrag(&self) -> &'static str {
+        if self.bauart == Bauart::C {
+            GANZER_AUFTRAG
+        } else {
+            GANZER_AUFTRAG_KOMMANDO
+        }
     }
 
     /// Das Projekt, wie es beim Anlegen des Auftrags festgehalten wurde.
@@ -597,8 +636,10 @@ impl Fuehrung<'_> {
             .parent()
             .ok_or("event_store hat keinen Ordner.")?;
         self.projekt.getrennt_von(oben)?;
-        for m in self.projekt.maengel()? {
-            self.sagen(&format!("Hinweis: {m}"))?;
+        if self.bauart == Bauart::C {
+            for m in self.projekt.maengel()? {
+                self.sagen(&format!("Hinweis: {m}"))?;
+            }
         }
 
         let profil_datei = zeige(&self.e.modellprofil);
@@ -682,6 +723,12 @@ impl Fuehrung<'_> {
                     }
                 };
                 self.sagen(&wo)?;
+                if self.e.shell {
+                    self.sagen(
+                        "Die Projekt-Shell ist eingeschaltet. Das Modell arbeitet in einer Kopie; ins \
+                         Projekt kommt erst, was die Prüfung bestanden hat.",
+                    )?;
+                }
                 let Some(b) = &self.bereiche else {
                     return Ok(());
                 };
@@ -736,15 +783,17 @@ impl Fuehrung<'_> {
         for w in &b.warum {
             self.sagen(w)?;
         }
+        let aufgeben = if self.in_kopie(&wf)? {
+            "diesen Auftrag aufgeben, die Arbeitskopie wird gelöscht"
+        } else {
+            "diesen Auftrag aufgeben, die Dateien bleiben, wie sie sind"
+        };
         let wahl = self.waehlen(
             &wf,
             "offener_auftrag",
             &[
                 ("weiter", "diesen Auftrag fortsetzen"),
-                (
-                    "abbrechen",
-                    "diesen Auftrag aufgeben, die Dateien bleiben, wie sie sind",
-                ),
+                ("abbrechen", aufgeben),
                 ("pause", "nichts tun"),
             ],
         )?;
@@ -874,6 +923,8 @@ impl Fuehrung<'_> {
                 ("AWAITING_APPROVAL" | "READY" | "RUNNING", "GRANTED") => {
                     self.zugriff_entscheiden(wf, &u)?
                         && self.pruefplan(wf)?
+                        && self.shell_entscheiden(wf)?
+                        && self.uebernahme_entscheiden(wf, &u)?
                         && self.schritt(wf, &u)?
                 }
                 ("BLOCKED", _) => self.blockiert(wf)?,
@@ -944,7 +995,7 @@ impl Fuehrung<'_> {
             .map_err(|e| e.to_string())?
             .is_none();
         if erster {
-            self.ein_schritt_vorlegen(wf, GANZER_AUFTRAG)?;
+            self.ein_schritt_vorlegen(wf, self.ganzer_auftrag())?;
             return Ok(true);
         }
         let anlass = &u["planaenderung"];
@@ -989,7 +1040,7 @@ impl Fuehrung<'_> {
             "Das Modell hat keinen gültigen Plan eingereicht. Der Proxy schlägt stattdessen einen \
              Plan mit einem einzigen Schritt vor.",
         )?;
-        self.ein_schritt_vorlegen(wf, GANZER_AUFTRAG)?;
+        self.ein_schritt_vorlegen(wf, self.ganzer_auftrag())?;
         Ok(true)
     }
 
@@ -1004,7 +1055,7 @@ impl Fuehrung<'_> {
         };
         self.planung_oeffnen(wf, "Kein gültiger Arbeitsplan des Modells.")?;
         if einfach {
-            self.ein_schritt_vorlegen(wf, GANZER_AUFTRAG)?;
+            self.ein_schritt_vorlegen(wf, self.ganzer_auftrag())?;
         }
         Ok(true)
     }
@@ -1116,10 +1167,19 @@ impl Fuehrung<'_> {
         self.sagen(&format!("Der Plan als Datei, mit allen Angaben: {datei}"))?;
         self.sagen(&format!("SHA-256: {sha}"))?;
         let pruefplan = self.pruefplan_vorlegen(wf)?;
-        self.sagen(
-            "\nIhr Ja gilt für genau diese beiden Pläne. Danach arbeitet das Modell, bis alles fertig \
+        let shell = match self.mit_shell(wf)? {
+            true => Some(self.shell_vorlegen(wf)?),
+            false => None,
+        };
+        self.sagen(&format!(
+            "\nIhr Ja gilt für genau diese beiden Pläne{}. Danach arbeitet das Modell, bis alles fertig \
              ist oder es nicht weiterkommt.",
-        )?;
+            if shell.is_some() {
+                " und diese Projekt-Shell"
+            } else {
+                ""
+            }
+        ))?;
         let von = self.von.clone();
         let entscheiden = |sha| {
             [
@@ -1130,13 +1190,22 @@ impl Fuehrung<'_> {
             ]
         };
         let (arbeit, pruefung) = (entscheiden(sha.as_str()), entscheiden(pruefplan.as_str()));
-        match self.zustimmen(wf, "arbeitsplan", Zusage::Einfach(&[&sha, &pruefplan]))? {
+        let mut shas = vec![sha.as_str(), pruefplan.as_str()];
+        shas.extend(shell.as_deref());
+        match self.zustimmen(wf, "arbeitsplan", Zusage::Einfach(&shas))? {
             Antwort::Pause => Ok(false),
             // Bricht der Ablauf dazwischen ab, fragt der nächste Aufruf nur nach dem Prüfplan
             Antwort::Ja => {
                 self.rufen(&["arbeitsplan", "freigeben"], &arbeit)?;
                 self.rufen(&["plan", "freigeben"], &pruefung)?;
-                self.sagen("Sie haben beiden Plänen zugestimmt.")?;
+                if let Some(s) = &shell {
+                    self.rufen(&["shell", "freigeben"], &entscheiden(s.as_str()))?;
+                }
+                self.sagen(if shell.is_some() {
+                    "Sie haben beiden Plänen und der Projekt-Shell zugestimmt."
+                } else {
+                    "Sie haben beiden Plänen zugestimmt."
+                })?;
                 Ok(true)
             }
             Antwort::Nein => {
@@ -1147,6 +1216,9 @@ impl Fuehrung<'_> {
                 let mut o = arbeit.to_vec();
                 if !grund.is_empty() {
                     o.push(("grund", &grund));
+                }
+                if let Some(s) = &shell {
+                    self.rufen(&["shell", "ablehnen"], &entscheiden(s.as_str()))?;
                 }
                 self.rufen(&["plan", "ablehnen"], &pruefung)?;
                 self.rufen(&["arbeitsplan", "ablehnen"], &o)?;
@@ -1253,8 +1325,9 @@ impl Fuehrung<'_> {
 
     /// Legt einen Prüfplan aus der Vorlage des Programms vor und zeigt ihn. Gibt seinen SHA-256 zurück.
     fn pruefplan_vorlegen(&mut self, wf: &str) -> Result<String, String> {
-        let vorlage = serde_json::to_string_pretty(&projekt::pruefplan(&self.projekt))
-            .map_err(|e| e.to_string())?;
+        let plan = projekt::pruefplan_kommando(&self.projekt, self.bauart)
+            .unwrap_or_else(|| projekt::pruefplan(&self.projekt));
+        let vorlage = serde_json::to_string_pretty(&plan).map_err(|e| e.to_string())?;
         let vorlage = self.ablegen(wf, "pruefplan.json", &vorlage)?;
         let db = self.db();
         let v = self.rufen(
@@ -1277,6 +1350,181 @@ impl Fuehrung<'_> {
         Ok(sha)
     }
 
+    // --- Projekt-Shell (ADR-049) --------------------------------------------------------------
+
+    /// Legt die Shell des Brokers für diesen Auftrag vor und zeigt, was sie darf. Gibt den SHA-256 zurück.
+    fn shell_vorlegen(&mut self, wf: &str) -> Result<String, String> {
+        let v = self.rufen(
+            &["shell", "vorlegen"],
+            &[
+                ("db", &self.db()),
+                ("task", wf),
+                ("broker", &zeige(&self.e.broker)),
+                ("broker-konfig", &zeige(&self.e.broker_konfig)),
+            ],
+        )?;
+        let text = shell_text(&v)?;
+        self.sagen(&text)?;
+        Ok(v["sha256"].as_str().unwrap_or_default().to_owned())
+    }
+
+    /// Sorgt für eine geltende Freigabe der Projekt-Shell. Meist gibt es sie schon seit
+    /// [`Self::plaene_entscheiden`]; gefragt wird, wenn sie fehlt oder abgelaufen ist. Verbrauchte Kommandos
+    /// füllt niemand auf: Das Modell arbeitet dann mit den anderen Werkzeugen weiter. `false`: nicht
+    /// zugestimmt.
+    fn shell_entscheiden(&mut self, wf: &str) -> Result<bool, String> {
+        if !self.mit_shell(wf)? {
+            return Ok(true);
+        }
+        {
+            let tm = lesend(&self.e.event_store)?;
+            let g = tm.shell_grant(wf).map_err(|e| e.to_string())?;
+            let jetzt = tm.store().now_ms();
+            if g.is_some_and(|g| g.status == ApprovalStatus::Granted && jetzt < g.valid_until_ms) {
+                return Ok(true);
+            }
+        }
+        let sha = self.shell_vorlegen(wf)?;
+        let db = self.db();
+        let entscheiden = [
+            ("db", db.as_str()),
+            ("task", wf),
+            ("sha256", &sha),
+            ("von", &self.von.clone()),
+        ];
+        match self.zustimmen(wf, "shell", Zusage::Einfach(&[&sha]))? {
+            Antwort::Pause => Ok(false),
+            Antwort::Ja => {
+                self.rufen(&["shell", "freigeben"], &entscheiden)?;
+                self.sagen("Sie haben der Projekt-Shell zugestimmt.")?;
+                Ok(true)
+            }
+            Antwort::Nein => {
+                self.rufen(&["shell", "ablehnen"], &entscheiden)?;
+                self.sagen("Sie haben die Projekt-Shell abgelehnt. Der Auftrag bleibt offen.")?;
+                Ok(false)
+            }
+        }
+    }
+
+    /// Fragt einmal gesammelt nach allen Baudateien, Skripten und Löschungen, die der Auftrag ins Projekt
+    /// bringen will. `false`: Die Frage bleibt offen.
+    fn uebernahme_entscheiden(&mut self, wf: &str, u: &Value) -> Result<bool, String> {
+        if u["arbeitsplan"]["naechster"]["aktion"] != "fertig" || !self.in_kopie(wf)? {
+            return Ok(true);
+        }
+        let wartet = lesend(&self.e.event_store)?
+            .latest_takeover(wf)
+            .map_err(|e| e.to_string())?
+            .is_some_and(|(_, a)| a.status == ApprovalStatus::Pending);
+        if !wartet {
+            return Ok(true);
+        }
+        let db = self.db();
+        // Passt die Liste nicht mehr zu den Dateien, macht der nächste Aufruf von `schritt` eine neue
+        let Ok(v) = self.rufen(&["uebernahme", "zeigen"], &[("db", &db), ("task", wf)]) else {
+            return Ok(true);
+        };
+        let sha = v["sha256"].as_str().unwrap_or_default().to_owned();
+        let dateien = v["dateien"].as_array().cloned().unwrap_or_default();
+        let datei = self.ablegen(wf, "uebernahme.diff", &uebernahme_datei(&dateien))?;
+        self.sagen(
+            "\nRückfrage vom Proxy, nicht vom Modell: Die Prüfung ist bestanden. Diese Änderungen können \
+             außerhalb der Sandbox Programme starten oder löschen Dateien. Sie kommen nur mit Ihrem Ja ins \
+             Projekt (Zeilen mit | sind Text aus den Dateien):",
+        )?;
+        for d in dateien.iter().filter(|d| !d["frage"].is_null()) {
+            self.sagen(&format!("\n{}", uebernahme_zeile(d)))?;
+            let z: Vec<String> = d["unterschied"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .flat_map(fremde_zeilen)
+                .collect();
+            self.fremd_sagen(&z)?;
+        }
+        let ohne: Vec<String> = dateien
+            .iter()
+            .filter(|d| d["frage"].is_null())
+            .map(uebernahme_zeile)
+            .collect();
+        if !ohne.is_empty() {
+            self.sagen("\nDazu kommen diese geprüften Änderungen:")?;
+            for z in ohne {
+                self.sagen(&z)?;
+            }
+        }
+        self.sagen(&format!("\nAlle Unterschiede als Datei: {datei}"))?;
+        self.sagen(
+            "Ihr Ja gilt für genau diese Fassung aller genannten Dateien. Bei Nein kommt nichts davon ins \
+             Projekt.",
+        )?;
+        self.sagen(&format!("SHA-256: {sha}"))?;
+        let entscheiden = [
+            ("db", db.as_str()),
+            ("task", wf),
+            ("sha256", &sha),
+            ("von", &self.von.clone()),
+        ];
+        match self.zustimmen(wf, "uebernahme", Zusage::MitCode(&sha))? {
+            Antwort::Pause => Ok(false),
+            Antwort::Ja => {
+                self.rufen(&["uebernahme", "freigeben"], &entscheiden)?;
+                self.sagen("Sie haben der Übernahme zugestimmt.")?;
+                Ok(true)
+            }
+            Antwort::Nein => {
+                self.rufen(&["uebernahme", "ablehnen"], &entscheiden)?;
+                self.sagen("Sie haben die Übernahme abgelehnt. Im Projekt ist nichts geändert.")?;
+                Ok(true)
+            }
+        }
+    }
+
+    /// Nach einem Nein zur Übernahme: weiterarbeiten lassen oder aufgeben.
+    fn nach_dem_nein(&mut self, wf: &str) -> Result<bool, String> {
+        self.sagen(
+            "\nSie haben die Dateien dieses Auftrags abgelehnt. Im Projekt ist nichts geändert.",
+        )?;
+        match self.waehlen(
+            wf,
+            "uebernahme_abgelehnt",
+            &[
+                (
+                    "weiter",
+                    "das Modell ändert die Arbeitskopie nach Ihrer Begründung",
+                ),
+                (
+                    "abbrechen",
+                    "diesen Auftrag aufgeben, die Arbeitskopie wird gelöscht",
+                ),
+                ("pause", "anhalten, der Auftrag bleibt offen"),
+            ],
+        )? {
+            Some(0) => {
+                let grund = self.grund(
+                    wf,
+                    "Was soll anders werden? Eine Zeile, das Modell bekommt sie.",
+                )?;
+                let grund = if grund.is_empty() {
+                    "Der Mensch hat die Übernahme abgelehnt.".to_owned()
+                } else {
+                    grund
+                };
+                self.planung_oeffnen(wf, &grund)?;
+                let text = format!("{WEITER_NACH_NEIN} Begründung des Menschen: {grund}");
+                self.ein_schritt_vorlegen(wf, &text)?;
+                Ok(true)
+            }
+            Some(1) => {
+                self.aufgeben(wf)?;
+                Ok(false)
+            }
+            _ => Ok(false),
+        }
+    }
+
     /// Ein Aufruf von `schritt`. `true`: Der Ablauf geht weiter.
     fn schritt(&mut self, wf: &str, u: &Value) -> Result<bool, String> {
         let plan = &u["arbeitsplan"];
@@ -1294,6 +1542,13 @@ impl Fuehrung<'_> {
                 s["nummer"],
                 saeubern(s["titel"].as_str().unwrap_or_default())
             ))?;
+        }
+        let uebernahme = aktuell.is_none() && self.in_kopie(wf)?;
+        if uebernahme {
+            self.sagen(
+                "\nAlle Schritte sind fertig. Der Proxy prüft jetzt die Arbeitskopie und übernimmt die \
+                 Dateien. Das kann einige Minuten dauern.",
+            )?;
         }
         let regeln = self.regeln(wf)?;
         let (db, ordner, profil) = (
@@ -1330,10 +1585,21 @@ impl Fuehrung<'_> {
             Err(f) if f.ausgabe.is_null() => return Err(f.text),
             Err(f) => f.ausgabe,
         };
+        if uebernahme {
+            return match v["uebernahme"]["ergebnis"].as_str() {
+                Some("abgelehnt") => self.nach_dem_nein(wf),
+                Some(_) => Ok(true),
+                None => Err("Die Übernahme endete ohne Ergebnis.".into()),
+            };
+        }
         if nachher > vorher {
             let (_, zeit) = ortszeit(lesend(&self.e.event_store)?.store().now_ms())?;
             let rust = crate::uebersetzt::nur_uebersetzt(&lesend(&self.e.event_store)?, wf)?;
-            self.sagen(&if rust {
+            self.sagen(&if self.bauart != Bauart::C {
+                format!(
+                    "{nachher} von {gesamt} Schritten fertig, Prüfkommando bestanden ({zeit} Uhr)."
+                )
+            } else if rust {
                 format!(
                     "{nachher} von {gesamt} Schritten abgeschlossen: Der Code ist übersetzt, Tests \
                      liefen nicht ({zeit} Uhr)."
@@ -1431,6 +1697,11 @@ impl Fuehrung<'_> {
             self.sagen(w)?;
         }
         self.fremd_sagen(&b.ausgabe)?;
+        let aufgeben = if self.in_kopie(wf)? {
+            "diesen Auftrag aufgeben, die Arbeitskopie wird gelöscht"
+        } else {
+            "diesen Auftrag aufgeben, die Dateien bleiben, wie sie sind"
+        };
         match self.waehlen(
             wf,
             "blockiert",
@@ -1440,10 +1711,7 @@ impl Fuehrung<'_> {
                     "am selben Auftrag weiterarbeiten lassen, mit neuen Prüfläufen",
                 ),
                 ("neu", "das Modell teilt auf, was noch fehlt"),
-                (
-                    "abbrechen",
-                    "diesen Auftrag aufgeben, die Dateien bleiben, wie sie sind",
-                ),
+                ("abbrechen", aufgeben),
                 ("pause", "anhalten, der Auftrag bleibt offen"),
             ],
         )? {
@@ -1511,11 +1779,16 @@ impl Fuehrung<'_> {
         if offen {
             self.sagen("Der Auftrag bleibt offen. Derselbe Befehl setzt ihn fort.")?;
         }
-        Ok(if ergebnis == Ergebnis::FertigUndGeprueft {
-            0
-        } else {
-            NICHT_FERTIG
-        })
+        Ok(
+            if matches!(
+                ergebnis,
+                Ergebnis::FertigUndGeprueft | Ergebnis::PruefkommandoBestanden
+            ) {
+                0
+            } else {
+                NICHT_FERTIG
+            },
+        )
     }
 }
 
@@ -1575,6 +1848,74 @@ fn rueckfrage_text(wf: &str, r: &WriteAccessRequest, nr: usize, u: &Value) -> St
     )
 }
 
+/// Fremder Text ungekürzt; lange Zeilen gehen eingerückt weiter.
+fn ganz(t: &str) -> String {
+    fremde_zeilen(t).join("\n      ")
+}
+
+/// Die Projekt-Shell in Worten: alles, was der Mensch damit erlaubt.
+fn shell_text(v: &Value) -> Result<String, String> {
+    let a = &v["angabe"];
+    let g = &a["grenzen"];
+    let zahl = |n: &str| g[n].as_u64().unwrap_or_default();
+    let (tag, zeit) = ortszeit(a["gueltig_bis_ms"].as_i64().unwrap_or_default())?;
+    let werkzeuge: Vec<String> = a["werkzeuge"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_str)
+        .map(|w| format!("\n    {}", ganz(w)))
+        .collect();
+    Ok(format!(
+        "\nProjekt-Shell (vom Proxy, nicht vom Modell):\n  Hier laufen beliebige Programme im Container, \
+         ohne Netz. Das Modell wählt die Kommandos selbst.\n  Projekt: {}\n  Das Modell arbeitet in einer \
+         Kopie. Ins Projekt kommen am Ende nur geprüfte Dateien; Baudateien, Skripte und Löschungen erst \
+         nach Ihrem Ja.\n  Höchstens {} Kommandos, jedes höchstens {} Sekunden, gültig bis {tag}, {zeit} Uhr.\n  \
+         Je Kommando höchstens {} Prozesse, {} MB Speicher und {} MB neue Daten.\n  Programme aus:{}\n\
+         SHA-256: {}",
+        ganz(a["projekt"].as_str().unwrap_or("?")),
+        a["max_aufrufe"].as_u64().unwrap_or_default(),
+        zahl("wandzeit_ms") / 1000,
+        zahl("prozesse"),
+        zahl("speicher_job_mb"),
+        zahl("platte_mb"),
+        werkzeuge.concat(),
+        v["sha256"].as_str().unwrap_or_default(),
+    ))
+}
+
+/// Eine Datei der Übernahme mit dem, was mit ihr geschieht.
+fn uebernahme_zeile(d: &Value) -> String {
+    let art = match d["art"].as_str() {
+        Some("neu") => "neu",
+        Some("geloescht") => "wird GELÖSCHT",
+        _ => "geändert",
+    };
+    let warum = match d["frage"].as_str() {
+        Some("startwirkung") => ", kann beim Bauen oder Öffnen Programme starten",
+        Some("skript") => ", ist ein Skript",
+        _ => "",
+    };
+    format!(
+        "  {} ({art}{warum})",
+        ganz(d["pfad"].as_str().unwrap_or("?"))
+    )
+}
+
+/// Alle Unterschiede einer Übernahme als Text.
+fn uebernahme_datei(dateien: &[Value]) -> String {
+    let mut t = String::new();
+    for d in dateien {
+        t.push_str(&format!("{}\n", uebernahme_zeile(d)));
+        for z in d["unterschied"].as_array().into_iter().flatten() {
+            for z in fremde_zeilen(z.as_str().unwrap_or_default()) {
+                t.push_str(&format!("{FREMD}{z}\n"));
+            }
+        }
+    }
+    t
+}
+
 /// Der Prüfplan in Worten: alles, was der Mensch damit erlaubt.
 fn pruefplan_text(p: &Pruefplan) -> Result<String, String> {
     let (tag, zeit) = ortszeit(p.gueltig_bis_ms)?;
@@ -1595,6 +1936,16 @@ fn pruefplan_text(p: &Pruefplan) -> Result<String, String> {
             if let Some(sha) = &rust.rust_paket {
                 t.push_str(&format!("\n    Fremde Pakete aus dem Rust-Paket {sha}"));
             }
+            continue;
+        }
+        if let Some(k) = r.sprache.kommando() {
+            t.push_str(&format!(
+                "\n  Prüfkommando: FÜHRT in einer frischen Kopie des Projekts in der Sandbox AUS (höchstens {} \
+                 Sekunden):\n    {}\n    Bestanden heißt: Es endet mit Exit-Code 0. Baudateien und Tests kann das \
+                 Modell selbst geändert haben.",
+                k.wandzeit_s,
+                ganz(&k.text)
+            ));
             continue;
         }
         let ziel = match &r.ziel {

@@ -14,8 +14,10 @@
 //!   completes without an approved check plan that passed (ADR-028).
 //! * AP 4, step 6b: a human may let the model write to one folder or file outside the project, for
 //!   one task ([`write_access`], ADR-038).
+//! * ADR-049: a human may let the model use the project shell for one task ([`shell_access`]).
 
 pub mod check_plan;
+pub mod shell_access;
 mod state;
 pub mod unchecked;
 pub mod work_plan;
@@ -32,6 +34,10 @@ pub use check_plan::{
     check_plan_sha256, is_start_draw, CheckDraw, CheckPlan, TestDraw, CHECK_PLAN_EVIDENCE,
     CHECK_PLAN_SUBJECT_PREFIX, FILE_STATE_EVIDENCE, MAX_CHECK_PLAN_VALIDITY_MS, MAX_CHECK_RUNS,
     MAX_CHECK_RUNS_TOTAL, MAX_PROGRAM_STARTS, PROGRAM_STORED_EVENT, RECIPE_EVIDENCE, TEST_EVIDENCE,
+};
+pub use shell_access::{
+    takeover_sha256, ShellDraw, ShellGrant, MAX_SHELL_CALLS, SHELL_DRAWN, SHELL_PRESENTED,
+    SHELL_SUBJECT_PREFIX, TAKEOVER_PRESENTED, TAKEOVER_SUBJECT_PREFIX,
 };
 pub use state::{TaskState, ALL_STATES};
 pub use unchecked::{UncheckedStart, UNCHECKED_SUBJECT_PREFIX};
@@ -418,7 +424,10 @@ impl TaskManager {
         for e in self.store.task_events(task_id)? {
             match e.kind.as_str() {
                 // AP 4.E-1: a draw from the check-plan approval of the parent
-                "approval.consumed" | "approval.drawn" | "approval.test_drawn" => {
+                "approval.consumed"
+                | "approval.drawn"
+                | "approval.test_drawn"
+                | "approval.shell_drawn" => {
                     pending = e.payload_value()?["approval_id"].as_i64();
                 }
                 "task.transition" => {
@@ -507,6 +516,30 @@ impl TaskTx<'_, '_> {
         self.get(id)
     }
 
+    /// Creates a task in state `CREATED` below `parent_id`, without dependencies.
+    pub fn create_child(
+        &mut self,
+        id: &str,
+        title: &str,
+        parent_id: &str,
+        by: &Principal,
+    ) -> Result<Task> {
+        if !valid_id(id) || id == parent_id {
+            return Err(TaskError::InvalidId(id.to_owned()));
+        }
+        self.get(parent_id)?;
+        if self.find(id)?.is_some() {
+            return Err(TaskError::Exists(id.to_owned()));
+        }
+        let ev = self.tx.append(NewEvent::new(
+            Some(id),
+            "task.created",
+            json!({ "title": title, "parent_id": parent_id, "depends_on": [], "by": by }),
+        ))?;
+        apply_created(self.tx, id, title, Some(parent_id), &[], ev.seq)?;
+        self.get(id)
+    }
+
     /// See [`TaskManager::transition`].
     pub fn transition(
         &mut self,
@@ -574,6 +607,13 @@ impl TaskTx<'_, '_> {
                     reason: format!("approval {aid} only grants write access"),
                 });
             }
+            // ADR-049: the shell is only drawn, a takeover starts nothing
+            if shell_access::is_shell_subject(&a.subject) {
+                return Err(TaskError::GuardFailed {
+                    to,
+                    reason: format!("approval {aid} belongs to the project shell"),
+                });
+            }
             if a.status != ApprovalStatus::Granted {
                 return Err(TaskError::ApprovalState {
                     id: aid,
@@ -636,6 +676,12 @@ impl TaskTx<'_, '_> {
             return Err(TaskError::GuardFailed {
                 to: self.get(task_id)?.state,
                 reason: "write access is requested with request_write_access".into(),
+            });
+        }
+        if shell_access::is_shell_subject(subject) {
+            return Err(TaskError::GuardFailed {
+                to: self.get(task_id)?.state,
+                reason: "the shell is requested with present_shell or request_takeover".into(),
             });
         }
         self.insert_approval_request(task_id, subject, by)
@@ -741,6 +787,13 @@ impl TaskTx<'_, '_> {
             return Err(TaskError::GuardFailed {
                 to: TaskState::Ready,
                 reason: format!("approval {approval_id} grants write access"),
+            });
+        }
+        // ADR-049
+        if shell_access::is_shell_subject(&a.subject) {
+            return Err(TaskError::GuardFailed {
+                to: TaskState::Ready,
+                reason: format!("approval {approval_id} belongs to the project shell"),
             });
         }
         if a.status != ApprovalStatus::Granted {

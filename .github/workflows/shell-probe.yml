@@ -1,0 +1,124 @@
+# Machbarkeitsprobe: Shell mit Kindprozessen im vorhandenen AppContainer. Getrennt vom normalen CI, aendert
+# keinen Produktionscode. Nur auf GitHub-Runnern, mit Wegwerfprofil. Siehe shellprobe/README.md.
+name: Shell-Probe
+
+on:
+  push:
+    paths:
+      - "shellprobe/**"
+      - ".github/workflows/shell-probe.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: shell-probe-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  probe:
+    name: Shell im Container (windows-2025)
+    runs-on: windows-2025
+    timeout-minutes: 75
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      SB_CI_WEGWERFPROFIL: "1"
+      PROFIL: proxy.psb.ci.shell
+      PYTHONUTF8: "1"
+      TC: C:\Program Files\proxy-shell
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Werkzeuge als Kopie, lesbar fuer AppContainer (keine ACL-Aenderung)
+        run: |
+          function Kopie($von, $nach) {
+            robocopy $von $nach /E /NFL /NDL /NJH /NJS /R:1 /W:1 /MT:16 | Out-Null
+            if ($LASTEXITCODE -ge 8) { throw "robocopy $von $LASTEXITCODE" }
+          }
+          Kopie "C:\mingw64" "$env:TC\gcc"
+          $ninja = Get-ChildItem C:\ProgramData\chocolatey\lib\ninja -Recurse -Filter ninja.exe | Select-Object -First 1
+          if (-not $ninja) { throw "ninja nicht gefunden" }
+          New-Item -ItemType Directory -Force "$env:TC\ninja" | Out-Null
+          Copy-Item $ninja.FullName "$env:TC\ninja\ninja.exe"
+          foreach ($art in "gnu", "msvc") {
+            $name = "1.95.0-x86_64-pc-windows-$art"
+            rustup toolchain install $name --profile minimal --component clippy --no-self-update
+            if ($LASTEXITCODE -ne 0) { throw "rustup $name" }
+            Kopie (Split-Path (Split-Path (rustup which --toolchain $name rustc))) "$env:TC\rust-$art"
+          }
+          & "$env:TC\gcc\bin\gcc.exe" --version | Select-Object -First 1
+          & "$env:TC\ninja\ninja.exe" --version
+          cmake --version | Select-Object -First 1
+          git --version
+          & "$env:TC\rust-gnu\bin\cargo.exe" -V
+          exit 0
+      - name: Umgebung von MSVC festhalten
+        run: |
+          $vs = & "C:\Program Files (x86)\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath
+          cmd /d /c "`"$vs\VC\Auxiliary\Build\vcvars64.bat`" >nul && set" | Set-Content -Encoding utf8 "$env:RUNNER_TEMP\msvc.txt"
+      - name: Probe bauen (MSVC, Kern des Brokers unveraendert)
+        run: |
+          cmake -S shellprobe -B build-shell -A x64
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build-shell --config Release
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force "$env:TC\angriff" | Out-Null
+          Copy-Item "build-shell\Release\angriff.exe", "build-shell\broker\Release\psb_testprog.exe" "$env:TC\angriff"
+      - name: proxy-policy mit fremden Paketen bereitstellen (offline baubar)
+        run: |
+          $ziel = "$env:RUNNER_TEMP\policy\repo"
+          New-Item -ItemType Directory -Force "$ziel\.cargo" | Out-Null
+          Copy-Item -Recurse Cargo.toml, Cargo.lock, crates, docs $ziel
+          Push-Location $ziel
+          cargo vendor --locked | Set-Content -Encoding utf8 ".cargo\config.toml"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          Get-Content ".cargo\config.toml"
+          Pop-Location
+      - name: Probe
+        run: |
+          $aus = & "build-shell\broker\Release\psb_ci_profil.exe" anlegen $env:PROFIL
+          if ($LASTEXITCODE -ne 0) { throw "psb_ci_profil: $LASTEXITCODE" }
+          $ac = ($aus | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value
+          $arbeit = Join-Path $ac "Temp\p"
+          New-Item -ItemType Directory -Force $arbeit | Out-Null
+          $fremd = & "build-shell\broker\Release\psb_ci_profil.exe" anlegen "$env:PROFIL.fremd"
+          if ($LASTEXITCODE -ne 0) { throw "psb_ci_profil fremd: $LASTEXITCODE" }
+          $acFremd = Join-Path ($fremd | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value "Temp\p"
+          New-Item -ItemType Directory -Force $acFremd | Out-Null
+          # eigener Arbeitsordner: Rechte nur auf diesen neuen Ordner
+          $sid = ($aus | Select-String '^SID=(.+)$').Matches[0].Groups[1].Value
+          New-Item -ItemType Directory -Force C:\psw\arbeit | Out-Null
+          icacls C:\psw /grant "*S-1-15-2-1:(RX)" | Out-Null
+          icacls C:\psw\arbeit /grant "*${sid}:(OI)(CI)(F)" | Out-Null
+          icacls C:\
+          icacls C:\psw\arbeit
+          python -u shellprobe\probe.py --probe "build-shell\Release\shellprobe.exe" --profil $env:PROFIL --sid $sid `
+            --profil-fremd "$env:PROFIL.fremd" --arbeit-fremd $acFremd `
+            --toolchain $env:TC --arbeit $arbeit --aussen "$env:RUNNER_TEMP\aussen" --arbeit2 C:\psw\arbeit `
+            --ergebnisse "$env:RUNNER_TEMP\shellprobe" --policy "$env:RUNNER_TEMP\policy" --msvc "$env:RUNNER_TEMP\msvc.txt"
+          exit $LASTEXITCODE
+      - name: Zusammenfassung
+        if: always()
+        run: |
+          $z = "$env:RUNNER_TEMP\shellprobe\zusammenfassung.md"
+          if (Test-Path $z) { Get-Content $z -Encoding utf8 | Tee-Object -Append $env:GITHUB_STEP_SUMMARY }
+      - name: Ergebnisse hochladen
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: shell-probe
+          path: ${{ runner.temp }}/shellprobe
+          if-no-files-found: warn
+      - name: Aufraeumen
+        if: always()
+        run: |
+          if (Test-Path "build-shell\broker\Release\psb_ci_profil.exe") {
+            & "build-shell\broker\Release\psb_ci_profil.exe" entfernen $env:PROFIL
+            & "build-shell\broker\Release\psb_ci_profil.exe" entfernen "$env:PROFIL.fremd"
+          }
+          Remove-Item -Recurse -Force $env:TC -ErrorAction SilentlyContinue
+          exit 0

@@ -1,0 +1,3 @@
+Ergänze in src/lib.rs eine öffentliche Funktion "mittel(werte: &[u32]) -> Option<u32>", die den abgerundeten Mittelwert liefert. Für eine leere Liste liefert sie None. Große Werte dürfen nicht überlaufen.
+Beispiele: [2, 3, 5] ergibt Some(3), [4294967295, 4294967295] ergibt Some(4294967295).
+Schreibe Tests für beide Beispiele und für die leere Liste in dieselbe Datei. Ändere keine anderen Dateien.

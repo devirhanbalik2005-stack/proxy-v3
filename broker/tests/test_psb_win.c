@@ -19,6 +19,9 @@
  *        Ordner ist nicht umbenennbar; Aufraeumen bei offener Kette laesst nur sie stehen
  *   W-09 Rust-Kette (T-1b, ADR-046): vor jedem Schritt nur .rs und .rmeta im Ordner, dieselben Dateien
  *        sperren eine C-Kette und umgekehrt; der Start prueft Art, Programm und Umgebungswerte selbst
+ *   W-10 Profil shell (ADR-048): Pruefung von kopie_basis und shell.pfade, Arbeitskopie fehlt oder ist ein Link,
+ *        Start ohne Konfiguration, bei offener Kette, mit fremdem Programm oder unbekanntem Profil; ein
+ *        gescheiterter Start laesst die Arbeitskopie stehen, haelt sie nicht fest und gibt den naechsten Start frei
  *   W-06 Elternpruefung: eigene PID ist nicht der Elternprozess; der echte Elternprozess besteht
  */
 #include "psb_win.h"
@@ -96,6 +99,76 @@ static void TestDacl(void)
     PRUEFE(Dacl(L"D:NO_ACCESS_CONTROL", 0) == 0);                            /* NULL-DACL */
     PRUEFE(Dacl(L"D:", 0) == 1);                                             /* leere DACL: niemand */
     PRUEFE(psb_win_dacl_ohne_appcontainer(NULL, 0, 0) == 0);
+}
+
+/* DACL einer Arbeitskopie: %s steht fuer ihre Kennung */
+static int DaclKopie(const wchar_t *vor, const wchar_t *nach, PSID sid)
+{
+    wchar_t *text = NULL, sddl[1024];
+    PSECURITY_DESCRIPTOR sd = NULL;
+    BOOL vorhanden = FALSE, standard = FALSE;
+    PACL dacl = NULL;
+    int r = -1;
+    if (!ConvertSidToStringSidW(sid, &text)) {
+        return -1;
+    }
+    swprintf(sddl, 1024, L"%ls%ls%ls", vor, text, nach);
+    LocalFree(text);
+    if (ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sd, NULL)) {
+        if (GetSecurityDescriptorDacl(sd, &vorhanden, &dacl, &standard)) {
+            r = psb_win_dacl_nur_kopie(dacl, vorhanden, sid);
+        }
+        LocalFree(sd);
+    }
+    return r;
+}
+
+static void TestKopieSid(void)
+{
+    static const char id[] = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f";
+    psb_kopie_sid a, b;
+    wchar_t *text = NULL;
+    BYTE netz[SECURITY_MAX_SID_SIZE];
+    DWORD n = sizeof netz;
+    PRUEFE(psb_win_kopie_sid(id, &a) && psb_win_kopie_sid("3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e50", &b));
+    PRUEFE(!EqualSid(a.wert, b.wert) && sb_faehigkeit_gueltig(a.wert));
+    /* derselbe Wert wie in crates/proxy-sandbox/src/arbeitskopie.rs */
+    PRUEFE(ConvertSidToStringSidW(a.wert, &text) && wcscmp(text, L"S-1-15-3-1024-3612363488-34328072-3177569089-2227846388-492342751-2074156439-532435390-4167231145") == 0);
+    LocalFree(text);
+    PRUEFE(psb_win_kopie_sid("..", &b) == 0 && psb_win_kopie_sid(NULL, &b) == 0);
+    /* Faehigkeiten mit Bedeutung und Container-SIDs sind keine Kennung */
+    PRUEFE(CreateWellKnownSid(WinCapabilityInternetClientSid, NULL, netz, &n) && !sb_faehigkeit_gueltig(netz));
+    n = sizeof netz;
+    PRUEFE(CreateWellKnownSid(WinBuiltinAnyPackageSid, NULL, netz, &n) && !sb_faehigkeit_gueltig(netz));
+    PRUEFE(!sb_faehigkeit_gueltig(NULL));
+    PRUEFE(DaclKopie(L"D:P(A;OICI;FA;;;SY)(A;OICI;0x1301bf;;;", L")", a.wert) == 1);
+    PRUEFE(DaclKopie(L"D:P(A;OICIIO;0x1301bf;;;", L")", a.wert) == 0);                /* nur fuer Kinder */
+    PRUEFE(DaclKopie(L"D:P(A;;FR;;;AC)(A;OICI;0x1301bf;;;", L")", a.wert) == 0);      /* zusaetzlich alle Container */
+    PRUEFE(DaclKopie(L"D:P(A;OICIIO;FR;;;S-1-15-2-1-2-3-4-5-6-7)(A;;FA;;;", L")", a.wert) == 0);
+    PRUEFE(DaclKopie(L"D:P(A;OICI;FA;;;SY)(D;;FA;;;", L")", a.wert) == 0);
+    PRUEFE(psb_win_dacl_nur_kopie(NULL, 0, a.wert) == 0);
+}
+
+/* Legt eine Arbeitskopie mit den Rechten an, die der Broker verlangt. */
+static int KopieAnlegen(const wchar_t *pfad, const char *kopie_id)
+{
+    psb_kopie_sid sid;
+    wchar_t *text = NULL, sddl[512];
+    SECURITY_ATTRIBUTES sa;
+    int ok;
+    if (!psb_win_kopie_sid(kopie_id, &sid) || !ConvertSidToStringSidW(sid.wert, &text)) {
+        return 0;
+    }
+    swprintf(sddl, 512, L"D:P(A;OICI;FA;;;OW)(A;OICI;FA;;;SY)(A;OICI;FA;;;BA)(A;OICI;0x1301bf;;;%ls)", text);
+    LocalFree(text);
+    memset(&sa, 0, sizeof sa);
+    sa.nLength = sizeof sa;
+    if (!ConvertStringSecurityDescriptorToSecurityDescriptorW(sddl, SDDL_REVISION_1, &sa.lpSecurityDescriptor, NULL)) {
+        return 0;
+    }
+    ok = CreateDirectoryW(pfad, &sa);
+    LocalFree(sa.lpSecurityDescriptor);
+    return ok;
 }
 
 static void TestPipeName(void)
@@ -453,6 +526,23 @@ static void TestBaum(const wchar_t *ordner)
     PRUEFE(!Existiert(baum));
     PRUEFE(sb_baum_leeren(ziel, NULL, 1, f, sizeof f) == 1);
     PRUEFE(!Existiert(ziel));
+    /* 200 Ebenen, laenger als MAX_PATH: nicht messbar, aber loeschbar */
+    {
+        wchar_t *lang = (wchar_t *)calloc(4096, sizeof(wchar_t));
+        PRUEFE(lang != NULL);
+        if (lang != NULL) {
+            swprintf(lang, 4096, L"\\\\?\\%ls", baum);
+            PRUEFE(CreateDirectoryW(lang, NULL));
+            for (i = 0; i < 200; ++i) {
+                wcscat(lang, L"\\ebene");
+                PRUEFE(CreateDirectoryW(lang, NULL));
+            }
+            free(lang);
+            PRUEFE(sb_belegung(baum, &belegt) == 0);
+            PRUEFE(sb_baum_leeren(baum, NULL, 1, f, sizeof f) == 1);
+            PRUEFE(!Existiert(baum));
+        }
+    }
 }
 
 /* ------------------------------------------------------------------------------------------ */
@@ -673,6 +763,7 @@ static void TestRustKette(const wchar_t *ordner)
     /* Start: Art, Programm und Umgebungswerte, unabhaengig von der Sitzungslogik */
     memset(&s, 0, sizeof s);
     s.job_id = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f";
+    s.profil = PSB_PROFIL_NACHWEIS;
     s.programm = "rustc";
     s.wandzeit_ms = 1000;
     s.cpu_ms = 1000;
@@ -727,6 +818,203 @@ static void TestRustKette(const wchar_t *ordner)
     printf("W-09 Rust-Kette geprueft\n");
 }
 
+/* ------------------------------------------------------------------------------------------ */
+/* W-10 Profil shell (ADR-048)                                                                */
+/* ------------------------------------------------------------------------------------------ */
+static void TestShell(const wchar_t *ordner)
+{
+    static sb_konfig k;
+    static sb_kontext kx;
+    wchar_t arbeit[MAX_PATH], kopien[MAX_PATH], pfad[MAX_PATH], ziel[MAX_PATH], kopie[MAX_PATH], neu[MAX_PATH],
+        p[MAX_PATH], paket[MAX_PATH], kanarie[MAX_PATH], kid_w[40];
+    psb_win *w;
+    psb_backend b;
+    psb_start_auftrag s;
+    char d[256];
+    uint32_t w32 = 0;
+    size_t n;
+    memset(&k, 0, sizeof k);
+    memset(&kx, 0, sizeof kx);
+    swprintf(arbeit, MAX_PATH, L"%ls\\arbeit", ordner);
+    swprintf(kopien, MAX_PATH, L"%ls\\kopien", ordner);
+    swprintf(pfad, MAX_PATH, L"%ls\\werkzeug", ordner);
+    swprintf(ziel, MAX_PATH, L"%ls\\ziel", ordner);
+    wcscpy(kx.container_name, L"w10");
+    swprintf(p, MAX_PATH, L"%ls\\Packages", ordner);
+    swprintf(paket, MAX_PATH, L"%ls\\w10", p);
+    PRUEFE(CreateDirectoryW(p, NULL) && CreateDirectoryW(paket, NULL));
+    swprintf(kx.acordner, MAX_PATH, L"%ls\\AC", paket);
+    swprintf(kx.actemp, MAX_PATH, L"%ls\\Temp", kx.acordner);
+    PRUEFE(CreateDirectoryW(arbeit, NULL) && CreateDirectoryW(kopien, NULL) && CreateDirectoryW(pfad, NULL) &&
+           CreateDirectoryW(ziel, NULL) && CreateDirectoryW(kx.acordner, NULL) && CreateDirectoryW(kx.actemp, NULL));
+    for (n = 0; n <= strlen(KID); ++n) {
+        kid_w[n] = (wchar_t)(unsigned char)KID[n];
+    }
+    swprintf(kopie, MAX_PATH, L"%ls\\kopie_%ls", kopien, kid_w);
+    swprintf(neu, MAX_PATH, L"%ls\\umbenannt", kopien);
+    wcscpy(k.arbeit_basis, arbeit);
+    w = psb_win_neu(&k, &kx, INVALID_HANDLE_VALUE, NULL);
+    PRUEFE(w != NULL);
+    if (w == NULL) {
+        return;
+    }
+    b = psb_win_backend(w);
+    memset(&s, 0, sizeof s);
+    s.job_id = "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e5f";
+    s.profil = PSB_PROFIL_SHELL;
+    s.programm = PSB_PROGRAMM_SHELL;
+    s.kopie_id = KID;
+    s.skript = (const unsigned char *)"@exit 0\r\n";
+    s.skript_n = 9;
+    s.wandzeit_ms = 1000;
+    s.cpu_ms = 1000;
+    s.prozesse = 2;
+    s.speicher_prozess_mb = 16;
+    s.speicher_job_mb = 16;
+    /* Konfiguration ohne Shell */
+    PRUEFE(psb_win_shell_pruefen(&k, &kx, d, sizeof d) == 0 && strstr(d, "nicht konfiguriert") != NULL);
+    PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_SETUP && strstr(d, "nicht konfiguriert") != NULL);
+    k.shell.vorhanden = 1;
+    wcscpy(k.shell.kopie_basis, kopien);
+    wcscpy(k.shell.pfade, pfad);
+    k.shell.wandzeit_ms = 1000;
+    k.shell.cpu_ms = 1000;
+    k.shell.prozesse = 2;
+    k.shell.speicher_prozess = 16 * SB_MB;
+    k.shell.speicher_job = 16 * SB_MB;
+    k.shell.platte = 16ULL * 1024 * 1024;
+    k.shell.ausgabe = 16 * 1024;
+    /* Ordner */
+    wcscpy(k.shell.kopie_basis, kx.actemp);
+    PRUEFE(psb_win_shell_pruefen(&k, &kx, d, sizeof d) == 0 && strstr(d, "Paketordner") != NULL);
+    swprintf(k.shell.kopie_basis, MAX_PATH, L"%ls\\kopien", paket);
+    PRUEFE(psb_win_shell_pruefen(&k, &kx, d, sizeof d) == 0 && strstr(d, "Paketordner") != NULL);
+    wcscpy(k.shell.kopie_basis, kopien);
+    swprintf(k.arbeit_basis, MAX_PATH, L"%ls\\arbeit", kx.acordner);
+    PRUEFE(psb_win_shell_pruefen(&k, &kx, d, sizeof d) == 0 && strstr(d, "arbeit_basis") != NULL);
+    wcscpy(k.arbeit_basis, arbeit);
+    /* Paketordner: Fremdes weg, Geruest bleibt leer stehen, Links werden nicht betreten, Temp entsteht neu */
+    swprintf(kanarie, MAX_PATH, L"%ls\\kanarie.txt", ziel);
+    PRUEFE(Schreiben(kanarie, "kanarie"));
+    swprintf(p, MAX_PATH, L"%ls\\INetCache", kx.acordner);
+    PRUEFE(CreateDirectoryW(p, NULL));
+    swprintf(p, MAX_PATH, L"%ls\\INetCache\\rest.bin", kx.acordner);
+    PRUEFE(Schreiben(p, "x"));
+    swprintf(p, MAX_PATH, L"%ls\\INetCookies", kx.acordner);
+    PRUEFE(Junction(p, ziel) == 0);
+    swprintf(p, MAX_PATH, L"%ls\\neben", kx.acordner);
+    PRUEFE(CreateDirectoryW(p, NULL));
+    swprintf(p, MAX_PATH, L"%ls\\neben\\rest.bin", kx.acordner);
+    PRUEFE(Schreiben(p, "x"));
+    swprintf(p, MAX_PATH, L"%ls\\rest.bin", paket);
+    PRUEFE(Schreiben(p, "x"));
+    PRUEFE(RemoveDirectoryW(kx.actemp) && Junction(kx.actemp, ziel) == 0);
+    PRUEFE(psb_win_shell_aufraeumen(&k, &kx, 0, d, sizeof d) == 1);
+    PRUEFE(!Existiert(p) && Existiert(kanarie));
+    swprintf(p, MAX_PATH, L"%ls\\INetCache\\rest.bin", kx.acordner);
+    PRUEFE(!Existiert(p));
+    swprintf(p, MAX_PATH, L"%ls\\INetCache", kx.acordner);
+    PRUEFE(Existiert(p));
+    swprintf(p, MAX_PATH, L"%ls\\INetCookies", kx.acordner);
+    PRUEFE(!Existiert(p));
+    swprintf(p, MAX_PATH, L"%ls\\neben", kx.acordner);
+    PRUEFE(!Existiert(p));
+    PRUEFE(Existiert(kx.actemp) && (GetFileAttributesW(kx.actemp) & FILE_ATTRIBUTE_REPARSE_POINT) == 0);
+    /* fremder Eintrag in arbeit_basis: vor einem Lauf ein Fehler, danach ein Rest des Laufs */
+    swprintf(p, MAX_PATH, L"%ls\\fremd", arbeit);
+    PRUEFE(CreateDirectoryW(p, NULL));
+    PRUEFE(psb_win_shell_aufraeumen(&k, &kx, 0, d, sizeof d) == 0 && Existiert(p));
+    PRUEFE(psb_win_shell_aufraeumen(&k, &kx, 1, d, sizeof d) == 1 && !Existiert(p));
+    /* <AC> selbst durch einen Link ersetzt: nichts wird geloescht, auch nicht im Profil nachweis */
+    swprintf(p, MAX_PATH, L"%ls\\Temp", ziel);
+    PRUEFE(CreateDirectoryW(p, NULL));
+    swprintf(p, MAX_PATH, L"%ls\\Temp\\wichtig.txt", ziel);
+    PRUEFE(Schreiben(p, "x"));
+    swprintf(neu, MAX_PATH, L"%ls\\weg", ordner);
+    PRUEFE(MoveFileW(kx.acordner, neu) && Junction(kx.acordner, ziel) == 0);
+    PRUEFE(psb_win_shell_aufraeumen(&k, &kx, 1, d, sizeof d) == 0 && strstr(d, "Link") != NULL);
+    PRUEFE(psb_win_aufraeumen(&k, &kx, NULL, d, sizeof d) == 0);
+    PRUEFE(Existiert(p) && Existiert(kanarie));
+    PRUEFE(RemoveDirectoryW(kx.acordner) && MoveFileW(neu, kx.acordner));
+    PRUEFE(DeleteFileW(p) && DeleteFileW(kanarie));
+    swprintf(p, MAX_PATH, L"%ls\\Temp", ziel);
+    PRUEFE(RemoveDirectoryW(p));
+    swprintf(neu, MAX_PATH, L"%ls\\umbenannt", kopien);
+    wcscpy(k.shell.kopie_basis, kopie);                                    /* fehlt */
+    PRUEFE(psb_win_shell_pruefen(&k, &kx, d, sizeof d) == 0 && strstr(d, "kopie_basis") != NULL);
+    PRUEFE(Junction(kopie, ziel) == 0);                                    /* Link */
+    PRUEFE(psb_win_shell_pruefen(&k, &kx, d, sizeof d) == 0);
+    PRUEFE(RemoveDirectoryW(kopie));
+    wcscpy(k.shell.kopie_basis, kopien);
+    wcscpy(k.shell.pfade, kx.acordner);
+    PRUEFE(psb_win_shell_pruefen(&k, &kx, d, sizeof d) == 0 && strstr(d, "AppContainer-Profil") != NULL);
+    swprintf(k.shell.pfade, SB_SHELL_PFADE_ZEICHEN, L"%ls;%ls\\fehlt", pfad, ordner);
+    PRUEFE(psb_win_shell_pruefen(&k, &kx, d, sizeof d) == 0 && strstr(d, "shell.pfade") != NULL);
+    wcscpy(k.shell.pfade, pfad);
+    if (!psb_win_shell_pruefen(&k, &kx, d, sizeof d)) {
+        printf("W-10 Start NICHT AUSGEFUEHRT - %s\n", d);
+    } else {
+        /* unabhaengig von der Sitzungslogik */
+        s.programm = "hallo";
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_SETUP);
+        s.programm = PSB_PROGRAMM_SHELL;
+        s.skript_n = 0;
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_SETUP);
+        s.skript_n = 9;
+        s.cargo_pkg_version = "0.1.0";
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_SETUP);
+        s.cargo_pkg_version = NULL;
+        s.kopie_id = "..\\x";
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_PATH);
+        s.kopie_id = KID;
+        /* Arbeitskopie fehlt, ist eine Datei, ist ein Link: das Ziel bleibt unberuehrt */
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_PATH && strstr(d, "Arbeitskopie") != NULL);
+        PRUEFE(Schreiben(kopie, "x"));
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_PATH);
+        PRUEFE(DeleteFileW(kopie));
+        PRUEFE(Junction(kopie, ziel) == 0);
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_PATH);
+        PRUEFE(RemoveDirectoryW(kopie) && Existiert(ziel));
+        /* Rechte der Arbeitskopie: ohne Eintrag fuer ihre Kennung und mit der einer anderen Kopie kein Start */
+        PRUEFE(CreateDirectoryW(kopie, NULL));
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_PATH && strstr(d, "Kennung") != NULL);
+        PRUEFE(RemoveDirectoryW(kopie) && KopieAnlegen(kopie, "3f2b8c1e-4d5a-4b6c-9e7f-0a1b2c3d4e50"));
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_PATH && strstr(d, "Kennung") != NULL);
+        PRUEFE(RemoveDirectoryW(kopie) && KopieAnlegen(kopie, KID));
+        /* offene Kette */
+        PRUEFE(b.kette_oeffnen(b.ctx, KID, &w32, d, sizeof d) == PSB_OK);
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_STATE);
+        PRUEFE(b.kette_schliessen(b.ctx, &w32, d, sizeof d) == PSB_OK);
+        /* ueber der Grenze */
+        s.prozesse = 3;
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_LIMIT);
+        s.prozesse = 2;
+        swprintf(p, MAX_PATH, L"%ls\\bleibt.txt", kopie);
+        PRUEFE(Schreiben(p, "x"));
+        /* alles in Ordnung: der Start kommt bis zum Container (hier ohne Profil, also E_START), auch zweimal */
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_START);
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_START);
+        PRUEFE(Existiert(p));
+        PRUEFE(MoveFileW(kopie, neu) == 1 && MoveFileW(neu, kopie) == 1);  /* nicht mehr festgehalten */
+        /* nachweis nimmt keine Felder der Shell an, ein unbekanntes Profil startet nichts */
+        s.profil = PSB_PROFIL_NACHWEIS;
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_SETUP);
+        s.profil = (psb_profil)0;
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_SETUP);
+        s.profil = (psb_profil)7;
+        PRUEFE(b.starten(b.ctx, &s, &w32, d, sizeof d) == PSB_E_SETUP);
+    }
+    /* Probe ohne Containerprofil: keine Shell, mit Grund */
+    PRUEFE(psb_win_shell_probe(&k, &kx, d, sizeof d) == 0 && d[0] != '\0');
+    psb_win_frei(w);
+    PRUEFE(sb_baum_leeren(arbeit, NULL, 1, d, sizeof d) == 1);
+    PRUEFE(sb_baum_leeren(kopien, NULL, 1, d, sizeof d) == 1);
+    swprintf(p, MAX_PATH, L"%ls\\Packages", ordner);
+    PRUEFE(sb_baum_leeren(p, NULL, 1, d, sizeof d) == 1);
+    PRUEFE(RemoveDirectoryW(pfad) && RemoveDirectoryW(ziel));
+    printf("W-10 Profil shell geprueft\n");
+}
+
 static void TestEltern(void)
 {
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0), h;
@@ -760,6 +1048,7 @@ int main(void)
     wchar_t ordner[MAX_PATH];
     TestSha();
     TestDacl();
+    TestKopieSid();
     TestPipeName();
     TestEltern();
     if (Arbeitsordner(ordner)) {
@@ -768,6 +1057,7 @@ int main(void)
         TestBaum(ordner);
         TestKette(ordner);
         TestRustKette(ordner);
+        TestShell(ordner);
         PRUEFE(RemoveDirectoryW(ordner));
     } else {
         printf("W-04/W-05 NICHT AUSGEFUEHRT - Temp-Ordner nicht nutzbar\n");

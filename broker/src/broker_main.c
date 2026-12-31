@@ -497,6 +497,26 @@ int wmain(int argc, wchar_t **argv)
         code = 7;
         goto ende;
     }
+    /* ADR-048: erst hinter der Sperre, denn die Probe startet cmd.exe im Container. Scheitert etwas, bleibt nur
+     * die Shell aus; das Profil nachweis arbeitet weiter. */
+    if (!psb_win_shell_pruefen(&k, &kx, bk.shell.grund, sizeof bk.shell.grund) ||
+        !psb_win_shell_aufraeumen(&k, &kx, 0, bk.shell.grund, sizeof bk.shell.grund) ||
+        !psb_win_shell_probe(&k, &kx, bk.shell.grund, sizeof bk.shell.grund)) {
+        if (k.shell.vorhanden) {
+            Log("Profil shell aus: %s", bk.shell.grund);
+        }
+    } else {
+        bk.shell.verfuegbar = 1;
+        bk.shell.grund[0] = '\0';
+        bk.shell.wandzeit_ms = k.shell.wandzeit_ms;
+        bk.shell.cpu_ms = k.shell.cpu_ms;
+        bk.shell.prozesse = k.shell.prozesse;
+        bk.shell.speicher_prozess_mb = (uint32_t)(k.shell.speicher_prozess / SB_MB);
+        bk.shell.speicher_job_mb = (uint32_t)(k.shell.speicher_job / SB_MB);
+        bk.shell.platte_mb = (uint32_t)(k.shell.platte / SB_MB);
+        bk.shell.ausgabe_kb = (uint32_t)(k.shell.ausgabe / 1024);
+        Log("Profil shell verfuegbar");
+    }
     w = psb_win_neu(&k, &kx, journal, eltern);
     if (w == NULL) {
         code = 6;

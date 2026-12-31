@@ -183,7 +183,7 @@ impl Baumregeln {
                     path: Some(pfad),
                     ..aktion.clone()
                 };
-                let entscheidung = entscheiden(engine, schutz, &aktion, None);
+                let entscheidung = entscheiden(engine, schutz, &aktion, None, false);
                 if entscheidung.effect != Effect::Allow {
                     return Some(Befund::Gesperrt(Box::new(Gesperrt {
                         aktion,

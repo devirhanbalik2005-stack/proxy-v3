@@ -125,6 +125,10 @@
 //! Entscheidung eines Menschen über einen Ordner oder eine Datei außerhalb des Projekts ein; `auftrag`
 //! ruft sie nach seiner Rückfrage auf.
 //!
+//! ADR-049 (Modul [`shell`]): `shell vorlegen` und `shell freigeben` für die Projekt-Shell eines Auftrags,
+//! `uebernahme zeigen` und `uebernahme freigeben` für Baudateien, Skripte und Löschungen aus seiner
+//! Arbeitskopie.
+//!
 //! Exit-Codes: 0 in Ordnung, 1 Fehler, 3 `auftrag` endete nicht fertig und geprüft, 4 Event Store
 //! oder Verknüpfung inkonsistent.
 
@@ -150,6 +154,7 @@ use serde_json::{json, Value};
 mod aufgaben;
 pub mod auftrag;
 mod broker;
+mod shell;
 mod wissen;
 mod zugriff;
 
@@ -174,6 +179,13 @@ usage:
   proxy-goose zugriff zeigen --db <file> --task <id>
   proxy-goose zugriff freigeben --db <file> --task <id> --sha256 <hash> [--von <name>]
   proxy-goose zugriff ablehnen --db <file> --task <id> --sha256 <hash> [--von <name>]
+  proxy-goose shell vorlegen --db <file> --task <id> --broker <exe> --broker-konfig <file>
+  proxy-goose shell zeigen --db <file> --task <id>
+  proxy-goose shell freigeben --db <file> --task <id> --sha256 <hash> [--von <name>]
+  proxy-goose shell ablehnen --db <file> --task <id> --sha256 <hash> [--von <name>]
+  proxy-goose uebernahme zeigen --db <file> --task <id>
+  proxy-goose uebernahme freigeben --db <file> --task <id> --sha256 <hash> [--von <name>]
+  proxy-goose uebernahme ablehnen --db <file> --task <id> --sha256 <hash> [--von <name>]
   proxy-goose starten --db <file> --task <id> --rolle <name> --arbeitsordner <dir>
                       [--projekt <name>] [--kontext <tokens>]
   proxy-goose sitzungen --db <file>
@@ -591,6 +603,13 @@ fn ausfuehren(
         ["zugriff", "zeigen", ..] => zugriff::zeigen(&args[2..], out),
         ["zugriff", "freigeben", ..] => zugriff::entscheiden(&args[2..], true, out),
         ["zugriff", "ablehnen", ..] => zugriff::entscheiden(&args[2..], false, out),
+        ["shell", "vorlegen", ..] => shell::vorlegen(&args[2..], out, broker),
+        ["shell", "zeigen", ..] => shell::zeigen(&args[2..], out),
+        ["shell", "freigeben", ..] => shell::entscheiden(&args[2..], true, out),
+        ["shell", "ablehnen", ..] => shell::entscheiden(&args[2..], false, out),
+        ["uebernahme", "zeigen", ..] => shell::uebernahme_zeigen(&args[2..], out),
+        ["uebernahme", "freigeben", ..] => shell::uebernahme_entscheiden(&args[2..], true, out),
+        ["uebernahme", "ablehnen", ..] => shell::uebernahme_entscheiden(&args[2..], false, out),
         ["kennzahlen", ..] => aufgaben::kennzahlen(&args[1..], out),
         ["arbeitsplan", "zeigen", ..] => aufgaben::arbeitsplan_zeigen(&args[2..], out),
         ["arbeitsplan", "vorlegen", ..] => aufgaben::arbeitsplan_vorlegen(&args[2..], out),
@@ -1310,6 +1329,14 @@ fn schritt_ausfuehren(
     let zugang_broker: Box<dyn BrokerZugang> = match lage {
         Ok(Lage::Zug { .. }) => {
             u.ordner_anlegen()?;
+            broker_fuer(bridge, broker_angaben, quelle)?
+        }
+        // ADR-049: Vor der Übernahme prüft der Broker den ganzen Stand
+        Ok(Lage::Fertig)
+            if bridge
+                .mit_ablage(|a| crate::shellkopie::mit_shell(a.tm(), &angaben.workflow))
+                .ok_or("event store not available")?? =>
+        {
             broker_fuer(bridge, broker_angaben, quelle)?
         }
         // kein Zug: der Ablauf schließt ab, hält an oder meldet nur

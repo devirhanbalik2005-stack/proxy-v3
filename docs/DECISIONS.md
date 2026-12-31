@@ -154,6 +154,8 @@ nicht anders angegeben.
 
 ## ADR-012: S-1 Startpfad – Kindprozesse gesperrt, GCC nur als Einzelschritte
 
+- **Verweis (31.12.2026):** ADR-048 erlaubt Kindprozesse in einem zweiten Profil `shell`. Für das Profil `nachweis`, also für jeden
+  heutigen Lauf, gilt dieser Text unverändert.
 - **Entscheidung (AP 3, F3, 08.12.2026):** Jeder Prozess, den der Broker startet, laeuft mit
   `PROC_THREAD_ATTRIBUTE_CHILD_PROCESS_POLICY = PROCESS_CREATION_CHILD_PROCESS_RESTRICTED` und ohne
   Konsole (`DETACHED_PROCESS`, Ein-/Ausgabe ueber Pipes). Die Richtlinie ist nicht konfigurierbar und
@@ -348,6 +350,8 @@ nicht anders angegeben.
 
 ## ADR-018: Goose-Anbindung in eigenem Workspace (AP 4.C)
 
+- **Verweis (31.12.2026):** ADR-048 nimmt ein Werkzeug `shell` von Proxy von der Sperre unten aus. Die Shell von Goose bleibt
+  gesperrt. Bis zur Freigabe der Anbindung ist jedes Werkzeug `shell` gesperrt.
 - **Entscheidung (AP 4.C, 11.12.2026, 00:14; D-G1 Option A, D-G2, D-G3; Grundlage E-4 aus 4.B):**
   Goose ist der Upstream-Stand `9cb35ed` (Crate `goose` ohne Features) mit zwei additiven Patches
   (seit 15.12.2026 drei: P-C, ADR-022).
@@ -2736,3 +2740,168 @@ nicht anders angegeben.
   und jeder Teil läuft auch, wenn ein anderer scheitert. Mit echtem Broker im
   Container (`tests/e2e_rust.rs`, Rust-Probe 52826529574 zu `d94ec81`): 62 von 62 Fällen, RP-2 und RP-3 PASS. NOT_EXECUTED:
   echtes Modell, Messung.
+
+## ADR-048: Projekt-Shell mit Kindprozessen im Container
+
+- **Status:** Text freigegeben am 31.12.2026, 02:21 UTC (Karte „Text freigeben, Broker umsetzen“). Freigegeben ist damit auch
+  die Umsetzung im Broker. Anbindung an Goose, Einrichtung auf dem Zielrechner und Zusammenführen brauchen je eine eigene Freigabe.
+- **Ändert:** ADR-012 (Kindprozesse gesperrt) nur für das neue Profil `shell`; ADR-018 (jedes Werkzeug `shell`
+  gesperrt) nur für das Werkzeug von Proxy; ADR-016 (eine Garantietabelle) um eine Tabelle je Profil.
+- **Kontext:** cmake, make, ctest und cargo starten Kindprozesse und laufen deshalb heute nicht im Container. Proxy bildet
+  einen Teil davon nach (ADR-015, ADR-046, ADR-047), kann aber keine Bauskripte, keine eigenen Makros und keine Tests in Rust
+  ausführen. In der Messung K1 rief Goose mit eigener Shell in 2.428 Aufrufen 402-mal cargo oder rustc und 389-mal cmake, ctest
+  oder make auf. In den Aufgabengruppen A, B, C und E kamen alle 30 bestandenen Läufe mit eigenem Bauen oder Testen zustande. Das
+  ist ein Zusammenhang, kein Beweis, dass eine Shell die Erfolgsquote des Proxy hebt.
+
+### Entscheidung
+
+1. **Zwei Profile im Broker.** `nachweis` verhält sich wie heute: Kindprozesse gesperrt, Allowlist, GCC und rustc in
+   Einzelschritten. `shell` erlaubt Kindprozesse. Beide laufen im AppContainer ohne Fähigkeiten und im Job Object, ohne Netz.
+   Das Profil steht als Pflichtfeld in jedem Startauftrag (psb/3, psb/2 wird abgelehnt). Ein unbekanntes Profil wird
+   abgelehnt, es gibt keine Vorgabe und keinen Wechsel im Lauf.
+2. **Shell nur mit eigener Konfiguration.** Das Profil hat eigene Grenzen für Zeit, CPU, Speicher, Prozesse, Platte und
+   Ausgabe. Es startet genau ein Programm, `cmd.exe` aus dem Systemordner, mit einer Skriptdatei von Proxy. Fehlt der
+   Abschnitt in der Konfiguration, gibt es keine Shell. Die Verbotsliste gilt für `nachweis` unverändert.
+   `kinder_erlaubt_nur_test` bleibt ein Testfeld und wird nicht umgewidmet.
+3. **Eine Freigabe je Auftrag.** Der Mensch gibt die Shell einmal frei. Die Freigabe ist gebunden an Auftrag, Projektordner,
+   alle Grenzen und die Toolchain. Ändert sich eines davon, verfällt sie. Einzelne Kommandos fragen nicht nach. Jeder
+   Aufruf steht mit Kommando, Exitcode, Dauer und Hash der Ausgabe im Event Store.
+4. **Nur in einer Arbeitskopie.** Shell und Dateiwerkzeuge arbeiten in derselben Kopie, nie im Projekt. Sie liegt außerhalb
+   des Event Store in einem eigenen Ordner und bleibt für die Dauer des Auftrags bestehen. `arbeit_basis` eignet sich dafür
+   nicht, weil der Broker diesen Ordner vor jedem Start leert. Bauausgaben liegen getrennt von den Quellen. `.git` wird wie
+   bisher nicht kopiert. Ins Projekt gelangen Dateien nur über die vorhandene Übernahme (ADR-025, ADR-037, ADR-038).
+5. **Alles, was die Shell hinterlässt, ist fremd.** Ein Skript kann in der Kopie Links, Abzweigungen und Dateien anlegen.
+   Dateiwerkzeuge und Übernahme prüfen deshalb jeden Pfad unmittelbar vor dem Zugriff, und zwar erst, wenn alle Prozesse des
+   Laufs beendet sind.
+6. **Ein Werkzeug `shell` von Proxy.** Es hat die Felder `command` und `timeout_secs`. Die Shell von Goose bleibt immer
+   gesperrt, ebenso `execute_javascript` und die übrigen Sperren aus ADR-018.
+7. **Was als Nachweis zählt.** Kommandos des Modells zählen nie. Prüfpläne für C und C++ behalten ihren Nachweis über
+   `nachweis`. Für cmake und cargo gibt es ein festes Prüfkommando, das der Mensch mit dem Auftrag freigibt und Proxy in einer
+   frischen Kopie im Profil `shell` startet. Ein solcher Auftrag endet höchstens mit `COMPLETED_WITH_WARNINGS`, und der Bericht
+   nennt den schwächeren Nachweis und jede geänderte Test- oder Baudatei.
+8. **`NUL` nur für diesen Container.** Ein getrenntes Einrichtungsprogramm, das der Nutzer selbst mit Administratorrechten
+   startet, gibt das Gerät `NUL` für genau die SID des Containers frei. Der Broker ändert keine Rechte. Er prüft beim Start,
+   ob `NUL` im Container aufgeht. Sonst bleibt die Shell aus, und Proxy nennt den Grund.
+9. **Kein Git im Container.** Proxy zeigt Änderungen gegen den Ausgangsstand selbst. Git läuft auch nicht außerhalb, weil
+   Einstellungen im Projekt dort ungeschützt Programme starten könnten.
+
+### Was sich an den Garantien ändert
+
+| Garantie | `nachweis` | `shell` |
+|---|---|---|
+| G-01, G-03 bis G-05 Netz | verlangt | verlangt |
+| G-06, G-07 Schreiben außerhalb, Links | verlangt | verlangt |
+| G-10 bis G-12, G-14, G-15, G-17, G-18 Grenzen | verlangt | verlangt |
+| G-23 Abbruch bei Verbindungsverlust | verlangt | verlangt |
+| G-16 Kindprozesse gesperrt | verlangt | **entfällt** |
+| G-21 Programm-Allowlist | verlangt | **entfällt**, außer für das Startprogramm |
+| G-22 Prüfung des Kettenordners | verlangt bei Ketten | **entfällt** |
+
+G-02, G-09, G-13, G-20 und G-24 bis G-26 bleiben `NOT_SUPPORTED`. G-24 wiegt im Profil `shell` schwerer: Dort laufen selbst
+gebaute Programme mit Absicht. `ENFORCED` für `shell` verlangt eigene Belege; die Belege von `nachweis` gelten dafür nicht.
+
+### Belege
+
+CI, windows-2025, Kern des Brokers unverändert mit dem Testfeld für Kindprozesse: Läufe 52841338586 (`37badf1`) und
+52862869275 (`5163509`), Testcode in `shellprobe/`.
+
+- **Läuft** mit `NUL` nur für die eigene SID: cmake mit MinGW Makefiles, gcc und ctest; cargo (gnu und msvc) mit Bauskript, eigenem
+  Makro und Tests; die Bibliothekstests und Angriffsfälle von `proxy-policy` mit SQLite. Ein zweiter Container bekommt `NUL` nicht.
+- **Angriffe** nach der Freigabe von `NUL`: alle Pflichtfälle scheitern im Container. Dazu gehören Netz, Lesen und Schreiben
+  außerhalb, Toolchain, fremder Prozess, Pipe des Brokers, Lösen aus dem Job, WMI, Aufgabenplanung, Autostart und Rechte von `NUL`.
+- **Grenzen:** Zeit, Prozesse, Speicher und Platte gelten auch für Kinder.
+- **Läuft nicht:** Git, clippy, ninja, cmake mit MSVC, Windows PowerShell 5.1.
+
+**Nicht belegt:** Verhalten auf dem Zielrechner; ob die Freigabe von `NUL` einen Neustart übersteht; IPv6 ins Internet (der
+CI-Rechner hat keines); Links und Abzweigungen, die ein Skript in der Kopie anlegt; Nutzen mit einem Modell.
+
+### Folgen
+
+- **Schwächer:** Im Container laufen beliebige Programme, auch vom Modell geschriebene, und sie dürfen weitere starten. Ein
+  Fehler in Windows selbst wäre leichter erreichbar. Die Grenze ist dann allein der Container mit dem Job Object.
+- **Gefälschter Erfolg** bleibt möglich, wenn das Modell Tests ändert. Der Bericht macht es sichtbar und verhindert es nicht.
+- **Prozessgrenze:** Sie wirkte in allen vier Messläufen, aber in zweien fehlte die Meldung des Kerns. Kein Teil von Proxy darf aus
+  der fehlenden Meldung schließen, dass die Grenze nicht erreicht wurde.
+- **Eigene Nachbauten:** An der Rust-Einzelschrittkette (ADR-046, ADR-047) entsteht nichts Neues. Ob sie entfällt, wird erst
+  nach der Vergleichsmessung entschieden.
+
+### Verworfen
+
+- **Kindersperre lockern statt eines zweiten Profils:** Der heutige Nachweis würde schwächer.
+- **Allowlist für Kindprozesse:** Bauskripte und eigene Programme haben keine festen Namen, und die Torwache aus ADR-012 erkannte
+  Fluchten nicht zuverlässig.
+- **Rückfrage je Kommando:** Bei Dutzenden Aufrufen je Auftrag würde ohne Prüfung zugestimmt.
+- **`NUL` für alle AppContainer freigeben:** breiter als nötig, die enge Freigabe reicht.
+- **Eingeschränktes Token wie bei Codex:** nicht gemessen. Es bleibt der Ausweichweg, falls der Container auf dem Zielrechner
+  nicht trägt.
+
+### Nachtrag vom 31.12.2026: Arbeitskopien getrennt, Paketordner geleert
+
+Anlass: Nach der ersten Umsetzung konnte ein Skript in jede Arbeitskopie im selben Basisordner schreiben, und ein großer Rest im
+Paketordner des Containers beendete jeden weiteren Lauf. Auftrag vom 31.12.2026, 11:19 UTC (Karte „Abnehmen, zwei Lücken schließen“).
+
+- **Kennung je Arbeitskopie.** Punkt 1 sagt „ohne Fähigkeiten“. Im Profil `shell` trägt der Container jetzt genau eine: die Kennung
+  seiner Arbeitskopie, eine SID, die der Broker aus der `kopie_id` ableitet. Windows verbindet mit ihr kein Recht. Sie öffnet nur
+  Ordner, deren Rechte sie nennen. `nachweis` läuft weiter ohne Fähigkeiten.
+- **Der Broker ändert weiterhin keine Rechte.** Proxy legt jede Arbeitskopie mit den passenden Rechten an. Der Broker prüft sie vor
+  dem Start und lehnt eine Kopie ab, die einem anderen Container oder allen offen steht.
+- **Paketordner.** Der Broker leert ihn vor und nach jedem Lauf, folgt keinem Link und stellt `Temp` wieder her. Er löscht nichts, wenn
+  der Ordner des Containers selbst durch einen Link ersetzt wurde; das gilt auch für `nachweis`.
+- **Verworfen:** Rechte je Lauf setzen und zurücknehmen (der Broker müsste Rechte ändern, ein Absturz ließe sie offen); ein Container
+  je Arbeitskopie (`NUL` bräuchte dann für jeden eine eigene Freigabe); nur eine Arbeitskopie zur Zeit (Punkt 7 braucht zwei).
+- **Grenzen:** Namen anderer Arbeitskopien bleiben sichtbar, wenn der Container den Basisordner auflisten darf. Ein Skript kann im
+  Paketordner einen Ordner mit gesperrten Rechten hinterlassen, den der Broker eventuell nicht löschen kann; dann startet nichts
+  mehr, bis der Nutzer ihn entfernt (nicht gemessen). Der Registry-Speicher des Containers wird nicht geprüft.
+
+### Bedingungen für die Umsetzung
+
+Jeder Schritt braucht eine eigene Freigabe.
+
+1. **Broker:** Alle heutigen Tests bestehen unverändert. Die Angriffe aus `shellprobe/` laufen als Tests gegen den echten Broker.
+   Neue Brokerversion und Garantietabelle je Profil.
+2. **Anbindung:** neue Angriffstests für Punkt 5, dazu je ein vollständiger Auftrag mit cmake und mit cargo in der CI.
+3. **Zielrechner:** Einrichtung von `NUL` und dieselben Angriffe auf dem Rechner des Nutzers.
+4. **Rücknahme:** Gelingt ein Angriff oder laufen cmake und cargo auf dem Zielrechner nicht, bleibt das Profil `shell` aus.
+   `nachweis` funktioniert ohne es weiter.
+
+## ADR-049: Goose nutzt die Projekt-Shell
+
+- **Status:** Entwurf freigegeben am 31.12.2026, 12:38 UTC (Karte „Freigeben und umsetzen“). Die Einstellung bleibt aus.
+  Zusammenführen und alles auf dem Zielrechner brauchen eine eigene Freigabe.
+- **Ändert:** ADR-018 (Sperre für `shell`) nur für das Werkzeug `proxy_shell__shell`; ADR-037 (Dateien mit Startwirkung) und ADR-025
+  UW-3 (Löschen ist ein Konflikt) nur für Aufträge mit Shell; ADR-019 um ein Rezept mit festem Prüfkommando.
+- **Kontext:** Der Broker startet seit ADR-048 Skripte im Profil `shell`. Der Abgleich lehnte solche Startzeilen ab, und Goose
+  kannte das Profil nicht.
+
+### Entscheidung
+
+1. **Einstellung `shell = an`.** Ohne sie ändert sich nichts. Mit ihr arbeitet jeder neue Auftrag in einer Arbeitskopie unter
+   `<shell.kopie_basis>\kopie_<UUID>`. `quelle` enthält die Projektdateien ohne Versionsverwaltung und ist der Arbeitsordner der
+   Goose-Sitzung. `bau` nimmt Bauausgaben auf und wird nie übernommen. Schritte laufen nacheinander.
+2. **Eine Freigabe für die Shell.** Sie steht mit Arbeitsplan und Prüfplan in einer Frage und ist an den SHA-256 einer festen
+   Angabe gebunden: Auftrag, Projektordner, Grenzen, Zahl der Aufrufe (höchstens 200), Ablauf (höchstens 24 Stunden), Konfiguration
+   des Brokers und die Programme direkt in den Ordnern aus `shell.pfade`. Weicht etwas davon ab, startet nichts.
+3. **Jedes Kommando ist ein eigener Task**, den das System aus dieser Freigabe zieht (`approval.shell_drawn`). Kommando, SHA-256 des
+   Skripts und Arbeitskopie stehen vor dem Start im Event Store. Der Abgleich verlangt, dass jede Startzeile im Journal dazu passt.
+4. **Shell und Dateiwerkzeuge nie zugleich.** Goose lässt alle Aufrufe einer Antwort prüfen, bevor der erste läuft. Ein Skript könnte
+   danach einen Ordner durch einen Link ersetzen. `shell` steht deshalb allein in einer Antwort, und bis alle Prozesse des Laufs beendet
+   sind, ist die Kopie für jedes andere Werkzeug gesperrt. Danach wird jeder Pfad neu geprüft.
+5. **Übernahme.** Proxy bestimmt die Liste der Dateien, prüft genau sie in einer frischen Kopie und übernimmt genau sie. Dateien mit
+   Startwirkung, vorhandene Skripte und Löschungen brauchen eine Zustimmung für die ganze Liste, gebunden an Namen und SHA-256. Programme,
+   Bibliotheken und Daten der Versionsverwaltung kommen nie ins Projekt. Ein Nein übernimmt nichts.
+6. **Nachweis.** Kommandos des Modells zählen nie. C und C++ behalten ihre Rezepte im Profil `nachweis`. Für cmake und cargo nennt der
+   Prüfplan (Version 7) ein festes Kommando, das im Profil `shell` läuft. Ein solcher Auftrag endet höchstens mit
+   `COMPLETED_WITH_WARNINGS`, und der Bericht nennt jede geänderte Test- und Baudatei.
+7. **Fehlt die Shell** (nicht eingerichtet, `NUL` nach einem Neustart nicht freigegeben), hält der Auftrag mit dem Grund an. Er läuft nicht
+   ohne Shell weiter.
+
+### Verworfen
+
+- Im Projekt selbst arbeiten; Baudateien ganz sperren (neue Dateien ließen sich nicht eintragen); Baudateien ohne Frage übernehmen (sie
+  laufen beim nächsten Bauen ungeschützt); jede Baudatei einzeln fragen; Dateiwerkzeuge durch Kommandos ersetzen.
+
+### Grenzen
+
+- cargo hat kein Netz. Fremde Pakete gehen nur mit einem Ordner `vendor` und passender Einstellung im Projekt.
+- Der Hash der Werkzeuge erfasst nur Programme direkt in `shell.pfade`. Der Container darf dort nur lesen.
+- Ein Modell kann Tests so ändern, dass sie immer bestehen. Der Bericht zeigt es, verhindert es nicht.

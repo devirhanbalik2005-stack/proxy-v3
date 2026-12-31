@@ -1,5 +1,7 @@
 # Migration eines psb/1-Journals nach psb/2
 
+Hinweis: psb/3 (ADR-048) benutzt dasselbe Journalformat wie psb/2. Ein psb/2-Journal braucht keine Migration.
+
 Stand: AP 3, F5. **Dieses Verfahren wurde nur mit Testdaten in der CI und im Modell ausgefuehrt.**
 Eine Migration des produktiven Journals auf dem Zielrechner ist **NICHT AUSGEFUEHRT** und braucht die
 ausdrueckliche Bestaetigung des Nutzers.

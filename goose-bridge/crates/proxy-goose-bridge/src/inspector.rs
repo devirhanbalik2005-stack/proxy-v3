@@ -70,7 +70,13 @@ impl Urteil {
 impl<F: FsCheck + Send + Sync + 'static> PolicyInspector<F> {
     /// Entscheidet über einen Aufruf und hält jede Entscheidung fest.
     /// `mit_schreiben`: Ein anderer Aufruf derselben Nachricht schreibt Dateien.
-    fn urteilen(&self, session_id: &str, anfrage: &ToolRequest, mit_schreiben: bool) -> Urteil {
+    fn urteilen(
+        &self,
+        session_id: &str,
+        anfrage: &ToolRequest,
+        mit_schreiben: bool,
+        shell_mit_anderen: bool,
+    ) -> Urteil {
         let goose = |werkzeug: &str| {
             json!({
                 "session_id": session_id,
@@ -98,6 +104,25 @@ impl<F: FsCheck + Send + Sync + 'static> PolicyInspector<F> {
                 goose(name),
             );
         };
+        // ADR-049: Neben einem Kommando läuft kein anderes Werkzeug, auch kein zweites Kommando
+        if shell_mit_anderen {
+            return self.gesperrt(
+                Some(&sitzung),
+                name,
+                crate::shell::GRUND_ALLEIN,
+                goose(name),
+            );
+        }
+        if name == crate::shell::WERKZEUG_VOLL
+            && !self.innen.strangpfade(&sitzung).is_some_and(|p| p.shell)
+        {
+            return self.gesperrt(
+                Some(&sitzung),
+                name,
+                crate::shell::GRUND_OHNE_KOPIE,
+                goose(name),
+            );
+        }
         let mut ablage = match self.innen.ablage.lock() {
             Ok(ablage) => ablage,
             Err(_) => return Urteil::nein("Event Store nicht verfügbar"),
@@ -282,11 +307,17 @@ impl<F: FsCheck + Send + Sync + 'static> ToolInspector for PolicyInspector<F> {
         let mit_schreiben = tool_requests
             .iter()
             .any(|a| a.tool_call.as_ref().is_ok_and(|c| schreibt(&c.name)));
+        let shell_mit_anderen = tool_requests.len() > 1
+            && tool_requests.iter().any(|a| {
+                a.tool_call
+                    .as_ref()
+                    .is_ok_and(|c| c.name == crate::shell::WERKZEUG_VOLL)
+            });
         Ok(tool_requests
             .iter()
             .map(|anfrage| {
                 let beginn = std::time::Instant::now();
-                let urteil = self.urteilen(session_id, anfrage, mit_schreiben);
+                let urteil = self.urteilen(session_id, anfrage, mit_schreiben, shell_mit_anderen);
                 // AP 4.L: nur Dauer und Ausgang; das Urteil steht schon fest
                 crate::spur::entscheidung(beginn, anfrage, urteil.erlaubt);
                 InspectionResult {

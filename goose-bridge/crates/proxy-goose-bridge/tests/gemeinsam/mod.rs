@@ -12,6 +12,7 @@ pub mod originalhilfe;
 pub mod pruefaufbau;
 pub mod schichthilfe;
 pub mod schnappschuss;
+pub mod shellhilfe;
 pub mod skriptserver;
 pub mod strangdateien;
 pub mod torlauf;

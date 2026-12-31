@@ -1,5 +1,5 @@
 //! End-to-End-Test des Prüfwegs für Rust (T-1b Schritt 2, ADR-047): Prüfplan mit Rezept für Rust <-> echter
-//! Broker 0.6.0 <-> AppContainer <-> `rustc` 1.95.0 mit Rust-Paket.
+//! Broker ab 0.6.0 <-> AppContainer <-> `rustc` 1.95.0 mit Rust-Paket.
 //!
 //! Läuft NUR in der Windows-CI (Workflow `Rust-Probe`, Job `pruefweg`) mit einem Wegwerf-AppContainer-Profil:
 //!
@@ -41,6 +41,7 @@ use proxy_sandbox::launcher::{Broker, BrokerStart, PipeTransport};
 use proxy_sandbox::protokoll::Programmname;
 use proxy_sandbox::prueflauf::{
     ausfuehren_mit, freigegebener_plan, Fristen, PruefErgebnis, PruefFehler, Prueflauf,
+    Werkzeugorte,
 };
 use proxy_sandbox::pruefplan::{
     BrokerBindung, PlanSprache, PlanZiel, Pruefplan, Rezept, PLAN_VERSION_RUST,
@@ -181,7 +182,10 @@ impl Aufbau {
             Fristen::default(),
             &AtomicBool::new(false),
             None,
-            Some(&self.ort),
+            Werkzeugorte {
+                rust: Some(&self.ort),
+                ..Default::default()
+            },
         )
     }
 

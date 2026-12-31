@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:proxy:psb:2",
-  "title": "psb/2 - Anfragen und Antworten zwischen Harness und Sandbox-Broker",
-  "description": "Dokumentation der Regeln aus PROTOCOL.md (psb/2). Durchgesetzt werden sie im Broker (Jansson + Schemapruefung in psb_nachricht.c) und im Harness (serde, crates/proxy-sandbox/src/protokoll.rs). Zusaetzlich zum Schema gilt: keine doppelten Schluessel, keine Zahlen mit Bruchteil oder Exponent, Nachricht hoechstens 65536 Bytes. Zusaetzlich: journal.n = 0 genau dann, wenn journal.sha256 aus 64 Nullen besteht; befund_sha256 = SHA-256 des kanonischen Befund-Textes (PROTOCOL.md Abschnitt 7). Nicht im Schema ausdrueckbar und nur im Code geprueft: proto_min <= proto_max mit 2 im Bereich, gueltiges UTF-8 ohne Surrogate und ohne \\u0000, BOM, Base64-Inhalt und offset <= gespeichert.",
+  "$id": "urn:proxy:psb:3",
+  "title": "psb/3 - Anfragen und Antworten zwischen Harness und Sandbox-Broker",
+  "description": "Dokumentation der Regeln aus PROTOCOL.md (psb/3). Durchgesetzt werden sie im Broker (Jansson + Schemapruefung in psb_nachricht.c) und im Harness (serde, crates/proxy-sandbox/src/protokoll.rs). Zusaetzlich zum Schema gilt: keine doppelten Schluessel, keine Zahlen mit Bruchteil oder Exponent, Nachricht hoechstens 65536 Bytes. Zusaetzlich: journal.n = 0 genau dann, wenn journal.sha256 aus 64 Nullen besteht; befund_sha256 = SHA-256 des kanonischen Befund-Textes (PROTOCOL.md Abschnitt 7). Nicht im Schema ausdrueckbar und nur im Code geprueft: proto_min <= proto_max mit 2 im Bereich, gueltiges UTF-8 ohne Surrogate und ohne \\u0000, BOM, Base64-Inhalt und offset <= gespeichert.",
   "oneOf": [
     {
       "$ref": "#/$defs/anfrage"
@@ -58,7 +58,7 @@
       ],
       "properties": {
         "v": {
-          "const": 2
+          "const": 3
         },
         "id": {
           "$ref": "#/$defs/id"
@@ -385,12 +385,54 @@
         }
       }
     },
+    "grenzen_shell": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "wandzeit_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        },
+        "cpu_ms": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 3600000
+        },
+        "prozesse": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 256
+        },
+        "speicher_prozess_mb": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65536
+        },
+        "speicher_job_mb": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 262144
+        }
+      }
+    },
     "args_start": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/args_start_nachweis"
+        },
+        {
+          "$ref": "#/$defs/args_start_shell"
+        }
+      ]
+    },
+    "args_start_nachweis": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "job_id",
         "approval_id",
+        "profil",
         "programm",
         "argv",
         "warten"
@@ -401,6 +443,9 @@
         },
         "approval_id": {
           "$ref": "#/$defs/approval_id"
+        },
+        "profil": {
+          "const": "nachweis"
         },
         "programm": {
           "$ref": "#/$defs/programm"
@@ -427,6 +472,48 @@
         },
         "umgebung": {
           "$ref": "#/$defs/umgebung"
+        }
+      }
+    },
+    "args_start_shell": {
+      "description": "ADR-048: Skript fuer cmd.exe in einer Arbeitskopie; Programm und Argumente bestimmt der Broker. Das dekodierte Skript hat 1..32768 Bytes und kein Nullbyte",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "job_id",
+        "approval_id",
+        "profil",
+        "kopie_id",
+        "skript_b64",
+        "warten"
+      ],
+      "properties": {
+        "job_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "approval_id": {
+          "$ref": "#/$defs/approval_id"
+        },
+        "profil": {
+          "const": "shell"
+        },
+        "kopie_id": {
+          "$ref": "#/$defs/job_id"
+        },
+        "skript_b64": {
+          "type": "string",
+          "minLength": 4,
+          "maxLength": 43692,
+          "pattern": "^[A-Za-z0-9+/]*={0,2}$"
+        },
+        "grenzen": {
+          "$ref": "#/$defs/grenzen_shell"
+        },
+        "warten": {
+          "enum": [
+            "hauptprozess",
+            "job"
+          ]
         }
       }
     },
@@ -475,7 +562,7 @@
         "offset": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 65536
+          "maximum": 1048576
         },
         "laenge": {
           "type": "integer",
@@ -523,7 +610,7 @@
       ],
       "properties": {
         "v": {
-          "const": 2
+          "const": 3
         },
         "id": {
           "type": "integer",
@@ -627,11 +714,12 @@
         "broker_id",
         "befund",
         "befund_sha256",
+        "shell",
         "programme"
       ],
       "properties": {
         "proto": {
-          "const": 2
+          "const": 3
         },
         "broker": {
           "type": "string",
@@ -660,6 +748,9 @@
         },
         "befund_sha256": {
           "$ref": "#/$defs/hex64"
+        },
+        "shell": {
+          "$ref": "#/$defs/shell"
         },
         "programme": {
           "type": "array",
@@ -840,7 +931,7 @@
         "ausgabe_gespeichert": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 65536
+          "maximum": 1048576
         },
         "ausgabe_gekuerzt": {
           "type": "boolean"
@@ -868,7 +959,7 @@
         "offset": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 65536
+          "maximum": 1048576
         },
         "daten_b64": {
           "type": "string",
@@ -878,7 +969,7 @@
         "gespeichert": {
           "type": "integer",
           "minimum": 0,
-          "maximum": 65536
+          "maximum": 1048576
         },
         "gekuerzt": {
           "type": "boolean"
@@ -1390,6 +1481,136 @@
         },
         "sha256": {
           "$ref": "#/$defs/hex64"
+        }
+      }
+    },
+    "shell": {
+      "description": "Zustand des Profils shell (ADR-048). Aus: grund nennt die Ursache, alle Grenzen 0",
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "verfuegbar",
+        "grund",
+        "grenzen"
+      ],
+      "oneOf": [
+        {
+          "properties": {
+            "verfuegbar": {
+              "const": true
+            },
+            "grund": {
+              "const": ""
+            },
+            "grenzen": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "wandzeit_ms",
+                "cpu_ms",
+                "prozesse",
+                "speicher_prozess_mb",
+                "speicher_job_mb",
+                "platte_mb",
+                "ausgabe_kb"
+              ],
+              "properties": {
+                "wandzeit_ms": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                },
+                "cpu_ms": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                },
+                "prozesse": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 256
+                },
+                "speicher_prozess_mb": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                },
+                "speicher_job_mb": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                },
+                "platte_mb": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 4294967295
+                },
+                "ausgabe_kb": {
+                  "type": "integer",
+                  "minimum": 1,
+                  "maximum": 1024
+                }
+              }
+            }
+          }
+        },
+        {
+          "properties": {
+            "verfuegbar": {
+              "const": false
+            },
+            "grund": {
+              "type": "string",
+              "pattern": "^[\\u0020-\\u007e]{1,200}$"
+            },
+            "grenzen": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "wandzeit_ms",
+                "cpu_ms",
+                "prozesse",
+                "speicher_prozess_mb",
+                "speicher_job_mb",
+                "platte_mb",
+                "ausgabe_kb"
+              ],
+              "properties": {
+                "wandzeit_ms": {
+                  "const": 0
+                },
+                "cpu_ms": {
+                  "const": 0
+                },
+                "prozesse": {
+                  "const": 0
+                },
+                "speicher_prozess_mb": {
+                  "const": 0
+                },
+                "speicher_job_mb": {
+                  "const": 0
+                },
+                "platte_mb": {
+                  "const": 0
+                },
+                "ausgabe_kb": {
+                  "const": 0
+                }
+              }
+            }
+          }
+        }
+      ],
+      "properties": {
+        "verfuegbar": {
+          "type": "boolean"
+        },
+        "grund": {
+          "type": "string"
+        },
+        "grenzen": {
+          "type": "object"
         }
       }
     }

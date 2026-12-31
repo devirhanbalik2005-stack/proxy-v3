@@ -774,3 +774,44 @@ fn dienste_schalten_das_skill_system_ab() {
     });
     assert!(!a.bridge.dienste(mit).skills);
 }
+
+/// ADR-049, Angriff 2: Neben `proxy_shell__shell` läuft in derselben Antwort nichts, auch kein zweites
+/// Kommando. Allein scheitert es hier nur daran, dass die Sitzung keine Arbeitskopie hat. Gegenprobe: Ohne
+/// Kommando daneben ist das Schreiben erlaubt.
+#[tokio::test]
+async fn shell_steht_allein() {
+    use proxy_goose_bridge::shell::{GRUND_ALLEIN, GRUND_OHNE_KOPIE, WERKZEUG_VOLL};
+    let regeln = gemeinsam::regeln().replace(
+        "\"write\", \"edit\"",
+        &format!("\"{WERKZEUG_VOLL}\", \"write\", \"edit\""),
+    );
+    let a = aufbau_mit(FakeFs::default(), &regeln);
+    let shell = |id: &str| anfrage(id, WERKZEUG_VOLL, json!({ "command": "dir" }));
+    let write = || anfrage("w", "write", json!({ "path": "src/a.c", "content": "" }));
+    let gruende = |r: &[goose::tool_inspection::InspectionResult]| {
+        r.iter().map(|x| x.reason.clone()).collect::<Vec<_>>()
+    };
+    for paar in [vec![shell("1"), write()], vec![shell("1"), shell("2")]] {
+        let r = pruefen(&a.bridge, "s1", &paar).await;
+        assert!(r.iter().all(|x| !erlaubt(x)));
+        assert!(
+            gruende(&r).iter().all(|g| g.contains(GRUND_ALLEIN)),
+            "{r:?}"
+        );
+    }
+    let r = pruefen(&a.bridge, "s1", &[shell("1")]).await;
+    assert!(
+        !erlaubt(&r[0]) && gruende(&r)[0].contains(GRUND_OHNE_KOPIE),
+        "{r:?}"
+    );
+    let r = pruefen(&a.bridge, "s1", &[write()]).await;
+    assert!(erlaubt(&r[0]), "{r:?}");
+    // Der nackte Name bleibt gesperrt, auch mit Regel
+    let r = pruefen(
+        &a.bridge,
+        "s1",
+        &[anfrage("n", "shell", json!({ "command": "dir" }))],
+    )
+    .await;
+    assert!(!erlaubt(&r[0]));
+}

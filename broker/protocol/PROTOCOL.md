@@ -1,10 +1,12 @@
-# psb/2 – Protokoll zwischen Rust-Harness und Sandbox-Broker
+# psb/3 – Protokoll zwischen Rust-Harness und Sandbox-Broker
 
-Stand: AP 3, S3-1 (psb/2). psb/2 ersetzt psb/1 vollstaendig; ein psb/1-Client wird mit `E_VERSION`
-abgelehnt (kein Downgrade). Verbindlich sind diese Beschreibung und die Beispieldateien unter
+Stand: ADR-048 (psb/3, Broker 0.7.0). psb/3 ersetzt psb/2 vollstaendig; ein Client mit psb/1 oder psb/2 wird mit
+`E_VERSION` abgelehnt (kein Downgrade). Neu gegenueber psb/2: jeder Startauftrag nennt sein Profil (`nachweis` oder
+`shell`, Abschnitt 8c), `hello` meldet den Zustand des Profils `shell`. Das Journalformat ist dasselbe wie bei psb/2
+(`genesis.proto` bleibt 2): ein vorhandenes Journal gilt ohne Migration weiter. Verbindlich sind diese Beschreibung und die Beispieldateien unter
 `beispiele/`; beide Seiten (C-Broker und Rust-Crate `proxy-sandbox`) pruefen sich in ihren Tests
 gegen dieselben Dateien (Anfragen der Rust-Kette in `beispiele/anfragen/gueltig_rust/`).
-`psb-v2.schema.json` beschreibt dieselben Regeln als JSON Schema
+`psb-v3.schema.json` beschreibt dieselben Regeln als JSON Schema
 (Dokumentation; die Durchsetzung geschieht im Code, siehe unten).
 
 ## 1. Transport
@@ -175,13 +177,16 @@ Gemeinsame Formate:
 ### hello
 
 ```json
-"args":{"proto_min":2,"proto_max":2,"client":"proxy-sandbox/0.2.0","token":"<64 Hex, klein>",
+"args":{"proto_min":3,"proto_max":3,"client":"proxy-sandbox/0.2.0","token":"<64 Hex, klein>",
         "anker":{"broker_id":"<32 Hex>","n":7,"sha256":"<64 Hex>"}}
-"result":{"proto":2,"broker":"0.6.0","konfig_sha256":"<64 Hex>","modus":"abgleich","broker_id":"<32 Hex>",
-          "befund":{...},"befund_sha256":"<64 Hex>","programme":["hallo"]}
+"result":{"proto":3,"broker":"0.7.0","konfig_sha256":"<64 Hex>","modus":"abgleich","broker_id":"<32 Hex>",
+          "befund":{...},"befund_sha256":"<64 Hex>",
+          "shell":{"verfuegbar":false,"grund":"nicht konfiguriert","grenzen":{"wandzeit_ms":0,"cpu_ms":0,"prozesse":0,
+                   "speicher_prozess_mb":0,"speicher_job_mb":0,"platte_mb":0,"ausgabe_kb":0}},
+          "programme":["hallo"]}
 ```
 
-* `proto_min` <= `proto_max`, beide 1..65535; 2 muss im Bereich liegen, sonst `E_VERSION`.
+* `proto_min` <= `proto_max`, beide 1..65535; 3 muss im Bereich liegen, sonst `E_VERSION`.
 * `client`: 1..64 druckbare ASCII-Zeichen.
 * `token`: der beim Start ueber stdin uebergebene Wert. Vergleich in konstanter Zeit.
   Falsch: `E_AUTH`, Broker beendet sich.
@@ -191,6 +196,9 @@ Gemeinsame Formate:
 * `broker_id`: Kennung des Journals aus der Genesis-Zeile, `-` ohne Journal oder bei psb/1-Journal.
 * `modus` `recovery`: zusaetzlich `"offener_job":"<job_id>","offener_zustand":"gestartet"|"beendet"`;
   in allen anderen Modi fehlen beide Felder.
+* `shell`: Zustand des Profils `shell` (Abschnitt 8c). `verfuegbar` `true`: `grund` ist leer, `grenzen` nennt die
+  Obergrenzen der Konfiguration, alle >= 1. `false`: `grund` nennt die Ursache (druckbares ASCII, 1..200 Zeichen), alle
+  Grenzen sind 0.
 * `programme`: Namen der Allowlist in der Reihenfolge der Konfiguration.
 
 ### journal_lesen
@@ -254,8 +262,12 @@ Gemeinsame Formate:
 
 ### start
 
+`profil` ist Pflicht: `nachweis` oder `shell`, jeder andere Wert und ein fehlendes Feld sind `E_SCHEMA`. Es gibt keine
+Vorgabe. Dieser Abschnitt beschreibt `nachweis`; fuer `shell` gilt Abschnitt 8c. Felder des einen Profils sind im anderen
+`E_SCHEMA`.
+
 ```json
-"args":{"job_id":"...","approval_id":"17","programm":"hallo","argv":["a","b"],
+"args":{"job_id":"...","approval_id":"17","profil":"nachweis","programm":"hallo","argv":["a","b"],
         "grenzen":{"wandzeit_ms":30000},"warten":"hauptprozess"}
 "result":{"job_id":"...","zustand":"laeuft"}
 ```
@@ -311,7 +323,7 @@ Gemeinsame Formate:
 | `prozesse_gesamt`, `abnormale_enden`, `wartefehler` | 0..4294967295 |
 | `cpu_grenze`, `prozess_grenze`, `speicher_grenze`, `restprozesse_beendet`, `alle_beendet` | bool |
 | `ausgabe_erzeugt` | Ganzzahl >= 0 (Bytes, die das Programm geschrieben hat) |
-| `ausgabe_gespeichert` | 0..65536 (Bytes, die der Broker haelt) |
+| `ausgabe_gespeichert` | 0..65536, im Profil `shell` 0..1048576 (Bytes, die der Broker haelt; immer der Anfang der Ausgabe) |
 | `ausgabe_gekuerzt` | bool |
 | `ausgabe_sha256` | 64 Hex, SHA-256 der gespeicherten Bytes |
 
@@ -322,7 +334,7 @@ Gemeinsame Formate:
 "result":{"job_id":"...","offset":0,"daten_b64":"...","gespeichert":12,"gekuerzt":false,"sha256":"<64 Hex>"}
 ```
 
-* Nur bei `beendet` (`E_STATE`). `offset` 0..65536, `laenge` 1..32768.
+* Nur bei `beendet` (`E_STATE`). `offset` 0..1048576, `laenge` 1..32768.
 * `offset` > `gespeichert`: `E_LIMIT`. Geliefert wird `min(laenge, gespeichert - offset)` Bytes, Base64
   (RFC 4648, mit `=`).
 
@@ -418,6 +430,57 @@ start            "args":{...,"programm":"rustc","kette_id":"<UUID>",
 * Journal: unveraendert. Die Zeile `start` nennt `rustc`; Art und Werte stehen dort nicht, sie gehoeren in den
   Event Store des Harness.
 
+## 8c. Profil `shell` (Broker 0.7.0; ADR-048)
+
+Ein Skript fuer `cmd.exe` mit erlaubten Kindprozessen, im selben AppContainer und im selben Job Object wie
+`nachweis`. Fuer `nachweis` aendert sich nichts: Kindprozesse bleiben dort gesperrt, Allowlist und Verbotsliste gelten weiter.
+
+```json
+start   "args":{"job_id":"<UUID>","approval_id":"17","profil":"shell","kopie_id":"<UUID>","skript_b64":"...",
+                "grenzen":{"wandzeit_ms":600000},"warten":"hauptprozess"}
+        "result":{"job_id":"...","zustand":"laeuft"}
+```
+
+* Programm und Argumente bestimmt der Broker: immer `cmd.exe` aus dem Systemordner von Windows mit `/d /c call <Skript>`.
+* `kopie_id`: Arbeitskopie `<shell.kopie_basis>\kopie_<kopie_id>`. Sie muss bestehen und darf kein Link sein (`E_PATH`). Der
+  Broker legt sie nicht an, leert sie nicht und loescht sie nicht. Waehrend des Laufs haelt er sie offen: niemand kann sie
+  umbenennen oder ersetzen.
+* Rechte der Arbeitskopie: Unter allen AppContainer-SIDs darf ihre DACL nur die **Kennung** dieser Kopie nennen, und sie muss
+  sie nennen (`E_PATH`). Die Kennung ist `S-1-15-3-1024-<w0>-...-<w7>`; `w0..w7` sind SHA-256 von
+  `proxy-psb-kopie-v1:<kopie_id>` (ASCII) als acht 32-Bit-Zahlen, niedrigstes Byte zuerst. Der Lauf traegt sie als einzige
+  Faehigkeit. Windows verbindet damit kein Recht; sie oeffnet nur Ordner, die sie nennen, also keine andere Arbeitskopie. Der
+  Broker aendert keine Rechte: wer die Kopie anlegt, setzt sie beim Anlegen (`proxy_sandbox::arbeitskopie::anlegen`). Dateien
+  muessen darin neu entstehen, denn eine hinein verschobene Datei behaelt ihre alten Rechte.
+* `skript_b64`: Inhalt der Skriptdatei, 1..32768 Bytes ohne Nullbyte (`E_SCHEMA`). Der Broker schreibt sie als `proxy.cmd` in
+  einen neuen Laufordner; Arbeitsordner des Skripts ist die Arbeitskopie. Der Inhalt wird nicht geprueft: was im Container
+  laufen darf, begrenzen Container und Job, nicht der Text.
+* `cd` mit einem absoluten Pfad scheitert im Skript mit „Access is denied“, solange der Container die Wurzel des Laufwerks
+  nicht auflisten darf. Relative Pfade und absolute Pfade in anderen Kommandos sind davon nicht betroffen.
+* `grenzen`: wie bei `nachweis`, aber mit den Obergrenzen aus `shell.*`; `prozesse` bis 256.
+* Umgebung: `LOCALAPPDATA`, `PATH` (`shell.pfade`, dahinter System32 und Windows), `SystemRoot`, `TEMP`, `TMP`. Nichts aus der
+  Umgebung des Harness.
+* Plattengrenze: zaehlt Arbeitskopie, Laufordner und den ganzen Paketordner des Containers (`Packages\<Name>`) samt Bestand.
+* Vor und nach jedem Lauf leert der Broker den Paketordner. Stehen bleiben nur die leeren Ordner, die Windows dort anlegt oder
+  vorsieht. Links darin entfernt er, ohne sie zu betreten. `<AC>\Temp` legt er neu an, wenn ein Skript den Ordner geloescht oder
+  ersetzt hat. Bleibt ein Rest, startet nichts mehr (`E_SETUP`).
+* `prozess_grenze` kann `false` sein, obwohl die Grenze wirkte: Windows stellt diese Meldung nicht zuverlaessig zu.
+* Endet das Skript, beendet der Broker alle uebrigen Prozesse (bei `"warten":"job"` wartet er auf sie). Danach leert er
+  `<AC>\Temp` und `arbeit_basis` vollstaendig.
+* Eine offene Kette schliesst `shell` aus (`E_STATE`). Es gibt weiterhin genau einen Slot.
+* Reihenfolge: Slot frei? -> `job_id` neu? -> Kette offen? (`E_STATE`) -> Profil verfuegbar? (`E_SETUP`, mit Grund) ->
+  Grenzen (`E_LIMIT`) -> Journal `start` -> Ordner und Arbeitskopie (`E_PATH`, `E_SETUP`) -> Start (`E_START`).
+
+Verfuegbar ist das Profil nur, wenn beim Start des Brokers alles davon zutrifft; sonst nennt `hello.shell.grund` die Ursache,
+und `nachweis` arbeitet weiter:
+
+1. Die Konfiguration enthaelt alle Schluessel `shell.*` (`include/sb_konfig.h`).
+2. `shell.kopie_basis` und jeder Ordner aus `shell.pfade` bestehen und sind keine Links; keiner davon gibt AppContainern
+   Schreibrechte. `shell.kopie_basis` liegt nicht im Paketordner des Containers, `arbeit_basis` dort hoechstens in `<AC>\Temp`.
+3. Eine Probe im Container (`cmd.exe` liest und schreibt `NUL`) gelingt. Dafuer braucht das Geraet `NUL` einen Eintrag fuer
+   genau die SID des Containers. Der Broker setzt ihn nicht. Windows vergisst ihn beim Neustart.
+
+Darf der Container `shell.kopie_basis` auflisten, sieht ein Skript die Namen anderer Arbeitskopien, nicht ihren Inhalt.
+
 ## 9. Verbindungsverlust (PE-2)
 
 Trennt der Client die Verbindung (oder schreibt der Broker vergeblich), waehrend ein Auftrag laeuft,
@@ -430,8 +493,8 @@ Datei `<zustand_basis>\jobs.log`, nur Anhaengen. Eine Zeile je Ereignis, kompakt
 Zeilenende `\n`:
 
 ```json
-{"n":1,"vor":"000...000","zeit":"2026-12-08T00:00:00.000Z","art":"genesis","proto":2,"broker_id":"<32 Hex>","approval_id":"9","nonce":"<32 Hex>","befund_sha256":"...","konfig_sha256":"...","broker":"0.6.0","vorgaenger_n":0,"vorgaenger_sha256":"000...000"}
-{"n":2,"vor":"<sha256 der Zeile 1>","zeit":"...","art":"oeffnen","konfig_sha256":"...","broker":"0.6.0"}
+{"n":1,"vor":"000...000","zeit":"2026-12-08T00:00:00.000Z","art":"genesis","proto":2,"broker_id":"<32 Hex>","approval_id":"9","nonce":"<32 Hex>","befund_sha256":"...","konfig_sha256":"...","broker":"0.7.0","vorgaenger_n":0,"vorgaenger_sha256":"000...000"}
+{"n":2,"vor":"<sha256 der Zeile 1>","zeit":"...","art":"oeffnen","konfig_sha256":"...","broker":"0.7.0"}
 {"n":3,"vor":"...","zeit":"...","art":"start","job_id":"...","approval_id":"17","programm":"hallo","warten":"hauptprozess"}
 {"n":4,"vor":"...","zeit":"...","art":"ende","job_id":"...","ende":"normal","abbruch":"keiner","exit_code":0,"ausgabe_sha256":"..."}
 {"n":5,"vor":"...","zeit":"...","art":"release","job_id":"..."}
@@ -440,11 +503,13 @@ Zeilenende `\n`:
 ```
 
 * `vor` ist der SHA-256 der vorigen Zeile (ohne `\n`), bei Zeile 1 64 Nullen; `n` zaehlt lueckenlos.
+* Im Profil `shell` nennt `start` `"programm":"cmd"` und nach `warten` zusaetzlich `"profil":"shell"`, `"kopie_id"` und
+  `"skript_sha256"` (SHA-256 der Skriptdatei). Zeilen des Profils `nachweis` sind dieselben wie bei psb/2, ohne `profil`.
 * `start` wird geschrieben und auf die Platte gebracht, **bevor** der Prozess entsteht.
 * `ende.ende` kennt zusaetzlich `startfehler` (Start gescheitert, es lief kein Prozess).
 * Scheitert das Schreiben einer Zeile, beendet sich der Broker (`E_INTERNAL`): der Zustand der Datei
   ist dann unbekannt. Laufende Prozesse beendet `KILL_ON_JOB_CLOSE`.
-* Zeile 1 ist immer `genesis` (psb/2); `genesis` kommt nur in Zeile 1 vor. Ein Journal mit `oeffnen`
+* Zeile 1 ist immer `genesis` (Journalformat 2, `proto` 2, auch mit psb/3); `genesis` kommt nur in Zeile 1 vor. Ein Journal mit `oeffnen`
   in Zeile 1 ist ein psb/1-Journal: Integritaetsmodus `journal_v1`, nur Migration ueber `journal_anlegen`.
 * Der Broker legt `jobs.log` nie selbst an (`OPEN_EXISTING`); nur `journal_anlegen` erzeugt es.
 * Eine Sperrdatei `broker.lock` verhindert zwei Broker auf demselben Zustandsordner.

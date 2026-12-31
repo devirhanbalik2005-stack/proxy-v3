@@ -1063,7 +1063,7 @@ mod tests {
             let mut a = Action::new(Principal::Agent("coder".into()), Write);
             a.path = Some(pfad.to_owned());
             a.task_state = Some(zustand.to_owned());
-            let d = entscheiden(e, s, &a, kopie);
+            let d = entscheiden(e, s, &a, kopie, false);
             (d.effect, d.reason)
         };
         let (deny, frage) = (Effect::Deny, Effect::RequireApproval);
@@ -1106,9 +1106,12 @@ mod tests {
         // Sind die Bereiche des Auftrags nicht lesbar, ist auch Lesen gesperrt
         let mut a = Action::new(Principal::Agent("coder".into()), Read);
         a.path = Some(ziel.to_owned());
-        let d = entscheiden(&offen, &Schutz::Laufwerk(None), &a, None);
+        let d = entscheiden(&offen, &Schutz::Laufwerk(None), &a, None, false);
         assert_eq!((d.effect, d.reason.as_str()), (deny, GRUND_FREMD));
-        assert_eq!(entscheiden(&offen, &nichts, &a, None).effect, Effect::Allow);
+        assert_eq!(
+            entscheiden(&offen, &nichts, &a, None, false).effect,
+            Effect::Allow
+        );
     }
 
     /// Was dem Menschen nicht richtig gezeigt werden kann, wird nicht gefragt.

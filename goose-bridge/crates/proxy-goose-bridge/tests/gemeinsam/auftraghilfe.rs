@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use proxy_goose_bridge::cli::{AbgeglichenerBroker, BrokerAngaben, BrokerQuelle};
-use proxy_goose_bridge::pruefung::{BrokerZugang, Verbindung};
+use proxy_goose_bridge::pruefung::{BrokerZugang, Shellzugang, Verbindung};
 use proxy_sandbox::abgleich::{verbinden, Lage};
 use proxy_sandbox::harness::SandboxDienst;
 use proxy_sandbox::pruefling::{PrueflingAblage, SpeicherAblage};
@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 
 use super::bestaetigung::{bestaetigen, rufen_mit_mensch};
 use super::pruefaufbau::{info, pruefling_modell, real, s};
+use super::shellhilfe::TestShell;
 use super::skriptserver::Chat;
 use super::zugaufbau::goose_ordner_setzen;
 use super::zughilfe::{pfad, profiltext, rufen};
@@ -106,12 +107,15 @@ pub struct Journalquelle {
     journal: Arc<Mutex<Option<Vec<String>>>>,
     /// Beim nächsten Start für einen Zug geht die Verbindung bei diesem Programmstart verloren.
     pub verloren_bei: Mutex<Option<usize>>,
+    /// ADR-049: Projekt-Shell des Brokers; ohne sie hat er keine.
+    pub shell: Mutex<Option<TestShell>>,
 }
 
 struct Heimkehrer {
     broker: TestBroker,
     ablage: SpeicherAblage,
     lage: Lage,
+    shell: Option<Shellzugang>,
     journal: Arc<Mutex<Option<Vec<String>>>>,
 }
 
@@ -131,6 +135,12 @@ impl BrokerZugang for Heimkehrer {
             info: info(),
             ablage: Some(&mut self.ablage as &mut dyn PrueflingAblage),
         })
+    }
+
+    fn shell(&self) -> Result<Shellzugang, String> {
+        self.shell
+            .clone()
+            .ok_or_else(|| "die Konfiguration nennt kein shell.kopie_basis".to_owned())
     }
 }
 
@@ -162,7 +172,12 @@ impl Journalquelle {
                 rot => rot,
             }
         }));
+        let shell = self.shell.lock().expect("shell").as_mut().map(|t| {
+            broker.shell = Some(t.modell());
+            t.zugang()
+        });
         let mut h = Heimkehrer {
+            shell,
             broker,
             ablage,
             lage: Lage::Bereit,

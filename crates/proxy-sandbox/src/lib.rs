@@ -1,8 +1,8 @@
 //! Proxy-Sandbox: Rust-Seite des Sandbox-Brokers (AP 3, Paket 3).
 //!
-//! - [`protokoll`]: psb/2-Nachrichten, streng geprüft (unbekannte Felder,
+//! - [`protokoll`]: psb/3-Nachrichten, streng geprüft (unbekannte Felder,
 //!   falsche Typen, Grenzen werden abgelehnt).
-//! - [`client`]: psb/2-Client über einen austauschbaren Transport.
+//! - [`client`]: psb/3-Client über einen austauschbaren Transport.
 //! - [`journal`]: Zeilen des Broker-Journals und ihre Hash-Kette.
 //! - [`abgleich`]: Anker im Event Store, Abgleich nach Neustart, gebundene Freigaben (S3-1).
 //! - [`ablage`]: Event Store fuer das Harness oeffnen (R-2): Rechte von Ordner und Datei,
@@ -32,12 +32,14 @@
 
 pub mod abgleich;
 pub mod ablage;
+pub mod arbeitskopie;
 pub mod client;
 pub mod diagnose;
 pub mod garantien;
 pub mod gcc;
 pub mod harness;
 pub mod journal;
+pub mod projektkopie;
 pub mod protokoll;
 pub mod prueflauf;
 pub mod pruefling;
@@ -46,6 +48,7 @@ pub mod rustkette;
 pub mod rustmeldung;
 pub mod rustpaket;
 pub mod rustprojekt;
+pub mod shelllauf;
 
 /// Modell des Brokers, nur fuer Tests (auch der Goose-Bridge ueber das Feature `testbroker`,
 /// ausschliesslich als dev-dependency).
