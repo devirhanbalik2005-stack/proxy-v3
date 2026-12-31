@@ -1,35 +1,274 @@
+# Paket fuer den Test der Projekt-Shell auf dem eigenen Rechner (ADR-048, ADR-049): bauen und mit genau diesen Dateien jeden
+# Schritt der Anleitung nachstellen, als gewoehnlicher Benutzer. Administratorrechte hat nur die Freigabe von NUL.
 name: Shell-Paket
 
 on:
+  workflow_dispatch:
   push:
     paths:
+      - "shelltest/**"
+      - "crates/proxy-sandbox/tests/e2e_shell.rs"
       - ".github/workflows/shell-paket.yml"
 
 permissions:
   contents: read
 
+concurrency:
+  group: shell-paket-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  ZIEL: x86_64-pc-windows-msvc
+  RUSTFLAGS: -C target-feature=+crt-static
+
 jobs:
-  quellen:
-    name: Werkzeugquellen (Namen und SHA-256)
+  klein:
+    name: Broker, Einrichtung und Angriffe bauen
     runs-on: windows-2025
-    timeout-minutes: 15
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
     steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install --profile minimal
+      - name: C-Programme mit statischer Laufzeit
+        run: |
+          cmake -S shelltest -B build -A x64 -DCMAKE_POLICY_DEFAULT_CMP0091=NEW `
+            -DCMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded -DJANSSON_STATIC_CRT=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build --config Release --target paket
+          exit $LASTEXITCODE
+      - name: Angriffstests
+        run: |
+          $json = cargo test -p proxy-sandbox --test e2e_shell --release --locked --no-run --target $env:ZIEL --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = $json | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'e2e_shell' -and $_.executable } |
+            Select-Object -Last 1 -ExpandProperty executable
+          New-Item -ItemType Directory aus | Out-Null
+          Copy-Item $exe aus\shelltest.exe
+          foreach ($n in 'proxy-shell-einrichten.exe', 'proxy-sandbox-broker.exe', 'angriff.exe', 'psb_testprog.exe') {
+            $f = @(Get-ChildItem -Recurse -File build -Filter $n)
+            if ($f.Count -ne 1) { throw "$n : $($f.Count) Dateien" }
+            Copy-Item $f[0].FullName aus
+          }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: teil-klein
+          path: aus
+          retention-days: 1
+          if-no-files-found: error
+
+  goose:
+    name: proxy-goose bauen
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - run: rustup toolchain install --profile minimal
+      - name: Goose holen (9cb35ed mit P-A, P-B, P-C)
+        run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
+      - name: Programm und E2E des Auftrags
+        working-directory: goose-bridge
+        run: |
+          cargo build -p proxy-goose-bridge --release --locked --target $env:ZIEL --bin proxy-goose
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $json = cargo test -p proxy-goose-bridge --test e2e_shell_auftrag --release --locked --no-run --target $env:ZIEL --message-format=json
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $exe = $json | ForEach-Object { $_ | ConvertFrom-Json } |
+            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'e2e_shell_auftrag' -and $_.executable } |
+            Select-Object -Last 1 -ExpandProperty executable
+          New-Item -ItemType Directory ..\aus | Out-Null
+          Copy-Item $exe ..\aus\auftragtest.exe
+          Copy-Item "target\$env:ZIEL\release\proxy-goose.exe" ..\aus
+      - uses: actions/upload-artifact@v7
+        with:
+          name: teil-goose
+          path: aus
+          retention-days: 1
+          if-no-files-found: error
+
+  paket:
+    name: Paket packen und Anleitung nachstellen
+    needs: [klein, goose]
+    runs-on: windows-2025
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      B: D:\ProxyShellTest
+      PAKET: D:\pc\proxy-shelltest
+      GCC: D:\pc\gcc-15.2.0-ucrt64
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/download-artifact@v7
+        with:
+          pattern: teil-*
+          path: teile
+          merge-multiple: true
       - uses: msys2/setup-msys2@v2
+        id: msys2
         with:
           msystem: UCRT64
           update: true
-      - shell: msys2 {0}
+          install: curl
+      - name: GCC 15.2.0-8 / binutils 2.45.1-1 wie auf dem Zielrechner (Signaturpruefung durch pacman)
+        shell: msys2 {0}
         run: |
-          pacman -Sw --noconfirm mingw-w64-ucrt-x86_64-make
-          sha256sum /var/cache/pacman/pkg/*ucrt-x86_64-make*
-          pacman -Si mingw-w64-ucrt-x86_64-make
-          tar -tf /var/cache/pacman/pkg/*ucrt-x86_64-make*.zst
-      - shell: powershell
+          set -euo pipefail
+          basis=https://repo.msys2.org/mingw/ucrt64
+          pakete="binutils-2.45.1-1 crt-13.0.0.r391.g848cce552-1 gcc-15.2.0-8 gcc-libs-15.2.0-8
+            gettext-runtime-0.26-2 gmp-6.3.0-2 headers-13.0.0.r391.g848cce552-1 isl-0.27-1
+            libiconv-1.18-1 libwinpthread-13.0.0.r391.g848cce552-1 mpc-1.3.1-2 mpfr-4.2.2-1
+            tzdata-2025c-1 windows-default-manifest-6.4-4 winpthreads-13.0.0.r391.g848cce552-1
+            zlib-1.3.1-1 zstd-1.5.7-1"
+          urls=""
+          for p in $pakete; do urls="$urls $basis/mingw-w64-ucrt-x86_64-$p-any.pkg.tar.zst"; done
+          pacman -U --noconfirm $urls
+      - name: Paket zusammenstellen
         run: |
-          $ProgressPreference = 'SilentlyContinue'
-          Invoke-WebRequest -UseBasicParsing https://cmake.org/files/v4.5/cmake-4.5.2-SHA-256.txt -OutFile s.txt
-          Select-String windows-x86_64 s.txt
-          Invoke-WebRequest -UseBasicParsing https://cmake.org/files/v4.5/cmake-4.5.2-windows-x86_64.zip -OutFile c.zip
-          Get-FileHash c.zip | Format-List
-          & "$env:SystemRoot\System32\tar.exe" --version
-          gcc --version; Get-ChildItem C:\mingw64\bin\mingw32-make.exe; & "$env:SystemRoot\System32\tar.exe" --help | Select-Object -Last 5
+          New-Item -ItemType Directory -Force $env:PAKET | Out-Null
+          Copy-Item teile\*.exe $env:PAKET -Exclude auftragtest.exe
+          Copy-Item shelltest\Shell-Test.ps1, shelltest\ANLEITUNG.md $env:PAKET
+          Copy-Item -Recurse shelltest\auftraege, shelltest\projekte $env:PAKET
+          Copy-Item -Recurse shellprobe\projekte\cmake, shellprobe\projekte\cargo "$env:PAKET\projekte"
+          Copy-Item goose-bridge\THIRD_PARTY_NOTICES.md "$env:PAKET\LIZENZEN-goose-bridge.md"
+          Copy-Item broker\third_party\jansson\LICENSE "$env:PAKET\LIZENZ-jansson.txt"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $dumpbin = & $vswhere -latest -products * -find 'VC\Tools\MSVC\**\bin\Hostx64\x64\dumpbin.exe' | Select-Object -First 1
+          $fehler = 0
+          foreach ($n in Get-ChildItem $env:PAKET -Filter *.exe) {
+            $aus = & $dumpbin /nologo /dependents $n.FullName
+            if ($LASTEXITCODE -ne 0) { throw "dumpbin $n" }
+            foreach ($d in $aus | ForEach-Object { if ($_ -match '^\s+(\S+\.dll)\s*$') { $Matches[1] } } | Sort-Object -Unique) {
+              $gut = $d -match '^(api-ms-win-core-|api-ms-win-security-|ext-ms-win-)' -or
+                ($d -notmatch '^(vcruntime|msvcp|ucrtbase|api-ms-win-crt-|concrt|vccorlib|libgcc|libstdc|libwinpthread)' -and
+                 (Test-Path "$env:SystemRoot\System32\$d"))
+              if (-not $gut) { $fehler++; "$($n.Name): $d NICHT ERLAUBT" }
+            }
+          }
+          if ($fehler -ne 0) { throw "$fehler unzulaessige DLL-Abhaengigkeiten" }
+          $kopf = @("# commit ${{ github.sha }}", "# ci-lauf ${{ github.run_id }} versuch ${{ github.run_attempt }}")
+          $zeilen = Get-ChildItem -Recurse -File $env:PAKET | Sort-Object FullName |
+            ForEach-Object { "$((Get-FileHash $_.FullName).Hash.ToLowerInvariant())  $($_.FullName.Substring($env:PAKET.Length + 1))" }
+          ($kopf + $zeilen) | Set-Content -Encoding ascii "$env:PAKET\SHA256SUMS.txt"
+          Get-Content "$env:PAKET\SHA256SUMS.txt"
+      - name: Rechner des Nutzers nachstellen (Benutzer ohne Administratorrechte, GCC, Downloads)
+        run: |
+          $ErrorActionPreference = 'Stop'
+          robocopy (Join-Path "${{ steps.msys2.outputs.msys2-location }}" 'ucrt64') $env:GCC /E /NFL /NDL /NJH /NJS /R:1 /W:1 /MT:16 | Out-Null
+          if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }
+          New-Item -ItemType Directory -Force D:\pc\downloads, D:\pc\aus, D:\pc\temp, $env:B, D:\ProxyShellProjekte | Out-Null
+          Copy-Item teile\auftragtest.exe D:\pc
+          $laden = Select-String -Path shelltest\Shell-Test.ps1 -Pattern "Quelle = '(https://[^']+)'" | ForEach-Object { $_.Matches[0].Groups[1].Value }
+          if ($laden.Count -ne 3) { throw 'Quellen' }
+          curl.exe -sSfL --retry 3 --parallel --remote-name-all --output-dir D:\pc\downloads @laden
+          if ($LASTEXITCODE -ne 0) { throw 'Herunterladen' }
+          # Kennwort nur fuer die Lebensdauer dieses Wegwerfrechners
+          $wort = 'Aa1!' + [guid]::NewGuid().ToString('N')
+          "::add-mask::$wort"
+          New-LocalUser -Name pc -Password (ConvertTo-SecureString $wort -AsPlainText -Force) | Out-Null
+          Add-LocalGroupMember -SID S-1-5-32-545 -Member pc
+          foreach ($o in 'D:\pc', $env:B, 'D:\ProxyShellProjekte') {
+            icacls $o /setowner pc /q | Out-Null
+            icacls $o /grant 'pc:(OI)(CI)F' /q | Out-Null
+          }
+          @'
+          param([Parameter(Mandatory)] [string] $Zeile, [int] $Erwartet = 0, [string] $Enthaelt = '')
+          $c = [pscredential]::new('pc', (ConvertTo-SecureString $env:PC_WORT -AsPlainText -Force))
+          $sid = (Get-LocalUser pc).SID.Value
+          $schluessel = "HKLM:\SOFTWARE\Microsoft\Windows NT\CurrentVersion\ProfileList\$sid"
+          if (-not (Test-Path $schluessel)) { Start-Process cmd.exe '/d /c exit 0' -Credential $c -LoadUserProfile -WorkingDirectory D:\pc -Wait }
+          $heim = (Get-ItemProperty $schluessel).ProfileImagePath
+          $aus = "D:\pc\aus\$([guid]::NewGuid().ToString('N')).txt"
+          $cmd = @('@echo off', 'set PSModulePath=', 'set PC_WORT=', 'set USERNAME=pc', "set USERPROFILE=$heim", "set APPDATA=$heim\AppData\Roaming",
+                   "set LOCALAPPDATA=$heim\AppData\Local", "set TEMP=$heim\AppData\Local\Temp", "set TMP=$heim\AppData\Local\Temp",
+                   'cd /d D:\pc\proxy-shelltest', "$Zeile > $aus 2>&1", 'exit /b %ERRORLEVEL%')
+          Set-Content -Encoding ascii D:\pc\lauf.cmd $cmd
+          Write-Host "[pc] $Zeile"
+          $p = Start-Process cmd.exe '/d /c D:\pc\lauf.cmd' -Credential $c -LoadUserProfile -WorkingDirectory D:\pc -PassThru
+          $null = $p.Handle
+          $p.WaitForExit()
+          $text = Get-Content -Raw $aus
+          Write-Host $text
+          if ($p.ExitCode -ne $Erwartet) { throw "Exit-Code $($p.ExitCode), erwartet $Erwartet" }
+          if ($Enthaelt -and $text -notmatch $Enthaelt) { throw "fehlt in der Ausgabe: $Enthaelt" }
+          '@ | Set-Content -Encoding utf8 pc.ps1
+          "PC_WORT=$wort" >> $env:GITHUB_ENV
+          "T=powershell.exe -NoProfile -ExecutionPolicy Bypass -File Shell-Test.ps1 -Basis $env:B -Downloads D:\pc\downloads -Gcc $env:GCC -Schritt" >> $env:GITHUB_ENV
+      - name: Pruefen, dazu Gegenproben (Administrator, veraenderte Datei, veraenderter Download)
+        run: |
+          .\pc.ps1 "$env:T Pruefen" -Enthaelt 'PRUEFEN ok'
+          powershell.exe -NoProfile -ExecutionPolicy Bypass -File "$env:PAKET\Shell-Test.ps1" -Schritt Pruefen
+          if ($LASTEXITCODE -ne 2) { throw "als Administrator: Exit-Code $LASTEXITCODE" }
+          foreach ($f in "$env:PAKET\auftraege\1-cmake.txt", 'D:\pc\downloads\mingw-w64-ucrt-x86_64-make-4.4.1-7-any.pkg.tar.zst') {
+            $alt = [IO.File]::ReadAllBytes($f)
+            [IO.File]::WriteAllBytes($f, $alt + [byte]32)
+            .\pc.ps1 "$env:T Pruefen" -Erwartet 2 -Enthaelt 'SHA-256 stimmt nicht'
+            [IO.File]::WriteAllBytes($f, $alt)
+          }
+      - name: Einrichten, zweimal
+        run: |
+          .\pc.ps1 "$env:T Einrichten" -Enthaelt 'EINRICHTEN ok'
+          .\pc.ps1 "$env:T Einrichten" -Enthaelt 'EINRICHTEN ok'
+          icacls $env:B; icacls "$env:B\kopien"; icacls "$env:B\werkzeuge"; icacls "$env:B\programme"; icacls "$env:B\arbeit"
+      - name: Ohne Freigabe von NUL keine Shell; freigeben kann nur der Administrator
+        run: |
+          $e = "$env:B\programme\proxy-shell-einrichten.exe"
+          .\pc.ps1 "$env:T Stand" -Erwartet 3 -Enthaelt 'STAND shell aus: .*NUL'
+          .\pc.ps1 "$e nul-freigeben" -Erwartet 1 -Enthaelt 'Administrator'
+          & $e nul-freigeben
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $e nul-freigeben
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          .\pc.ps1 "$env:T Stand" -Enthaelt 'STAND shell verfuegbar'
+      - name: Angriffe
+        run: |
+          .\pc.ps1 "$env:T Angriffe" -Enthaelt 'ANGRIFFE ok'
+      - name: Beispielprojekte und Einstellungen, Programme aus dem Paket
+        run: |
+          Set-Content -Encoding ascii D:\pc\profile.toml '# Platzhalter'
+          .\pc.ps1 "$env:T Projekte -Modellprofil D:\pc\profile.toml" -Enthaelt 'PROJEKTE ok'
+          $g = "$env:B\programme\proxy-goose.exe"
+          .\pc.ps1 "$g store anlegen --db %LOCALAPPDATA%\proxy-shelltest\ereignisse\events.db"
+          .\pc.ps1 "$g bereiche --einstellungen %LOCALAPPDATA%\proxy-shelltest\einstellungen.conf"
+      - name: Vollstaendige Auftraege mit der Konfiguration des Skripts (Skript-Server statt Modell)
+        run: |
+          $z = "set PSB_GCC_BROKER=$env:B\programme\proxy-sandbox-broker.exe& set PSB_SA_KONFIG=%LOCALAPPDATA%\proxy-shelltest\auftrag.conf& " +
+               "set PSB_SA_PRUEFLING=$env:B\werkzeuge\pruefling\pruefling.exe& set PSB_SA_KOPIEN=$env:B\kopien& set PSB_SA_VORLAGEN=$env:PAKET\projekte& " +
+               'set RUST_MIN_STACK=8388608& D:\pc\auftragtest.exe --ignored --test-threads=1 --nocapture'
+          .\pc.ps1 $z -Enthaelt 'SA-ENDE ok'
+      - name: Rueckbau
+        run: |
+          $e = "$env:B\programme\proxy-shell-einrichten.exe"
+          $aus = & $e nul-zuruecknehmen
+          if ($LASTEXITCODE -ne 0) { throw "$aus" }
+          $aus
+          $vorher = (Get-Content "$env:B\protokolle\nul-vorher.txt")[0] -replace '^RECHTE='
+          $nachher = @($aus | Where-Object { $_ -match '^NACHHER=' })[0] -replace '^NACHHER='
+          if ($vorher -ne $nachher) { throw "Rechte von NUL weichen ab: $vorher / $nachher" }
+          .\pc.ps1 "$env:T Stand" -Erwartet 3 -Enthaelt 'STAND shell aus: .*NUL'
+          .\pc.ps1 "$e container-entfernen" -Enthaelt 'entfernt'
+          .\pc.ps1 "$e container-zeigen" -Erwartet 3 -Enthaelt 'CONTAINER fehlt'
+          $rest = @(Get-ChildItem -Recurse -Force "$env:B\kopien")
+          if ($rest.Count -ne 0) { throw "Rest in kopien: $rest" }
+          Get-LocalUser pc | Out-Null
+      - uses: actions/upload-artifact@v7
+        with:
+          name: proxy-shelltest-${{ github.sha }}
+          path: ${{ env.PAKET }}
+          retention-days: 30
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: protokolle
+          path: |
+            D:\pc\aus
+            D:\ProxyShellTest\protokolle\*.txt
+          retention-days: 30

@@ -1,0 +1,1 @@
+Der Test ueber_einer_stunde schlägt fehl. Finde die Ursache und behebe den Fehler in der Funktion. Ändere die vorhandenen Tests nicht.

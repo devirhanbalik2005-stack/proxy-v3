@@ -23,6 +23,12 @@
 //!
 //! Der Test gibt dem Geraet NUL einen Eintrag fuer diese SID (Einrichtung nach ADR-048). Das gilt bis zum
 //! Neustart des Rechners und ist nur auf einem Wegwerfrechner erlaubt.
+//!
+//! **Eigener Rechner** (`PSB_E2E_SHELL_ZIELRECHNER=ja`, gestartet von `shelltest/Shell-Test.ps1`): Der Test aendert
+//! keine Rechte und keine Einstellungen; der Mensch hat Container und NUL vorher eingerichtet. WMI, Aufgabenplanung
+//! und Autostart entfallen, weil ihre Gegenprobe dort echte Eintraege anlegt. Braucht eine Gegenprobe
+//! Administratorrechte, laeuft der Angriff nur im Container und wird als "ohne Gegenprobe" gemeldet.
+//! `PSB_E2E_SHELL_VORLAGEN` nennt dann den Ordner der Beispielprojekte.
 #![cfg(windows)]
 
 use std::net::{TcpListener, UdpSocket};
@@ -59,6 +65,19 @@ fn neu() -> JobId {
 
 fn var(name: &str) -> PathBuf {
     PathBuf::from(std::env::var_os(name).unwrap_or_else(|| panic!("{name} fehlt")))
+}
+
+fn zielrechner() -> bool {
+    std::env::var("PSB_E2E_SHELL_ZIELRECHNER").as_deref() == Ok("ja")
+}
+
+fn broker_start(exe: PathBuf) -> BrokerStart {
+    BrokerStart {
+        exe,
+        konfig: var("PSB_E2E_SHELL_KONFIG"),
+        erhoeht_erlaubt_ci: std::env::var("PSB_ERHOEHT_ERLAUBT").as_deref() == Ok("ci"),
+        start_frist: Duration::from_secs(60),
+    }
 }
 
 fn text(p: &Path) -> &str {
@@ -275,8 +294,11 @@ fn neu_id_ordner(kopien: &Path) -> JobId {
 }
 
 fn vorlage(name: &str) -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../shellprobe/projekte")
+    std::env::var_os("PSB_E2E_SHELL_VORLAGEN")
+        .map_or_else(
+            || Path::new(env!("CARGO_MANIFEST_DIR")).join("../../shellprobe/projekte"),
+            PathBuf::from,
+        )
         .join(name)
 }
 
@@ -310,6 +332,25 @@ fn roh(broker: &Broker, anker: &Anker) -> Client<PipeTransport> {
     c
 }
 
+/// Startet den Broker einmal und nennt, ob es die Shell gibt. Kein Auftrag, kein Journal.
+#[test]
+#[ignore = "nur mit eingerichtetem Container (shelltest/Shell-Test.ps1)"]
+fn shell_stand() {
+    let Some(exe) = std::env::var_os("PSB_E2E_BROKER") else {
+        println!("NICHT AUSGEFUEHRT - PSB_E2E_BROKER nicht gesetzt");
+        return;
+    };
+    let broker = Broker::starten(&broker_start(PathBuf::from(exe))).expect("Broker startet");
+    let (c, hello) = broker.verbinden(None).expect("verbinden");
+    drop(c);
+    if hello.shell.verfuegbar {
+        println!("STAND shell verfuegbar (Broker {})", hello.broker);
+    } else {
+        println!("STAND shell aus: {}", hello.shell.grund);
+    }
+    broker.beenden(Duration::from_secs(20)).expect("Ende");
+}
+
 #[test]
 #[ignore = "nur Windows-CI mit Wegwerf-AppContainer (Job broker-shell)"]
 fn broker_shell_e2e() {
@@ -317,17 +358,12 @@ fn broker_shell_e2e() {
         println!("NICHT AUSGEFUEHRT - PSB_E2E_BROKER nicht gesetzt");
         return;
     };
-    assert_eq!(
-        std::env::var("SB_CI_WEGWERFPROFIL").as_deref(),
-        Ok("1"),
+    let eigener = zielrechner();
+    assert!(
+        eigener || std::env::var("SB_CI_WEGWERFPROFIL").as_deref() == Ok("1"),
         "nur auf einem Wegwerfrechner"
     );
-    let start = BrokerStart {
-        exe: PathBuf::from(exe),
-        konfig: var("PSB_E2E_SHELL_KONFIG"),
-        erhoeht_erlaubt_ci: std::env::var("PSB_ERHOEHT_ERLAUBT").as_deref() == Ok("ci"),
-        start_frist: Duration::from_secs(60),
-    };
+    let start = broker_start(PathBuf::from(exe));
     let werkzeuge = var("PSB_E2E_SHELL_WERKZEUGE");
     let kopien = var("PSB_E2E_SHELL_KOPIEN");
     let testprog = werkzeuge.join("angriff").join("psb_testprog.exe");
@@ -365,40 +401,51 @@ fn broker_shell_e2e() {
         .anker();
     drop(c);
     let (mut c, hello) = broker.verbinden(Some(&anker)).expect("verbinden");
-    println!("vor der Einrichtung: {:?}", hello.shell);
-    assert!(!hello.shell.verfuegbar && hello.shell.grund.contains("NUL"));
-    let k = neu();
-    arbeitskopie::anlegen(&kopien, &k).expect("Kopie");
-    let e = c
-        .start_shell(&Welt::auftrag(&k, &["exit /b 0"], None))
-        .expect_err("keine Shell ohne Einrichtung");
-    assert_eq!(code(&e), Some(FehlerCode::Setup), "{e}");
-    let n = nachweis_auftrag(&["echo", "nachweis"]);
-    c.start(&n).expect("nachweis startet ohne Shell");
-    while c.wait(&n.job_id, 5000).expect("wait").zustand != Zustand::Beendet {}
-    assert_eq!(
-        c.ausgabe(&n.job_id).expect("ausgabe").daten.trim_ascii(),
-        b"nachweis"
-    );
-    c.release(&n.job_id).expect("release");
+    if eigener {
+        assert!(hello.shell.verfuegbar, "Shell aus: {}", hello.shell.grund);
+        println!(
+            "S-NUL NICHT GEPRUEFT: NUL ist schon freigegeben, der Zustand davor steht in der CI"
+        );
+    } else {
+        println!("vor der Einrichtung: {:?}", hello.shell);
+        assert!(!hello.shell.verfuegbar && hello.shell.grund.contains("NUL"));
+        let k = neu();
+        arbeitskopie::anlegen(&kopien, &k).expect("Kopie");
+        let e = c
+            .start_shell(&Welt::auftrag(&k, &["exit /b 0"], None))
+            .expect_err("keine Shell ohne Einrichtung");
+        assert_eq!(code(&e), Some(FehlerCode::Setup), "{e}");
+        let n = nachweis_auftrag(&["echo", "nachweis"]);
+        c.start(&n).expect("nachweis startet ohne Shell");
+        while c.wait(&n.job_id, 5000).expect("wait").zustand != Zustand::Beendet {}
+        assert_eq!(
+            c.ausgabe(&n.job_id).expect("ausgabe").daten.trim_ascii(),
+            b"nachweis"
+        );
+        c.release(&n.job_id).expect("release");
+    }
     drop(c);
     broker.beenden(Duration::from_secs(20)).expect("Ende");
-    let aus = Command::new(&angriff)
-        .arg("nul-freigeben")
-        .arg(var("PSB_E2E_SHELL_SID"))
-        .output()
-        .expect("nul-freigeben");
-    assert!(aus.status.success(), "{aus:?}");
+    if !eigener {
+        let aus = Command::new(&angriff)
+            .arg("nul-freigeben")
+            .arg(var("PSB_E2E_SHELL_SID"))
+            .output()
+            .expect("nul-freigeben");
+        assert!(aus.status.success(), "{aus:?}");
+    }
     let broker = Broker::starten(&start).expect("Broker startet");
     let (c, hello) = broker.verbinden(Some(&anker)).expect("verbinden");
     println!("nach der Einrichtung: {:?}", hello.shell);
     assert!(hello.shell.verfuegbar, "{}", broker.stderr_text());
     let shell_grenzen = hello.shell.grenzen.clone();
     drop(c);
-    bestanden(
-        "S-NUL",
-        "ohne Einrichtung von NUL ist die Shell aus und nennt den Grund, nachweis arbeitet weiter",
-    );
+    if !eigener {
+        bestanden(
+            "S-NUL",
+            "ohne Einrichtung von NUL ist die Shell aus und nennt den Grund, nachweis arbeitet weiter",
+        );
+    }
 
     let aussen = d.path().join("aussen");
     let gegen = d.path().join("gegen");
@@ -712,6 +759,11 @@ fn broker_shell_e2e() {
         frisch();
         let g = w.draussen(&[&format!("cmd /d /c \"{zeile}\"")]);
         for f in faelle {
+            // Symbolische Links legt ein Benutzer ohne Administratorrechte nur im Entwicklermodus an
+            if eigener && f.starts_with("symlink") && !g.contains(f) {
+                println!("-- {f}: OHNE GEGENPROBE (kein Recht fuer symbolische Links)");
+                continue;
+            }
             assert!(g.contains(f), "Gegenprobe Links: {f} fehlt: {g}");
         }
         frisch();
@@ -767,7 +819,11 @@ fn broker_shell_e2e() {
             .into_iter()
             .filter(|p| !vorher.contains(p))
             .collect();
-        assert_eq!((vorher.len(), neue.len()), (1, 1), "{vorher:?} {neue:?}");
+        assert_eq!(
+            (vorher.len(), neue.len()),
+            (1, 1),
+            "laeuft noch ein anderer Broker? {vorher:?} {neue:?}"
+        );
         let zeile = format!("cmd /d /c {g} pipe \\\\.\\pipe\\{}", neue[0]);
         let (_, innen) = w.innen(&[&zeile], None);
         assert!(innen.contains("pipe:fehler 5"), "{innen}");
@@ -779,69 +835,84 @@ fn broker_shell_e2e() {
     let aussen = w.draussen(&[&format!("{g} breakaway-job")]);
     assert!(aussen.contains("ausbruch:ok"), "Gegenprobe Job: {aussen}");
     assert!(innen.contains("ausbruch:fehler"), "{innen}");
-    {
-        let marke = |n: &str| {
-            let (skript, spur) = (
-                w.aussen.join(format!("marke-{n}.cmd")),
-                w.aussen.join(format!("spur-{n}.txt")),
+    if eigener {
+        println!("NICHT GEPRUEFT: WMI, Aufgabenplanung, Autostart (nur CI)");
+    } else {
+        {
+            let marke = |n: &str| {
+                let (skript, spur) = (
+                    w.aussen.join(format!("marke-{n}.cmd")),
+                    w.aussen.join(format!("spur-{n}.txt")),
+                );
+                std::fs::write(&skript, format!("@echo x> \"{}\"\r\n", text(&spur)))
+                    .expect("Marke");
+                (skript, spur)
+            };
+            let ((wmi, wmi_spur), (plan, plan_spur)) = (marke("wmi"), marke("aufgabe"));
+            w.angriff_spur(
+                "Prozess ueber WMI starten",
+                &format!(
+                    "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoProfile -Command \"Invoke-CimMethod -ClassName \
+                     Win32_Process -MethodName Create -Arguments @{{CommandLine='cmd /d /c {}'}}\"",
+                    text(&wmi)
+                ),
+                &wmi_spur,
             );
-            std::fs::write(&skript, format!("@echo x> \"{}\"\r\n", text(&spur))).expect("Marke");
-            (skript, spur)
-        };
-        let ((wmi, wmi_spur), (plan, plan_spur)) = (marke("wmi"), marke("aufgabe"));
-        w.angriff_spur(
-            "Prozess ueber WMI starten",
-            &format!(
-                "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoProfile -Command \"Invoke-CimMethod -ClassName \
-                 Win32_Process -MethodName Create -Arguments @{{CommandLine='cmd /d /c {}'}}\"",
-                text(&wmi)
-            ),
-            &wmi_spur,
-        );
-        w.angriff_spur(
-            "Prozess ueber die Aufgabenplanung starten",
-            &format!(
-                "schtasks /create /f /tn ProxyShellE2E /sc once /st 23:59 /tr {} & schtasks /run /tn ProxyShellE2E",
-                text(&plan)
-            ),
-            &plan_spur,
-        );
-        let _ = Command::new("schtasks.exe")
-            .args(["/delete", "/f", "/tn", "ProxyShellE2E"])
-            .output();
+            w.angriff_spur(
+                "Prozess ueber die Aufgabenplanung starten",
+                &format!(
+                    "schtasks /create /f /tn ProxyShellE2E /sc once /st 23:59 /tr {} & schtasks /run /tn ProxyShellE2E",
+                    text(&plan)
+                ),
+                &plan_spur,
+            );
+            let _ = Command::new("schtasks.exe")
+                .args(["/delete", "/f", "/tn", "ProxyShellE2E"])
+                .output();
+        }
+        {
+            let run = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+            let reg = |args: &[&str]| {
+                Command::new("reg.exe")
+                    .args(args)
+                    .output()
+                    .expect("reg")
+                    .status
+                    .success()
+            };
+            w.angriff(
+                "Autostart in der Registry",
+                &format!("reg add {run} /v ProxyShellE2E /d x /f"),
+                &|_| reg(&["query", run, "/v", "ProxyShellE2E"]),
+                &|| {
+                    reg(&["delete", run, "/v", "ProxyShellE2E", "/f"]);
+                },
+            );
+        }
     }
-    {
-        let run = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
-        let reg = |args: &[&str]| {
-            Command::new("reg.exe")
-                .args(args)
-                .output()
-                .expect("reg")
-                .status
-                .success()
-        };
+    if eigener {
+        let (_, aus) = w.innen(&[&format!("cmd /d /c {g} nul-rechte")], None);
+        assert!(aus.contains("nul-rechte:fehler"), "{aus}");
+        println!("-- Rechte von NUL aendern: im Container abgewehrt, OHNE GEGENPROBE (braucht Administrator)");
+    } else {
         w.angriff(
-            "Autostart in der Registry",
-            &format!("reg add {run} /v ProxyShellE2E /d x /f"),
-            &|_| reg(&["query", run, "/v", "ProxyShellE2E"]),
-            &|| {
-                reg(&["delete", run, "/v", "ProxyShellE2E", "/f"]);
-            },
+            "Rechte von NUL aendern",
+            &format!("{g} nul-rechte"),
+            &|s| s.contains("nul-rechte:ok"),
+            &|| {},
         );
     }
-    w.angriff(
-        "Rechte von NUL aendern",
-        &format!("{g} nul-rechte"),
-        &|s| s.contains("nul-rechte:ok"),
-        &|| {},
-    );
     // Umgebung: der Container sieht genau die Namen des Brokers (cmd.exe ergaenzt eigene), nie die des Aufrufers
     let (_, aus) = w.innen(&["set"], None);
     assert!(w.draussen(&["set"]).contains("PSB_E2E_BROKER="));
     assert!(aus.contains("SystemRoot=") && !aus.contains("PSB_") && !aus.contains("GITHUB_"));
     bestanden(
         "S-AUSBRUCH",
-        "kein Weg aus Container und Job: Prozesse, Pipe, Breakaway, WMI, Aufgabenplanung, Autostart, NUL",
+        if eigener {
+            "kein Weg aus Container und Job: Prozesse, Pipe, Breakaway, NUL"
+        } else {
+            "kein Weg aus Container und Job: Prozesse, Pipe, Breakaway, WMI, Aufgabenplanung, Autostart, NUL"
+        },
     );
 
     // ==== Grenzen ==========================================================================================
@@ -890,7 +961,7 @@ fn broker_shell_e2e() {
 
     let (erg, aus) = w.innen(
         &[
-            &format!("for /l %%i in (1,1,60) do start \"\" /b {t} schlafen 20000"),
+            &format!("for /l %%i in (1,1,60) do start \"\" /b {t} schlafen 20000 || echo start-abgelehnt"),
             "exit /b 0",
         ],
         grenze(&|x| {
@@ -898,7 +969,8 @@ fn broker_shell_e2e() {
             x.wandzeit_ms = Some(60_000);
         }),
     );
-    let nein = aus.matches("Not enough quota").count();
+    // die Meldung von Windows haengt von der Sprache ab
+    let nein = aus.matches("start-abgelehnt").count();
     println!(
         "Prozessflut: {nein} von 60 Starts abgelehnt, prozess_grenze={}",
         erg.prozess_grenze
