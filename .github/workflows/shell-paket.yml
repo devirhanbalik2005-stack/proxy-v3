@@ -8,6 +8,7 @@ on:
     paths:
       - "shelltest/**"
       - "crates/proxy-sandbox/tests/e2e_shell.rs"
+      - "goose-bridge/crates/proxy-goose-bridge/tests/e2e_shell_auftrag.rs"
       - ".github/workflows/shell-paket.yml"
 
 permissions:
@@ -163,6 +164,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           robocopy (Join-Path "${{ steps.msys2.outputs.msys2-location }}" 'ucrt64') $env:GCC /E /NFL /NDL /NJH /NJS /R:1 /W:1 /MT:16 | Out-Null
           if ($LASTEXITCODE -ge 8) { throw "robocopy $LASTEXITCODE" }
+          Get-Partition -DriveLetter D -ErrorAction SilentlyContinue | Get-Disk -ErrorAction SilentlyContinue | Format-List FriendlyName, BusType, PartitionStyle
+          icacls D:\
           New-Item -ItemType Directory -Force D:\pc\downloads, D:\pc\aus, D:\pc\temp, $env:B, D:\ProxyShellProjekte | Out-Null
           Copy-Item teile\auftragtest.exe D:\pc
           $laden = Select-String -Path shelltest\Shell-Test.ps1 -Pattern "Quelle = '(https://[^']+)'" | ForEach-Object { $_.Matches[0].Groups[1].Value }

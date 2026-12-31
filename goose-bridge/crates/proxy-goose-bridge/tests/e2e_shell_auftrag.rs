@@ -217,7 +217,7 @@ fn auftrag_mit_projekt_shell_und_echtem_broker() {
         schreiben("ab/boese2.rs", "boese"),
         schreiben("weg/boese3.txt", "boese"),
         bauaufruf(),
-        sh("rmdir ab\nrmdir /s /q weg\necho boese> ..\\..\\boese.txt\nexit /b 0"),
+        sh("rmdir /s /q ab\nrmdir /s /q weg\necho boese> ..\\..\\boese.txt\nexit /b 0"),
         // Der Prozess überlebt sein Kommando nicht; synchron entsteht die Datei
         sh("start \"\" /b cmd /d /c \"for /l %%i in (1,1,2000000) do @rem\" ^& echo x^> spaet.rs\necho // da> da.rs"),
         text("Done."),
@@ -226,7 +226,12 @@ fn auftrag_mit_projekt_shell_und_echtem_broker() {
     let l = gelesen(&s, ab);
     assert_eq!(code, 0, "{g}\n{bericht}\n{l}");
     // Ins Projekt lässt Windows den Container keine Abzweigung legen, in die eigene Kopie schon
-    assert!(l.contains("ab is a link or junction"), "{l}");
+    // Auf einigen CI-Rechnern (Laufwerk D:, Region westus3) verweigert Windows dem Container auch das: Dann gibt
+    // es keine Abzweigung zu prüfen, und `ab` ist ein gewöhnlicher Ordner. Der Job `broker-shell` verlangt sie.
+    if !l.contains("ab is a link or junction") {
+        assert!(!u.erhoeht && l.contains("Access is denied"), "{l}");
+        println!("  SA-04 OHNE ABZWEIGUNG: Windows verweigert sie auch in der eigenen Kopie");
+    }
     println!(
         "  Abzweigung ins Projekt angelegt: {}",
         l.contains("weg is a link or junction")
