@@ -629,4 +629,189 @@ mod tests {
             assert!(!prueft_mit(nein), "{nein}");
         }
     }
+
+    struct Zugang {
+        broker: proxy_sandbox::testbroker::TestBroker,
+        shell: Shellzugang,
+    }
+
+    fn info() -> proxy_sandbox::harness::BrokerInfo {
+        proxy_sandbox::harness::BrokerInfo {
+            version: proxy_sandbox::testbroker::BROKER.into(),
+            konfig_sha256: "c".repeat(64),
+        }
+    }
+
+    impl crate::pruefung::BrokerZugang for Zugang {
+        fn verbinden(
+            &mut self,
+            _tm: &mut TaskManager,
+        ) -> Result<crate::pruefung::Verbindung<'_>, String> {
+            Ok(crate::pruefung::Verbindung {
+                programme: self.broker.programmnamen(),
+                dienst: &mut self.broker,
+                info: info(),
+                ablage: None,
+            })
+        }
+        fn shell(&self) -> Result<Shellzugang, String> {
+            Ok(self.shell.clone())
+        }
+    }
+
+    /// Angriff 4: Goose bricht das Kommando ab und ruft sofort ein Dateiwerkzeug auf. Über den Aufruf
+    /// entscheidet niemand, solange das Kommando noch läuft. Gegenprobe: Danach ist er erlaubt.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn dateiwerkzeug_wartet_auf_das_ende_des_kommandos() {
+        use goose::config::GooseMode;
+        use goose::conversation::message::ToolRequest;
+        use goose::tool_inspection::{InspectionAction, ToolInspector};
+        use proxy_sandbox::{abgleich, testbroker};
+        use proxy_tasks::{Principal, TransitionInput};
+        use std::sync::mpsc;
+
+        let d = tempfile::tempdir().expect("tempdir");
+        let wurzel = crate::projekt::echter_ordner(d.path()).expect("ordner");
+        let (proj, basis) = (wurzel.join("proj"), wurzel.join("kopien"));
+        for o in [&proj, &basis, &wurzel.join("db")] {
+            std::fs::create_dir(o).expect("mkdir");
+        }
+        std::fs::write(proj.join("a.rs"), "alt").expect("a");
+        let shell = Shellzugang {
+            ort: shelllauf::ShellOrt {
+                kopie_basis: basis,
+                pfade: Vec::new(),
+            },
+            grenzen: serde_json::from_value(json!({
+                "wandzeit_ms": 60000, "cpu_ms": 60000, "prozesse": 8, "speicher_prozess_mb": 256,
+                "speicher_job_mb": 512, "platte_mb": 64, "ausgabe_kb": 64 }))
+            .expect("grenzen"),
+            werkzeuge_sha256: "a".repeat(64),
+        };
+        let db = wurzel.join("db").join("events.db");
+        drop(proxy_sandbox::ablage::anlegen(&db).expect("anlegen"));
+        let mut ablage = proxy_sandbox::ablage::oeffnen(&db).expect("ablage");
+        let tm = ablage.tm();
+        let (sys, mensch) = (Principal::System, Principal::User("alice".into()));
+        let mut broker = testbroker::TestBroker::neu(None);
+        let abgleich::Lage::OhneJournal {
+            befund,
+            befund_sha256,
+        } = abgleich::verbinden(tm, &mut broker, testbroker::TOKEN).expect("abgleich")
+        else {
+            panic!("frisches Journal")
+        };
+        let f = abgleich::freigabe_anfordern(
+            tm,
+            &befund,
+            &befund_sha256,
+            abgleich::FreigabeArt::JournalGenesis,
+            Duration::from_secs(600),
+        )
+        .expect("anfordern");
+        tm.decide(f.id, true, &mensch).expect("erteilen");
+        abgleich::journal_anlegen(tm, &mut broker, f.id).expect("genesis");
+
+        tm.create("t1", "x", None, &[], &sys).expect("create");
+        let zu = |tm: &mut TaskManager, z, approval_id| {
+            let e = TransitionInput {
+                reason: "test".into(),
+                approval_id,
+                ..Default::default()
+            };
+            tm.transition("t1", z, e, &sys).expect("uebergang");
+        };
+        for z in [
+            TaskState::Analyzing,
+            TaskState::Planning,
+            TaskState::AwaitingApproval,
+        ] {
+            zu(tm, z, None);
+        }
+        let a = tm.request_approval("t1", "run", &sys).expect("anfrage");
+        tm.decide(a.id, true, &mensch).expect("ja");
+        zu(tm, TaskState::Ready, Some(a.id));
+        zu(tm, TaskState::Running, None);
+        let bis = tm.store().now_ms() + 60_000;
+        let ang = angabe("t1", &proj, 5, bis, &info().konfig_sha256, &shell).expect("angabe");
+        let a = tm.present_shell("t1", &ang, &sys).expect("vorlegen");
+        tm.decide(a.id, true, &mensch).expect("ja");
+
+        let p = proj.to_string_lossy();
+        let regeln = format!(
+            "version = 1\n[[rule]]\nid = \"d\"\neffect = \"allow\"\ncategories = [\"read\", \
+             \"write\"]\npaths = ['{p}']\n[[rule]]\nid = \"w\"\neffect = \"allow\"\ncategories = \
+             [\"mcp\"]\ntools = [\"write\"]\n"
+        );
+        let policy =
+            proxy_policy::Policy::from_toml(&regeln, proxy_policy::path::PathFlavor::native())
+                .expect("regeln");
+        let bridge = crate::Bridge::new(policy, proxy_policy::fs::RealFs, ablage).expect("bridge");
+        let sitzung = crate::Sitzung {
+            task_id: "t1".into(),
+            rolle: "coder".into(),
+            projekt: None,
+            arbeitsordner: proj,
+        };
+        let pfade =
+            crate::shellkopie::bereitstellen(&bridge, "t1", &sitzung, &shell.ort).expect("kopie");
+        let sitzung = crate::Sitzung {
+            arbeitsordner: pfade.kopie.clone(),
+            ..sitzung
+        };
+        bridge
+            .shellsitzung_anmelden("s1", sitzung, pfade)
+            .expect("anmelden");
+
+        let abbruch = Arc::new(AtomicBool::new(false));
+        let (laeuft, gestartet) = mpsc::channel::<()>();
+        let (weiter, warten) = mpsc::channel::<()>();
+        broker.shell = Some(Box::new(move |_| {
+            laeuft.send(()).expect("melden");
+            warten.recv().expect("weiter");
+            (0, Vec::new())
+        }));
+        let _pruefung = bridge.pruefung(
+            Box::new(Zugang { broker, shell }),
+            proxy_sandbox::prueflauf::Fristen::default(),
+        );
+        let dienst = dienst_fuer("s1").expect("dienst");
+        let kommando = tokio::task::spawn_blocking({
+            let abbruch = Arc::clone(&abbruch);
+            move || {
+                let k = Kommando {
+                    text: "dir".into(),
+                    frist_s: None,
+                };
+                dienst.shell("s1", "1", &k, &abbruch)
+            }
+        });
+        tokio::task::spawn_blocking(move || gestartet.recv())
+            .await
+            .expect("join")
+            .expect("Kommando läuft");
+        abbruch.store(true, Ordering::SeqCst);
+        let inspector = bridge.inspector();
+        let mut datei = tokio::spawn(async move {
+            let Value::Object(arg) = json!({ "path": "a.rs", "content": "neu" }) else {
+                unreachable!()
+            };
+            let anfrage = ToolRequest {
+                id: "2".into(),
+                tool_call: Ok(CallToolRequestParams::new("write").with_arguments(arg)),
+                metadata: None,
+                tool_meta: None,
+            };
+            inspector
+                .inspect("s1", &[anfrage], &[], GooseMode::Auto)
+                .await
+        });
+        let frueh = tokio::time::timeout(Duration::from_millis(300), &mut datei).await;
+        weiter.send(()).expect("Ende");
+        assert!(frueh.is_err(), "entschieden, während das Kommando lief");
+        let r = datei.await.expect("join").expect("inspect");
+        assert!(matches!(r[0].action, InspectionAction::Allow), "{r:?}");
+        let a = kommando.await.expect("join");
+        assert!(a.text.contains("command 1 of 5"), "{}", a.text);
+    }
 }
