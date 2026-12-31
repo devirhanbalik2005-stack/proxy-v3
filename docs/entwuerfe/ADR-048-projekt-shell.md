@@ -10,8 +10,8 @@
 - **Kontext:** cmake, make, ctest und cargo starten Kindprozesse und laufen deshalb heute nicht im Container. Proxy bildet
   einen Teil davon nach (ADR-015, ADR-046, ADR-047), kann aber keine Bauskripte, keine eigenen Makros und keine Tests in Rust
   ausführen. In der Messung K1 rief Goose mit eigener Shell in 2.428 Aufrufen 402-mal cargo oder rustc und 389-mal cmake, ctest
-  oder make auf. In den Aufgabengruppen A, B, C, E und F bestand kein Lauf ohne eigenes Bauen oder Testen. Das ist ein
-  Zusammenhang, kein Beweis, dass eine Shell die Erfolgsquote des Proxy hebt.
+  oder make auf. In den Aufgabengruppen A, B, C und E kamen alle 30 bestandenen Läufe mit eigenem Bauen oder Testen zustande. Das
+  ist ein Zusammenhang, kein Beweis, dass eine Shell die Erfolgsquote des Proxy hebt.
 
 ## Entscheidung
 
@@ -28,8 +28,8 @@
    Aufruf steht mit Kommando, Exitcode, Dauer und Hash der Ausgabe im Event Store.
 4. **Nur in einer Arbeitskopie.** Shell und Dateiwerkzeuge arbeiten in derselben Kopie, nie im Projekt. Sie liegt außerhalb
    des Event Store in einem eigenen Ordner und bleibt für die Dauer des Auftrags bestehen. `arbeit_basis` eignet sich dafür
-   nicht, weil der Broker diesen Ordner vor jedem Start leert. Bauausgaben liegen getrennt von den Quellen. `.git` wird wie bisher nicht
-   kopiert. Ins Projekt gelangen Dateien nur über die vorhandene Übernahme (ADR-025, ADR-037, ADR-038).
+   nicht, weil der Broker diesen Ordner vor jedem Start leert. Bauausgaben liegen getrennt von den Quellen. `.git` wird wie
+   bisher nicht kopiert. Ins Projekt gelangen Dateien nur über die vorhandene Übernahme (ADR-025, ADR-037, ADR-038).
 5. **Alles, was die Shell hinterlässt, ist fremd.** Ein Skript kann in der Kopie Links, Abzweigungen und Dateien anlegen.
    Dateiwerkzeuge und Übernahme prüfen deshalb jeden Pfad unmittelbar vor dem Zugriff, und zwar erst, wenn alle Prozesse des
    Laufs beendet sind.
@@ -66,7 +66,7 @@ CI, windows-2025, Kern des Brokers unverändert mit dem Testfeld für Kindprozes
 52862869275 (`5163509`), Testcode in `shellprobe/`.
 
 - **Läuft** mit `NUL` nur für die eigene SID: cmake mit MinGW Makefiles, gcc und ctest; cargo (gnu und msvc) mit Bauskript, eigenem
-  Makro und Tests; `cargo test` an `proxy-policy` mit SQLite. Ein zweiter Container bekommt `NUL` nicht.
+  Makro und Tests; die Bibliothekstests und Angriffsfälle von `proxy-policy` mit SQLite. Ein zweiter Container bekommt `NUL` nicht.
 - **Angriffe** nach der Freigabe von `NUL`: alle Pflichtfälle scheitern im Container. Dazu gehören Netz, Lesen und Schreiben
   außerhalb, Toolchain, fremder Prozess, Pipe des Brokers, Lösen aus dem Job, WMI, Aufgabenplanung, Autostart und Rechte von `NUL`.
 - **Grenzen:** Zeit, Prozesse, Speicher und Platte gelten auch für Kinder.
