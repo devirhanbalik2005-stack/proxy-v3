@@ -503,6 +503,8 @@ fn broker_shell_e2e() {
     let q = w.kopie_pfad(&k).join("rechnen.c");
     let alt = std::fs::read_to_string(&q).expect("rechnen.c");
     assert!(alt.contains("a + b"));
+    // mingw32-make vergleicht Zeiten auf ganze Sekunden: Eine Aenderung in derselben Sekunde wie der Bau saehe es nicht
+    std::thread::sleep(Duration::from_millis(1100));
     std::fs::write(&q, alt.replace("a + b", "a - b")).expect("rechnen.c");
     let (erg, aus) = w.in_kopie(&k, &bauen, None);
     assert_eq!((erg.ende, erg.exit_code), (Ende::Normal, 8));
