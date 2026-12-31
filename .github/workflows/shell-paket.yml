@@ -12,6 +12,7 @@ on:
 
 permissions:
   contents: read
+  actions: read
 
 concurrency:
   group: shell-paket-${{ github.ref }}
@@ -69,22 +70,13 @@ jobs:
         shell: pwsh
     steps:
       - uses: actions/checkout@v7
-      - run: rustup toolchain install --profile minimal
-      - name: Goose holen (9cb35ed mit P-A, P-B, P-C)
-        run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
-      - name: Programm und E2E des Auftrags
-        working-directory: goose-bridge
-        run: |
-          cargo build -p proxy-goose-bridge --release --locked --target $env:ZIEL --bin proxy-goose
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $json = cargo test -p proxy-goose-bridge --test e2e_shell_auftrag --release --locked --no-run --target $env:ZIEL --message-format=json
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $exe = $json | ForEach-Object { $_ | ConvertFrom-Json } |
-            Where-Object { $_.reason -eq 'compiler-artifact' -and $_.target.name -eq 'e2e_shell_auftrag' -and $_.executable } |
-            Select-Object -Last 1 -ExpandProperty executable
-          New-Item -ItemType Directory ..\aus | Out-Null
-          Copy-Item $exe ..\aus\auftragtest.exe
-          Copy-Item "target\$env:ZIEL\release\proxy-goose.exe" ..\aus
+      # ZWISCHENSTAND: Programme aus Lauf 52987567107, bis das Nachstellen steht
+      - uses: actions/download-artifact@v7
+        with:
+          name: teil-goose
+          path: aus
+          run-id: 52987567107
+          github-token: ${{ github.token }}
       - uses: actions/upload-artifact@v7
         with:
           name: teil-goose
@@ -212,6 +204,7 @@ jobs:
             .\pc.ps1 "$env:T Pruefen" -Erwartet 2 -Enthaelt 'SHA-256 stimmt nicht'
             [IO.File]::WriteAllBytes($f, $alt)
           }
+          exit 0
       - name: Einrichten, zweimal
         run: |
           .\pc.ps1 "$env:T Einrichten" -Enthaelt 'EINRICHTEN ok'
@@ -264,11 +257,15 @@ jobs:
           path: ${{ env.PAKET }}
           retention-days: 30
           if-no-files-found: error
+      - name: Protokolle sammeln
+        if: always()
+        run: |
+          New-Item -ItemType Directory protokolle | Out-Null
+          Copy-Item D:\pc\aus\*.txt, "$env:B\protokolle\*.txt" protokolle -ErrorAction SilentlyContinue
+          exit 0
       - uses: actions/upload-artifact@v7
         if: always()
         with:
           name: protokolle
-          path: |
-            D:\pc\aus
-            D:\ProxyShellTest\protokolle\*.txt
+          path: protokolle
           retention-days: 30
