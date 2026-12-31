@@ -821,6 +821,10 @@ static int ShellAuftragPruefen(const sb_konfig *k, const sb_auftrag *a, char *fe
         Meldung(fehler, fn, "Ausgabegrenze ausserhalb der Obergrenze");
         return 0;
     }
+    if (a->faehigkeit != NULL && !sb_faehigkeit_gueltig(a->faehigkeit)) {
+        Meldung(fehler, fn, "Faehigkeit ist keine Kennung einer Arbeitskopie");
+        return 0;
+    }
     if (a->cargo_pkg_version != NULL || a->cargo_manifest_dir != NULL) {
         Meldung(fehler, fn, "Umgebungswerte gibt es nur in der Rust-Kette");
         return 0;
@@ -851,7 +855,7 @@ int sb_auftrag_pruefen(const sb_konfig *k, const sb_auftrag *a, char *fehler, si
     } else if (a->profil != SB_PROFIL_NACHWEIS) {
         Meldung(fehler, fehler_n, "unbekanntes Profil");
         return 0;
-    } else if (a->ausgabe_grenze != 0 || a->shell_pfade != NULL || a->platte_auch != NULL) {
+    } else if (a->ausgabe_grenze != 0 || a->shell_pfade != NULL || a->platte_auch != NULL || a->faehigkeit != NULL) {
         Meldung(fehler, fehler_n, "Felder des Profils shell im Profil nachweis");
         return 0;
     }

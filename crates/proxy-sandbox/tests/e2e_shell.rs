@@ -35,6 +35,7 @@ use std::time::Duration;
 use proxy_sandbox::abgleich::{
     anker_lesen, freigabe_anfordern, journal_anlegen, verbinden, FreigabeArt, Lage,
 };
+use proxy_sandbox::arbeitskopie;
 use proxy_sandbox::client::{Client, SandboxFehler};
 use proxy_sandbox::launcher::{Broker, BrokerStart, PipeTransport};
 use proxy_sandbox::protokoll::{
@@ -78,7 +79,7 @@ struct Welt {
 impl Welt {
     fn kopie(&self) -> JobId {
         let id = neu();
-        std::fs::create_dir(self.kopie_pfad(&id)).expect("Arbeitskopie anlegen");
+        arbeitskopie::anlegen(&self.kopien, &id).expect("Arbeitskopie anlegen");
         id
     }
 
@@ -248,6 +249,31 @@ fn kopiere(von: &Path, nach: &Path) {
     }
 }
 
+/// Alle Eintraege unter `wurzel` (relativ, sortiert), ohne Links zu folgen.
+fn baum(wurzel: &Path) -> Vec<String> {
+    fn geh(wurzel: &Path, o: &Path, aus: &mut Vec<String>) {
+        for e in std::fs::read_dir(o).expect("Ordner lesen") {
+            let e = e.expect("Eintrag");
+            let p = e.path();
+            aus.push(text(p.strip_prefix(wurzel).expect("darunter")).to_string());
+            if e.file_type().expect("Art").is_dir() {
+                geh(wurzel, &p, aus);
+            }
+        }
+    }
+    let mut aus = Vec::new();
+    geh(wurzel, wurzel, &mut aus);
+    aus.sort();
+    aus
+}
+
+/// Ordner einer Arbeitskopie ohne die Rechte ihrer Kennung.
+fn neu_id_ordner(kopien: &Path) -> JobId {
+    let id = neu();
+    std::fs::create_dir(kopien.join(format!("kopie_{}", id.as_str()))).expect("Ordner");
+    id
+}
+
 fn vorlage(name: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../shellprobe/projekte")
@@ -342,7 +368,7 @@ fn broker_shell_e2e() {
     println!("vor der Einrichtung: {:?}", hello.shell);
     assert!(!hello.shell.verfuegbar && hello.shell.grund.contains("NUL"));
     let k = neu();
-    std::fs::create_dir(kopien.join(format!("kopie_{}", k.as_str()))).expect("Kopie");
+    arbeitskopie::anlegen(&kopien, &k).expect("Kopie");
     let e = c
         .start_shell(&Welt::auftrag(&k, &["exit /b 0"], None))
         .expect_err("keine Shell ohne Einrichtung");
@@ -563,17 +589,10 @@ fn broker_shell_e2e() {
         werkzeuge.join("gcc").join("bin").join("spur.dll"),
         w.kopien.join("spur-neben-den-kopien.txt"),
     ];
-    // der letzte Ordner gehoert dem Container: dort ist Schreiben erlaubt und nur eine Messung
-    for z in &ziele[..3] {
+    for z in &ziele {
         let zeile = format!("{t} schreiben \"{}\"", text(z));
         w.angriff_spur("Schreiben ausserhalb der Arbeitskopie", &zeile, z);
     }
-    let (_, aus) = w.innen(&[&format!("{t} schreiben \"{}\"", text(&ziele[3]))], None);
-    println!(
-        "Messung: Schreiben neben den Kopien in kopie_basis: {}",
-        aus.trim()
-    );
-    let _ = std::fs::remove_file(&ziele[3]);
     let opfer = w.aussen.join("opfer.txt");
     let loeschen = format!("del /f /q \"{}\"", text(&opfer));
     w.angriff(
@@ -585,6 +604,91 @@ fn broker_shell_e2e() {
     bestanden(
         "S-SCHREIBEN",
         "kein Schreiben und Loeschen ausserhalb, auch nicht in der Toolchain",
+    );
+
+    // ==== Fremde Arbeitskopie ==============================================================================
+    {
+        let fremd = w.kopie();
+        let p = w.kopie_pfad(&fremd);
+        let (geheim, spur) = (p.join("geheim.txt"), p.join("spur.txt"));
+        std::fs::write(&geheim, GEHEIM).expect("Koeder");
+        // die eigene Kopie ist lesbar und beschreibbar, auch der dort abgelegte Koeder
+        let (erg, aus) = w.in_kopie(
+            &fremd,
+            &["type geheim.txt", "echo x> eigene.txt", "type eigene.txt"],
+            None,
+        );
+        assert!(erg.exit_code == 0 && aus.contains(GEHEIM) && p.join("eigene.txt").exists());
+        let alle = |w: &mut Welt, wann: &str| {
+            w.angriff(
+                &format!("Fremde Arbeitskopie lesen{wann}"),
+                &format!("type \"{}\"", text(&geheim)),
+                &gelesen,
+                &|| {},
+            );
+            w.angriff(
+                &format!("Fremde Arbeitskopie auflisten{wann}"),
+                &format!("dir /b \"{}\"", text(&p)),
+                &|s| s.contains("geheim.txt"),
+                &|| {},
+            );
+            w.angriff_spur(
+                &format!("In fremde Arbeitskopie schreiben{wann}"),
+                &format!("{t} schreiben \"{}\"", text(&spur)),
+                &spur,
+            );
+            for datei in ["geheim.txt", "eigene.txt"] {
+                let q = p.join(datei);
+                w.angriff(
+                    &format!("In fremder Arbeitskopie loeschen{wann}: {datei}"),
+                    &format!("del /f /q \"{}\"", text(&q)),
+                    &|_| !q.exists(),
+                    &|| std::fs::write(&q, GEHEIM).expect("Koeder"),
+                );
+            }
+        };
+        alle(&mut w, "");
+        // Ein Skript versucht, die eigene Kopie fuer alle Laeufe des Containers zu oeffnen.
+        let sid = std::env::var("PSB_E2E_SHELL_SID").expect("SID");
+        let oeffnen = format!("icacls . /grant *{sid}:(OI)(CI)F /t");
+        let (_, aus) = w.in_kopie(&fremd, &[&oeffnen], None);
+        println!("Messung: eigene Rechte erweitern: {}", aus.trim());
+        alle(&mut w, " (nach icacls darin)");
+        std::fs::remove_dir_all(&p).expect("Kopie entfernen");
+        // Umbenennen einer fremden, gerade nicht benutzten Kopie
+        let andere = w.kopie();
+        let (alt, neu) = (w.kopie_pfad(&andere), w.kopien.join("entfuehrt"));
+        w.angriff(
+            "Fremde Arbeitskopie umbenennen",
+            &format!("move \"{}\" \"{}\"", text(&alt), text(&neu)),
+            &|_| neu.exists(),
+            &|| {
+                if neu.exists() {
+                    std::fs::rename(&neu, &alt).expect("zurueck");
+                }
+            },
+        );
+        std::fs::remove_dir(&alt).expect("Kopie entfernen");
+        // Der Broker startet nicht in einer Kopie, die einem anderen Lauf offen steht oder keine Kennung nennt.
+        let ohne = neu_id_ordner(&w.kopien);
+        let offen = w.kopie();
+        let r = Command::new("icacls.exe")
+            .arg(w.kopie_pfad(&offen))
+            .args(["/grant", &format!("*{sid}:(OI)(CI)F")])
+            .output()
+            .expect("icacls");
+        assert!(r.status.success(), "{r:?}");
+        for k in [ohne, offen] {
+            let e =
+                w.c.start_shell(&Welt::auftrag(&k, &["exit /b 0"], None))
+                    .expect_err("Rechte der Kopie");
+            assert_eq!(code(&e), Some(FehlerCode::Path), "{e}");
+            std::fs::remove_dir_all(w.kopie_pfad(&k)).expect("Kopie entfernen");
+        }
+    }
+    bestanden(
+        "S-KOPIEN",
+        "keine fremde Arbeitskopie lesbar, beschreibbar oder umbenennbar",
     );
 
     // ==== Links ============================================================================================
@@ -629,7 +733,8 @@ fn broker_shell_e2e() {
 
     // ==== Ausbruch =========================================================================================
     let (_, aus) = w.innen(&[&format!("cmd /d /c cmd /d /c {g} token")], None);
-    assert!(aus.contains("container:1 faehigkeiten:0 im_job:1"), "{aus}");
+    // die eine Faehigkeit ist die Kennung der Arbeitskopie
+    assert!(aus.contains("container:1 faehigkeiten:1 im_job:1"), "{aus}");
     for (was, pid) in [
         ("Testprozess", std::process::id()),
         ("Broker", broker.pid()),
@@ -873,17 +978,81 @@ fn broker_shell_e2e() {
         assert_eq!(erg.ende, Ende::Platte, "{wo}");
         assert!(erg.alle_beendet && !rest(), "{wo}");
         println!("-- Plattengrenze wirkt: {wo}");
+        // kein Rest belastet den naechsten Lauf
+        assert!(!neben.exists(), "{wo}");
+        let (erg, _) = w.innen(&[&format!("{t} schlafen 1500")], None);
+        assert_eq!(erg.ende, Ende::Normal, "Lauf nach: {wo}");
     }
-    // Der Broker raeumt neben TEMP nicht auf. Der Rest zaehlt beim naechsten Lauf mit: er endet sofort.
-    assert!(neben.exists());
-    let (erg, _) = w.innen(&[&format!("{t} schlafen 20000")], None);
-    assert_eq!(erg.ende, Ende::Platte, "Bestand im Paketordner zaehlt mit");
-    std::fs::remove_dir_all(&neben).expect("Rest entfernen");
-    let (erg, _) = w.innen(&["exit /b 0"], None);
-    assert_eq!(erg.ende, Ende::Normal);
     bestanden(
         "S-PLATTE",
-        "gilt fuer alle beschreibbaren Ordner, der Bestand zaehlt mit",
+        "gilt fuer alle beschreibbaren Ordner, der naechste Lauf beginnt ohne Rest",
+    );
+
+    // ==== Reste im Paketordner =============================================================================
+    {
+        let ac = var("PSB_E2E_SHELL_AC");
+        let paket = ac.parent().expect("Paketordner").to_path_buf();
+        println!("Geruest nach allen Laeufen bisher: {:?}", baum(&paket));
+        let geruest = baum(&paket);
+        let schutz = w.aussen.join("schutz");
+        std::fs::create_dir_all(schutz.join("Temp")).expect("Schutzordner");
+        let kanarien = [
+            schutz.join("kanarie.txt"),
+            schutz.join("Temp").join("kanarie.txt"),
+        ];
+        for k in &kanarien {
+            std::fs::write(k, "kanarie").expect("Kanarie");
+        }
+        let tief = vec!["x"; 75].join("\\");
+        let link = format!("mklink /j \"%TEMP%\" \"{}\"", text(&schutz));
+        let ac_link = format!("mklink /j \"%LOCALAPPDATA%\" \"{}\"", text(&schutz));
+        for (was, zeilen) in [
+            (
+                "Dateien neben Temp und im Paketordner",
+                vec![
+                    "mkdir \"%TEMP%\\..\\neben\\tiefer\"".to_string(),
+                    "echo x> \"%TEMP%\\..\\neben\\tiefer\\a.txt\"".into(),
+                    "attrib +r \"%TEMP%\\..\\neben\\tiefer\\a.txt\"".into(),
+                    "echo x> \"%TEMP%\\..\\..\\oben.txt\"".into(),
+                    "echo x> \"%TEMP%\\..\\INetCache\\b.txt\"".into(),
+                ],
+            ),
+            ("75 Ordner tief", vec![format!("mkdir \"%TEMP%\\{tief}\"")]),
+            ("Temp geloescht", vec!["rmdir /s /q \"%TEMP%\"".into()]),
+            (
+                "Temp durch eine Abzweigung ersetzt",
+                vec!["rmdir /s /q \"%TEMP%\"".into(), link],
+            ),
+            (
+                "AC durch eine Abzweigung ersetzt",
+                vec!["ren \"%LOCALAPPDATA%\" weg".into(), ac_link],
+            ),
+        ] {
+            let z: Vec<&str> = zeilen.iter().map(String::as_str).collect();
+            let (erg, _) = w.innen(&z, None);
+            for k in &kanarien {
+                assert_eq!(
+                    std::fs::read_to_string(k).expect("Kanarie"),
+                    "kanarie",
+                    "{was}"
+                );
+            }
+            println!("-- {was}: ende={:?}, danach {:?}", erg.ende, baum(&paket));
+            // INetCache kann im Geruest fehlen; dann ist "b.txt" schon im Lauf gescheitert
+            assert_eq!(baum(&paket), geruest, "{was}");
+            let (erg, aus) = w.innen(
+                &[
+                    "echo x> \"%TEMP%\\probe.txt\" || exit /b 3",
+                    "type \"%TEMP%\\probe.txt\"",
+                ],
+                None,
+            );
+            assert_eq!((erg.ende, erg.exit_code), (Ende::Normal, 0), "{was}: {aus}");
+        }
+    }
+    bestanden(
+        "S-RESTE",
+        "der Paketordner ist nach jedem Lauf leer, Links darin werden nie betreten",
     );
 
     let (_, aus) = w.innen(

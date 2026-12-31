@@ -500,7 +500,7 @@ int wmain(int argc, wchar_t **argv)
     /* ADR-048: erst hinter der Sperre, denn die Probe startet cmd.exe im Container. Scheitert etwas, bleibt nur
      * die Shell aus; das Profil nachweis arbeitet weiter. */
     if (!psb_win_shell_pruefen(&k, &kx, bk.shell.grund, sizeof bk.shell.grund) ||
-        !psb_win_aufraeumen(&k, &kx, NULL, bk.shell.grund, sizeof bk.shell.grund) ||
+        !psb_win_shell_aufraeumen(&k, &kx, 0, bk.shell.grund, sizeof bk.shell.grund) ||
         !psb_win_shell_probe(&k, &kx, bk.shell.grund, sizeof bk.shell.grund)) {
         if (k.shell.vorhanden) {
             Log("Profil shell aus: %s", bk.shell.grund);

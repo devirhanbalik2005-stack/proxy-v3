@@ -110,6 +110,9 @@ typedef struct {
     const wchar_t *shell_pfade;                 /* nur shell: Ordner fuer PATH, mit ';' getrennt */
     size_t ausgabe_grenze;                      /* 0 = SB_AUSGABE_GRENZE; mehr nur im Profil shell */
     const wchar_t *platte_auch;                 /* nur shell: weiterer Ordner, der zur Plattengrenze zaehlt */
+    /* nur shell: Kennung der Arbeitskopie als einzige Faehigkeit des Containers (S-1-15-3-1024-<8 Werte>); NULL = keine.
+     * Windows verbindet damit kein Recht: sie oeffnet nur Ordner, deren DACL genau diese SID nennt. */
+    PSID faehigkeit;
 } sb_auftrag;
 
 typedef struct {
@@ -150,7 +153,7 @@ int sb_belegung(const wchar_t *ordner, unsigned long long *summe);
  * Point zu folgen: Junctions, Symlinks und Mount Points werden als Eintrag geloescht, ihr Ziel bleibt
  * unberuehrt; harte Links verlieren nur diesen Namen; alternative Datenstroeme gehen mit der Datei.
  * Schreibgeschuetzte Eintraege werden trotzdem geloescht. ausser (darf NULL sein): ein direkter Eintrag
- * von ordner, der bleibt. Voraussetzung: kein Prozess des Containers laeuft mehr (keine Wettlaeufe).
+ * von ordner, der bleibt. Ordner unterhalb von 64 Ebenen werden dafuer nach oben verschoben. Voraussetzung: kein Prozess des Containers laeuft mehr (keine Wettlaeufe).
  * 1 = alles entfernt; 0 = Rest geblieben (fehler beschreibt den ersten). */
 int sb_baum_leeren(const wchar_t *ordner, const wchar_t *ausser, int selbst, char *fehler, size_t fehler_n);
 
@@ -196,6 +199,10 @@ HANDLE sb_job_erzeugen(const sb_auftrag *a);
 
 /* Grundwerte des PoC: 120 s Wandzeit, 60 s CPU, 8 Prozesse, 512 MB je Prozess, 1 GB je Job. */
 void sb_auftrag_grundwerte(sb_auftrag *a, const wchar_t *ordner);
+
+/* 1 = sid hat die Form S-1-15-3-1024-<8 Werte>, die der Broker fuer Arbeitskopien bildet. Damit ist jede Faehigkeit
+ * ausgeschlossen, an die Windows Rechte bindet und die eine kurze SID hat (S-1-15-3-1 ff., z. B. Netz). */
+int sb_faehigkeit_gueltig(PSID sid);
 
 /* Startet einen Auftrag. 1 = gestartet (*lauf gesetzt), 0 = Start gescheitert (Angaben in *e, *lauf
  * NULL). *e muss bis sb_lauf_warten dasselbe Objekt bleiben (die Ausgabe wird dorthin geschrieben). */

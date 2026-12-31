@@ -416,7 +416,8 @@ pub struct StartAuftrag {
 pub struct ShellAuftrag {
     pub job_id: JobId,
     pub approval_id: String,
-    /// Arbeitskopie `<shell.kopie_basis>\kopie_<id>`; das Harness legt sie vorher an.
+    /// Arbeitskopie `<shell.kopie_basis>\kopie_<id>`; das Harness legt sie vorher an
+    /// (`arbeitskopie::anlegen`), denn der Broker verlangt die Rechte der Kennung.
     pub kopie_id: JobId,
     /// Inhalt der Skriptdatei, 1 bis [`MAX_SKRIPT`] Bytes ohne Nullbyte.
     pub skript: Vec<u8>,

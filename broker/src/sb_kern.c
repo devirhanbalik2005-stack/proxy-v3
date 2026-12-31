@@ -542,12 +542,22 @@ static DWORD WINAPI LeserThread(LPVOID p)
     return 0;
 }
 
+int sb_faehigkeit_gueltig(PSID sid)
+{
+    static const SID_IDENTIFIER_AUTHORITY app = SECURITY_APP_PACKAGE_AUTHORITY;
+    return sid != NULL && IsValidSid(sid) &&
+           memcmp(GetSidIdentifierAuthority(sid)->Value, app.Value, sizeof app.Value) == 0 &&
+           *GetSidSubAuthorityCount(sid) == 10 && *GetSidSubAuthority(sid, 0) == 3 &&
+           *GetSidSubAuthority(sid, 1) == 1024;
+}
+
 /* PoC: ImContainerStarten, Z. 602. Startet angehalten, weist dem Job zu, setzt fort.
  * Befehlszeile und Umgebungsblock liegen je Aufruf auf dem Heap (B-2). */
 static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE job, HANDLE std_ein,
                               HANDLE std_aus, PROCESS_INFORMATION *pi, DWORD *fehler, const char **stelle)
 {
     SECURITY_CAPABILITIES sc;
+    SID_AND_ATTRIBUTES kennung;
     STARTUPINFOEXW si;
     SIZE_T groesse = 0;
     LPPROC_THREAD_ATTRIBUTE_LIST liste = NULL;
@@ -603,6 +613,12 @@ static int ImContainerStarten(const sb_kontext *k, const sb_auftrag *a, HANDLE j
     sc.AppContainerSid = k->sid;
     sc.Capabilities = NULL;        /* keine Faehigkeiten: kein Netz, keine Bibliotheken */
     sc.CapabilityCount = 0;
+    if (a->profil == SB_PROFIL_SHELL && a->faehigkeit != NULL) {
+        kennung.Sid = a->faehigkeit;   /* nur die Kennung der Arbeitskopie */
+        kennung.Attributes = SE_GROUP_ENABLED;
+        sc.Capabilities = &kennung;
+        sc.CapabilityCount = 1;
+    }
 
     InitializeProcThreadAttributeList(NULL, 3, 0, &groesse);
     liste = (LPPROC_THREAD_ATTRIBUTE_LIST)HeapAlloc(GetProcessHeap(), 0, groesse);
@@ -867,15 +883,39 @@ static int EintragLoeschen(const wchar_t *pfad, char *f, size_t fn)
     return 0;
 }
 
-static int Leeren(wchar_t *pfad, size_t len, int tiefe, const wchar_t *ausser, char *f, size_t fn)
+/* Verschiebt einen zu tiefen Ordner direkt unter die Wurzel (die ersten wurzel_n Zeichen von pfad). Sonst koennte ein
+ * Skript mit einem tiefen Baum einen Rest hinterlassen, der jeden weiteren Start sperrt. */
+static int NachOben(const wchar_t *pfad, size_t wurzel_n, char *f, size_t fn)
+{
+    wchar_t *ziel = (wchar_t *)calloc(SB_LANG_ZEICHEN, sizeof(wchar_t));
+    unsigned i;
+    DWORD e = ERROR_NOT_ENOUGH_MEMORY;
+    if (ziel != NULL && wurzel_n + 32 < SB_LANG_ZEICHEN) {
+        memcpy(ziel, pfad, wurzel_n * sizeof(wchar_t));
+        for (i = 0; i < 100000u; ++i) {
+            swprintf(ziel + wurzel_n, 32, L"\\~psb-tief-%u", i);
+            if (MoveFileExW(pfad, ziel, 0)) {
+                free(ziel);
+                return 1;
+            }
+            e = GetLastError();
+            if (e != ERROR_ALREADY_EXISTS && e != ERROR_FILE_EXISTS) {
+                break;
+            }
+        }
+    }
+    free(ziel);
+    FehlerText(f, fn, "Ordner unter 64 Ebenen nicht verschiebbar", pfad, e);
+    return 0;
+}
+
+/* *verschoben = 1: unter der Wurzel liegen neue Eintraege, ein weiterer Durchgang ist noetig. */
+static int Leeren(wchar_t *pfad, size_t len, int tiefe, size_t wurzel_n, int *verschoben, const wchar_t *ausser, char *f,
+                  size_t fn)
 {
     WIN32_FIND_DATAW d;
     HANDLE h;
     int ok = 1;
-    if (tiefe > SB_BAUM_TIEFE) {
-        FehlerText(f, fn, "Ordner tiefer als 64 Ebenen", pfad, 0);
-        return 0;
-    }
     if (!Anhaengen(pfad, &len, L"*")) {
         FehlerText(f, fn, "Pfad zu lang", pfad, 0);
         return 0;
@@ -903,7 +943,13 @@ static int Leeren(wchar_t *pfad, size_t len, int tiefe, const wchar_t *ausser, c
         }
         /* Ein Reparse Point (Junction, Symlink, Mount Point) wird nie betreten, nur selbst geloescht. */
         if ((d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT)) {
-            if (!Leeren(pfad, l2, tiefe + 1, NULL, f, fn)) {
+            if (tiefe >= SB_BAUM_TIEFE) {
+                ok = NachOben(pfad, wurzel_n, f, fn);
+                *verschoben = 1;
+                pfad[len] = L'\0';
+                continue;
+            }
+            if (!Leeren(pfad, l2, tiefe + 1, wurzel_n, verschoben, NULL, f, fn)) {
                 ok = 0;
             }
         }
@@ -920,7 +966,7 @@ int sb_baum_leeren(const wchar_t *ordner, const wchar_t *ausser, int selbst, cha
 {
     size_t len = 0;
     wchar_t *p;
-    int ok;
+    int ok, verschoben;
     DWORD attr;
     if (ordner == NULL || ordner[0] == L'\0') {
         return 1;
@@ -949,7 +995,10 @@ int sb_baum_leeren(const wchar_t *ordner, const wchar_t *ausser, int selbst, cha
         free(p);
         return ok;
     }
-    ok = Leeren(p, len, 0, ausser, fehler, fehler_n);
+    do {
+        verschoben = 0;
+        ok = Leeren(p, len, 0, len, &verschoben, ausser, fehler, fehler_n);
+    } while (ok && verschoben);
     if (ok && selbst) {
         ok = EintragLoeschen(p, fehler, fehler_n);
     }
@@ -1052,6 +1101,11 @@ int sb_lauf_starten(const sb_kontext *k, const sb_auftrag *a, sb_lauf **aus, sb_
         ausgabe_grenze > (a->profil == SB_PROFIL_SHELL ? SB_AUSGABE_MAX_SHELL : SB_AUSGABE_GRENZE)) {
         e->startfehler = ERROR_INVALID_PARAMETER;
         e->startstelle = "Auftrag (Profil)";
+        return 0;
+    }
+    if (a->faehigkeit != NULL && (a->profil != SB_PROFIL_SHELL || !sb_faehigkeit_gueltig(a->faehigkeit))) {
+        e->startfehler = ERROR_INVALID_PARAMETER;
+        e->startstelle = "Auftrag (Faehigkeit)";
         return 0;
     }
     l = (sb_lauf *)calloc(1, sizeof *l);

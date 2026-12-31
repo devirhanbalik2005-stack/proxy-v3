@@ -90,7 +90,9 @@ static int IstAppContainerSid(PSID sid)
     return ia != NULL && memcmp(ia->Value, app.Value, sizeof app.Value) == 0;
 }
 
-int psb_win_dacl_ohne_appcontainer(PACL dacl, int dacl_vorhanden, ACCESS_MASK maske)
+/* Gemeinsame Suche: 1 = kein erlaubender Eintrag aus maske fuer eine AppContainer-SID ausser erlaubt (darf NULL sein).
+ * auch_vererbt = 1: auch Eintraege, die nur fuer Kinder gelten. *gefunden = 1: erlaubt hat Rechte am Objekt selbst. */
+static int DaclSuchen(PACL dacl, int dacl_vorhanden, ACCESS_MASK maske, PSID erlaubt, int auch_vererbt, int *gefunden)
 {
     ACL_SIZE_INFORMATION info;
     DWORD i;
@@ -107,7 +109,7 @@ int psb_win_dacl_ohne_appcontainer(PACL dacl, int dacl_vorhanden, ACCESS_MASK ma
         if (!GetAce(dacl, i, (LPVOID *)&kopf) || kopf == NULL) {
             return 0;
         }
-        if (kopf->AceFlags & INHERIT_ONLY_ACE) {
+        if ((kopf->AceFlags & INHERIT_ONLY_ACE) && !auch_vererbt) {
             continue;
         }
         switch (kopf->AceType) {
@@ -129,9 +131,52 @@ int psb_win_dacl_ohne_appcontainer(PACL dacl, int dacl_vorhanden, ACCESS_MASK ma
         default:
             return 0;   /* unbekannte Art (Objekt-ACEs gibt es bei Dateien nicht): ablehnen */
         }
-        if (IstAppContainerSid(sid) && (maske == 0 || (m & maske) != 0)) {
+        if (!IstAppContainerSid(sid) || (maske != 0 && (m & maske) == 0)) {
+            continue;
+        }
+        if (erlaubt == NULL || !EqualSid(sid, erlaubt)) {
             return 0;
         }
+        if (!(kopf->AceFlags & INHERIT_ONLY_ACE)) {
+            *gefunden = 1;
+        }
+    }
+    return 1;
+}
+
+int psb_win_dacl_ohne_appcontainer(PACL dacl, int dacl_vorhanden, ACCESS_MASK maske)
+{
+    int gefunden = 0;
+    return DaclSuchen(dacl, dacl_vorhanden, maske, NULL, 0, &gefunden);
+}
+
+int psb_win_dacl_nur_kopie(PACL dacl, int dacl_vorhanden, PSID sid)
+{
+    int gefunden = 0;
+    return sid != NULL && DaclSuchen(dacl, dacl_vorhanden, 0, sid, 1, &gefunden) && gefunden;
+}
+
+int psb_win_kopie_sid(const char *kopie_id, psb_kopie_sid *aus)
+{
+    static SID_IDENTIFIER_AUTHORITY app = SECURITY_APP_PACKAGE_AUTHORITY;
+    char text[64];
+    unsigned char h[32];
+    DWORD i;
+    int n;
+    memset(aus, 0, sizeof *aus);
+    if (kopie_id == NULL || !psb_job_id_gueltig(kopie_id, strlen(kopie_id))) {
+        return 0;
+    }
+    n = snprintf(text, sizeof text, "proxy-psb-kopie-v1:%s", kopie_id);
+    if (n <= 0 || (size_t)n >= sizeof text || !psb_win_sha256(text, (size_t)n, h) || !InitializeSid(aus->wert, &app, 10)) {
+        return 0;
+    }
+    *GetSidSubAuthority(aus->wert, 0) = 3;
+    *GetSidSubAuthority(aus->wert, 1) = 1024;
+    for (i = 0; i < 8; ++i) {
+        const unsigned char *p = h + 4 * i;
+        *GetSidSubAuthority(aus->wert, 2 + i) =
+            (DWORD)p[0] | ((DWORD)p[1] << 8) | ((DWORD)p[2] << 16) | ((DWORD)p[3] << 24);
     }
     return 1;
 }
@@ -583,6 +628,63 @@ static DWORD WINAPI Arbeiter(LPVOID p)
     return 0;
 }
 
+/* Paketordner des Containers (...\Packages\<Name>). 1 = Lage wie von Windows angelegt. */
+static int PaketOrdner(const sb_kontext *kx, wchar_t paket[MAX_PATH])
+{
+    wchar_t endung[MAX_PATH];
+    size_t l, e;
+    if (kx->container_name[0] == L'\0' || swprintf(endung, MAX_PATH, L"\\Packages\\%ls\\AC", kx->container_name) < 0) {
+        return 0;
+    }
+    l = wcslen(kx->acordner);
+    e = wcslen(endung);
+    if (l <= e || l >= MAX_PATH || _wcsicmp(kx->acordner + l - e, endung) != 0) {
+        return 0;
+    }
+    wmemcpy(paket, kx->acordner, l - 3);
+    paket[l - 3] = L'\0';
+    return 1;
+}
+
+/* Kanonischer Pfad eines Ordners, Links werden verfolgt. */
+static int KanonischerOrdner(const wchar_t *pfad, wchar_t aus[MAX_PATH])
+{
+    HANDLE h = CreateFileW(pfad, FILE_READ_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+                           OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, NULL);
+    int ok;
+    if (h == INVALID_HANDLE_VALUE) {
+        return 0;
+    }
+    ok = KanonischerPfad(h, aus, MAX_PATH);
+    CloseHandle(h);
+    return ok;
+}
+
+/* Vor dem Loeschen unter <AC>: Der Container schreibt im Paketordner. Ersetzte er <AC> oder den Paketordner durch einen
+ * Link, loeschte der Broker am Ziel des Links. Packages selbst gehoert dem Benutzer und darf umgeleitet sein. */
+static int PaketEcht(const sb_kontext *kx, char *f, size_t fn)
+{
+    wchar_t paket[MAX_PATH], packages[MAX_PATH], soll[MAX_PATH], ist[MAX_PATH];
+    if (!PaketOrdner(kx, paket)) {
+        return 1;   /* nur in Unit-Tests: sb_umgebungswerte_ermitteln verlangt diese Lage */
+    }
+    wcscpy(packages, paket);
+    *wcsrchr(packages, L'\\') = L'\0';
+    if (!KanonischerOrdner(packages, soll) || !KanonischerOrdner(kx->acordner, ist) ||
+        wcslen(soll) + wcslen(kx->container_name) + 5 > MAX_PATH) {
+        Meldung(f, fn, "Paketordner des Containers nicht pruefbar");
+        return 0;
+    }
+    wcscat(soll, L"\\");
+    wcscat(soll, kx->container_name);
+    wcscat(soll, L"\\AC");
+    if (_wcsicmp(soll, ist) != 0) {
+        Meldung(f, fn, "Paketordner des Containers ist durch einen Link ersetzt; nichts geloescht");
+        return 0;
+    }
+    return 1;
+}
+
 /* SB-7 (Weg A) und SB-4: entfernt alles, was fruehere Laeufe hinterlassen haben, ohne Reparse Points
  * zu folgen. <AC>\Temp wird geleert (ausser dem Eintrag, der arbeit_basis enthaelt). arbeit_basis wird
  * geleert, wenn es im Profilordner des Containers liegt; sonst werden nur lauf_*-Ordner entfernt und
@@ -596,6 +698,9 @@ int psb_win_aufraeumen(const sb_konfig *k, const sb_kontext *kx, const wchar_t *
     WIN32_FIND_DATAW d;
     HANDLE h;
     int ok = 1;
+    if (!PaketEcht(kx, f, fn)) {
+        return 0;
+    }
     if (temp[0] != L'\0') {
         size_t lt = wcslen(temp);
         if (sb_pfad_in(arbeit, temp) && wcslen(arbeit) > lt) {
@@ -652,11 +757,86 @@ int psb_win_aufraeumen(const sb_konfig *k, const sb_kontext *kx, const wchar_t *
 /* ------------------------------------------------------------------------------------------ */
 /* ADR-048: Profil shell                                                                      */
 /* ------------------------------------------------------------------------------------------ */
+/* Entfernt in ordner alles ausser den Ordnern aus geruest; sie bleiben, ihr Inhalt nicht. halten (darf NULL sein): Name
+ * aus geruest, den diese Funktion nicht anfasst. Ein Link mit einem Namen aus geruest wird entfernt, nie betreten. */
+static int GeruestLeeren(const wchar_t *ordner, const wchar_t *const *geruest, size_t n, const wchar_t *halten, char *f,
+                         size_t fn)
+{
+    wchar_t p[MAX_PATH + 4];
+    wchar_t *lang;
+    WIN32_FIND_DATAW d;
+    HANDLE h;
+    int ok = 1;
+    if (swprintf(p, MAX_PATH + 4, L"%ls\\*", ordner) < 0) {
+        Meldung(f, fn, "Paketordner: Pfad zu lang");
+        return 0;
+    }
+    h = FindFirstFileExW(p, FindExInfoBasic, &d, FindExSearchNameMatch, NULL, 0);
+    if (h == INVALID_HANDLE_VALUE) {
+        Meldung(f, fn, "Paketordner nicht lesbar (Fehler %lu)", (unsigned long)GetLastError());
+        return 0;
+    }
+    /* Namen bis 255 Zeichen: der ganze Pfad kann laenger als MAX_PATH sein */
+    lang = (wchar_t *)calloc(2 * MAX_PATH + 8, sizeof(wchar_t));
+    ok = lang != NULL;
+    while (ok) {
+        const int echt = (d.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) && !(d.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT);
+        int bleibt = 0;
+        size_t i;
+        for (i = 0; echt && i < n; ++i) {
+            bleibt = bleibt || _wcsicmp(d.cFileName, geruest[i]) == 0;
+        }
+        if (wcscmp(d.cFileName, L".") != 0 && wcscmp(d.cFileName, L"..") != 0 &&
+            !(bleibt && halten != NULL && _wcsicmp(d.cFileName, halten) == 0)) {
+            ok = swprintf(lang, 2 * MAX_PATH + 8, L"\\\\?\\%ls\\%ls", ordner, d.cFileName) > 0 &&
+                 sb_baum_leeren(lang, NULL, !bleibt, f, fn);
+        }
+        if (!FindNextFileW(h, &d)) {
+            break;
+        }
+    }
+    if (lang == NULL) {
+        Meldung(f, fn, "kein Speicher");
+    }
+    free(lang);
+    FindClose(h);
+    return ok;
+}
+
+int psb_win_shell_aufraeumen(const sb_konfig *k, const sb_kontext *kx, int nach_lauf, char *f, size_t fn)
+{
+    /* was Windows mit einem AppContainer-Profil anlegt oder fuer Paketdaten vorsieht */
+    static const wchar_t *const im_paket[] = {L"AC",          L"AppData",      L"LocalCache", L"LocalState",
+                                              L"RoamingState", L"Settings",     L"SystemAppData", L"TempState"};
+    static const wchar_t *const im_ac[] = {L"Temp", L"INetCache", L"INetCookies", L"INetHistory"};
+    wchar_t paket[MAX_PATH];
+    DWORD attr;
+    if (!PaketOrdner(kx, paket)) {
+        Meldung(f, fn, "Paketordner des Containers nicht bestimmbar");
+        return 0;
+    }
+    if (!PaketEcht(kx, f, fn) ||
+        !GeruestLeeren(paket, im_paket, sizeof im_paket / sizeof im_paket[0], L"AC", f, fn) ||
+        !GeruestLeeren(kx->acordner, im_ac, sizeof im_ac / sizeof im_ac[0], L"Temp", f, fn)) {
+        return 0;
+    }
+    /* war Temp ein Link oder eine Datei, ist der Eintrag jetzt weg; die Rechte erbt der neue Ordner von <AC> */
+    attr = GetFileAttributesW(kx->actemp);
+    if (attr == INVALID_FILE_ATTRIBUTES && !CreateDirectoryW(kx->actemp, NULL)) {
+        Meldung(f, fn, "<AC>\\Temp nicht wiederhergestellt (Fehler %lu)", (unsigned long)GetLastError());
+        return 0;
+    }
+    /* Vor dem Lauf war arbeit_basis leer (psb_win_aufraeumen), also stammt danach jeder Eintrag aus ihm, auch ein fremder
+     * Name. Ohne vorherigen Lauf bleibt ein fremder Eintrag ein Fehler: er kann dem Benutzer gehoeren. */
+    return (!nach_lauf || sb_baum_leeren(k->arbeit_basis, NULL, 0, f, fn)) && psb_win_aufraeumen(k, kx, NULL, f, fn);
+}
+
 int psb_win_shell_pruefen(const sb_konfig *k, const sb_kontext *kx, char *f, size_t fn)
 {
     const wchar_t *wert = k->shell.pfade;
-    wchar_t p[MAX_PATH];
+    wchar_t p[MAX_PATH], paket[MAX_PATH];
     HANDLE h;
+    int frei;
     if (!k->shell.vorhanden) {
         Meldung(f, fn, "nicht konfiguriert");
         return 0;
@@ -665,16 +845,29 @@ int psb_win_shell_pruefen(const sb_konfig *k, const sb_kontext *kx, char *f, siz
         Meldung(f, fn, "shell.kopie_basis zu lang");
         return 0;
     }
-    if (kx->actemp[0] == L'\0' || sb_pfad_in(k->shell.kopie_basis, kx->actemp) ||
-        sb_pfad_in(kx->actemp, k->shell.kopie_basis)) {
-        Meldung(f, fn, "shell.kopie_basis liegt in <AC>\\Temp; dieser Ordner wird vor jedem Start geleert");
+    if (kx->actemp[0] == L'\0' || !PaketOrdner(kx, paket)) {
+        Meldung(f, fn, "Paketordner des Containers nicht bestimmbar");
+        return 0;
+    }
+    if (sb_pfad_in(k->shell.kopie_basis, paket) || sb_pfad_in(paket, k->shell.kopie_basis)) {
+        Meldung(f, fn, "shell.kopie_basis liegt im Paketordner des Containers; der Broker leert ihn vor jedem Start");
+        return 0;
+    }
+    if (sb_pfad_in(paket, k->arbeit_basis) ||
+        (sb_pfad_in(k->arbeit_basis, paket) && !sb_pfad_in(k->arbeit_basis, kx->actemp))) {
+        Meldung(f, fn, "arbeit_basis liegt im Paketordner des Containers neben <AC>\\Temp");
         return 0;
     }
     h = OrdnerOeffnen(k->shell.kopie_basis, f, fn, "shell.kopie_basis");
     if (h == INVALID_HANDLE_VALUE) {
         return 0;
     }
+    /* sonst koennte jeder Lauf neben den Arbeitskopien schreiben oder eine fremde umbenennen */
+    frei = DaclPruefen(h, PSB_SCHREIBRECHTE, f, fn, "shell.kopie_basis");
     CloseHandle(h);
+    if (!frei) {
+        return 0;
+    }
     for (;;) {
         size_t l = wcscspn(wert, L";");
         int ok;
@@ -761,13 +954,21 @@ static psb_code LaufordnerAnlegen(const psb_win *w, const char *job_id, wchar_t 
 
 /* Prueft die Arbeitskopie und haelt sie offen: ohne FILE_SHARE_DELETE kann sie waehrend des Laufs niemand
  * umbenennen, loeschen oder durch einen Link ersetzen. Der Broker legt sie nicht an und loescht sie nie. */
-static int KopieOeffnen(psb_win *w, const char *kopie_id, wchar_t ordner[MAX_PATH], char *f, size_t fn)
+static int KopieOeffnen(psb_win *w, const char *kopie_id, wchar_t ordner[MAX_PATH], psb_kopie_sid *sid, char *f, size_t fn)
 {
     wchar_t id[PSB_JOB_ID_ZEICHEN + 1];
     HANDLE h, pruef;
+    PACL dacl = NULL;
+    PSECURITY_DESCRIPTOR sd = NULL;
+    DWORD r;
     size_t i;
+    int nur;
     if (kopie_id == NULL || !psb_job_id_gueltig(kopie_id, strlen(kopie_id))) {
         Meldung(f, fn, "kopie_id ungueltig");
+        return 0;
+    }
+    if (!psb_win_kopie_sid(kopie_id, sid)) {
+        Meldung(f, fn, "Kennung der Arbeitskopie nicht berechenbar");
         return 0;
     }
     for (i = 0; i <= PSB_JOB_ID_ZEICHEN; ++i) {
@@ -791,7 +992,17 @@ static int KopieOeffnen(psb_win *w, const char *kopie_id, wchar_t ordner[MAX_PAT
         CloseHandle(h);
         return 0;
     }
+    r = GetSecurityInfo(pruef, SE_FILE_OBJECT, DACL_SECURITY_INFORMATION, NULL, NULL, &dacl, NULL, &sd);
+    nur = r == ERROR_SUCCESS && psb_win_dacl_nur_kopie(dacl, 1, sid->wert);
+    if (r == ERROR_SUCCESS) {
+        LocalFree(sd);
+    }
     CloseHandle(pruef);
+    if (!nur) {
+        Meldung(f, fn, "Arbeitskopie: Rechte muessen unter den AppContainern genau ihrer Kennung gehoeren");
+        CloseHandle(h);
+        return 0;
+    }
     w->kopie_h = h;
     return 1;
 }
@@ -804,18 +1015,12 @@ static void KopieSchliessen(psb_win *w)
     }
 }
 
-/* Nach einem Lauf im Profil shell: vor dem Start war arbeit_basis leer (psb_win_aufraeumen), also stammt jeder
- * Eintrag aus diesem Lauf, auch ein fremder Name. Bliebe er liegen, verweigerte der Broker jeden weiteren Start. */
-static int NachShellAufraeumen(const psb_win *w, char *f, size_t fn)
-{
-    return sb_baum_leeren(w->k->arbeit_basis, NULL, 0, f, fn) && psb_win_aufraeumen(w->k, w->kx, NULL, f, fn);
-}
-
 static psb_code LaufBeginnen(psb_win *w, const sb_auftrag *a, uint32_t *win32, char *detail, size_t dn);
 
 static psb_code ShellStarten(psb_win *w, const psb_start_auftrag *s, uint32_t *win32, char *detail, size_t dn)
 {
     wchar_t cmd[MAX_PATH], kopie[MAX_PATH], lauf[MAX_PATH], skript[MAX_PATH];
+    psb_kopie_sid kennung;
     HANDLE h;
     DWORD n = 0;
     sb_auftrag a;
@@ -847,11 +1052,11 @@ static psb_code ShellStarten(psb_win *w, const psb_start_auftrag *s, uint32_t *w
         Meldung(detail, dn, "%s", f);
         return PSB_E_PATH;
     }
-    if (!psb_win_aufraeumen(w->k, w->kx, NULL, f, sizeof f)) {
+    if (!psb_win_shell_aufraeumen(w->k, w->kx, 0, f, sizeof f)) {
         Meldung(detail, dn, "Rest frueherer Laeufe: %s", f);
         return PSB_E_SETUP;
     }
-    if (!KopieOeffnen(w, s->kopie_id, kopie, f, sizeof f)) {
+    if (!KopieOeffnen(w, s->kopie_id, kopie, &kennung, f, sizeof f)) {
         Meldung(detail, dn, "%s", f);
         return PSB_E_PATH;
     }
@@ -887,6 +1092,7 @@ static psb_code ShellStarten(psb_win *w, const psb_start_auftrag *s, uint32_t *w
     a.argumente[3] = skript;
     a.ordner = kopie;
     a.platte_auch = lauf;
+    a.faehigkeit = kennung.wert;
     /* cmd.exe zerlegt den Pfad selbst. arbeit_basis kommt aus der Konfiguration; Sonderzeichen darin lehnt der
      * Broker ab, statt sie zu maskieren. Leerzeichen sind erlaubt: die Zeile beginnt mit call,
      * also behaelt cmd /c die Anfuehrungszeichen um den Pfad. */
@@ -1503,7 +1709,7 @@ int psb_win_job_pruefen(psb_win *w)
         const int shell = w->shell;
         w->shell = 0;
         KopieSchliessen(w);
-        if (!(shell ? NachShellAufraeumen(w, rest, sizeof rest)
+        if (!(shell ? psb_win_shell_aufraeumen(w->k, w->kx, 1, rest, sizeof rest)
                     : psb_win_aufraeumen(w->k, w->kx, w->kette_h != NULL ? w->kette_name : NULL, rest, sizeof rest))) {
             fprintf(stderr, "psb: Aufraeumen nach dem Lauf unvollstaendig: %s\n", rest);
         }

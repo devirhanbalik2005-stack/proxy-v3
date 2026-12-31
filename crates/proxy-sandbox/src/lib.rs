@@ -32,6 +32,7 @@
 
 pub mod abgleich;
 pub mod ablage;
+pub mod arbeitskopie;
 pub mod client;
 pub mod diagnose;
 pub mod garantien;

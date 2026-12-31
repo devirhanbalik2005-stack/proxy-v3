@@ -109,15 +109,17 @@ use std::ptr::null_mut;
 
 use windows_sys::Win32::Foundation::{LocalFree, ERROR_SUCCESS};
 use windows_sys::Win32::Security::Authorization::{
-    ConvertSidToStringSidW, GetSecurityInfo, SE_FILE_OBJECT,
+    ConvertSidToStringSidW, ConvertStringSecurityDescriptorToSecurityDescriptorW, GetSecurityInfo,
+    SDDL_REVISION_1, SE_FILE_OBJECT,
 };
 use windows_sys::Win32::Security::{
     AclSizeInformation, CreateWellKnownSid, EqualSid, GetAce, GetAclInformation,
     GetTokenInformation, TokenUser, WinBuiltinAdministratorsSid, WinLocalSystemSid,
     ACCESS_ALLOWED_ACE, ACE_HEADER, ACL, ACL_SIZE_INFORMATION, DACL_SECURITY_INFORMATION,
-    INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID,
+    INHERIT_ONLY_ACE, OWNER_SECURITY_INFORMATION, PSECURITY_DESCRIPTOR, PSID, SECURITY_ATTRIBUTES,
     SECURITY_MAX_SID_SIZE, TOKEN_QUERY, TOKEN_USER, WELL_KNOWN_SID_TYPE,
 };
+use windows_sys::Win32::Storage::FileSystem::CreateDirectoryW;
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
 
 use crate::ablage::regel::{Ace, AceArt, Sicherheit, Sid};
@@ -227,6 +229,48 @@ fn sid_text(sid: PSID) -> String {
         std::slice::from_raw_parts(p, n)
     };
     String::from_utf16_lossy(text)
+}
+
+/// Text der SID des eigenen Benutzers.
+pub(crate) fn benutzer_sid_text() -> io::Result<String> {
+    let b = BenutzerSid::lesen()?;
+    Ok(sid_text(b.sid()))
+}
+
+/// Legt einen neuen Ordner an, der von Anfang an genau die DACL `sddl` hat.
+pub(crate) fn ordner_anlegen(pfad: &std::path::Path, sddl: &str) -> io::Result<()> {
+    use std::os::windows::ffi::OsStrExt;
+    let sddl: Vec<u16> = sddl.encode_utf16().chain([0]).collect();
+    let pfad: Vec<u16> = pfad.as_os_str().encode_wide().chain([0]).collect();
+    if pfad[..pfad.len() - 1].contains(&0) {
+        return Err(io::Error::from(io::ErrorKind::InvalidInput));
+    }
+    let mut sd: PSECURITY_DESCRIPTOR = null_mut();
+    // SAFETY: sddl ist nullterminiert und lebt bis zum Ende der Funktion; sd ist beschreibbar, die Laenge wird nicht
+    // verlangt (NULL erlaubt). 0 = Fehler, geprueft.
+    let ok = unsafe {
+        ConvertStringSecurityDescriptorToSecurityDescriptorW(
+            sddl.as_ptr(),
+            SDDL_REVISION_1,
+            &mut sd,
+            null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let sd = Lokal(sd);
+    let sa = SECURITY_ATTRIBUTES {
+        nLength: std::mem::size_of::<SECURITY_ATTRIBUTES>() as u32,
+        lpSecurityDescriptor: sd.0,
+        bInheritHandle: 0,
+    };
+    // SAFETY: pfad ist nullterminiert, sa und die Sicherheitsbeschreibung darin leben waehrend des Aufrufs. 0 = Fehler,
+    // geprueft.
+    if unsafe { CreateDirectoryW(pfad.as_ptr(), &sa) } == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 /// Besitzer und DACL des geoeffneten Objekts (R-2 a), die SIDs eingeordnet gegen den eigenen
