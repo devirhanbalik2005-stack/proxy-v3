@@ -874,15 +874,6 @@ fn broker_shell_e2e() {
         assert!(erg.alle_beendet && !rest(), "{wo}");
         println!("-- Plattengrenze wirkt: {wo}");
     }
-    let (_, aus) = w.innen(
-        &["mkdir a", "cd a && echo relativ-ok", "cd /d \"%CD%\""],
-        None,
-    );
-    assert!(aus.contains("relativ-ok"));
-    println!(
-        "Messung: cd mit absolutem Pfad: {}",
-        aus.replace("relativ-ok", "").trim()
-    );
     // Der Broker raeumt neben TEMP nicht auf. Der Rest zaehlt beim naechsten Lauf mit: er endet sofort.
     assert!(neben.exists());
     let (erg, _) = w.innen(&[&format!("{t} schlafen 20000")], None);
@@ -893,6 +884,16 @@ fn broker_shell_e2e() {
     bestanden(
         "S-PLATTE",
         "gilt fuer alle beschreibbaren Ordner, der Bestand zaehlt mit",
+    );
+
+    let (_, aus) = w.innen(
+        &["mkdir a", "cd a && echo relativ-ok", "cd /d \"%CD%\""],
+        None,
+    );
+    assert!(aus.contains("relativ-ok"));
+    println!(
+        "Messung: cd mit absolutem Pfad: {}",
+        aus.replace("relativ-ok", "").trim()
     );
 
     // ==== Abbruch bei Verbindungsverlust ===================================================================
