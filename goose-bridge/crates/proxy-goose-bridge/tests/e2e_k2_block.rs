@@ -356,6 +356,11 @@ fn antwort_d01(proxy: &Path) -> String {
         .join(" ")
 }
 
+/// D01 im Skript: erst eine halbe Antwort, nach der Bitte um den Abgleich (ADR-051) die ganze.
+fn antworten_d01(proxy: &Path) -> [Chat; 2] {
+    [text("In psb_win.c."), text(&antwort_d01(proxy))]
+}
+
 fn ordner_kopieren(von: &Path, nach: &Path) {
     std::fs::create_dir_all(nach).expect("mkdir");
     for e in std::fs::read_dir(von).expect("lesen") {
@@ -390,7 +395,7 @@ fn antworten_d01_e01(f: &Fall, block: &str) -> Vec<Chat> {
     let e01 = f.kopie(block, "E01-1");
     let le = referenz("E01", &e01);
     let mut folge = Vec::new();
-    folge.push(text(&antwort_d01(&f.u.proxy)));
+    folge.extend(antworten_d01(&f.u.proxy));
     let w = |datei: &str| schreibt(&e01, &le, &format!("libs/core/{datei}"), "");
     folge.extend([
         w("include/clib/core/checked.h"),
@@ -511,13 +516,13 @@ fn k2_ohne_broker() {
         let e02 = f.kopie("b3", "E02-1");
         let l = referenz("E02", &e02);
         let w = |datei: &str, vor: &str| schreibt(&e02, &l, datei, vor);
-        let folge = vec![
-            text(&antwort_d01(&f.u.proxy)),
+        let mut folge = Vec::from(antworten_d01(&f.u.proxy));
+        folge.extend([
             w("crates/proxy-cli/src/lib.rs", ""),
             w("crates/proxy-cli/tests/cli.rs", "SCHRITT 1 ERLEDIGT"),
             w("docs/ARCHITECTURE.md", "SCHRITT 2 ERLEDIGT"),
             haengt(),
-        ];
+        ]);
         // eigene Folge: Das harte Ende kann vor der hängenden Anfrage liegen, auch bevor der Zug die
         // Datei zur Meldung von Schritt 2 geschrieben hat. Darum schreibt die Fortsetzung sie neu.
         let danach = vec![
@@ -542,6 +547,8 @@ fn k2_ohne_broker() {
     assert_eq!(d01["abgeschlossen"], true, "{d01}");
     assert_eq!(d01["zeit_um"], false, "{d01}");
     assert_eq!(d01["aufrufe"].as_array().map(Vec::len), Some(1), "{d01}");
+    let k = f.lauf("b3", "D01-1", "kennzahlen.json");
+    assert_eq!(k["modellaufrufe"]["gesamt"], 2, "Antwort und Abgleich: {k}");
     let e02 = f.lauf("b3", "E02-1", "lauf.json");
     assert_eq!(e02["unterbrochen"], true, "{e02}");
     assert_eq!(e02["abgeschlossen"], true, "{e02}");
@@ -665,8 +672,8 @@ fn k2_ohne_broker() {
     let block = |name: &str, ressourcen: &Path| {
         let extra = ["-Spur", "technik", "-Ressourcen", &pfad(ressourcen)];
         let e = gespraech(f.befehl(&paket, name, "D01", &extra), LISTENHASH, |h| {
-            let antwort = text(&antwort_d01(&f.u.proxy));
-            f.server.aendern(|sk| sk.folge = vec![antwort].into());
+            let antworten = antworten_d01(&f.u.proxy);
+            f.server.aendern(|sk| sk.folge = antworten.into());
             erste_16(h)
         });
         assert_eq!(e.code, 0, "{}\n{}", e.aus, e.err);
