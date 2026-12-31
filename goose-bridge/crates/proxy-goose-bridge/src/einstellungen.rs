@@ -324,6 +324,24 @@ mod tests {
         assert!(g.contains("arbeitsordner hat keinen Wert"), "{g}");
     }
 
+    /// ADR-049: Die Projekt-Shell ist aus, solange die Datei sie nicht nennt, und braucht den Arbeitsordner.
+    #[test]
+    fn projekt_shell() {
+        let a = format!("arbeitsordner = {}/projekte\n", wurzel());
+        for (zusatz, an) in [
+            ("", false),
+            ("shell = aus\n", false),
+            ("shell = an\n", true),
+        ] {
+            let e = aus_text(&text(&format!("{a}{zusatz}"))).expect("gueltig");
+            assert_eq!(e.shell, an, "{zusatz}");
+        }
+        let g = aus_text(&text("shell = an\n")).expect_err("ohne Arbeitsordner");
+        assert!(g.contains("braucht die Angabe arbeitsordner"), "{g}");
+        let g = aus_text(&text(&format!("{a}shell = ja\n"))).expect_err("ja");
+        assert!(g.contains("möglich sind an und aus"), "{g}");
+    }
+
     /// Schritt 6b: Der Zugriff auf die Laufwerke gilt nur, wenn ihn die Datei nennt, und nie ohne
     /// Arbeitsordner. Eine Sperre, die nichts bewirkte, ist ein Fehler.
     #[test]

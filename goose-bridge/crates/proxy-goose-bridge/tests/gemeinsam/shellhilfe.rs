@@ -218,7 +218,7 @@ pub fn cargowerkstatt(port: u16) -> Werkstatt {
 }
 
 /// Verschiebt das Projekt (noch leer) in den Arbeitsordner `Projekte`.
-pub fn im_arbeitsordner(w: &mut Werkstatt) {
+pub fn im_arbeitsordner<Q>(w: &mut Werkstatt<Q>) {
     w.proj = w.wurzel.join("Projekte").join("rechner");
     std::fs::create_dir_all(&w.proj).expect("mkdir");
     let alt = std::fs::read_to_string(&w.einstellungen).expect("einstellungen");

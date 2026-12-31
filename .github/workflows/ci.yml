@@ -505,7 +505,8 @@ jobs:
     needs: stufe
     if: needs.stufe.outputs.code == 'true'
     runs-on: windows-2025
-    timeout-minutes: 45
+    # 90: mit dem E2E des Auftrags (ADR-049) baut der Job auch Goose und die Bridge.
+    timeout-minutes: 90
     defaults:
       run:
         shell: pwsh
@@ -551,11 +552,11 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "psb_ci_profil: $LASTEXITCODE" }
           $sid = ($aus | Select-String '^SID=(.+)$').Matches[0].Groups[1].Value
           $ac = ($aus | Select-String '^ORDNER=(.+)$').Matches[0].Groups[1].Value
-          New-Item -ItemType Directory -Force C:\psw\arbeit, C:\psw\arbeit2, C:\psw\kopien | Out-Null
+          New-Item -ItemType Directory -Force C:\psw\arbeit, C:\psw\arbeit2, C:\psw\arbeit3, C:\psw\kopien, C:\psw\kopien2 | Out-Null
           icacls C:\psw /grant "*${sid}:(RX)" | Out-Null
           # kopien: der Container darf den Ordner nur auflisten; jede Arbeitskopie gehoert ihrer eigenen Kennung (ADR-048)
-          icacls C:\psw\kopien /grant "*${sid}:(RX)" | Out-Null
-          foreach ($o in "arbeit", "arbeit2") { icacls "C:\psw\$o" /grant "*${sid}:(OI)(CI)(F)" | Out-Null }
+          foreach ($o in "kopien", "kopien2") { icacls "C:\psw\$o" /grant "*${sid}:(RX)" | Out-Null }
+          foreach ($o in "arbeit", "arbeit2", "arbeit3") { icacls "C:\psw\$o" /grant "*${sid}:(OI)(CI)(F)" | Out-Null }
           function Konfig($name, $arbeit, $zusatz) {
             $zustand = Join-Path $env:RUNNER_TEMP "psb-zustand-$name"
             New-Item -ItemType Directory -Force $zustand | Out-Null
@@ -578,6 +579,15 @@ jobs:
             "shell.ausgabe_kb = 1024"
           )
           "PSB_E2E_SHELL_KONFIG=$(Konfig 'shell' 'C:\psw\arbeit' $shell)" >> $env:GITHUB_ENV
+          # ADR-049: gefuehrter Auftrag mit eigenem Arbeits-, Zustands- und Kopienordner
+          New-Item -ItemType Directory -Force "$env:TC\pruefling" | Out-Null
+          Copy-Item "$env:TC\angriff\psb_testprog.exe" "$env:TC\pruefling\pruefling.exe"
+          $auftrag = @("programm.pruefling = $env:TC\pruefling\pruefling.exe") + $shell.Replace("C:\psw\kopien", "C:\psw\kopien2")
+          "PSB_SA_KONFIG=$(Konfig 'auftrag' 'C:\psw\arbeit3' $auftrag)" >> $env:GITHUB_ENV
+          "PSB_SA_PRUEFLING=$env:TC\pruefling\pruefling.exe" >> $env:GITHUB_ENV
+          "PSB_SA_KOPIEN=C:\psw\kopien2" >> $env:GITHUB_ENV
+          "PSB_SA_VORLAGEN=$((Resolve-Path 'shellprobe\projekte').Path)" >> $env:GITHUB_ENV
+          "PSB_GCC_BROKER=$((Resolve-Path "build-broker\Release\proxy-sandbox-broker.exe").Path)" >> $env:GITHUB_ENV
           "PSB_E2E_SHELL_KONFIG_ZWEI=$(Konfig 'zwei' 'C:\psw\arbeit2' @())" >> $env:GITHUB_ENV
           "PSB_E2E_SHELL_KOPIEN=C:\psw\kopien" >> $env:GITHUB_ENV
           "PSB_E2E_SHELL_WERKZEUGE=$env:TC" >> $env:GITHUB_ENV
@@ -595,9 +605,25 @@ jobs:
           $erkannt = $false
           try { & $skript -Art shell -Ausgabe $ohne } catch { $erkannt = $true; Write-Host "Gegenprobe: $_" }
           if (-not $erkannt) { throw "T-5 Gegenprobe: fehlender Beleg S-NETZ nicht erkannt" }
+      - name: Goose holen (9cb35ed mit P-A, P-B, P-C)
+        run: cargo run --locked --manifest-path goose-bridge/holen/Cargo.toml
+      - name: Auftrag mit Projekt-Shell E2E (ADR-049, CMake und Cargo; Skript-Server statt Modell)
+        working-directory: goose-bridge
+        env:
+          RUST_MIN_STACK: "8388608"
+          GOOSE_DISABLE_KEYRING: "1"
+        run: |
+          cargo test -p proxy-goose-bridge --test e2e_shell_auftrag --locked -- --ignored --test-threads=1 --nocapture 2>&1 | Tee-Object -Variable aus
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          foreach ($k in @('SA-00 ok', 'SA-01 ok', 'SA-02 ok', 'SA-03 ok', 'SA-04 ok', 'SA-ENDE ok')) {
+            if (-not ($aus | Select-String $k)) { throw "ADR-049: $k fehlt" }
+          }
       - name: Journal anzeigen
         if: always()
-        run: Get-Content (Join-Path $env:RUNNER_TEMP "psb-zustand-shell\jobs.log") -ErrorAction SilentlyContinue
+        run: |
+          foreach ($n in "shell", "auftrag") {
+            Get-Content (Join-Path $env:RUNNER_TEMP "psb-zustand-$n\jobs.log") -ErrorAction SilentlyContinue
+          }
       - name: Aufraeumen
         if: always()
         run: |

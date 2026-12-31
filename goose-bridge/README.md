@@ -1080,6 +1080,34 @@ Ausführlicher Bericht: C:\Users\ich\AppData\Local\proxy\ereignisse\auftraege\re
 Der Abschnitt nennt nur Zeiten, Anzahlen, Werkzeuge, Ordner und feste Regeltexte, nie Code oder Ihren Auftrag. Fehlen
 Messdaten, steht der Grund da. Tests: `tests/einsicht.rs`, `arbeitsordner.rs`, `ungeprueft.rs`.
 
+## Projekt-Shell für CMake und Cargo (ADR-049)
+
+Eine weitere Zeile in der Einstellungsdatei, die Vorgabe ist `aus`:
+
+```text
+shell = an
+```
+
+Sie braucht `arbeitsordner`, einen Broker ab 0.7.0 mit dem Abschnitt `shell.*` in seiner Konfiguration und die Freigabe von
+`NUL` für den Container (ADR-048). Fehlt davon etwas, hält der Auftrag mit dem Grund an.
+
+- **Arbeitskopie:** Das Modell arbeitet in einer Kopie des Projekts und führt dort Kommandos in der Sandbox aus, ohne Netz. Ihr
+  Projekt ändert sich erst am Ende.
+- **Eine Frage am Anfang:** `ja` gilt für Arbeitsplan, Prüfkommando und höchstens 200 Kommandos in 24 Stunden.
+- **Prüfung:** Proxy prüft in einer frischen Kopie mit einem festen Kommando, bei `Cargo.toml` mit
+  `cargo test --workspace --offline`, bei `CMakeLists.txt` mit `cmake`, `cmake --build` und `ctest`. Projekte mit `app`, `src` und
+  `tests` behalten die Prüfung aus dem Abschnitt oben.
+- **Zweite Frage nur bei Bedarf:** Sind Baudateien, vorhandene Skripte oder Löschungen dabei, zeigt Proxy alle Dateien und den
+  Unterschied und verlangt `ja` mit vier Zeichen. Bei `nein` kommt nichts ins Projekt.
+- **Nie übernommen:** `.git`, Programme, Bibliotheken und Bauausgaben.
+- **Cargo:** Fremde Pakete gehen nur mit einem Ordner `vendor` und passender `.cargo/config.toml` im Projekt.
+
+Ein solcher Auftrag endet mit „Prüfkommando bestanden, im Profil shell“ und höchstens mit Warnung. Prüfen Sie im Bericht die
+geänderten Tests: Dass ein Test noch das Richtige prüft, kann Proxy nicht feststellen.
+
+Ohne den geführten Ablauf: `proxy-goose shell vorlegen|zeigen|freigeben|ablehnen` und `proxy-goose uebernahme
+zeigen|freigeben|ablehnen`. Tests: `tests/shell.rs`, mit echtem Broker `tests/e2e_shell_auftrag.rs`.
+
 ## Memory mit Nachweis (AP 4.J-b, ADR-027)
 
 Was in einem Arbeitsordner geprüft wurde, steht späteren Aufgaben dort zur Verfügung. Das Modell

@@ -666,7 +666,7 @@ mod tests {
         use goose::config::GooseMode;
         use goose::conversation::message::ToolRequest;
         use goose::tool_inspection::{InspectionAction, ToolInspector};
-        use proxy_sandbox::{abgleich, testbroker};
+        use proxy_sandbox::testbroker;
         use proxy_tasks::{Principal, TransitionInput};
         use std::sync::mpsc;
 
@@ -689,28 +689,10 @@ mod tests {
             werkzeuge_sha256: "a".repeat(64),
         };
         let db = wurzel.join("db").join("events.db");
-        drop(proxy_sandbox::ablage::anlegen(&db).expect("anlegen"));
         let mut ablage = proxy_sandbox::ablage::oeffnen(&db).expect("ablage");
         let tm = ablage.tm();
         let (sys, mensch) = (Principal::System, Principal::User("alice".into()));
-        let mut broker = testbroker::TestBroker::neu(None);
-        let abgleich::Lage::OhneJournal {
-            befund,
-            befund_sha256,
-        } = abgleich::verbinden(tm, &mut broker, testbroker::TOKEN).expect("abgleich")
-        else {
-            panic!("frisches Journal")
-        };
-        let f = abgleich::freigabe_anfordern(
-            tm,
-            &befund,
-            &befund_sha256,
-            abgleich::FreigabeArt::JournalGenesis,
-            Duration::from_secs(600),
-        )
-        .expect("anfordern");
-        tm.decide(f.id, true, &mensch).expect("erteilen");
-        abgleich::journal_anlegen(tm, &mut broker, f.id).expect("genesis");
+        let mut broker = testbroker::bereit(tm, &mensch);
 
         tm.create("t1", "x", None, &[], &sys).expect("create");
         let zu = |tm: &mut TaskManager, z, approval_id| {
