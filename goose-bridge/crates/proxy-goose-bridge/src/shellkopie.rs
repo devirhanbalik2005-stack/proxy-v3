@@ -644,6 +644,9 @@ pub(crate) fn unterschied(st: &Stand, d: &Value) -> Result<Vec<String>, String> 
             .filter(|b| sha(b) == h)
             .ok_or_else(|| format!("{rel} changed since the list was made"))
     };
+    if d["vorher"].is_null() && im(&st.logisch, rel).symlink_metadata().is_ok() {
+        return Err(format!("{rel} exists in the project by now"));
+    }
     let alt = seite(&st.logisch, "vorher")?;
     let neu = seite(&st.kopie.quelle(), "nachher")?;
     Ok(
