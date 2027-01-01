@@ -66,6 +66,7 @@ use proxy_sandbox::pruefling::PrueflingAblage;
 use proxy_sandbox::pruefplan::{dateistand, muster_passt, Abdeckung, Pruefplan, Rezept};
 use proxy_sandbox::rustpaket::RustOrt;
 use proxy_sandbox::rustprojekt::{RustRezept, CARGO_TOML};
+use proxy_sandbox::rustregeln::REGELDATEIEN;
 use proxy_sandbox::shelllauf::ShellOrt;
 use proxy_tasks::{
     CheckStatus, Evidence, Principal, TaskManager, TaskState, TransitionInput, CHECK_PLAN_EVIDENCE,
@@ -647,7 +648,7 @@ pub fn dateien_sammeln(
     dateien_lesen(rezept, gefunden, pruefen)
 }
 
-/// T-1b: Die Dateien eines Rezepts für Rust: `Cargo.toml` des Arbeitsordners und der Pakete, `build.rs`
+/// T-1b: Die Dateien eines Rezepts für Rust: `Cargo.toml` und [`REGELDATEIEN`] des Arbeitsordners, `Cargo.toml` der Pakete, `build.rs`
 /// (nur um zu wissen, dass es eines gibt) und jede `.rs` unter `src` und `tests`, auch in
 /// Unterordnern. Ein Link auf diesem Weg lehnt den Lauf ab, wie bei C.
 fn rust_dateien(ordner: &Path, r: &RustRezept) -> Result<Vec<(String, PathBuf)>, String> {
@@ -665,7 +666,9 @@ fn rust_dateien(ordner: &Path, r: &RustRezept) -> Result<Vec<(String, PathBuf)>,
         }
         Ok(())
     };
-    datei(CARGO_TOML.to_owned())?;
+    for n in std::iter::once(CARGO_TOML).chain(REGELDATEIEN) {
+        datei(n.to_owned())?;
+    }
     let mut pakete = BTreeSet::new();
     for m in &r.pakete {
         if m == "." {

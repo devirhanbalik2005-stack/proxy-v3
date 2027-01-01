@@ -23,6 +23,7 @@ use toml::{Table, Value};
 use crate::protokoll::{dateiname_gueltig, eingabename_rust_gueltig, RustUmgebung, Sha256Hex};
 use crate::pruefplan::muster_passt;
 use crate::rustpaket::{Paketliste, RustOrt};
+use crate::rustregeln::REGELDATEIEN;
 
 /// Muster für Paketordner je Rezept.
 pub const MAX_PAKETMUSTER: usize = 32;
@@ -114,10 +115,12 @@ impl RustRezept {
     }
 
     /// Liest das Rezept diese Datei des Arbeitsordners (Name mit `/`)? Die `Cargo.toml` des
-    /// Arbeitsordners gehört immer dazu: Sie trägt die gemeinsamen Angaben.
+    /// Arbeitsordners gehört immer dazu: Sie trägt die gemeinsamen Angaben. Ebenso die Dateien der
+    /// Projektregeln ([`REGELDATEIEN`]).
     pub fn liest(&self, name: &str, egal: bool) -> bool {
-        name == CARGO_TOML
-            || (egal && name.eq_ignore_ascii_case(CARGO_TOML))
+        std::iter::once(CARGO_TOML)
+            .chain(REGELDATEIEN)
+            .any(|n| name == n || (egal && name.eq_ignore_ascii_case(n)))
             || self.einordnen(name, egal).is_some()
     }
 }
@@ -1100,6 +1103,8 @@ mod tests {
         let r = rezept(&["crates/*", "."]);
         for n in [
             "Cargo.toml",
+            "Cargo.lock",
+            "clippy.toml",
             "build.rs",
             "src/lib.rs",
             "tests/a.rs",
@@ -1111,7 +1116,7 @@ mod tests {
             assert!(r.liest(n, false), "{n}");
         }
         for n in [
-            "Cargo.lock",
+            "crates/a/Cargo.lock",
             "src/x.json",
             "crates/a/README.md",
             "crates/a/benches/b.rs",

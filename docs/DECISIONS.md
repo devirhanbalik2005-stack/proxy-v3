@@ -2970,3 +2970,39 @@ rot (ein eigener Test scheitert, eine Warnung).
   für Pläne mit Programmstarts.
 - Die Vorlage kennt die Header und Quellen, die es am festen Commit gab. Eine neue Quelle in `clib_meta` wird gelesen, nicht übersetzt.
 - Die Zahlen stammen aus gespeicherten Läufen. Ob ein Modell die neuen Meldungen gut nutzt, zeigt erst eine Messung.
+
+## ADR-052: Rust-Prüfung achtet auf `Cargo.lock` und verbotenes `unwrap()`
+
+- **Status:** Umgesetzt am 01.01.2027 auf eigenem Zweig (Karte „Erst Prüfung ergänzen“). Nicht im Messpaket zu `cbf4cfb`.
+- **Ändert:** ADR-047, Punkt 4 (was als Fehler zählt) und die Liste der Dateien, die ein Rezept für Rust liest.
+- **Kontext:** Im ersten Durchgang der Messung K4 übersetzten alle sechs Aufgaben der Gruppe C, vier fielen trotzdem durch: eine an
+  `cargo --locked` (C03), eine an Clippy (C05), eine an Clippy und einem eigenen falschen Test (C01), eine am eigenen Test (C06).
+
+### Entscheidung
+
+1. **`Cargo.lock`.** Gibt es die Datei, vergleicht der Kern für jedes Paket des Rezepts Version und Namen der Abhängigkeiten mit
+   `Cargo.toml`, auch die Reihenfolge. Die Meldung nennt die Zeile, die fehlt oder zu viel ist.
+2. **`unwrap_used` und `expect_used`.** Nennt `[lints.clippy]` sie mit `deny` oder `forbid`, oder mit `warn` bei `-Dwarnings` im
+   Rezept, sind solche Aufrufe Fehler, auch in Tests. Der Kern sucht sie im Quelltext, ohne Typen zu kennen.
+3. **Im Zweifel keine Meldung:** wenn das Paket die Regel irgendwo ausnimmt, eine `clippy.toml` sie nennt, das Projekt eine eigene
+   Funktion dieses Namens hat oder kein `mod` die Datei einbindet.
+4. Beides steht mit den Fehlern von `rustc` in einer Antwort. Die Warnung „Tests und Clippy liefen nicht“ bleibt.
+
+### Nachweis
+
+70 Stände mit `cargo metadata --locked` und `cargo clippy` verglichen: 55 Läufe aus K2 bis K3b, 7 Musterlösungen, 8 Läufe aus K4.
+`Cargo.lock`: 70 von 70 gleich. `unwrap`: in allen 40 Ständen, die übersetzen, dieselbe Zahl. Bei Baufehlern prüft Clippy nicht, der Kern
+schon. Die Versuche mit Modellbroker stehen in `tests/rust/kette.rs`.
+
+### Verworfen
+
+- **`clippy-driver` im Container:** startet dort nicht, weil er seinen Ordner nicht auflösen kann (ADR-048, Belege). Ob es mit einer
+  Anpassung ginge, ist nicht untersucht.
+- **Tests in der Rust-Kette:** brauchen einen Linker und damit weitere Programme im Broker. Dafür gibt es die Projekt-Shell
+  (ADR-048, ADR-049).
+
+### Grenzen
+
+- Andere Regeln von Clippy prüft der Kern nicht. `Option::unwrap(x)` erkennt er nicht.
+- Tests laufen weiter nicht: C06 und der falsche Test in C01 blieben unentdeckt.
+- Ob das Modell die Meldungen gut nutzt, zeigt erst eine Messung.

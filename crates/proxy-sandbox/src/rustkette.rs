@@ -36,6 +36,7 @@ use crate::protokoll::{
 use crate::rustmeldung::{Diagnostic, DiagnosticLevel};
 use crate::rustpaket::{self, Paketliste, RustOrt};
 use crate::rustprojekt::{Projekt, RustRezept, Zielart};
+use crate::rustregeln::Regeln;
 
 /// Name des Compilers in der Allowlist des Brokers (ADR-046).
 pub const RUSTC: &str = "rustc";
@@ -622,7 +623,28 @@ pub fn rust_kette_ausfuehren(
         }
     }
 
-    // 3. Ergebnis
+    // 3. Regeln des Projekts, die `rustc` nicht kennt. Zu einem Paket mit Baufehlern fehlt die Liste der
+    // gelesenen Dateien; dort zählt jede
+    let regeln = Regeln::neu(&a.dateien, &g.projekt);
+    let mit_baufehler = v.fehler.clone();
+    let paket_von = |n: &str| {
+        g.projekt
+            .dateien
+            .iter()
+            .find(|d| d.name == n)
+            .map(|d| d.paket)
+    };
+    let mut verstoesse = regeln.lock();
+    verstoesse.extend(regeln.verbotene_aufrufe(&a.optionen, |n| {
+        v.gelesen.contains(n) || paket_von(n).is_some_and(|i| mit_baufehler[i])
+    }));
+    for (i, d) in verstoesse {
+        v.fehler[i] = true;
+        v.meldungen.push(d);
+        v.erster_fehler.get_or_insert(k.schritte.len());
+    }
+
+    // 4. Ergebnis
     let stand = v.stand(&version);
     let schritte: Vec<Value> = k
         .schritte

@@ -3795,7 +3795,12 @@ mod tests {
         let namen: Vec<&str> = dateien.iter().map(|(n, _)| n.as_str()).collect();
         assert_eq!(
             namen,
-            ["Cargo.toml", "crates/a/Cargo.toml", "crates/b/src/lib.rs"]
+            [
+                "Cargo.lock",
+                "Cargo.toml",
+                "crates/a/Cargo.toml",
+                "crates/b/src/lib.rs"
+            ]
         );
         assert_eq!(quellen, ["crates/b/src/lib.rs"]);
         assert!(r.auswahl(&vorhanden[1..]).is_err(), "ohne Quelle");

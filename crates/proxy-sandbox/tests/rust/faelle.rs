@@ -50,6 +50,8 @@ pub fn lesen(ordner: &Path) -> Vec<Fall> {
             let mut dateien = Vec::new();
             let o = ordner.join(&name);
             sammeln(&o, &o, &mut dateien);
+            // Das Soll stammt von `cargo check` ohne `--locked`, und die Patches ändern Cargo.lock nicht
+            dateien.retain(|(n, _)| n != "Cargo.lock");
             Fall {
                 name,
                 fehler,

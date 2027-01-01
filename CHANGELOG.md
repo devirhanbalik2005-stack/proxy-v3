@@ -3,6 +3,8 @@
 ## [Unveröffentlicht] – AP 4, GCC-Einzelschritt-Controller
 
 ### Hinzugefügt
+- ADR-052: Der Prüflauf für Rust meldet, wenn `Cargo.lock` nicht zu `Cargo.toml` passt und wenn Code `unwrap()` oder `expect()`
+  aufruft, obwohl `[lints.clippy]` es verbietet (Modul `proxy-sandbox::rustregeln`).
 - AP 4.C, B-2 (Integrationskriterium 4, ADR-016): Garantietabelle `crates/proxy-sandbox/garantien/tabellen.json`
   und Modul `proxy-sandbox::garantien` (G-01 bis G-26 für Windows-AppContainer, psb/2, Broker 0.5.0,
   `tabelle_version` 1). Gate in `lauf_vorpruefen` vor jedem Zustandswechsel (Mindestgarantien, bei

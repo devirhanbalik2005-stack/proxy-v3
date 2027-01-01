@@ -1034,3 +1034,196 @@ fn stand_sagt_welche_datei_uebersetzt_ist() {
         assert_eq!(st.deckt(&datei.to_ascii_uppercase(), true), da, "{datei}");
     }
 }
+
+const LOCK: &str = "version = 4\n\n[[package]]\nname = \"drei\"\nversion = \"0.3.1\"\n\n[[package]]\n\
+    name = \"eins\"\nversion = \"0.3.1\"\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\n\
+    source = \"registry\"\n\n[[package]]\nname = \"zwei-b\"\nversion = \"0.3.1\"\ndependencies = [\n \"eins\",\n]\n";
+
+/// ADR-052: Woran `cargo --locked` scheitert, ist ein Fehler, mit der Zeile, die ihn behebt.
+#[test]
+fn cargo_lock_muss_zu_den_paketen_passen() {
+    let mut a = Aufbau::neu();
+    let mut d = projekt();
+    ersetzen(&mut d, "Cargo.lock", LOCK);
+    assert!(matches!(
+        a.stand(&d).0.ergebnis,
+        PruefErgebnis::Bestanden { .. }
+    ));
+    for (alt, neu, meldung) in [
+        (" \"eins\",\n", "", "Cargo.lock:17:1: error: package `zwei-b` needs `eins` in its Cargo.toml; add the line \"eins\","),
+        (" \"eins\",\n", " \"eins\",\n \"serde\",\n", "does not need `serde` any more"),
+        ("name = \"drei\"\nversion = \"0.3.1\"", "name = \"drei\"\nversion = \"0.3.0\"", "has version 0.3.1 in its Cargo.toml, but 0.3.0 here"),
+        ("name = \"drei\"", "name = \"vier\"", "the package `drei` has no [[package]] entry"),
+        ("version = 4", "version = ", "Cargo.lock: error: the file is not valid TOML"),
+    ] {
+        let mut a = Aufbau::neu();
+        let neu = LOCK.replacen(alt, neu, 1);
+        assert_ne!(neu, LOCK);
+        ersetzen(&mut d, "Cargo.lock", &neu);
+        let (l, _) = a.stand(&d);
+        assert!(ausgabe(&l).contains(meldung), "{}", ausgabe(&l));
+    }
+    // Zweite Version, Reihenfolge, unbekanntes Paket, Umbenennung, Ziel und gemeinsame Angabe
+    let fall = |toml: &str, lock: &str| {
+        let mut d = dateien(&[
+            (
+                "Cargo.toml",
+                "[workspace]\n[workspace.dependencies]\neins = { path = \"crates/eins\" }\n",
+            ),
+            (
+                "crates/eins/Cargo.toml",
+                "[package]\nname = \"eins\"\nversion = \"1.0.0\"\nedition = \"2021\"\n",
+            ),
+            ("crates/eins/src/lib.rs", ""),
+            (
+                "crates/b/Cargo.toml",
+                &format!(
+                    "[package]\nname = \"b\"\nversion = \"1.0.0\"\nedition = \"2021\"\n{toml}"
+                ),
+            ),
+            ("crates/b/src/lib.rs", ""),
+        ]);
+        let p = |n: &str, v: &str| format!("[[package]]\nname = \"{n}\"\nversion = \"{v}\"\n");
+        let lock = format!(
+            "{}{}{}{}{}dependencies = [{lock}]\n",
+            p("eins", "1.0.0"),
+            p("serde", "1.0.0"),
+            p("serde", "2.0.0"),
+            p("toml", "1.0.0"),
+            p("b", "1.0.0")
+        );
+        ersetzen(&mut d, "Cargo.lock", &lock);
+        match Aufbau::neu().stand(&d).0.ergebnis {
+            PruefErgebnis::Bestanden { .. } => String::new(),
+            PruefErgebnis::Gescheitert { ausgabe, .. } => ausgabe,
+        }
+    };
+    let anders = if cfg!(windows) { "unix" } else { "windows" };
+    let toml = format!(
+        "[dependencies]\neins.workspace = true\n[target.'cfg({anders})'.dependencies]\n\
+         s = {{ package = \"serde\", version = \"1\" }}\n"
+    );
+    assert_eq!(fall(&toml, "\"eins\", \"serde 1.0.0\""), "");
+    assert!(fall(&toml, "\"serde 1.0.0\", \"eins\"").contains("not in alphabetical order"));
+    assert!(fall(&toml, "\"eins\"").contains("\"serde <one of 1.0.0, 2.0.0>\""));
+    let toml = format!("[target.'cfg({anders})'.dependencies]\nrand = \"1\"\n");
+    assert!(fall(&toml, "").contains("has no package `rand`"));
+}
+
+/// ADR-052: `unwrap()` zählt nur, wenn das Projekt es verbietet, und im Zweifel nicht.
+#[test]
+fn verbotenes_unwrap_ist_ein_fehler() {
+    let lauf = |lint: &str, warnungen: bool, mehr: &[(&str, &str)]| {
+        let mut d = projekt();
+        let zwei = format!(
+            "[package]\nname = \"zwei-b\"\n{KOPF}[lints]\nworkspace = true\n[dependencies]\neins.workspace = true\n"
+        );
+        ersetzen(&mut d, "crates/zwei/Cargo.toml", &zwei);
+        let wurzel = String::from_utf8(d[0].1.clone()).expect("utf8")
+            + &format!("[workspace.lints.clippy]\n{lint}\n");
+        ersetzen(&mut d, "Cargo.toml", &wurzel);
+        ersetzen(
+            &mut d,
+            "crates/zwei/tests/aussen.rs",
+            "// .unwrap()\n#[test]\nfn t() {\n    let _ = \".unwrap()\";\n    Some(1).unwrap();\n    \
+             Some(2).expect(\"x\");\n    Some(3).unwrap_or(4);\n}\n",
+        );
+        // Ohne [lints] gilt die Regel dort nicht
+        ersetzen(
+            &mut d,
+            "crates/drei/src/main.rs",
+            "fn main() { Some(1).unwrap(); }\n",
+        );
+        for (n, t) in mehr {
+            ersetzen(&mut d, n, t);
+        }
+        let mut a = Aufbau::neu();
+        let mut r = rezept(None);
+        if warnungen {
+            r.optionen = vec![s("-Dwarnings")];
+        }
+        a.freigeben(r);
+        let l = a.lauf(&d).expect("lauf");
+        let st = stand_lesen(&a.tm, &l.ziehung.kind).expect("stand");
+        let text = match l.ergebnis {
+            PruefErgebnis::Bestanden { .. } => String::new(),
+            PruefErgebnis::Gescheitert { ausgabe, .. } => ausgabe,
+        };
+        (text, st)
+    };
+    let (t, st) = lauf("unwrap_used = \"warn\"", true, &[]);
+    assert_eq!(t.lines().count(), 1, "{t}");
+    assert!(
+        t.starts_with(
+            "crates/zwei/tests/aussen.rs:5:13: error: `unwrap()` is not allowed in this project, also \
+             not in tests (clippy::unwrap_used in Cargo.toml); use `expect("
+        ),
+        "{t}"
+    );
+    assert_eq!(paketstand(&st, "zwei-b").stand, Stand::Fehler);
+    assert_eq!(paketstand(&st, "drei").stand, Stand::Uebersetzt);
+    let (t, _) = lauf(
+        "unwrap_used = { level = \"deny\", priority = 1 }\nexpect_used = \"deny\"",
+        false,
+        &[],
+    );
+    assert!(
+        t.contains(":5:13: ") && t.contains("aussen.rs:6:13: error: `expect()`"),
+        "{t}"
+    );
+    assert!(!t.contains("reason"), "{t}");
+
+    for (lint, warnungen, mehr) in [
+        ("unwrap_used = \"warn\"", false, &[][..]),
+        ("unwrap_used = \"allow\"", true, &[]),
+        ("todo = \"deny\"", true, &[]),
+        (
+            "unwrap_used = \"deny\"",
+            true,
+            &[("clippy.toml", "allow-unwrap-in-tests = true\n")],
+        ),
+        (
+            "unwrap_used = \"deny\"",
+            true,
+            &[(
+                "crates/zwei/src/lib.rs",
+                "#![allow(clippy::unwrap_used)]\npub fn doppelt() -> u32 { eins::zahl() }\n",
+            )],
+        ),
+        (
+            "unwrap_used = \"deny\"",
+            true,
+            &[(
+                "crates/eins/src/innen/mod.rs",
+                "#![allow(dead_code)]\npub struct A;\nimpl A { pub fn unwrap(&self) {} }\npub fn zahl() -> u32 { 7 }\n",
+            )],
+        ),
+        // Eine Datei, die kein `mod` nennt, liest auch Clippy nicht
+        (
+            "unwrap_used = \"deny\"",
+            true,
+            &[
+                ("crates/zwei/tests/aussen.rs", "#[test]\nfn t() {}\n"),
+                (
+                    "crates/zwei/src/lose.rs",
+                    "pub fn x() { Some(1).unwrap(); }\n",
+                ),
+            ],
+        ),
+    ] {
+        assert_eq!(lauf(lint, warnungen, mehr).0, "", "{lint} {mehr:?}");
+    }
+    // Baufehler und Verstoß stehen in einer Antwort
+    let (t, _) = lauf(
+        "unwrap_used = \"deny\"",
+        true,
+        &[(
+            "crates/zwei/src/lib.rs",
+            "pub fn doppelt() -> u32 { weg(); Some(1).unwrap() }\n",
+        )],
+    );
+    assert!(
+        t.contains("[E0425]") && t.contains("lib.rs:1:42: error: `unwrap()`"),
+        "{t}"
+    );
+}

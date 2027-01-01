@@ -48,6 +48,7 @@ pub mod rustkette;
 pub mod rustmeldung;
 pub mod rustpaket;
 pub mod rustprojekt;
+pub mod rustregeln;
 pub mod shelllauf;
 
 /// Modell des Brokers, nur fuer Tests (auch der Goose-Bridge ueber das Feature `testbroker`,
